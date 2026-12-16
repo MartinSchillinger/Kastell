@@ -12,8 +12,10 @@
 //! * [`secrets`] keeps passwords and tokens in the operating system keychain.
 
 pub mod account;
+pub mod compose;
 pub mod discovery;
 pub mod error;
+pub mod html;
 pub mod http;
 pub mod jmap;
 pub mod oauth;

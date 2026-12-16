@@ -6,12 +6,26 @@ use std::time::SystemTime;
 use url::Url;
 
 use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
+use crate::compose::{Attachment, Draft};
 use crate::discovery::Discovery;
-use crate::jmap::{Credentials, JmapClient, Mailbox};
+use crate::jmap::{Credentials, Email, Identity, JmapClient, Mailbox, MailboxRole, SentMessage, keyword};
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
-use crate::store::Store;
+use crate::store::{ListingEntry, Store};
 use crate::{Error, Result};
+
+/// Pauses between reconnects of the push connection.
+const PUSH_RETRY_MIN: std::time::Duration = std::time::Duration::from_secs(2);
+const PUSH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// What [`Kastell::sync_changes`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncOutcome {
+    pub changed: Vec<String>,
+    pub destroyed: Vec<String>,
+    /// The cache could not be updated incrementally; reload listings.
+    pub reset: bool,
+}
 
 /// How long Kastell waits for the browser sign-in to finish.
 const OAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -21,11 +35,23 @@ pub struct Kastell {
     http: reqwest::Client,
     store: Mutex<Store>,
     secrets: Arc<dyn SecretStore>,
+    /// Connected clients, so that not every operation fetches the session.
+    clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
 }
+
+struct CachedClient {
+    client: JmapClient,
+    connected: std::time::Instant,
+    /// When the access token expires, for OAuth accounts.
+    expires: Option<SystemTime>,
+}
+
+/// How long a fetched session is reused before it is fetched again.
+const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 
 impl Kastell {
     pub fn new(http: reqwest::Client, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
-        Self { http, store: Mutex::new(store), secrets }
+        Self { http, store: Mutex::new(store), secrets, clients: Mutex::new(Default::default()) }
     }
 
     pub fn http(&self) -> &reqwest::Client {
@@ -130,10 +156,15 @@ impl Kastell {
     /// Current credentials of an account. Refreshes OAuth tokens when needed
     /// and stores the new ones.
     pub async fn credentials(&self, account: &Account) -> Result<Credentials> {
+        Ok(self.credentials_until(account).await?.0)
+    }
+
+    /// Credentials and, for OAuth, when they expire.
+    async fn credentials_until(&self, account: &Account) -> Result<(Credentials, Option<SystemTime>)> {
         match &account.auth {
             AuthMethod::Password { username } => {
                 let password = self.secrets.get(account.id, SecretKind::Password)?.ok_or(Error::Unauthorized)?;
-                Ok(Credentials::Basic { username: username.clone(), password })
+                Ok((Credentials::Basic { username: username.clone(), password }, None))
             }
             AuthMethod::OAuth { client_id, token_endpoint, .. } => {
                 let stored = self.secrets.get(account.id, SecretKind::OAuthTokens)?.ok_or(Error::Unauthorized)?;
@@ -143,14 +174,28 @@ impl Kastell {
                     tokens = oauth::refresh(&self.http, token_endpoint, client_id, refresh_token).await?;
                     self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
                 }
-                Ok(Credentials::Bearer(tokens.access_token))
+                let expires =
+                    tokens.expires_at.map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+                Ok((Credentials::Bearer(tokens.access_token), expires))
             }
         }
     }
 
+    /// A connected client for the account. Sessions are reused for an hour,
+    /// and OAuth tokens are refreshed shortly before they expire.
     pub async fn connect(&self, account: &Account) -> Result<JmapClient> {
-        let credentials = self.credentials(account).await?;
-        JmapClient::connect(self.http.clone(), &account.session_url, credentials).await
+        let soon = SystemTime::now() + std::time::Duration::from_secs(60);
+        if let Some(cached) = self.clients.lock().expect("clients mutex").get(&account.id)
+            && cached.connected.elapsed() < SESSION_TTL
+            && cached.expires.is_none_or(|expires| soon < expires)
+        {
+            return Ok(cached.client.clone());
+        }
+        let (credentials, expires) = self.credentials_until(account).await?;
+        let client = JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+        let cached = CachedClient { client: client.clone(), connected: std::time::Instant::now(), expires };
+        self.clients.lock().expect("clients mutex").insert(account.id, cached);
+        Ok(client)
     }
 
     /// Fetches the mailboxes from the server and updates the cache.
@@ -160,10 +205,297 @@ impl Kastell {
         Ok(mailboxes)
     }
 
+    /// The cached conversations of a mailbox, for instant display.
+    pub fn cached_listing(&self, account: AccountId, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        self.store().listing(account, mailbox_id, limit)
+    }
+
+    /// Fetches the newest conversations of a mailbox and updates the cache.
+    pub async fn sync_listing(&self, account: &Account, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let client = self.connect(account).await?;
+        let page = client.mailbox_page(mailbox_id, 0, limit as u64).await?;
+        let store = self.store();
+        store.save_page(account.id, mailbox_id, &page)?;
+        store.listing(account.id, mailbox_id, limit)
+    }
+
+    /// Loads a conversation with bodies. Falls back to the cache when the
+    /// server cannot be reached.
+    pub async fn open_thread(&self, account: &Account, thread_id: &str) -> Result<Vec<Email>> {
+        let fetched = match self.connect(account).await {
+            Ok(client) => client.thread_emails(thread_id).await,
+            Err(e) => Err(e),
+        };
+        match fetched {
+            Ok(emails) => {
+                self.store().save_emails(account.id, &emails, true)?;
+                Ok(emails)
+            }
+            Err(error) => {
+                let cached = self.store().thread(account.id, thread_id)?;
+                if cached.is_empty() { Err(error) } else { Ok(cached) }
+            }
+        }
+    }
+
+    /// Marks emails as read or unread on the server and in the cache.
+    pub async fn set_read(&self, account: &Account, email_ids: &[String], read: bool) -> Result<()> {
+        self.connect(account).await?.set_keyword(email_ids, keyword::SEEN, read).await?;
+        let store = self.store();
+        for id in email_ids {
+            store.update_email(account.id, id, |email| {
+                if read {
+                    email.keywords.insert(keyword::SEEN.into(), true);
+                } else {
+                    email.keywords.remove(keyword::SEEN);
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The sender identities of an account. Stalwart creates one per address.
+    pub async fn identities(&self, account: &Account) -> Result<Vec<Identity>> {
+        self.connect(account).await?.identities().await
+    }
+
+    /// Creates or updates a sender identity.
+    pub async fn save_identity(&self, account: &Account, identity: &Identity) -> Result<Identity> {
+        self.connect(account).await?.save_identity(identity).await
+    }
+
+    pub async fn delete_identity(&self, account: &Account, identity_id: &str) -> Result<()> {
+        self.connect(account).await?.delete_identity(identity_id).await
+    }
+
+    /// The id of the mailbox with a role, from the cache or the server.
+    pub async fn mailbox_with_role(&self, account: &Account, role: MailboxRole) -> Result<String> {
+        let find = |list: &[Mailbox]| list.iter().find(|m| m.role.as_ref() == Some(&role)).map(|m| m.id.clone());
+        if let Some(id) = find(&self.cached_mailboxes(account.id)?) {
+            return Ok(id);
+        }
+        let synced = self.sync_mailboxes(account).await?;
+        find(&synced).ok_or_else(|| Error::MissingMailbox(format!("{role:?}").to_lowercase()))
+    }
+
+    /// Saves a draft on the server and returns its new id.
+    pub async fn save_draft(&self, account: &Account, draft: &Draft) -> Result<String> {
+        let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
+        self.connect(account).await?.save_draft(draft, &drafts).await
+    }
+
+    /// Deletes a saved draft.
+    pub async fn discard_draft(&self, account: &Account, draft_id: &str) -> Result<()> {
+        self.connect(account).await?.destroy_emails(&[draft_id.to_owned()]).await
+    }
+
+    /// Uploads a file from disk as an attachment.
+    pub async fn attach_file(&self, account: &Account, path: &std::path::Path) -> Result<Attachment> {
+        let data = tokio::fs::read(path).await?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
+        let media_type = media_type_for(&name);
+        let blob = self.connect(account).await?.upload(data, media_type).await?;
+        Ok(Attachment { blob_id: blob.blob_id, name, media_type: media_type.to_owned(), size: blob.size })
+    }
+
+    /// Sends a message, held back by the server for `undo_secs` seconds.
+    pub async fn send(&self, account: &Account, draft: &Draft, undo_secs: u32) -> Result<SentMessage> {
+        let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
+        let sent = self.mailbox_with_role(account, MailboxRole::Sent).await?;
+        self.connect(account).await?.send(draft, &drafts, &sent, undo_secs).await
+    }
+
+    /// Undoes sending while the server still holds the message. It is back in drafts afterwards.
+    pub async fn cancel_send(&self, account: &Account, sent: &SentMessage) -> Result<()> {
+        let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
+        let sent_box = self.mailbox_with_role(account, MailboxRole::Sent).await?;
+        self.connect(account).await?.cancel_send(sent, &drafts, &sent_box).await
+    }
+
+    /// Searches the whole account. Results are not cached.
+    pub async fn search(&self, account: &Account, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let page = self.connect(account).await?.search_page(text, None, limit as u64).await?;
+        self.store().save_emails(account.id, &page.emails, false)?;
+        Ok(page
+            .emails
+            .into_iter()
+            .map(|email| {
+                let thread_size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
+                ListingEntry { email, thread_size }
+            })
+            .collect())
+    }
+
+    /// Moves the messages of conversations that are in `from` to `to`.
+    /// Messages of the conversation in other mailboxes stay where they are.
+    pub async fn move_threads(&self, account: &Account, thread_ids: &[String], from: &str, to: &str) -> Result<()> {
+        let client = self.connect(account).await?;
+        let members = client.thread_members(thread_ids).await?;
+        client.update_emails(move_patches(&members, from, to)).await?;
+        self.store().remove_from_listing(account.id, from, thread_ids)
+    }
+
+    /// Moves conversations to the trash. In the trash they are deleted for good.
+    pub async fn delete_threads(&self, account: &Account, thread_ids: &[String], from: &str) -> Result<()> {
+        let trash = self.mailbox_with_role(account, MailboxRole::Trash).await?;
+        if from != trash {
+            return self.move_threads(account, thread_ids, from, &trash).await;
+        }
+        let client = self.connect(account).await?;
+        let members = client.thread_members(thread_ids).await?;
+        let ids: Vec<String> = members.into_iter().filter(|e| e.is_in(&trash)).map(|e| e.id).collect();
+        client.destroy_emails(&ids).await?;
+        self.store().remove_from_listing(account.id, from, thread_ids)
+    }
+
+    /// Sets or clears a keyword on every message of conversations, for
+    /// example `$seen` for read/unread or `$flagged`.
+    pub async fn set_threads_keyword(
+        &self,
+        account: &Account,
+        thread_ids: &[String],
+        keyword: &str,
+        value: bool,
+    ) -> Result<Vec<String>> {
+        let client = self.connect(account).await?;
+        let members = client.thread_members(thread_ids).await?;
+        // Unread applies to the newest message only, like other mail apps.
+        let ids: Vec<String> = if keyword == keyword::SEEN && !value {
+            members.last().map(|e| e.id.clone()).into_iter().collect()
+        } else {
+            members.iter().filter(|e| e.has_keyword(keyword) != value).map(|e| e.id.clone()).collect()
+        };
+        if !ids.is_empty() {
+            client.set_keyword(&ids, keyword, value).await?;
+        }
+        let store = self.store();
+        for id in &ids {
+            store.update_email(account.id, id, |email| {
+                if value {
+                    email.keywords.insert(keyword.to_owned(), true);
+                } else {
+                    email.keywords.remove(keyword);
+                }
+            })?;
+        }
+        Ok(ids)
+    }
+
+    /// Brings the email cache up to date with `Email/changes`. Returns the
+    /// ids of created, updated and destroyed emails. On the first call, or
+    /// when the server cannot calculate the changes, only the current state
+    /// is recorded and `reset` is set: callers then reload their listings.
+    pub async fn sync_changes(&self, account: &Account) -> Result<SyncOutcome> {
+        let client = self.connect(account).await?;
+        let mut outcome = SyncOutcome::default();
+        let Some(mut state) = self.store().sync_state(account.id, "Email")? else {
+            let current = client.email_state().await?;
+            self.store().set_sync_state(account.id, "Email", Some(&current))?;
+            outcome.reset = true;
+            return Ok(outcome);
+        };
+        loop {
+            let changes = match client.email_changes(&state, 500).await {
+                Err(Error::Jmap { kind, .. }) if kind == "cannotCalculateChanges" => {
+                    self.store().set_sync_state(account.id, "Email", None)?;
+                    return Box::pin(self.sync_changes(account)).await;
+                }
+                other => other?,
+            };
+            let store = self.store();
+            store.save_emails(account.id, &changes.changed, false)?;
+            store.delete_emails(account.id, &changes.destroyed)?;
+            store.set_sync_state(account.id, "Email", Some(&changes.new_state))?;
+            outcome.changed.extend(changes.changed.into_iter().map(|e| e.id));
+            outcome.destroyed.extend(changes.destroyed);
+            state = changes.new_state;
+            if !changes.has_more {
+                return Ok(outcome);
+            }
+        }
+    }
+
+    /// Listens for push notifications of an account and reports the
+    /// account on `notify` whenever mail or mailboxes change. Reconnects
+    /// with growing pauses after errors. Ends when `notify` is closed or
+    /// the account was removed.
+    pub async fn watch(&self, account: Account, notify: tokio::sync::mpsc::UnboundedSender<AccountId>) {
+        let mut pause = PUSH_RETRY_MIN;
+        loop {
+            if notify.is_closed() || !matches!(self.store().account(account.id), Ok(Some(_))) {
+                return;
+            }
+            let started = std::time::Instant::now();
+            let result = match self.connect(&account).await {
+                Ok(client) => {
+                    let mail_account = client.mail_account_id().unwrap_or_default();
+                    client
+                        .listen(|change| {
+                            if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"]) {
+                                let _ = notify.send(account.id);
+                            }
+                        })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                tracing::info!(%error, account = %account.id, "push connection ended");
+            }
+            // A connection that lived for a while was fine: start over with short pauses.
+            if started.elapsed() > PUSH_RETRY_MAX {
+                pause = PUSH_RETRY_MIN;
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(PUSH_RETRY_MAX);
+            // Changes may have been missed while disconnected.
+            let _ = notify.send(account.id);
+        }
+    }
+
     /// Removes an account, its cache and its secrets.
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
+        self.clients.lock().expect("clients mutex").remove(&id);
         self.store().delete_account(id)?;
         self.secrets.delete_all(id)
+    }
+}
+
+/// `Email/set` patches that move the emails that are in `from` to `to`.
+pub fn move_patches(emails: &[Email], from: &str, to: &str) -> serde_json::Map<String, serde_json::Value> {
+    emails
+        .iter()
+        .filter(|e| e.is_in(from) && from != to)
+        .map(|e| {
+            let patch = serde_json::json!({ format!("mailboxIds/{from}"): null, format!("mailboxIds/{to}"): true });
+            (e.id.clone(), patch)
+        })
+        .collect()
+}
+
+/// A media type from the file extension. Servers detect the real type
+/// themselves; this only gives recipients a sensible hint.
+pub fn media_type_for(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match extension.as_str() {
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "zip" => "application/zip",
+        "ics" => "text/calendar",
+        "vcf" => "text/vcard",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        _ => "application/octet-stream",
     }
 }
 
@@ -289,5 +621,23 @@ mod tests {
             serde_json::from_str(&secrets.get(account.id, SecretKind::OAuthTokens).unwrap().unwrap()).unwrap();
         assert_eq!(stored.access_token, "fresh");
         assert_eq!(stored.refresh_token.as_deref(), Some("rt-2"));
+    }
+
+    #[test]
+    fn moves_only_messages_in_the_source_mailbox() {
+        let email = |id: &str, mailbox: &str| -> Email {
+            serde_json::from_value(json!({"id": id, "mailboxIds": {mailbox: true}})).unwrap()
+        };
+        let patches = move_patches(&[email("1", "inbox"), email("2", "sent")], "inbox", "archive");
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches["1"], json!({"mailboxIds/inbox": null, "mailboxIds/archive": true}));
+        assert!(move_patches(&[email("1", "inbox")], "inbox", "inbox").is_empty());
+    }
+
+    #[test]
+    fn guesses_media_types() {
+        assert_eq!(media_type_for("Plan.PDF"), "application/pdf");
+        assert_eq!(media_type_for("foto.jpeg"), "image/jpeg");
+        assert_eq!(media_type_for("README"), "application/octet-stream");
     }
 }

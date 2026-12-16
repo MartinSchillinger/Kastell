@@ -30,6 +30,12 @@ pub enum Error {
     #[error("server does not support {0}")]
     MissingCapability(String),
 
+    #[error("the message was not sent and stays in drafts as {draft_id}: {source}")]
+    NotSent { draft_id: String, source: Box<Error> },
+
+    #[error("the account has no {0} mailbox")]
+    MissingMailbox(String),
+
     #[error("OAuth error: {0}")]
     OAuth(String),
 

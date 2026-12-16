@@ -34,3 +34,81 @@ error-invalid-server = Das ist keine gültige Serveradresse.
 error-server-not-found = Für { $domain } wurde kein JMAP-Server gefunden.
 error-unauthorized = Anmeldung fehlgeschlagen. Bitte prüfe Benutzername und Passwort.
 error-generic = Etwas ist schiefgelaufen: { $details }
+
+list-loading = Lade Nachrichten …
+list-empty = Keine Nachrichten in diesem Ordner.
+list-no-subject = (Kein Betreff)
+list-thread-count = { $count } Nachrichten
+
+reader-empty = Wähle eine Nachricht aus.
+reader-from = Von
+reader-to = An
+reader-cc = Kopie
+reader-attachments = Anhänge
+reader-images-blocked = { $count } externe Bilder wurden blockiert, um dich vor Tracking zu schützen.
+reader-load-images = Bilder laden
+
+error-load = Konnte nicht geladen werden: { $details }
+
+sidebar-compose = Neue Nachricht
+
+reader-reply = Antworten
+reader-reply-all = Allen antworten
+reader-forward = Weiterleiten
+reader-edit-draft = Entwurf bearbeiten
+
+compose-title = Neue Nachricht
+compose-from = Von
+compose-to = An
+compose-cc = Kopie
+compose-bcc = Blindkopie
+compose-show-cc = Kopie/Blindkopie
+compose-subject = Betreff
+compose-body = Nachricht
+compose-attach = Datei anhängen
+compose-attaching = Lade Anhang hoch …
+compose-remove-attachment = { $name } entfernen
+compose-send = Senden
+compose-sending = Sende …
+compose-discard = Verwerfen
+compose-close = Schließen
+compose-loading = Lade Absender …
+compose-saving = Speichere Entwurf …
+compose-saved = Entwurf gespeichert
+compose-reply-header = Am { $date } schrieb { $name }:
+compose-forward-header = ---------- Weitergeleitete Nachricht ----------
+error-no-recipients = Bitte gib mindestens einen Empfänger an.
+error-no-identity = Für dieses Konto ist keine Absenderadresse eingerichtet.
+error-invalid-recipients = Diese Adressen sind ungültig: { $addresses }
+error-send = Senden fehlgeschlagen, die Nachricht liegt in den Entwürfen: { $details }
+
+undo-sending = Nachricht wird gesendet …
+undo-send = Rückgängig
+undo-canceled = Senden abgebrochen. Die Nachricht liegt wieder in den Entwürfen.
+undo-too-late = Zu spät, die Nachricht wurde schon gesendet.
+
+sidebar-settings = Einstellungen für { $account }
+settings-title = Einstellungen für { $account }
+settings-identities = Absender und Signaturen
+settings-identities-hint = Name und Signatur werden in neuen Nachrichten verwendet. Welche Adressen erlaubt sind, legt dein Server fest.
+settings-name = Name
+settings-signature = Signatur
+settings-save = Speichern
+settings-saved = Gespeichert
+settings-delete-identity = Absender löschen
+settings-new-identity = Weitere Absenderadresse
+settings-add-identity = Hinzufügen
+settings-remove-account = Konto aus Kastell entfernen
+settings-remove-confirm-text = Das Konto und seine lokalen Daten werden entfernt. Auf dem Server bleibt alles erhalten.
+settings-remove-confirm = Entfernen
+
+search-label = Suchen
+search-placeholder = Alle Nachrichten durchsuchen …
+search-clear = Suche beenden
+search-empty = Keine Treffer.
+action-archive = Archivieren
+action-delete = Löschen
+action-unread = Als ungelesen markieren
+action-flag = Markieren
+action-unflag = Markierung entfernen
+action-move = Verschieben nach …

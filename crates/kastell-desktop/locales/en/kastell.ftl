@@ -34,3 +34,81 @@ error-invalid-server = That is not a valid server address.
 error-server-not-found = No JMAP server was found for { $domain }.
 error-unauthorized = Sign-in failed. Please check username and password.
 error-generic = Something went wrong: { $details }
+
+list-loading = Loading messages …
+list-empty = No messages in this folder.
+list-no-subject = (No subject)
+list-thread-count = { $count } messages
+
+reader-empty = Select a message.
+reader-from = From
+reader-to = To
+reader-cc = Cc
+reader-attachments = Attachments
+reader-images-blocked = { $count } remote images were blocked to protect you from tracking.
+reader-load-images = Load images
+
+error-load = Could not be loaded: { $details }
+
+sidebar-compose = New message
+
+reader-reply = Reply
+reader-reply-all = Reply all
+reader-forward = Forward
+reader-edit-draft = Edit draft
+
+compose-title = New message
+compose-from = From
+compose-to = To
+compose-cc = Cc
+compose-bcc = Bcc
+compose-show-cc = Cc/Bcc
+compose-subject = Subject
+compose-body = Message
+compose-attach = Attach file
+compose-attaching = Uploading attachment …
+compose-remove-attachment = Remove { $name }
+compose-send = Send
+compose-sending = Sending …
+compose-discard = Discard
+compose-close = Close
+compose-loading = Loading senders …
+compose-saving = Saving draft …
+compose-saved = Draft saved
+compose-reply-header = On { $date }, { $name } wrote:
+compose-forward-header = ---------- Forwarded message ----------
+error-no-recipients = Please enter at least one recipient.
+error-no-identity = This account has no sender address set up.
+error-invalid-recipients = These addresses are not valid: { $addresses }
+error-send = Sending failed, the message is in your drafts: { $details }
+
+undo-sending = Sending message …
+undo-send = Undo
+undo-canceled = Sending cancelled. The message is back in your drafts.
+undo-too-late = Too late, the message has already been sent.
+
+sidebar-settings = Settings for { $account }
+settings-title = Settings for { $account }
+settings-identities = Senders and signatures
+settings-identities-hint = Name and signature are used in new messages. Your server decides which addresses are allowed.
+settings-name = Name
+settings-signature = Signature
+settings-save = Save
+settings-saved = Saved
+settings-delete-identity = Delete sender
+settings-new-identity = Another sender address
+settings-add-identity = Add
+settings-remove-account = Remove account from Kastell
+settings-remove-confirm-text = The account and its local data are removed. Everything stays on the server.
+settings-remove-confirm = Remove
+
+search-label = Search
+search-placeholder = Search all messages …
+search-clear = End search
+search-empty = No results.
+action-archive = Archive
+action-delete = Delete
+action-unread = Mark as unread
+action-flag = Flag
+action-unflag = Remove flag
+action-move = Move to …

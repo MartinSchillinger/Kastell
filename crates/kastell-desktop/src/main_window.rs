@@ -2,15 +2,22 @@
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use std::time::Duration;
+
+use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
+    Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px,
 };
 use kastell_core::account::{Account, AccountId};
-use kastell_core::jmap::Mailbox;
+use kastell_core::compose::Draft;
+use kastell_core::jmap::{Mailbox, SentMessage};
 
+use crate::account_settings::{AccountSettingsView, SettingsEvent};
 use crate::add_account::{AddAccountEvent, AddAccountView};
+use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::i18n::{t, t_args};
+use crate::mail_view::{MailView, MailViewEvent};
 use crate::state::AppState;
 use crate::theme;
 
@@ -21,24 +28,261 @@ pub struct AccountEntry {
     pub mailboxes: Vec<Mailbox>,
 }
 
+/// The bar shown after sending, while the server still holds the message.
+pub struct Toast {
+    pub undo: Option<(Account, SentMessage, Draft)>,
+    pub message: SharedString,
+    _timer: Task<()>,
+}
+
 pub struct MainWindow {
     accounts: Vec<AccountEntry>,
     selected: Option<(AccountId, String)>,
+    mail_view: Option<(Entity<MailView>, Subscription)>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
+    compose: Option<(Entity<ComposeView>, Subscription)>,
+    settings: Option<(Entity<AccountSettingsView>, Subscription)>,
+    toast: Option<Toast>,
+    push: tokio::sync::mpsc::UnboundedSender<AccountId>,
+    _push_listener: Task<()>,
     _appearance: Subscription,
 }
 
 impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = theme::follow_system(window, cx);
-        let mut this = Self { accounts: Vec::new(), selected: None, add_account: None, _appearance: appearance };
+        let (push, mut changes) = tokio::sync::mpsc::unbounded_channel::<AccountId>();
+        let push_listener = cx.spawn(async move |this, cx| {
+            while let Some(first) = changes.recv().await {
+                // Several notifications often arrive together; handle each account once.
+                let mut accounts = vec![first];
+                while let Ok(next) = changes.try_recv() {
+                    if !accounts.contains(&next) {
+                        accounts.push(next);
+                    }
+                }
+                let alive = this.update(cx, |this, cx| {
+                    for id in accounts {
+                        this.on_remote_change(id, cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
+        let mut this = Self {
+            accounts: Vec::new(),
+            selected: None,
+            mail_view: None,
+            add_account: None,
+            compose: None,
+            settings: None,
+            toast: None,
+            push,
+            _push_listener: push_listener,
+            _appearance: appearance,
+        };
         this.load_cached(cx);
         this.sync_all(cx);
+        for entry in &this.accounts {
+            this.watch(entry.account.clone(), cx);
+        }
         this
+    }
+
+    /// Starts listening for push notifications of an account.
+    fn watch(&self, account: Account, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let notify = self.push.clone();
+        drop(state.run(async move { core.watch(account, notify).await }));
+    }
+
+    /// Something changed on the server: update the cache, the mailboxes
+    /// and the open listing.
+    fn on_remote_change(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        let Some(account) = self.accounts.iter().find(|e| e.account.id == id).map(|e| e.account.clone()) else {
+            return;
+        };
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let sync = state.run({
+            let account = account.clone();
+            async move { core.sync_changes(&account).await }
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = sync.await {
+                tracing::warn!(%error, "delta sync failed");
+            }
+            this.update(cx, |this, cx| {
+                this.sync_account(account, cx);
+                if this.selected.as_ref().is_some_and(|(selected, _)| *selected == id) {
+                    this.refresh_mail_view(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn accounts(&self) -> &[AccountEntry] {
         &self.accounts
+    }
+
+    pub fn mail_view(&self) -> Option<&Entity<MailView>> {
+        self.mail_view.as_ref().map(|(view, _)| view)
+    }
+
+    pub fn compose_view(&self) -> Option<&Entity<ComposeView>> {
+        self.compose.as_ref().map(|(view, _)| view)
+    }
+
+    pub fn settings_view(&self) -> Option<&Entity<AccountSettingsView>> {
+        self.settings.as_ref().map(|(view, _)| view)
+    }
+
+    /// Shows the settings of an account in the content area.
+    pub fn open_settings(&mut self, account_id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
+        let account = entry.account.clone();
+        let view = cx.new(|cx| AccountSettingsView::new(account, window, cx));
+        let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
+            this.settings = None;
+            if let SettingsEvent::RemoveAccount(id) = event {
+                this.remove_account(*id, cx);
+            }
+            cx.notify();
+        });
+        self.compose = None;
+        self.settings = Some((view, subscription));
+        cx.notify();
+    }
+
+    /// Removes an account and everything Kastell stored for it.
+    pub fn remove_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        if let Err(error) = cx.global::<AppState>().core.remove_account(id) {
+            tracing::error!(%error, "could not remove account");
+        }
+        if self.selected.as_ref().is_some_and(|(account, _)| *account == id) {
+            self.selected = None;
+            self.mail_view = None;
+        }
+        self.load_cached(cx);
+        cx.notify();
+    }
+
+    pub fn toast(&self) -> Option<&Toast> {
+        self.toast.as_ref()
+    }
+
+    /// The account new messages are sent from: the selected one, else the first.
+    fn current_account(&self) -> Option<Account> {
+        let selected = self.selected.as_ref().map(|(id, _)| *id);
+        self.accounts
+            .iter()
+            .find(|e| Some(e.account.id) == selected)
+            .or_else(|| self.accounts.first())
+            .map(|e| e.account.clone())
+    }
+
+    /// Opens the compose pane in place of the message list.
+    pub fn compose(&mut self, mode: ComposeMode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.current_account() else { return };
+        let view = cx.new(|cx| ComposeView::new(account, mode, window, cx));
+        let subscription = cx.subscribe(&view, |this, view, event: &ComposeEvent, cx| {
+            if let ComposeEvent::Sent { account, sent } = event {
+                let draft = view.read(cx).draft().clone();
+                let undo = Some(((**account).clone(), sent.clone(), draft));
+                this.show_toast(t(cx, "undo-sending"), undo, Duration::from_secs(UNDO_SECS.into()), cx);
+            }
+            this.compose = None;
+            this.refresh_mail_view(cx);
+            cx.notify();
+        });
+        self.compose = Some((view, subscription));
+        self.settings = None;
+        cx.notify();
+    }
+
+    fn show_toast(
+        &mut self,
+        message: SharedString,
+        undo: Option<(Account, SentMessage, Draft)>,
+        duration: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        let timer = cx.background_executor().timer(duration);
+        let _timer = cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |this, cx| {
+                this.toast = None;
+                this.refresh_mail_view(cx);
+                cx.notify();
+            })
+            .ok();
+        });
+        self.toast = Some(Toast { undo, message, _timer });
+        cx.notify();
+    }
+
+    /// Cancels the message in the toast and reopens it for editing.
+    pub fn undo_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((account, sent, mut draft)) = self.toast.as_mut().and_then(|toast| toast.undo.take()) else {
+            return;
+        };
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run({
+            let (account, sent) = (account.clone(), sent.clone());
+            async move { core.cancel_send(&account, &sent).await }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => {
+                    this.toast = None;
+                    draft.saved_as = Some(sent.email_id);
+                    this.compose(ComposeMode::Restore(Box::new(draft)), window, cx);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "undo send failed");
+                    this.show_toast(t(cx, "undo-too-late"), None, Duration::from_secs(5), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn refresh_mail_view(&self, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.mail_view {
+            view.update(cx, |view, cx| view.refresh(cx));
+        }
+    }
+
+    /// Shows a mailbox in the message list.
+    pub fn select_mailbox(
+        &mut self,
+        account_id: AccountId,
+        mailbox_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
+        let account = entry.account.clone();
+        self.selected = Some((account_id, mailbox_id.clone()));
+        let view = cx.new(|cx| MailView::new(account.clone(), mailbox_id, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, move |this, _, event: &MailViewEvent, window, cx| match event {
+                MailViewEvent::Compose(mode) => this.compose(mode.clone(), window, cx),
+                MailViewEvent::Changed => this.sync_account(account.clone(), cx),
+            });
+        self.mail_view = Some((view, subscription));
+        self.compose = None;
+        self.settings = None;
+        cx.notify();
     }
 
     pub fn is_adding_account(&self) -> bool {
@@ -90,12 +334,19 @@ impl MainWindow {
 
     pub fn open_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| AddAccountView::new(window, cx));
-        let subscription = cx.subscribe(&view, |this, _, event: &AddAccountEvent, cx| {
+        let subscription = cx.subscribe_in(&view, window, |this, _, event: &AddAccountEvent, window, cx| {
             this.add_account = None;
             if let AddAccountEvent::Added(account) = event {
                 this.load_cached(cx);
-                if let Some(inbox) = this.accounts.iter().find(|e| e.account.id == account.id) {
-                    this.selected = inbox.mailboxes.first().map(|m| (account.id, m.id.clone()));
+                this.watch(account.clone(), cx);
+                let inbox = this
+                    .accounts
+                    .iter()
+                    .find(|e| e.account.id == account.id)
+                    .and_then(|e| e.mailboxes.first())
+                    .map(|m| m.id.clone());
+                if let Some(inbox) = inbox {
+                    this.select_mailbox(account.id, inbox, window, cx);
                 }
             }
             cx.notify();
@@ -109,13 +360,32 @@ impl MainWindow {
         let mut list = div().flex().flex_col().gap_3().flex_1();
         for entry in &self.accounts {
             let account_id = entry.account.id;
+            let settings_label = t_args(cx, "sidebar-settings", &[("account", &entry.account.email.to_string())]);
             let mut group = div().flex().flex_col().gap_0p5().child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .px_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child(entry.account.display_name.clone()),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(entry.account.display_name.clone()),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("account-settings-{account_id}")))
+                            .ghost()
+                            .compact()
+                            .label("⚙")
+                            .accessibility_label(settings_label.clone())
+                            .tooltip(settings_label)
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.open_settings(account_id, window, cx)),
+                            ),
+                    ),
             );
             for mailbox in &entry.mailboxes {
                 let selected = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
@@ -145,9 +415,8 @@ impl MainWindow {
                         .hover(|el| el.bg(theme.secondary))
                         .child(mailbox.name.clone())
                         .children(unread)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected = Some((account_id, mailbox_id.clone()));
-                            cx.notify();
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
                         })),
                 );
             }
@@ -157,6 +426,7 @@ impl MainWindow {
         div()
             .id("sidebar")
             .w(px(260.))
+            .flex_none()
             .h_full()
             .flex()
             .flex_col()
@@ -166,6 +436,13 @@ impl MainWindow {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
+            .child(
+                Button::new("compose-button")
+                    .primary()
+                    .label(t(cx, "sidebar-compose"))
+                    .disabled(self.accounts.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.compose(ComposeMode::New, window, cx))),
+            )
             .child(div().px_2().text_sm().font_weight(FontWeight::SEMIBOLD).child(t(cx, "sidebar-accounts")))
             .child(list)
             .child(
@@ -183,8 +460,10 @@ impl MainWindow {
                 .role(Role::Group)
                 .test_support()
                 .aria_label(t(cx, "empty-title"))
+                .size_full()
                 .flex()
                 .flex_col()
+                .justify_center()
                 .items_center()
                 .gap_3()
                 .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(t(cx, "empty-title")))
@@ -197,7 +476,23 @@ impl MainWindow {
                 )
                 .into_any_element();
         }
-        div().text_color(theme.muted_foreground).child(t(cx, "content-placeholder")).into_any_element()
+        if let Some((view, _)) = &self.compose {
+            return view.clone().into_any_element();
+        }
+        if let Some((view, _)) = &self.settings {
+            return view.clone().into_any_element();
+        }
+        if let Some((view, _)) = &self.mail_view {
+            return view.clone().into_any_element();
+        }
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme.muted_foreground)
+            .child(t(cx, "content-placeholder"))
+            .into_any_element()
     }
 }
 
@@ -209,6 +504,33 @@ impl Render for MainWindow {
         let dialog = self.add_account.as_ref().map(|(view, _)| {
             div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
         });
+        let toast = self.toast.as_ref().map(|toast| {
+            let undo = toast.undo.is_some().then(|| {
+                Button::new("undo-send")
+                    .label(t(cx, "undo-send"))
+                    .on_click(cx.listener(|this, _, window, cx| this.undo_send(window, cx)))
+            });
+            div().absolute().bottom_4().left_0().right_0().flex().justify_center().child(
+                div()
+                    .id("toast")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(toast.message.clone())
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .px_4()
+                    .py_2()
+                    .rounded_lg()
+                    .shadow_lg()
+                    .bg(cx.theme().popover)
+                    .text_color(cx.theme().popover_foreground)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(toast.message.clone())
+                    .children(undo),
+            )
+        });
         div()
             .size_full()
             .relative()
@@ -216,7 +538,8 @@ impl Render for MainWindow {
             .bg(background)
             .text_color(foreground)
             .child(self.render_sidebar(cx))
-            .child(div().flex_1().h_full().flex().items_center().justify_center().child(content))
+            .child(div().flex_1().h_full().min_w_0().child(content))
+            .children(toast)
             .children(dialog)
     }
 }

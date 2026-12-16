@@ -66,7 +66,7 @@ async fn password_sign_in_loads_mailboxes() {
         .await
         .unwrap();
     let mailboxes = kastell.cached_mailboxes(account.id).unwrap();
-    assert_eq!(mailboxes.first().and_then(|m| m.role.clone()), Some(MailboxRole::Inbox));
+    assert_eq!(mailboxes.first().and_then(|m| m.role), Some(MailboxRole::Inbox));
     assert!(mailboxes.iter().any(|m| m.role == Some(MailboxRole::Sent)));
 
     let synced = kastell.sync_mailboxes(&account).await.unwrap();
@@ -83,4 +83,350 @@ async fn wrong_password_is_rejected() {
         .await;
     assert!(matches!(result, Err(Error::Unauthorized)), "got {result:?}");
     assert!(kastell.accounts().unwrap().is_empty());
+}
+
+mod mail {
+    use super::*;
+    use kastell_core::jmap::{Credentials, JmapClient, MethodCall, keyword};
+    use serde_json::json;
+
+    async fn client(server: &Server) -> JmapClient {
+        let credentials = Credentials::Basic { username: server.email.clone(), password: server.password.clone() };
+        JmapClient::connect(http_client(), &server.session_url, credentials).await.unwrap()
+    }
+
+    /// Creates a plain-text email directly in a mailbox and returns its id.
+    async fn create_email(
+        client: &JmapClient,
+        mailbox: &str,
+        subject: &str,
+        body: &str,
+        message_id: &str,
+        in_reply_to: Option<&str>,
+    ) -> String {
+        let account = client.mail_account_id().unwrap();
+        let mut email = json!({
+            "mailboxIds": {mailbox: true},
+            "from": [{"name": "Ada Lovelace", "email": "ada@kastell.test"}],
+            "to": [{"email": server().unwrap().email}],
+            "subject": subject,
+            "messageId": [message_id],
+            "receivedAt": "2026-12-16T12:00:00Z",
+            "bodyStructure": {"type": "text/plain", "partId": "1"},
+            "bodyValues": {"1": {"value": body}}
+        });
+        if let Some(parent) = in_reply_to {
+            email["inReplyTo"] = json!([parent]);
+            email["references"] = json!([parent]);
+        }
+        let call = MethodCall("Email/set".into(), json!({"accountId": account, "create": {"e": email}}), "c".into());
+        let responses =
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+        responses[0].1["created"]["e"]["id"].as_str().unwrap_or_else(|| panic!("{:?}", responses[0].1)).to_owned()
+    }
+
+    #[tokio::test]
+    async fn lists_conversations_and_opens_them() {
+        let Some(server) = server() else { return };
+        let client = client(&server).await;
+        let inbox = client.mailboxes().await.unwrap().into_iter().find(|m| m.role == Some(MailboxRole::Inbox)).unwrap();
+
+        let tag = uuid_like();
+        let first_id = format!("<{tag}-1@kastell.test>");
+        let subject = format!("Plan {tag}");
+        let first = create_email(&client, &inbox.id, &subject, "Erste Nachricht", &first_id, None).await;
+        let reply = create_email(
+            &client,
+            &inbox.id,
+            &format!("Re: {subject}"),
+            "Antwort",
+            &format!("<{tag}-2@kastell.test>"),
+            Some(&first_id),
+        )
+        .await;
+
+        let page = client.mailbox_page(&inbox.id, 0, 50).await.unwrap();
+        let entry = page.emails.iter().find(|e| e.subject.as_deref().is_some_and(|s| s.contains(&tag))).unwrap();
+        assert_eq!(page.emails.iter().filter(|e| e.thread_id == entry.thread_id).count(), 1, "threads are collapsed");
+        assert_eq!(page.thread_sizes[&entry.thread_id], 2);
+        assert!(page.total.unwrap() >= 1);
+
+        let thread = client.thread_emails(&entry.thread_id).await.unwrap();
+        let ids: Vec<_> = thread.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, [first.as_str(), reply.as_str()]);
+        assert_eq!(thread[0].text().as_deref(), Some("Erste Nachricht"));
+        assert_eq!(thread[0].sender().unwrap().display(), "Ada Lovelace");
+        assert!(thread[0].is_unread());
+
+        client.set_keyword(std::slice::from_ref(&first), keyword::SEEN, true).await.unwrap();
+        let thread = client.thread_emails(&entry.thread_id).await.unwrap();
+        assert!(!thread[0].is_unread());
+        assert!(thread[1].is_unread());
+    }
+
+    #[tokio::test]
+    async fn service_caches_listing_and_threads() {
+        let Some(server) = server() else { return };
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        let inbox = kastell.cached_mailboxes(account.id).unwrap().remove(0);
+        let client = client(&server).await;
+        let tag = uuid_like();
+        create_email(&client, &inbox.id, &format!("Cache {tag}"), "Text", &format!("<{tag}@kastell.test>"), None).await;
+
+        let listing = kastell.sync_listing(&account, &inbox.id, 100).await.unwrap();
+        let entry = listing.iter().find(|e| e.email.subject.as_deref().is_some_and(|s| s.contains(&tag))).unwrap();
+        assert_eq!(kastell.cached_listing(account.id, &inbox.id, 100).unwrap(), listing);
+
+        let thread = kastell.open_thread(&account, &entry.email.thread_id).await.unwrap();
+        assert_eq!(thread[0].text().as_deref(), Some("Text"));
+        kastell.set_read(&account, &[thread[0].id.clone()], true).await.unwrap();
+        let cached = kastell.cached_listing(account.id, &inbox.id, 100).unwrap();
+        let entry = cached.iter().find(|e| e.email.id == thread[0].id).unwrap();
+        assert!(!entry.email.is_unread(), "cache reflects the read state");
+    }
+
+    #[tokio::test]
+    async fn searches_moves_flags_and_deletes_conversations() {
+        let Some(server) = server() else { return };
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        let role = |role| kastell.mailbox_with_role(&account, role);
+        let (inbox, trash) = (role(MailboxRole::Inbox).await.unwrap(), role(MailboxRole::Trash).await.unwrap());
+        let drafts = role(MailboxRole::Drafts).await.unwrap();
+        let client = client(&server).await;
+        let tag = uuid_like();
+        let word = format!("zebra{tag}");
+        create_email(
+            &client,
+            &inbox,
+            &format!("Suche {tag}"),
+            &format!("Text mit {word}"),
+            &format!("<{tag}@k>"),
+            None,
+        )
+        .await;
+
+        let mut found = Vec::new();
+        for _ in 0..40 {
+            found = kastell.search(&account, &word, 20).await.unwrap();
+            if !found.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert_eq!(found.len(), 1, "full-text search finds the body text");
+        let thread = vec![found[0].email.thread_id.clone()];
+        assert!(kastell.search(&account, &format!("nichtda{tag}"), 20).await.unwrap().is_empty());
+
+        let changed = kastell.set_threads_keyword(&account, &thread, keyword::FLAGGED, true).await.unwrap();
+        assert_eq!(changed.len(), 1);
+        kastell.set_threads_keyword(&account, &thread, keyword::SEEN, true).await.unwrap();
+        kastell.set_threads_keyword(&account, &thread, keyword::SEEN, false).await.unwrap();
+        let members = client.thread_members(&thread).await.unwrap();
+        assert!(members[0].is_flagged() && members[0].is_unread());
+
+        // Move somewhere else and back, then delete twice: trash, then gone.
+        kastell.sync_listing(&account, &inbox, 200).await.unwrap();
+        kastell.move_threads(&account, &thread, &inbox, &drafts).await.unwrap();
+        let cached = kastell.cached_listing(account.id, &inbox, 200).unwrap();
+        assert!(cached.iter().all(|e| e.email.thread_id != thread[0]), "cache updated at once");
+        assert!(client.thread_members(&thread).await.unwrap()[0].is_in(&drafts));
+        kastell.move_threads(&account, &thread, &drafts, &inbox).await.unwrap();
+
+        kastell.delete_threads(&account, &thread, &inbox).await.unwrap();
+        let members = client.thread_members(&thread).await.unwrap();
+        assert!(members[0].is_in(&trash) && !members[0].is_in(&inbox));
+        kastell.delete_threads(&account, &thread, &trash).await.unwrap();
+        assert!(client.thread_members(&thread).await.unwrap().is_empty(), "destroyed in the trash");
+    }
+
+    #[tokio::test]
+    async fn push_and_delta_sync_report_new_mail() {
+        let Some(server) = server() else { return };
+        let kastell =
+            Arc::new(Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default())));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        assert!(kastell.sync_changes(&account).await.unwrap().reset, "first sync only records the state");
+        assert!(!kastell.sync_changes(&account).await.unwrap().reset, "then it syncs changes");
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = tokio::spawn({
+            let (kastell, account) = (kastell.clone(), account.clone());
+            async move { kastell.watch(account, tx).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        let inbox = kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+        let client = client(&server).await;
+        let tag = uuid_like();
+        let id = create_email(&client, &inbox, &format!("Push {tag}"), "neu", &format!("<{tag}@k>"), None).await;
+
+        let notified = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await;
+        assert_eq!(notified.unwrap(), Some(account.id), "push reports the change");
+        let outcome = kastell.sync_changes(&account).await.unwrap();
+        assert!(outcome.changed.contains(&id));
+
+        client.destroy_emails(std::slice::from_ref(&id)).await.unwrap();
+        let outcome = kastell.sync_changes(&account).await.unwrap();
+        assert!(outcome.destroyed.contains(&id));
+
+        drop(rx);
+        watcher.abort();
+    }
+
+    fn uuid_like() -> String {
+        format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
+    }
+}
+
+mod sending {
+    use super::*;
+    use kastell_core::account::Account;
+    use kastell_core::compose::{Draft, QuoteTexts};
+    use kastell_core::jmap::{Address, Email};
+
+    async fn signed_in(server: &Server) -> (Kastell, Account) {
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        (kastell, account)
+    }
+
+    async fn draft_to_self(kastell: &Kastell, account: &Account, server: &Server, subject: &str) -> Draft {
+        let identities = kastell.identities(account).await.unwrap();
+        let identity = identities.iter().find(|i| i.email == server.email).expect("an identity for the account");
+        let mut draft = Draft::new(identity);
+        draft.to = vec![Address { name: Some("Ich".into()), email: server.email.clone() }];
+        draft.subject = subject.to_owned();
+        draft.body = format!("Hallo!{}", draft.body);
+        draft
+    }
+
+    /// Waits until a message with the subject is in the mailbox.
+    async fn wait_for(kastell: &Kastell, account: &Account, role: MailboxRole, subject: &str) -> Email {
+        let mailbox = kastell.mailbox_with_role(account, role).await.unwrap();
+        for _ in 0..40 {
+            let listing = kastell.sync_listing(account, &mailbox, 100).await.unwrap();
+            if let Some(entry) = listing.into_iter().find(|e| e.email.subject.as_deref() == Some(subject)) {
+                return entry.email;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        panic!("{subject:?} did not arrive in {role:?}");
+    }
+
+    async fn in_mailbox(kastell: &Kastell, account: &Account, role: MailboxRole, email_id: &str) -> bool {
+        let mailbox = kastell.mailbox_with_role(account, role).await.unwrap();
+        kastell.sync_listing(account, &mailbox, 200).await.unwrap().iter().any(|e| e.email.id == email_id)
+    }
+
+    fn tag() -> String {
+        format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
+    }
+
+    #[tokio::test]
+    async fn sends_with_attachment_and_replies_in_the_same_thread() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        let subject = format!("Senden {}", tag());
+        let mut draft = draft_to_self(&kastell, &account, &server, &subject).await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notiz.txt");
+        std::fs::write(&file, "Anhang-Inhalt").unwrap();
+        draft.attachments.push(kastell.attach_file(&account, &file).await.unwrap());
+        draft.saved_as = Some(kastell.save_draft(&account, &draft).await.unwrap());
+
+        let sent = kastell.send(&account, &draft, 0).await.unwrap();
+        assert!(in_mailbox(&kastell, &account, MailboxRole::Sent, &sent.email_id).await);
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await);
+        let saved_draft = draft.saved_as.as_deref().unwrap();
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, saved_draft).await, "draft replaced");
+
+        let received = wait_for(&kastell, &account, MailboxRole::Inbox, &subject).await;
+        let thread = kastell.open_thread(&account, &received.thread_id).await.unwrap();
+        let inbox = kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+        let original = thread.iter().find(|e| e.is_in(&inbox)).unwrap();
+        assert_eq!(original.attachments.len(), 1);
+        assert_eq!(original.attachments[0].name.as_deref(), Some("notiz.txt"));
+        assert!(original.text().unwrap().starts_with("Hallo!"));
+
+        let identity = kastell.identities(&account).await.unwrap().remove(0);
+        let texts = QuoteTexts { reply_header: "{name} schrieb:".into(), forward_header: "--".into() };
+        let reply = Draft::reply(original, &identity, false, &texts, "heute");
+        assert_eq!(reply.subject, format!("Re: {subject}"));
+        kastell.send(&account, &reply, 0).await.unwrap();
+        let answer = wait_for(&kastell, &account, MailboxRole::Inbox, &reply.subject).await;
+        assert_eq!(answer.thread_id, received.thread_id, "the reply joins the conversation");
+    }
+
+    #[tokio::test]
+    async fn creates_updates_and_deletes_identities() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        let tag = tag();
+        // Stalwart creates the default identity on the first Identity/get,
+        // but only if the account has none yet.
+        kastell.identities(&account).await.unwrap();
+        let mut identity = kastell
+            .save_identity(
+                &account,
+                &kastell_core::jmap::Identity {
+                    id: String::new(),
+                    name: format!("Alias {tag}"),
+                    email: server.email.clone(),
+                    reply_to: None,
+                    bcc: None,
+                    text_signature: Some("Viele Grüße".into()),
+                    html_signature: None,
+                    may_delete: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!identity.id.is_empty());
+
+        identity.text_signature = Some(format!("Neu {tag}"));
+        kastell.save_identity(&account, &identity).await.unwrap();
+        let listed = kastell.identities(&account).await.unwrap();
+        let found = listed.iter().find(|i| i.id == identity.id).unwrap();
+        assert_eq!(found.text_signature.as_deref(), Some(format!("Neu {tag}").as_str()));
+        assert_eq!(Draft::new(found).body, format!("\n\n-- \nNeu {tag}"));
+
+        kastell.delete_identity(&account, &identity.id).await.unwrap();
+        assert!(kastell.identities(&account).await.unwrap().iter().all(|i| i.id != identity.id));
+    }
+
+    #[tokio::test]
+    async fn undo_send_moves_the_message_back_to_drafts() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        let subject = format!("Rückgängig {}", tag());
+        let draft = draft_to_self(&kastell, &account, &server, &subject).await;
+
+        let sent = kastell.send(&account, &draft, 120).await.unwrap();
+        assert!(sent.send_at.is_some(), "the server holds the message");
+        kastell.cancel_send(&account, &sent).await.unwrap();
+        assert!(in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await);
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Sent, &sent.email_id).await);
+
+        kastell.discard_draft(&account, &sent.email_id).await.unwrap();
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await);
+    }
 }

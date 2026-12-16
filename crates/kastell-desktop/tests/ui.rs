@@ -4,6 +4,7 @@
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Context, Entity, Role, TestAppContext, Window, WindowHandle, px, size};
+use kastell_desktop::compose_view;
 use kastell_desktop::i18n::I18n;
 use kastell_desktop::main_window::MainWindow;
 use kastell_desktop::state::AppState;
@@ -54,6 +55,16 @@ fn invalid_email_shows_translated_error(cx: &mut TestAppContext) {
         let error = window.find("error");
         assert_eq!(error.role(), Some(Role::Alert));
         assert_eq!(error.label(), Some("Das ist keine gültige E-Mail-Adresse."));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn compose_needs_an_account(cx: &mut TestAppContext) {
+    let (window, _) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("compose-button").disabled(), Some(true));
     })
     .unwrap();
 }
@@ -157,4 +168,528 @@ fn adds_a_stalwart_account_through_the_dialog(cx: &mut TestAppContext) {
         assert_eq!(entry.account.email.to_string(), email);
         assert!(entry.mailboxes.iter().any(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)));
     });
+}
+
+/// Reads a conversation with a tracking pixel: the list shows it, the reader
+/// blocks the remote image until the user allows it, and it gets marked read.
+#[gpui_kit::test]
+fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
+    let (Ok(url), Ok(email), Ok(password)) = (
+        std::env::var("KASTELL_TEST_JMAP_URL"),
+        std::env::var("KASTELL_TEST_EMAIL"),
+        std::env::var("KASTELL_TEST_PASSWORD"),
+    ) else {
+        eprintln!("KASTELL_TEST_JMAP_URL not set, skipping");
+        return;
+    };
+    let state = AppState::in_memory_with(kastell_core::http::HttpOptions { accept_invalid_certs: true });
+    let session_url = url::Url::parse(&url).unwrap();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+
+    // Set up the account and a message through the core, outside the UI.
+    let core = state.core.clone();
+    let (account, inbox) = futures_block_on(state.run({
+        let (email, password, tag) = (email.clone(), password.clone(), tag.clone());
+        async move {
+            let address = kastell_core::account::EmailAddress::parse(&email).unwrap();
+            let account =
+                core.add_password_account(address, session_url.clone(), email.clone(), password).await.unwrap();
+            let inbox = core.cached_mailboxes(account.id).unwrap().remove(0);
+            let client = core.connect(&account).await.unwrap();
+            let body = format!("<p>Hallo {tag}</p><img src=\"https://tracker.example/{tag}.gif\">");
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.id.clone(): true},
+                "from": [{"name": "Newsletter", "email": "news@kastell.test"}],
+                "to": [{"email": email}],
+                "subject": format!("Angebot {tag}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/html", "partId": "1"},
+                "bodyValues": {"1": {"value": body}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            (account, inbox)
+        }
+    }));
+
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{}", account.id, inbox.id)), cx);
+    })
+    .unwrap();
+
+    let subject = format!("Angebot {tag}");
+    let thread_id = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = main.read(cx).mail_view().cloned().unwrap();
+            let view = view.read(cx);
+            let found = view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject.as_str()));
+            if let Some(entry) = found {
+                assert!(entry.email.is_unread());
+                *thread_id.borrow_mut() = entry.email.thread_id.clone();
+            }
+            found.is_some()
+        })
+    });
+    let thread_id = thread_id.into_inner();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("thread-{thread_id}")), cx);
+    })
+    .unwrap();
+
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().unwrap().read(cx).open_thread().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("reader").label(), Some(subject.as_str()));
+        let banner = window.find("images-blocked");
+        assert_eq!(banner.label(), Some("1 externe Bilder wurden blockiert, um dich vor Tracking zu schützen."));
+        window.click("load-images", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("images-blocked").is_none());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let view = main.read(cx).mail_view().unwrap().read(cx);
+        let entry = view.listing().iter().find(|e| e.email.thread_id == thread_id).unwrap();
+        assert!(!entry.email.is_unread(), "opening marks the message as read");
+    });
+
+    // Reply: the compose pane opens addressed to the sender, with the quote.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("reply-0", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("compose").label(), Some(format!("Re: {subject}").as_str()));
+        assert_eq!(window.find("compose-to").value(), Some("Newsletter <news@kastell.test>"));
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let draft = main.read(cx).compose_view().unwrap().read(cx).current_draft(cx);
+        assert!(draft.body.contains("schrieb Newsletter:"), "{}", draft.body);
+        assert!(draft.body.contains(&format!("> Hallo {tag}")), "{}", draft.body);
+    });
+}
+
+/// Writes a message, checks the validation, sends it to oneself, undoes
+/// sending and finally discards the restored draft.
+#[gpui_kit::test]
+fn composes_sends_and_undoes(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let subject = format!("Rückgängig {tag}");
+    let (window, main) = open_main_window_with(cx, state.clone());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_ne!(window.find("compose-button").disabled(), Some(true));
+        window.click("compose-button", cx);
+    })
+    .unwrap();
+    let editing = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    };
+    wait_until(cx, editing);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-send", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("compose-error").label(), Some("Bitte gib mindestens einen Empfänger an."));
+
+        window.click("compose-to", cx);
+        window.input("kaputt", cx);
+        window.click("compose-send", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("compose-error").label(), Some("Diese Adressen sind ungültig: kaputt"));
+
+        window.press("cmd-a", cx);
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+        window.input(&format!("Ich <{}>", account.email), cx);
+        window.click("compose-subject", cx);
+        window.input(&subject, cx);
+        window.click("compose-body", cx);
+        window.input("Hallo Welt", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("compose").label(), Some(subject.as_str()), "the subject becomes the title");
+        window.click("compose-send", cx);
+    })
+    .unwrap();
+
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).toast().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("compose").is_none(), "the pane closes after sending");
+        assert_eq!(window.find("toast").label(), Some("Nachricht wird gesendet …"));
+        window.click("undo-send", cx);
+    })
+    .unwrap();
+
+    // Undo reopens the message, which is back in the drafts on the server.
+    wait_until(cx, editing);
+    let draft_id = cx.update(|cx| {
+        let view = main.read(cx).compose_view().unwrap().read(cx);
+        let draft = view.current_draft(cx);
+        assert_eq!(draft.subject, subject);
+        assert_eq!(draft.to[0].email, account.email.to_string());
+        assert!(draft.body.starts_with("Hallo Welt"));
+        draft.saved_as.clone().expect("the restored message is a saved draft")
+    });
+    let core = state.core.clone();
+    let in_drafts = {
+        let (account, draft_id) = (account.clone(), draft_id.clone());
+        move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
+            let drafts = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Drafts).await.unwrap();
+            core.sync_listing(&account, &drafts, 200).await.unwrap().iter().any(|e| e.email.id == draft_id)
+        }
+    };
+    assert!(futures_block_on(state.run(in_drafts.clone()(core.clone()))));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("toast").is_none());
+        window.click("compose-discard", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert!(main.read(cx).compose_view().is_none()));
+    let mut gone = false;
+    for _ in 0..40 {
+        if !futures_block_on(state.run(in_drafts.clone()(core.clone()))) {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(gone, "discarding deletes the draft");
+}
+
+/// Drafts are saved on the server a few seconds after the last change.
+#[gpui_kit::test]
+fn saves_drafts_automatically(cx: &mut TestAppContext) {
+    let Some((state, _account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-button", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("compose-subject", cx);
+        window.input("Entwurf", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(main.read(cx).compose_view().unwrap().read(cx).draft().saved_as.is_none()));
+    cx.executor().advance_clock(compose_view::AUTOSAVE_DELAY);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).compose_view().unwrap().read(cx).draft().saved_as.is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("compose-status").label(), Some("Entwurf gespeichert"));
+        window.click("compose-discard", cx);
+    })
+    .unwrap();
+}
+
+/// Adds a sender address with a signature in the account settings, then
+/// deletes it again and removes the account from Kastell.
+#[gpui_kit::test]
+fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+    })
+    .unwrap();
+    let settings_ready =
+        |cx: &mut TestAppContext| cx.update(|cx| main.read(cx).settings_view().is_some_and(|v| !v.read(cx).is_busy()));
+    wait_until(cx, settings_ready);
+    let before = cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).identities().len());
+    assert!(before >= 1);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("account-settings").label(),
+            Some(format!("Einstellungen für {}", account.email).as_str())
+        );
+        window.click("new-identity-email", cx);
+        window.input(&account.email.to_string(), cx);
+        window.click("add-identity", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = main.read(cx).settings_view().unwrap().read(cx);
+            !view.is_busy() && view.identities().len() == before + 1
+        })
+    });
+
+    let new = before; // index of the added identity
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("identity-signature-{new}")), cx);
+        window.input(&format!("Gruß {tag}"), cx);
+        window.click(gpui_kit::SharedString::from(format!("identity-save-{new}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, settings_ready);
+    let identity_id = cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).identities()[new].id.clone());
+    let core = state.core.clone();
+    let server_identities = {
+        let account = account.clone();
+        move || {
+            let (core, account) = (core.clone(), account.clone());
+            futures_block_on(state.run(async move { core.identities(&account).await.unwrap() }))
+        }
+    };
+    let saved = server_identities().into_iter().find(|i| i.id == identity_id).expect("identity on the server");
+    assert_eq!(saved.text_signature.as_deref(), Some(format!("Gruß {tag}").as_str()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click(gpui_kit::SharedString::from(format!("identity-delete-{new}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).identities().len() == before));
+    assert!(server_identities().iter().all(|i| i.id != identity_id));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("remove-account", cx);
+        window.render_frame(cx);
+        window.click("remove-account-confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("empty-state").visible(), "back to the welcome screen");
+    })
+    .unwrap();
+    cx.update(|cx| assert!(main.read(cx).accounts().is_empty()));
+}
+
+/// Finds a message with the search field, flags it and moves it to another
+/// folder with the reader's toolbar, then deletes it.
+#[gpui_kit::test]
+fn searches_and_organises_conversations(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let word = format!("giraffe{tag}");
+    let core = state.core.clone();
+    let (inbox, junk, trash) = futures_block_on(state.run({
+        let (account, word) = (account.clone(), word.clone());
+        async move {
+            use kastell_core::jmap::MailboxRole;
+            let inbox = core.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+            let junk = core.mailbox_with_role(&account, MailboxRole::Junk).await.unwrap();
+            let trash = core.mailbox_with_role(&account, MailboxRole::Trash).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.clone(): true},
+                "from": [{"email": "zoo@kastell.test"}],
+                "subject": format!("Tiere {word}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/plain", "partId": "1"},
+                "bodyValues": {"1": {"value": format!("Die {word} ist groß.")}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            (inbox, junk, trash)
+        }
+    }));
+
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+        window.render_frame(cx);
+        window.click("search", cx);
+        window.input(&word, cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    let thread_id = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx);
+            let view = view.read(cx);
+            assert!(view.is_searching());
+            if let [entry] = view.listing() {
+                *thread_id.borrow_mut() = entry.email.thread_id.clone();
+                return true;
+            }
+            false
+        })
+    });
+    let thread_id = thread_id.into_inner();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("thread-{thread_id}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("thread-flag", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            mail_view(&main, cx).read(cx).open_thread().is_some_and(|t| t.emails.iter().any(|e| e.is_flagged()))
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("thread-move", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(gpui_kit::SharedString::from(format!("move-to-{inbox}"))).is_none(), "not to itself");
+        window.click(gpui_kit::SharedString::from(format!("move-to-{junk}")), cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(mail_view(&main, cx).read(cx).open_thread().is_none(), "the reader closes at once"));
+
+    let members = || {
+        let (core, account, ids) = (state.core.clone(), account.clone(), vec![thread_id.clone()]);
+        futures_block_on(
+            state.run(async move { core.connect(&account).await.unwrap().thread_members(&ids).await.unwrap() }),
+        )
+    };
+    let mut moved = false;
+    for _ in 0..40 {
+        let now = members();
+        if now[0].is_in(&junk) {
+            assert!(now[0].is_flagged() && !now[0].is_in(&inbox));
+            moved = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(moved, "moved to junk on the server");
+
+    // Delete from the search results: it goes to the trash.
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).listing().is_empty()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("thread-{thread_id}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("thread-delete", cx);
+    })
+    .unwrap();
+    let mut trashed = false;
+    for _ in 0..40 {
+        if members()[0].is_in(&trash) {
+            trashed = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(trashed);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("search-clear", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(!mail_view(&main, cx).read(cx).is_searching()));
+}
+
+/// New mail shows up in the open mailbox by itself, through push.
+#[gpui_kit::test]
+fn new_mail_appears_through_push(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let account = account.clone();
+        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+    }));
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).listing().is_empty()));
+    // Give the push connection a moment to open.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let subject = format!("Push {tag}");
+    let core = state.core.clone();
+    futures_block_on(state.run({
+        let (account, inbox, subject) = (account.clone(), inbox.clone(), subject.clone());
+        async move {
+            let client = core.connect(&account).await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox: true},
+                "from": [{"email": "push@kastell.test"}],
+                "subject": subject,
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/plain", "partId": "1"},
+                "bodyValues": {"1": {"value": "neu"}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+        }
+    }));
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            mail_view(&main, cx).read(cx).listing().iter().any(|e| e.email.subject.as_deref() == Some(subject.as_str()))
+        })
+    });
+}
+
+fn mail_view(main: &Entity<MainWindow>, cx: &gpui_kit::App) -> Entity<kastell_desktop::mail_view::MailView> {
+    main.read(cx).mail_view().cloned().expect("a mailbox is open")
+}
+
+/// An app state with the Stalwart test account, when the server is configured.
+fn stalwart_account() -> Option<(AppState, kastell_core::account::Account)> {
+    let (Ok(url), Ok(email), Ok(password)) = (
+        std::env::var("KASTELL_TEST_JMAP_URL"),
+        std::env::var("KASTELL_TEST_EMAIL"),
+        std::env::var("KASTELL_TEST_PASSWORD"),
+    ) else {
+        eprintln!("KASTELL_TEST_JMAP_URL not set, skipping");
+        return None;
+    };
+    let state = AppState::in_memory_with(kastell_core::http::HttpOptions { accept_invalid_certs: true });
+    let core = state.core.clone();
+    let session_url = url::Url::parse(&url).unwrap();
+    let account = futures_block_on(state.run(async move {
+        let address = kastell_core::account::EmailAddress::parse(&email).unwrap();
+        core.add_password_account(address, session_url, email, password).await.unwrap()
+    }));
+    Some((state, account))
+}
+
+fn futures_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
 }

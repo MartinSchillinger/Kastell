@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 /// The role of a special mailbox (RFC 8621, section 2, IANA registry).
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum MailboxRole {
     Inbox,
