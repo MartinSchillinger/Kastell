@@ -54,6 +54,52 @@ pub fn sanitize(html: &str, remote_images: RemoteImages) -> SafeHtml {
     SafeHtml { html, blocked_images: blocked.load(Ordering::Relaxed) }
 }
 
+/// Readable plain text of an HTML message, for assistants and quoting.
+/// Scripts and styles are dropped; block elements start a new line.
+pub fn to_text(html: &str) -> String {
+    let mut marked = String::with_capacity(html.len());
+    let lower = html.to_ascii_lowercase();
+    let mut rest = 0;
+    for (start, _) in lower.match_indices('<') {
+        let tag = &lower[start + 1..];
+        if tag.starts_with('/') {
+            continue;
+        }
+        let name: String = tag.chars().take_while(|c| c.is_ascii_alphanumeric()).collect();
+        if matches!(
+            name.as_str(),
+            "br" | "p" | "div" | "li" | "tr" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "blockquote"
+        ) {
+            marked.push_str(&html[rest..start]);
+            marked.push('\n');
+            rest = start;
+        }
+    }
+    marked.push_str(&html[rest..]);
+    let stripped = ammonia::Builder::empty().clean(&marked).to_string();
+    let decoded = stripped
+        .replace("&nbsp;", " ")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&amp;", "&");
+    let mut text = String::new();
+    let mut blank = 0;
+    for line in decoded.lines().map(|l| l.split_whitespace().collect::<Vec<_>>().join(" ")) {
+        if line.is_empty() {
+            blank += 1;
+            continue;
+        }
+        if !text.is_empty() {
+            text.push_str(if blank > 0 { "\n\n" } else { "\n" });
+        }
+        text.push_str(&line);
+        blank = 0;
+    }
+    text
+}
+
 /// Turns plain text into HTML paragraphs, escaping everything.
 pub fn text_to_html(text: &str) -> String {
     let escaped = text
@@ -123,5 +169,12 @@ mod tests {
         assert!(is_remote("//a"));
         assert!(!is_remote("cid:x"));
         assert!(!is_remote("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn html_becomes_readable_text() {
+        let html = "<html><head><style>p{color:red}</style><script>alert(1)</script></head>\
+            <body><h1>Hello</h1><p>One &amp; <b>two</b></p><div>3&nbsp;&lt;4</div><ul><li>a</li><li>b</li></ul></body></html>";
+        assert_eq!(to_text(html), "Hello\nOne & two\n3 <4\na\nb");
     }
 }

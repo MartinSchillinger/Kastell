@@ -1,0 +1,125 @@
+//! The MCP protocol and Kastell's access rules, without a mail server.
+
+mod common;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use common::Session;
+use kastell_core::account::{Account, AuthMethod, EmailAddress};
+use kastell_core::http::{self, HttpOptions};
+use kastell_core::mcp::Access;
+use kastell_core::secrets::MemoryStore;
+use kastell_core::service::Kastell;
+use kastell_core::store::Store;
+use serde_json::json;
+use url::Url;
+
+fn account(store: &Store, email: &str) -> Account {
+    let account = Account::new(
+        EmailAddress::parse(email).unwrap(),
+        // Nothing listens there, so a test that reaches the network fails fast.
+        Url::parse("http://127.0.0.1:9/jmap/session").unwrap(),
+        AuthMethod::Password { username: email.into() },
+    );
+    store.save_account(&account).unwrap();
+    account
+}
+
+/// Three accounts: read-only (the default), draft and off.
+fn core() -> (Arc<Kastell>, [Account; 3]) {
+    let store = Store::open_in_memory().unwrap();
+    let read = account(&store, "read@example.com");
+    let draft = account(&store, "draft@example.com");
+    let off = account(&store, "off@example.com");
+    store.set_mcp_access(draft.id, Access::Draft).unwrap();
+    store.set_mcp_access(off.id, Access::Off).unwrap();
+    let core = Kastell::new(http::client(&HttpOptions::default()).unwrap(), store, Arc::new(MemoryStore::default()));
+    (Arc::new(core), [read, draft, off])
+}
+
+#[tokio::test]
+async fn offers_the_mail_tools() {
+    let (core, _) = core();
+    let session = Session::start(core, Duration::from_secs(1)).await;
+    let info = session.client.peer_info().expect("server info");
+    assert_eq!(info.server_info.as_ref().map(|i| i.name.as_str()), Some("kastell"));
+    assert!(info.instructions.as_deref().unwrap_or_default().contains("confirmation"));
+
+    let tools = session.client.list_all_tools().await.unwrap();
+    let mut names: Vec<&str> = tools.iter().map(|t| t.name.as_ref()).collect();
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "create_draft",
+            "delete_thread",
+            "list_accounts",
+            "list_mailboxes",
+            "list_messages",
+            "read_thread",
+            "search",
+            "send_draft"
+        ]
+    );
+    for tool in &tools {
+        assert!(tool.description.as_deref().is_some_and(|d| !d.is_empty()), "{} needs a description", tool.name);
+        assert!(tool.output_schema.is_some(), "{} returns structured results", tool.name);
+    }
+    let draft = tools.iter().find(|t| t.name == "create_draft").unwrap();
+    let required = draft.input_schema.get("required").unwrap();
+    assert!(required.as_array().unwrap().contains(&json!("body")));
+}
+
+#[tokio::test]
+async fn lists_only_accounts_that_are_not_off() {
+    let (core, [read, draft, _]) = core();
+    let session = Session::start(core, Duration::from_secs(1)).await;
+    let listed = session.call("list_accounts", json!({})).await.unwrap();
+    let mut accounts: Vec<(String, String)> = listed["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| (a["email"].as_str().unwrap().to_owned(), a["access"].as_str().unwrap().to_owned()))
+        .collect();
+    accounts.sort();
+    assert_eq!(accounts, [(draft.email.to_string(), "draft".to_owned()), (read.email.to_string(), "read".to_owned())]);
+}
+
+#[tokio::test]
+async fn hides_accounts_that_are_off() {
+    let (core, [_, _, off]) = core();
+    let session = Session::start(core, Duration::from_secs(1)).await;
+    for key in [off.email.to_string(), off.id.to_string(), "nobody@example.com".into()] {
+        let error = session.call("list_mailboxes", json!({ "account": key })).await.unwrap_err();
+        assert!(error.starts_with("There is no account"), "{error}");
+    }
+}
+
+#[tokio::test]
+async fn read_only_accounts_refuse_every_change() {
+    let (core, [read, _, _]) = core();
+    let session = Session::start(core.clone(), Duration::from_secs(1)).await;
+    let account = read.email.to_string();
+    let calls = [
+        ("create_draft", json!({ "account": account, "to": "a@example.com", "body": "Hi" })),
+        ("send_draft", json!({ "account": account, "draft_id": "x" })),
+        ("delete_thread", json!({ "account": account, "thread_id": "x" })),
+    ];
+    for (tool, args) in calls {
+        let error = session.call(tool, args).await.unwrap_err();
+        assert!(error.contains("read-only"), "{tool}: {error}");
+    }
+    assert!(core.pending_mcp_requests().unwrap().is_empty(), "nothing was asked");
+}
+
+#[tokio::test]
+async fn reports_server_errors_as_tool_errors() {
+    let (core, [_, draft, _]) = core();
+    let session = Session::start(core, Duration::from_secs(1)).await;
+    // No password is stored for the account, so the sign-in fails.
+    let error = session.call("list_mailboxes", json!({ "account": draft.email.to_string() })).await.unwrap_err();
+    assert_eq!(error, "authentication failed");
+    let error = session.call("search", json!({ "account": draft.email.to_string(), "query": "  " })).await.unwrap_err();
+    assert_eq!(error, "The search query is empty.");
+}
