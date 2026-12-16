@@ -19,7 +19,7 @@ jobs:
     name: Format and Clippy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - name: Install Linux build dependencies
         run: scripts/install-linux-deps.sh
       - uses: Swatinem/rust-cache@v2
@@ -34,7 +34,7 @@ jobs:
         os: [ubuntu-24.04, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: scripts/install-linux-deps.sh
@@ -45,7 +45,7 @@ jobs:
     name: Integration tests against Stalwart
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v6
       - name: Install Linux build dependencies
         run: scripts/install-linux-deps.sh
       - uses: Swatinem/rust-cache@v2
