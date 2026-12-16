@@ -215,6 +215,15 @@ impl Kastell {
         self.connect(account).await?.identities().await
     }
 
+    /// Creates or updates a sender identity.
+    pub async fn save_identity(&self, account: &Account, identity: &Identity) -> Result<Identity> {
+        self.connect(account).await?.save_identity(identity).await
+    }
+
+    pub async fn delete_identity(&self, account: &Account, identity_id: &str) -> Result<()> {
+        self.connect(account).await?.delete_identity(identity_id).await
+    }
+
     /// The id of the mailbox with a role, from the cache or the server.
     pub async fn mailbox_with_role(&self, account: &Account, role: MailboxRole) -> Result<String> {
         let find = |list: &[Mailbox]| list.iter().find(|m| m.role.as_ref() == Some(&role)).map(|m| m.id.clone());

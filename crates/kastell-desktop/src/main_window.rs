@@ -13,6 +13,7 @@ use kastell_core::account::{Account, AccountId};
 use kastell_core::compose::Draft;
 use kastell_core::jmap::{Mailbox, SentMessage};
 
+use crate::account_settings::{AccountSettingsView, SettingsEvent};
 use crate::add_account::{AddAccountEvent, AddAccountView};
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::i18n::{t, t_args};
@@ -40,6 +41,7 @@ pub struct MainWindow {
     mail_view: Option<(Entity<MailView>, Subscription)>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
     compose: Option<(Entity<ComposeView>, Subscription)>,
+    settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     toast: Option<Toast>,
     _appearance: Subscription,
 }
@@ -53,6 +55,7 @@ impl MainWindow {
             mail_view: None,
             add_account: None,
             compose: None,
+            settings: None,
             toast: None,
             _appearance: appearance,
         };
@@ -71,6 +74,40 @@ impl MainWindow {
 
     pub fn compose_view(&self) -> Option<&Entity<ComposeView>> {
         self.compose.as_ref().map(|(view, _)| view)
+    }
+
+    pub fn settings_view(&self) -> Option<&Entity<AccountSettingsView>> {
+        self.settings.as_ref().map(|(view, _)| view)
+    }
+
+    /// Shows the settings of an account in the content area.
+    pub fn open_settings(&mut self, account_id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
+        let account = entry.account.clone();
+        let view = cx.new(|cx| AccountSettingsView::new(account, window, cx));
+        let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
+            this.settings = None;
+            if let SettingsEvent::RemoveAccount(id) = event {
+                this.remove_account(*id, cx);
+            }
+            cx.notify();
+        });
+        self.compose = None;
+        self.settings = Some((view, subscription));
+        cx.notify();
+    }
+
+    /// Removes an account and everything Kastell stored for it.
+    pub fn remove_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        if let Err(error) = cx.global::<AppState>().core.remove_account(id) {
+            tracing::error!(%error, "could not remove account");
+        }
+        if self.selected.as_ref().is_some_and(|(account, _)| *account == id) {
+            self.selected = None;
+            self.mail_view = None;
+        }
+        self.load_cached(cx);
+        cx.notify();
     }
 
     pub fn toast(&self) -> Option<&Toast> {
@@ -102,6 +139,7 @@ impl MainWindow {
             cx.notify();
         });
         self.compose = Some((view, subscription));
+        self.settings = None;
         cx.notify();
     }
 
@@ -179,6 +217,7 @@ impl MainWindow {
         });
         self.mail_view = Some((view, subscription));
         self.compose = None;
+        self.settings = None;
         cx.notify();
     }
 
@@ -256,13 +295,32 @@ impl MainWindow {
         let mut list = div().flex().flex_col().gap_3().flex_1();
         for entry in &self.accounts {
             let account_id = entry.account.id;
+            let settings_label = t_args(cx, "sidebar-settings", &[("account", &entry.account.email.to_string())]);
             let mut group = div().flex().flex_col().gap_0p5().child(
                 div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
                     .px_2()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .child(entry.account.display_name.clone()),
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(entry.account.display_name.clone()),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("account-settings-{account_id}")))
+                            .ghost()
+                            .compact()
+                            .label("⚙")
+                            .accessibility_label(settings_label.clone())
+                            .tooltip(settings_label)
+                            .on_click(
+                                cx.listener(move |this, _, window, cx| this.open_settings(account_id, window, cx)),
+                            ),
+                    ),
             );
             for mailbox in &entry.mailboxes {
                 let selected = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
@@ -354,6 +412,9 @@ impl MainWindow {
                 .into_any_element();
         }
         if let Some((view, _)) = &self.compose {
+            return view.clone().into_any_element();
+        }
+        if let Some((view, _)) = &self.settings {
             return view.clone().into_any_element();
         }
         if let Some((view, _)) = &self.mail_view {

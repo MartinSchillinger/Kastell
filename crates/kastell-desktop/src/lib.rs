@@ -4,6 +4,7 @@
 //! work happens in `kastell-core`, on a Tokio runtime next to the GPUI
 //! event loop (see [`state`]).
 
+pub mod account_settings;
 pub mod add_account;
 pub mod compose_view;
 pub mod flow;

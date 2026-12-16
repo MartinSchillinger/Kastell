@@ -68,6 +68,42 @@ impl JmapClient {
         Ok(serde_json::from_value(response_args(&responses, "i")?["list"].clone())?)
     }
 
+    /// Creates an identity (empty id) or updates name, signature, reply-to
+    /// and bcc of an existing one. Returns the identity with its id.
+    pub async fn save_identity(&self, identity: &Identity) -> Result<Identity> {
+        let account = self.mail_account_id()?;
+        let fields = json!({
+            "name": identity.name,
+            "textSignature": identity.text_signature.clone().unwrap_or_default(),
+            "replyTo": identity.reply_to,
+            "bcc": identity.bcc,
+        });
+        let creating = identity.id.is_empty();
+        let args = if creating {
+            let mut create = fields;
+            create["email"] = json!(identity.email);
+            json!({"accountId": account, "create": {"i": create}})
+        } else {
+            json!({"accountId": account, "update": {&identity.id: fields}})
+        };
+        let responses = self.call(SUBMISSION, &[MethodCall("Identity/set".into(), args, "s".into())]).await?;
+        let result = response_args(&responses, "s")?;
+        check_set_errors(result, if creating { "notCreated" } else { "notUpdated" })?;
+        let mut saved = identity.clone();
+        if creating {
+            saved.id = created_id(result, "i")?;
+            saved.may_delete = true;
+        }
+        Ok(saved)
+    }
+
+    pub async fn delete_identity(&self, identity_id: &str) -> Result<()> {
+        let account = self.mail_account_id()?;
+        let args = json!({"accountId": account, "destroy": [identity_id]});
+        let responses = self.call(SUBMISSION, &[MethodCall("Identity/set".into(), args, "s".into())]).await?;
+        check_set_errors(response_args(&responses, "s")?, "notDestroyed")
+    }
+
     /// Uploads a file for use as an attachment.
     pub async fn upload(&self, data: Vec<u8>, media_type: &str) -> Result<UploadedBlob> {
         let account = self.mail_account_id()?;

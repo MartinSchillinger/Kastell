@@ -123,6 +123,7 @@ mod tests {
         ("name", "n"),
         ("date", "1.1."),
         ("addresses", "a"),
+        ("account", "a@b.c"),
     ];
 
     #[test]

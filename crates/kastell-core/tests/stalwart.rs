@@ -280,6 +280,40 @@ mod sending {
     }
 
     #[tokio::test]
+    async fn creates_updates_and_deletes_identities() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        let tag = tag();
+        let mut identity = kastell
+            .save_identity(
+                &account,
+                &kastell_core::jmap::Identity {
+                    id: String::new(),
+                    name: format!("Alias {tag}"),
+                    email: server.email.clone(),
+                    reply_to: None,
+                    bcc: None,
+                    text_signature: Some("Viele Grüße".into()),
+                    html_signature: None,
+                    may_delete: false,
+                },
+            )
+            .await
+            .unwrap();
+        assert!(!identity.id.is_empty());
+
+        identity.text_signature = Some(format!("Neu {tag}"));
+        kastell.save_identity(&account, &identity).await.unwrap();
+        let listed = kastell.identities(&account).await.unwrap();
+        let found = listed.iter().find(|i| i.id == identity.id).unwrap();
+        assert_eq!(found.text_signature.as_deref(), Some(format!("Neu {tag}").as_str()));
+        assert_eq!(Draft::new(found).body, format!("\n\n-- \nNeu {tag}"));
+
+        kastell.delete_identity(&account, &identity.id).await.unwrap();
+        assert!(kastell.identities(&account).await.unwrap().iter().all(|i| i.id != identity.id));
+    }
+
+    #[tokio::test]
     async fn undo_send_moves_the_message_back_to_drafts() {
         let Some(server) = server() else { return };
         let (kastell, account) = signed_in(&server).await;

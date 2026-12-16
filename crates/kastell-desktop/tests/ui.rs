@@ -202,7 +202,7 @@ fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
                 "from": [{"name": "Newsletter", "email": "news@kastell.test"}],
                 "to": [{"email": email}],
                 "subject": format!("Angebot {tag}"),
-                "receivedAt": "2026-12-16T12:00:00Z",
+                "receivedAt": jiff::Timestamp::now().to_string(),
                 "bodyStructure": {"type": "text/html", "partId": "1"},
                 "bodyValues": {"1": {"value": body}}
             }}});
@@ -405,6 +405,86 @@ fn saves_drafts_automatically(cx: &mut TestAppContext) {
         window.click("compose-discard", cx);
     })
     .unwrap();
+}
+
+/// Adds a sender address with a signature in the account settings, then
+/// deletes it again and removes the account from Kastell.
+#[gpui_kit::test]
+fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+    })
+    .unwrap();
+    let settings_ready =
+        |cx: &mut TestAppContext| cx.update(|cx| main.read(cx).settings_view().is_some_and(|v| !v.read(cx).is_busy()));
+    wait_until(cx, settings_ready);
+    let before = cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).identities().len());
+    assert!(before >= 1);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("account-settings").label(),
+            Some(format!("Einstellungen für {}", account.email).as_str())
+        );
+        window.click("new-identity-email", cx);
+        window.input(&account.email.to_string(), cx);
+        window.click("add-identity", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = main.read(cx).settings_view().unwrap().read(cx);
+            !view.is_busy() && view.identities().len() == before + 1
+        })
+    });
+
+    let new = before; // index of the added identity
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("identity-signature-{new}")), cx);
+        window.input(&format!("Gruß {tag}"), cx);
+        window.click(gpui_kit::SharedString::from(format!("identity-save-{new}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, settings_ready);
+    let identity_id = cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).identities()[new].id.clone());
+    let core = state.core.clone();
+    let server_identities = {
+        let account = account.clone();
+        move || {
+            let (core, account) = (core.clone(), account.clone());
+            futures_block_on(state.run(async move { core.identities(&account).await.unwrap() }))
+        }
+    };
+    let saved = server_identities().into_iter().find(|i| i.id == identity_id).expect("identity on the server");
+    assert_eq!(saved.text_signature.as_deref(), Some(format!("Gruß {tag}").as_str()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click(gpui_kit::SharedString::from(format!("identity-delete-{new}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).identities().len() == before));
+    assert!(server_identities().iter().all(|i| i.id != identity_id));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("remove-account", cx);
+        window.render_frame(cx);
+        window.click("remove-account-confirm", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("empty-state").visible(), "back to the welcome screen");
+    })
+    .unwrap();
+    cx.update(|cx| assert!(main.read(cx).accounts().is_empty()));
 }
 
 /// An app state with the Stalwart test account, when the server is configured.
