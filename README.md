@@ -44,6 +44,15 @@ scripts/install-linux-deps.sh           # install (asks for sudo)
 scripts/install-linux-deps.sh --check   # only list what is missing
 ```
 
+Kastell draws with Vulkan. Without a GPU driver, for example in **WSL** or a
+virtual machine, it needs Mesa's Vulkan drivers (`mesa-vulkan-drivers`), which
+include the software renderer lavapipe; the script installs them. Messages
+like `libEGL warning: failed to get driver name` or `ZINK: failed to choose
+pdev` at start-up come from Mesa probing for a GPU and are harmless as long as
+the window opens. In WSL, Kastell runs through WSLg (Windows 11, or Windows 10
+with WSL from the Microsoft Store). Building natively on Windows is faster and
+uses the real GPU.
+
 A build error such as `The system library 'fontconfig' required by crate
 'yeslogic-fontconfig-sys' was not found` means these packages are missing.
 
