@@ -101,3 +101,14 @@ settings-add-identity = Add
 settings-remove-account = Remove account from Kastell
 settings-remove-confirm-text = The account and its local data are removed. Everything stays on the server.
 settings-remove-confirm = Remove
+
+search-label = Search
+search-placeholder = Search all messages …
+search-clear = End search
+search-empty = No results.
+action-archive = Archive
+action-delete = Delete
+action-unread = Mark as unread
+action-flag = Flag
+action-unflag = Remove flag
+action-move = Move to …

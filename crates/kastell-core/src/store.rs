@@ -246,6 +246,21 @@ impl Store {
         Ok(entries)
     }
 
+    /// Removes conversations from the cached listing of a mailbox, after
+    /// they were moved away or deleted.
+    pub fn remove_from_listing(&self, account: AccountId, mailbox_id: &str, thread_ids: &[String]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for thread in thread_ids {
+            tx.execute(
+                "DELETE FROM mailbox_listing WHERE account_id = ?1 AND mailbox_id = ?2 AND email_id IN
+                     (SELECT id FROM emails WHERE account_id = ?1 AND thread_id = ?3)",
+                params![account.to_string(), mailbox_id, thread],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// The cached emails of a conversation with bodies, oldest first. Empty
     /// if any message of it has not been opened yet.
     pub fn thread(&self, account: AccountId, thread_id: &str) -> Result<Vec<Email>> {
@@ -379,6 +394,10 @@ mod tests {
         assert_eq!(listing[0].thread_size, 2);
         assert_eq!(store.listing(acc.id, "inbox", 2).unwrap().len(), 2);
         assert!(store.listing(acc.id, "other", 10).unwrap().is_empty());
+
+        store.remove_from_listing(acc.id, "inbox", &["t2".into()]).unwrap();
+        let ids: Vec<_> = store.listing(acc.id, "inbox", 10).unwrap().into_iter().map(|e| e.email.id).collect();
+        assert_eq!(ids, ["e3", "e1"]);
 
         // A fresh first page replaces everything after it.
         store.save_page(acc.id, "inbox", &page(0, vec![email("e4", "t4", "4", None)])).unwrap();

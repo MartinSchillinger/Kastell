@@ -268,11 +268,92 @@ impl Kastell {
         self.connect(account).await?.cancel_send(sent, &drafts, &sent_box).await
     }
 
+    /// Searches the whole account. Results are not cached.
+    pub async fn search(&self, account: &Account, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let page = self.connect(account).await?.search_page(text, None, limit as u64).await?;
+        self.store().save_emails(account.id, &page.emails, false)?;
+        Ok(page
+            .emails
+            .into_iter()
+            .map(|email| {
+                let thread_size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
+                ListingEntry { email, thread_size }
+            })
+            .collect())
+    }
+
+    /// Moves the messages of conversations that are in `from` to `to`.
+    /// Messages of the conversation in other mailboxes stay where they are.
+    pub async fn move_threads(&self, account: &Account, thread_ids: &[String], from: &str, to: &str) -> Result<()> {
+        let client = self.connect(account).await?;
+        let members = client.thread_members(thread_ids).await?;
+        client.update_emails(move_patches(&members, from, to)).await?;
+        self.store().remove_from_listing(account.id, from, thread_ids)
+    }
+
+    /// Moves conversations to the trash. In the trash they are deleted for good.
+    pub async fn delete_threads(&self, account: &Account, thread_ids: &[String], from: &str) -> Result<()> {
+        let trash = self.mailbox_with_role(account, MailboxRole::Trash).await?;
+        if from != trash {
+            return self.move_threads(account, thread_ids, from, &trash).await;
+        }
+        let client = self.connect(account).await?;
+        let members = client.thread_members(thread_ids).await?;
+        let ids: Vec<String> = members.into_iter().filter(|e| e.is_in(&trash)).map(|e| e.id).collect();
+        client.destroy_emails(&ids).await?;
+        self.store().remove_from_listing(account.id, from, thread_ids)
+    }
+
+    /// Sets or clears a keyword on every message of conversations, for
+    /// example `$seen` for read/unread or `$flagged`.
+    pub async fn set_threads_keyword(
+        &self,
+        account: &Account,
+        thread_ids: &[String],
+        keyword: &str,
+        value: bool,
+    ) -> Result<Vec<String>> {
+        let client = self.connect(account).await?;
+        let members = client.thread_members(thread_ids).await?;
+        // Unread applies to the newest message only, like other mail apps.
+        let ids: Vec<String> = if keyword == keyword::SEEN && !value {
+            members.last().map(|e| e.id.clone()).into_iter().collect()
+        } else {
+            members.iter().filter(|e| e.has_keyword(keyword) != value).map(|e| e.id.clone()).collect()
+        };
+        if !ids.is_empty() {
+            client.set_keyword(&ids, keyword, value).await?;
+        }
+        let store = self.store();
+        for id in &ids {
+            store.update_email(account.id, id, |email| {
+                if value {
+                    email.keywords.insert(keyword.to_owned(), true);
+                } else {
+                    email.keywords.remove(keyword);
+                }
+            })?;
+        }
+        Ok(ids)
+    }
+
     /// Removes an account, its cache and its secrets.
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
         self.store().delete_account(id)?;
         self.secrets.delete_all(id)
     }
+}
+
+/// `Email/set` patches that move the emails that are in `from` to `to`.
+pub fn move_patches(emails: &[Email], from: &str, to: &str) -> serde_json::Map<String, serde_json::Value> {
+    emails
+        .iter()
+        .filter(|e| e.is_in(from) && from != to)
+        .map(|e| {
+            let patch = serde_json::json!({ format!("mailboxIds/{from}"): null, format!("mailboxIds/{to}"): true });
+            (e.id.clone(), patch)
+        })
+        .collect()
 }
 
 /// A media type from the file extension. Servers detect the real type
@@ -423,6 +504,17 @@ mod tests {
             serde_json::from_str(&secrets.get(account.id, SecretKind::OAuthTokens).unwrap().unwrap()).unwrap();
         assert_eq!(stored.access_token, "fresh");
         assert_eq!(stored.refresh_token.as_deref(), Some("rt-2"));
+    }
+
+    #[test]
+    fn moves_only_messages_in_the_source_mailbox() {
+        let email = |id: &str, mailbox: &str| -> Email {
+            serde_json::from_value(json!({"id": id, "mailboxIds": {mailbox: true}})).unwrap()
+        };
+        let patches = move_patches(&[email("1", "inbox"), email("2", "sent")], "inbox", "archive");
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches["1"], json!({"mailboxIds/inbox": null, "mailboxIds/archive": true}));
+        assert!(move_patches(&[email("1", "inbox")], "inbox", "inbox").is_empty());
     }
 
     #[test]

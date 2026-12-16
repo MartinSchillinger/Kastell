@@ -101,3 +101,14 @@ settings-add-identity = Hinzufügen
 settings-remove-account = Konto aus Kastell entfernen
 settings-remove-confirm-text = Das Konto und seine lokalen Daten werden entfernt. Auf dem Server bleibt alles erhalten.
 settings-remove-confirm = Entfernen
+
+search-label = Suchen
+search-placeholder = Alle Nachrichten durchsuchen …
+search-clear = Suche beenden
+search-empty = Keine Treffer.
+action-archive = Archivieren
+action-delete = Löschen
+action-unread = Als ungelesen markieren
+action-flag = Markieren
+action-unflag = Markierung entfernen
+action-move = Verschieben nach …

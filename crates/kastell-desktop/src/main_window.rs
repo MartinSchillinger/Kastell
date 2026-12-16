@@ -211,10 +211,12 @@ impl MainWindow {
         let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
         let account = entry.account.clone();
         self.selected = Some((account_id, mailbox_id.clone()));
-        let view = cx.new(|cx| MailView::new(account, mailbox_id, cx));
-        let subscription = cx.subscribe_in(&view, window, |this, _, event: &MailViewEvent, window, cx| match event {
-            MailViewEvent::Compose(mode) => this.compose(mode.clone(), window, cx),
-        });
+        let view = cx.new(|cx| MailView::new(account.clone(), mailbox_id, window, cx));
+        let subscription =
+            cx.subscribe_in(&view, window, move |this, _, event: &MailViewEvent, window, cx| match event {
+                MailViewEvent::Compose(mode) => this.compose(mode.clone(), window, cx),
+                MailViewEvent::Changed => this.sync_account(account.clone(), cx),
+            });
         self.mail_view = Some((view, subscription));
         self.compose = None;
         self.settings = None;

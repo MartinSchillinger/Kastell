@@ -190,6 +190,65 @@ mod mail {
         assert!(!entry.email.is_unread(), "cache reflects the read state");
     }
 
+    #[tokio::test]
+    async fn searches_moves_flags_and_deletes_conversations() {
+        let Some(server) = server() else { return };
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        let role = |role| kastell.mailbox_with_role(&account, role);
+        let (inbox, trash) = (role(MailboxRole::Inbox).await.unwrap(), role(MailboxRole::Trash).await.unwrap());
+        let drafts = role(MailboxRole::Drafts).await.unwrap();
+        let client = client(&server).await;
+        let tag = uuid_like();
+        let word = format!("zebra{tag}");
+        create_email(
+            &client,
+            &inbox,
+            &format!("Suche {tag}"),
+            &format!("Text mit {word}"),
+            &format!("<{tag}@k>"),
+            None,
+        )
+        .await;
+
+        let mut found = Vec::new();
+        for _ in 0..40 {
+            found = kastell.search(&account, &word, 20).await.unwrap();
+            if !found.is_empty() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert_eq!(found.len(), 1, "full-text search finds the body text");
+        let thread = vec![found[0].email.thread_id.clone()];
+        assert!(kastell.search(&account, &format!("nichtda{tag}"), 20).await.unwrap().is_empty());
+
+        let changed = kastell.set_threads_keyword(&account, &thread, keyword::FLAGGED, true).await.unwrap();
+        assert_eq!(changed.len(), 1);
+        kastell.set_threads_keyword(&account, &thread, keyword::SEEN, true).await.unwrap();
+        kastell.set_threads_keyword(&account, &thread, keyword::SEEN, false).await.unwrap();
+        let members = client.thread_members(&thread).await.unwrap();
+        assert!(members[0].is_flagged() && members[0].is_unread());
+
+        // Move somewhere else and back, then delete twice: trash, then gone.
+        kastell.sync_listing(&account, &inbox, 200).await.unwrap();
+        kastell.move_threads(&account, &thread, &inbox, &drafts).await.unwrap();
+        let cached = kastell.cached_listing(account.id, &inbox, 200).unwrap();
+        assert!(cached.iter().all(|e| e.email.thread_id != thread[0]), "cache updated at once");
+        assert!(client.thread_members(&thread).await.unwrap()[0].is_in(&drafts));
+        kastell.move_threads(&account, &thread, &drafts, &inbox).await.unwrap();
+
+        kastell.delete_threads(&account, &thread, &inbox).await.unwrap();
+        let members = client.thread_members(&thread).await.unwrap();
+        assert!(members[0].is_in(&trash) && !members[0].is_in(&inbox));
+        kastell.delete_threads(&account, &thread, &trash).await.unwrap();
+        assert!(client.thread_members(&thread).await.unwrap().is_empty(), "destroyed in the trash");
+    }
+
     fn uuid_like() -> String {
         format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
     }

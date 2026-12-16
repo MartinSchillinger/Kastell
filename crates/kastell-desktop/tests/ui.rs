@@ -487,6 +487,137 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(main.read(cx).accounts().is_empty()));
 }
 
+/// Finds a message with the search field, flags it and moves it to another
+/// folder with the reader's toolbar, then deletes it.
+#[gpui_kit::test]
+fn searches_and_organises_conversations(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let word = format!("giraffe{tag}");
+    let core = state.core.clone();
+    let (inbox, junk, trash) = futures_block_on(state.run({
+        let (account, word) = (account.clone(), word.clone());
+        async move {
+            use kastell_core::jmap::MailboxRole;
+            let inbox = core.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+            let junk = core.mailbox_with_role(&account, MailboxRole::Junk).await.unwrap();
+            let trash = core.mailbox_with_role(&account, MailboxRole::Trash).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.clone(): true},
+                "from": [{"email": "zoo@kastell.test"}],
+                "subject": format!("Tiere {word}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/plain", "partId": "1"},
+                "bodyValues": {"1": {"value": format!("Die {word} ist groß.")}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            (inbox, junk, trash)
+        }
+    }));
+
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+        window.render_frame(cx);
+        window.click("search", cx);
+        window.input(&word, cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    let thread_id = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx);
+            let view = view.read(cx);
+            assert!(view.is_searching());
+            if let [entry] = view.listing() {
+                *thread_id.borrow_mut() = entry.email.thread_id.clone();
+                return true;
+            }
+            false
+        })
+    });
+    let thread_id = thread_id.into_inner();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("thread-{thread_id}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("thread-flag", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            mail_view(&main, cx).read(cx).open_thread().is_some_and(|t| t.emails.iter().any(|e| e.is_flagged()))
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("thread-move", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(gpui_kit::SharedString::from(format!("move-to-{inbox}"))).is_none(), "not to itself");
+        window.click(gpui_kit::SharedString::from(format!("move-to-{junk}")), cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(mail_view(&main, cx).read(cx).open_thread().is_none(), "the reader closes at once"));
+
+    let members = || {
+        let (core, account, ids) = (state.core.clone(), account.clone(), vec![thread_id.clone()]);
+        futures_block_on(
+            state.run(async move { core.connect(&account).await.unwrap().thread_members(&ids).await.unwrap() }),
+        )
+    };
+    let mut moved = false;
+    for _ in 0..40 {
+        let now = members();
+        if now[0].is_in(&junk) {
+            assert!(now[0].is_flagged() && !now[0].is_in(&inbox));
+            moved = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(moved, "moved to junk on the server");
+
+    // Delete from the search results: it goes to the trash.
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).listing().is_empty()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("thread-{thread_id}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("thread-delete", cx);
+    })
+    .unwrap();
+    let mut trashed = false;
+    for _ in 0..40 {
+        if members()[0].is_in(&trash) {
+            trashed = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(trashed);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("search-clear", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(!mail_view(&main, cx).read(cx).is_searching()));
+}
+
+fn mail_view(main: &Entity<MainWindow>, cx: &gpui_kit::App) -> Entity<kastell_desktop::mail_view::MailView> {
+    main.read(cx).mail_view().cloned().expect("a mailbox is open")
+}
+
 /// An app state with the Stalwart test account, when the server is configured.
 fn stalwart_account() -> Option<(AppState, kastell_core::account::Account)> {
     let (Ok(url), Ok(email), Ok(password)) = (

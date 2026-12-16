@@ -167,13 +167,28 @@ impl JmapClient {
 impl JmapClient {
     /// One page of a mailbox, one entry per conversation, newest first.
     pub async fn mailbox_page(&self, mailbox_id: &str, position: u64, limit: u64) -> Result<EmailPage> {
+        self.query_page(json!({"inMailbox": mailbox_id}), position, limit).await
+    }
+
+    /// Searches all mailboxes, or one, for text in headers and bodies.
+    /// Results are grouped by conversation, newest first.
+    pub async fn search_page(&self, text: &str, mailbox_id: Option<&str>, limit: u64) -> Result<EmailPage> {
+        let mut filter = json!({"text": text});
+        if let Some(mailbox) = mailbox_id {
+            filter["inMailbox"] = json!(mailbox);
+        }
+        self.query_page(filter, 0, limit).await
+    }
+
+    /// One page of an `Email/query` with the given filter (RFC 8621, 4.4.1).
+    pub async fn query_page(&self, filter: Value, position: u64, limit: u64) -> Result<EmailPage> {
         let account = self.mail_account_id()?;
         let calls = [
             MethodCall(
                 "Email/query".into(),
                 json!({
                     "accountId": account,
-                    "filter": {"inMailbox": mailbox_id},
+                    "filter": filter,
                     "sort": [{"property": "receivedAt", "isAscending": false}],
                     "collapseThreads": true,
                     "position": position,
@@ -238,6 +253,38 @@ impl JmapClient {
         let order = threads.list.into_iter().next().map(|t| t.email_ids).unwrap_or_default();
         let emails: GetResponse<Email> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
         Ok(order_by_ids(emails.list, &order))
+    }
+
+    /// The ids and mailboxes of all emails in some conversations.
+    pub async fn thread_members(&self, thread_ids: &[String]) -> Result<Vec<Email>> {
+        let account = self.mail_account_id()?;
+        let calls = [
+            MethodCall("Thread/get".into(), json!({"accountId": account, "ids": thread_ids}), "t".into()),
+            MethodCall(
+                "Email/get".into(),
+                json!({
+                    "accountId": account,
+                    "#ids": {"resultOf": "t", "name": "Thread/get", "path": "/list/*/emailIds"},
+                    "properties": ["id", "threadId", "mailboxIds", "keywords"]
+                }),
+                "g".into(),
+            ),
+        ];
+        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
+        let emails: GetResponse<Email> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
+        Ok(emails.list)
+    }
+
+    /// Applies `Email/set` patches, for example to move emails or change
+    /// keywords. Each entry maps an email id to its patch object.
+    pub async fn update_emails(&self, patches: serde_json::Map<String, Value>) -> Result<()> {
+        if patches.is_empty() {
+            return Ok(());
+        }
+        let account = self.mail_account_id()?;
+        let calls = [MethodCall("Email/set".into(), json!({"accountId": account, "update": patches}), "s".into())];
+        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
+        check_set_errors(response_args(&responses, "s")?, "notUpdated")
     }
 
     /// Sets or clears a keyword such as `$seen` on several emails.
