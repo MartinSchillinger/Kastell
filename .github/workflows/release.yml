@@ -38,14 +38,14 @@ jobs:
         with:
           key: ${{ matrix.target }}
       - name: Build
-        run: cargo build --release --locked -p kastell-desktop --target ${{ matrix.target }}
+        run: cargo build --release --locked -p kastell-desktop -p kastell-mcp --target ${{ matrix.target }}
       - name: Package (Linux, macOS)
         if: runner.os != 'Windows'
         shell: bash
         run: |
           name="kastell-${GITHUB_REF_NAME}-${{ matrix.target }}"
           mkdir "$name"
-          cp "target/${{ matrix.target }}/release/kastell" LICENSE README.md "$name/"
+          cp "target/${{ matrix.target }}/release/kastell" "target/${{ matrix.target }}/release/kastell-mcp" LICENSE README.md "$name/"
           tar czf "$name.tar.gz" "$name"
           echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
       - name: Package (Windows)
@@ -54,7 +54,7 @@ jobs:
         run: |
           $name = "kastell-$env:GITHUB_REF_NAME-${{ matrix.target }}"
           New-Item -ItemType Directory $name | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/kastell.exe", LICENSE, README.md $name
+          Copy-Item "target/${{ matrix.target }}/release/kastell.exe", "target/${{ matrix.target }}/release/kastell-mcp.exe", LICENSE, README.md $name
           Compress-Archive -Path $name -DestinationPath "$name.zip"
           "ASSET=$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
       - uses: actions/upload-artifact@v4

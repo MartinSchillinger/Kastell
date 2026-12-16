@@ -108,6 +108,14 @@ impl Request {
             action,
         }
     }
+
+    /// True once nobody can still be waiting for the answer, for example
+    /// because the MCP server that asked was stopped.
+    pub fn is_stale(&self, now: SystemTime) -> bool {
+        let now = now.duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let age = i64::try_from(now).unwrap_or(i64::MAX).saturating_sub(self.created_at);
+        age > i64::try_from(REQUEST_TIMEOUT.as_secs()).unwrap_or(i64::MAX) + 5
+    }
 }
 
 #[cfg(test)]
@@ -136,5 +144,17 @@ mod tests {
         assert!(json.contains("\"type\":\"send\""));
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request);
         assert_eq!(RequestStatus::parse("approved"), Some(RequestStatus::Approved));
+    }
+
+    #[test]
+    fn requests_go_stale_after_the_timeout() {
+        let request = Request::new(
+            AccountId::new(),
+            Action::Delete { thread_id: "t".into(), mailbox_id: "a".into(), subject: "Hi".into() },
+        );
+        let now = SystemTime::now();
+        assert!(!request.is_stale(now));
+        assert!(!request.is_stale(now + REQUEST_TIMEOUT));
+        assert!(request.is_stale(now + REQUEST_TIMEOUT + Duration::from_secs(10)));
     }
 }

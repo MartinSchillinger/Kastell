@@ -124,6 +124,8 @@ mod tests {
         ("date", "1.1."),
         ("addresses", "a"),
         ("account", "a@b.c"),
+        ("subject", "s"),
+        ("recipients", "r"),
     ];
 
     #[test]
