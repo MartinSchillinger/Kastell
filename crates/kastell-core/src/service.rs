@@ -103,7 +103,9 @@ impl Kastell {
     ) -> Result<Account> {
         let redirect = LoopbackRedirect::bind().await?;
         let client_id = match &metadata.registration_endpoint {
-            Some(endpoint) => oauth::register_client(&self.http, endpoint, redirect.redirect_uri()).await?,
+            Some(endpoint) => {
+                oauth::register_client(&self.http, endpoint, redirect.redirect_uri(), &metadata.scopes()).await?
+            }
             None => oauth::DEFAULT_CLIENT_ID.to_owned(),
         };
         let request =
