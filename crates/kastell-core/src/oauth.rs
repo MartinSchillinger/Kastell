@@ -150,16 +150,21 @@ pub fn authorization_request(
 }
 
 /// Registers Kastell as a public native client (RFC 7591).
+///
+/// The scopes must be part of the registration: Stalwart only grants a
+/// dynamically registered client the scopes it registered with and
+/// answers `invalid_scope` otherwise.
 pub async fn register_client(
     http: &reqwest::Client,
     registration_endpoint: &Url,
     redirect_uri: &Url,
+    scopes: &[&str],
 ) -> Result<String> {
     #[derive(Deserialize)]
     struct Registered {
         client_id: String,
     }
-    let body = serde_json::json!({
+    let mut body = serde_json::json!({
         "client_name": "Kastell",
         "application_type": "native",
         "redirect_uris": [redirect_uri],
@@ -167,6 +172,9 @@ pub async fn register_client(
         "response_types": ["code"],
         "token_endpoint_auth_method": "none",
     });
+    if !scopes.is_empty() {
+        body["scope"] = serde_json::json!(scopes.join(" "));
+    }
     let response = http.post(registration_endpoint.clone()).json(&body).send().await?;
     if !response.status().is_success() {
         return Err(Error::OAuth(format!("client registration failed with HTTP {}", response.status())));
@@ -493,6 +501,7 @@ mod tests {
             Mock::given(method("POST"))
                 .and(path("/auth/register"))
                 .and(body_string_contains("\"token_endpoint_auth_method\":\"none\""))
+                .and(body_string_contains("\"scope\":\"offline_access urn:ietf:params:oauth:scope:mail"))
                 .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"client_id": "dyn-123"})))
                 .mount(&server)
                 .await;
@@ -516,10 +525,11 @@ mod tests {
 
             let http = reqwest::Client::new();
             let redirect = Url::parse("http://127.0.0.1:9/callback").unwrap();
-            let client_id = register_client(&http, &base.join("/auth/register").unwrap(), &redirect).await.unwrap();
+            let mut metadata = stalwart_metadata();
+            let register = base.join("/auth/register").unwrap();
+            let client_id = register_client(&http, &register, &redirect, &metadata.scopes()).await.unwrap();
             assert_eq!(client_id, "dyn-123");
 
-            let mut metadata = stalwart_metadata();
             metadata.token_endpoint = base.join("/auth/token").unwrap();
             let request = authorization_request(&metadata, &client_id, &redirect, None);
             let tokens = exchange_code(&http, &metadata.token_endpoint, &request, "code-1").await.unwrap();

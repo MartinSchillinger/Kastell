@@ -55,6 +55,34 @@ async fn discovery_finds_jmap_and_prefers_oauth() {
     assert!(metadata.scopes().contains(&"urn:ietf:params:oauth:scope:mail"));
 }
 
+/// Stalwart grants a dynamically registered client only the scopes it
+/// registered with. Checked with the device endpoint, which validates the
+/// scopes the same way as the browser sign-in but needs no browser.
+#[tokio::test]
+async fn registered_client_may_request_mail_scopes() {
+    let Some(server) = server() else { return };
+    let http = http_client();
+    let origin = Url::parse(&server.session_url.origin().ascii_serialization()).unwrap();
+    let metadata = kastell_core::oauth::fetch_metadata(&http, &origin).await.unwrap().unwrap();
+    let redirect = Url::parse("http://127.0.0.1:9/callback").unwrap();
+    let registration = metadata.registration_endpoint.as_ref().unwrap();
+    let scopes = metadata.scopes();
+    assert!(scopes.contains(&"urn:ietf:params:oauth:scope:mail"));
+    let client_id = kastell_core::oauth::register_client(&http, registration, &redirect, &scopes).await.unwrap();
+
+    let device = origin.join("/auth/device").unwrap();
+    let answer: serde_json::Value = http
+        .post(device)
+        .form(&[("client_id", client_id.as_str()), ("scope", scopes.join(" ").as_str())])
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert!(answer.get("device_code").is_some(), "scopes rejected: {answer}");
+}
+
 #[tokio::test]
 async fn password_sign_in_loads_mailboxes() {
     let Some(server) = server() else { return };
