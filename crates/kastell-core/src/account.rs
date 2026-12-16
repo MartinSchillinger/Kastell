@@ -1,0 +1,176 @@
+//! Configured mail accounts.
+//!
+//! An [`Account`] holds everything Kastell needs to reconnect to a server,
+//! except secrets: passwords and tokens live in the keychain (see
+//! [`crate::secrets`]).
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use url::Url;
+use uuid::Uuid;
+
+use crate::{Error, Result};
+
+/// Local identifier of an account. Independent of any server-side id.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AccountId(pub Uuid);
+
+impl AccountId {
+    pub fn new() -> Self {
+        Self(Uuid::new_v4())
+    }
+}
+
+impl Default for AccountId {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl fmt::Display for AccountId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+/// A validated email address, split into local part and domain.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct EmailAddress {
+    local: String,
+    domain: String,
+}
+
+impl EmailAddress {
+    /// Parses and validates an address such as `martin@example.org`.
+    ///
+    /// The check is deliberately pragmatic: one `@`, a non-empty local part,
+    /// a domain with at least one dot, and no whitespace. The domain is
+    /// lower-cased.
+    pub fn parse(input: &str) -> Result<Self> {
+        let input = input.trim();
+        let invalid = || Error::InvalidEmail(input.to_owned());
+        let (local, domain) = input.rsplit_once('@').ok_or_else(invalid)?;
+        let domain = domain.trim_end_matches('.').to_ascii_lowercase();
+        let valid_local = !local.is_empty() && !local.contains(['@', ' ', '\t']);
+        let valid_domain = domain.contains('.')
+            && domain.split('.').all(|label| {
+                !label.is_empty()
+                    && !label.starts_with('-')
+                    && !label.ends_with('-')
+                    && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+            });
+        if !valid_local || !valid_domain {
+            return Err(invalid());
+        }
+        Ok(Self { local: local.to_owned(), domain })
+    }
+
+    pub fn local_part(&self) -> &str {
+        &self.local
+    }
+
+    pub fn domain(&self) -> &str {
+        &self.domain
+    }
+}
+
+impl fmt::Display for EmailAddress {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}@{}", self.local, self.domain)
+    }
+}
+
+/// How Kastell signs in to the server of an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum AuthMethod {
+    /// HTTP Basic authentication with a password or app password.
+    Password { username: String },
+    /// OAuth 2.0. Access and refresh tokens are kept in the keychain.
+    OAuth {
+        client_id: String,
+        token_endpoint: Url,
+        #[serde(default)]
+        revocation_endpoint: Option<Url>,
+    },
+}
+
+/// A configured account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Account {
+    pub id: AccountId,
+    pub email: EmailAddress,
+    /// Name shown in the sidebar. Defaults to the email address.
+    pub display_name: String,
+    /// The JMAP session resource (RFC 8620, section 2).
+    pub session_url: Url,
+    pub auth: AuthMethod,
+}
+
+impl Account {
+    pub fn new(email: EmailAddress, session_url: Url, auth: AuthMethod) -> Self {
+        Self { id: AccountId::new(), display_name: email.to_string(), email, session_url, auth }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_valid_addresses() {
+        let email = EmailAddress::parse("  Martin@Example.ORG ").unwrap();
+        assert_eq!(email.local_part(), "Martin");
+        assert_eq!(email.domain(), "example.org");
+        assert_eq!(email.to_string(), "Martin@example.org");
+
+        let email = EmailAddress::parse("first.last+tag@mail.sub-domain.example.de").unwrap();
+        assert_eq!(email.domain(), "mail.sub-domain.example.de");
+    }
+
+    #[test]
+    fn accepts_internationalised_domains() {
+        let email = EmailAddress::parse("post@bücher.de").unwrap();
+        assert_eq!(email.domain(), "bücher.de");
+    }
+
+    #[test]
+    fn rejects_invalid_addresses() {
+        for input in [
+            "",
+            "martin",
+            "@example.org",
+            "martin@",
+            "martin@localhost",
+            "mar tin@example.org",
+            "martin@exa mple.org",
+            "martin@-example.org",
+            "martin@example..org",
+        ] {
+            assert!(EmailAddress::parse(input).is_err(), "{input:?} should be rejected");
+        }
+    }
+
+    #[test]
+    fn account_roundtrips_through_json() {
+        let account = Account::new(
+            EmailAddress::parse("martin@example.org").unwrap(),
+            Url::parse("https://mail.example.org/.well-known/jmap").unwrap(),
+            AuthMethod::OAuth {
+                client_id: "kastell".into(),
+                token_endpoint: Url::parse("https://mail.example.org/auth/token").unwrap(),
+                revocation_endpoint: None,
+            },
+        );
+        let json = serde_json::to_string(&account).unwrap();
+        let back: Account = serde_json::from_str(&json).unwrap();
+        assert_eq!(account, back);
+        assert_eq!(back.display_name, "martin@example.org");
+    }
+
+    #[test]
+    fn account_ids_are_unique() {
+        assert_ne!(AccountId::new(), AccountId::new());
+    }
+}

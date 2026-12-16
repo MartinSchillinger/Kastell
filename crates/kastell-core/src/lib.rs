@@ -1,0 +1,24 @@
+//! UI-independent core of the Kastell mail client.
+//!
+//! The core knows nothing about any user interface. The desktop app (and later
+//! native mobile apps via an FFI layer) build on top of it.
+//!
+//! * [`discovery`] finds the JMAP server and the supported sign-in methods for
+//!   an email address.
+//! * [`oauth`] implements the OAuth 2.0 authorization code flow with PKCE and a
+//!   loopback redirect (RFC 7636, RFC 8252), plus dynamic client registration.
+//! * [`jmap`] is a small typed JMAP client (RFC 8620, RFC 8621).
+//! * [`account`] and [`store`] hold the configured accounts and the local cache.
+//! * [`secrets`] keeps passwords and tokens in the operating system keychain.
+
+pub mod account;
+pub mod discovery;
+pub mod error;
+pub mod http;
+pub mod jmap;
+pub mod oauth;
+pub mod secrets;
+pub mod service;
+pub mod store;
+
+pub use error::{Error, Result};

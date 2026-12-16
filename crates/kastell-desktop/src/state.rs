@@ -1,0 +1,101 @@
+//! Global app state and the bridge between GPUI and the async core.
+
+use std::future::Future;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use kastell_core::http::{self, HttpOptions};
+use kastell_core::secrets::{KeychainStore, MemoryStore, SecretStore};
+use kastell_core::service::Kastell;
+use kastell_core::store::Store;
+
+/// Shared state, stored as a GPUI global.
+#[derive(Clone)]
+pub struct AppState {
+    pub core: Arc<Kastell>,
+    runtime: Arc<tokio::runtime::Runtime>,
+}
+
+impl gpui_kit::Global for AppState {}
+
+impl AppState {
+    /// Opens the database in the user's data directory and uses the system keychain.
+    pub fn load() -> kastell_core::Result<Self> {
+        let store = Store::open(&database_path())?;
+        Self::with(store, Arc::new(KeychainStore::new()), &HttpOptions::default())
+    }
+
+    /// An in-memory state for tests.
+    pub fn in_memory() -> Self {
+        Self::in_memory_with(HttpOptions::default())
+    }
+
+    /// An in-memory state with custom HTTP options, for tests against a
+    /// local server with a self-signed certificate.
+    pub fn in_memory_with(http: HttpOptions) -> Self {
+        let store = Store::open_in_memory().expect("in-memory database");
+        Self::with(store, Arc::new(MemoryStore::default()), &http).expect("state")
+    }
+
+    fn with(store: Store, secrets: Arc<dyn SecretStore>, http: &HttpOptions) -> kastell_core::Result<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("kastell-core")
+            .enable_all()
+            .build()?;
+        let core = Kastell::new(http::client(http)?, store, secrets);
+        Ok(Self { core: Arc::new(core), runtime: Arc::new(runtime) })
+    }
+
+    /// Runs a core future on the Tokio runtime. The returned future can be
+    /// awaited from GPUI tasks, which do not run on Tokio.
+    pub fn run<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = T> + Send + 'static,
+    ) -> impl Future<Output = T> + 'static {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.runtime.spawn(async move {
+            let _ = tx.send(future.await);
+        });
+        async move { rx.await.expect("core task was cancelled") }
+    }
+}
+
+fn database_path() -> PathBuf {
+    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Kastell").join("kastell.db")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_bridges_tokio_futures() {
+        let state = AppState::in_memory();
+        let value = futures_lite_block_on(state.run(async {
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            42
+        }));
+        assert_eq!(value, 42);
+        assert!(state.core.accounts().unwrap().is_empty());
+    }
+
+    /// Polls a future to completion on the current thread without Tokio,
+    /// like GPUI's executor would.
+    fn futures_lite_block_on<T>(future: impl Future<Output = T>) -> T {
+        let mut future = std::pin::pin!(future);
+        let waker = std::task::Waker::noop();
+        let mut context = std::task::Context::from_waker(waker);
+        loop {
+            if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+                return value;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+    }
+
+    #[test]
+    fn database_lives_in_a_kastell_folder() {
+        assert!(database_path().ends_with("Kastell/kastell.db"));
+    }
+}

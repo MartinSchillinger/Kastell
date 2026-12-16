@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# Starts a throwaway Stalwart server in Docker for Kastell's integration tests.
+#
+# Usage: scripts/stalwart-test-server.sh [start|stop]
+#
+# After "start", export the printed variables and run:
+#   cargo test -p kastell-core --test stalwart
+set -euo pipefail
+
+NAME=kastell-stalwart
+IMAGE=${STALWART_IMAGE:-stalwartlabs/stalwart:v1}
+ADMIN_PW=kastell-bootstrap-pw
+USER_NAME=martin
+USER_PW=kastell-test-pw
+DOMAIN=kastell.test
+
+if [[ "${1:-start}" == "stop" ]]; then
+  docker rm -f "$NAME" >/dev/null 2>&1 || true
+  exit 0
+fi
+
+docker rm -f "$NAME" >/dev/null 2>&1 || true
+docker run -d --name "$NAME" -e STALWART_RECOVERY_ADMIN="admin:$ADMIN_PW" \
+  -p 8080:8080 -p 443:443 "$IMAGE" >/dev/null
+
+wait_for() {
+  for _ in $(seq 1 60); do
+    if curl -skf -o /dev/null "$1"; then return 0; fi
+    sleep 1
+  done
+  echo "Stalwart did not answer at $1" >&2
+  docker logs "$NAME" >&2
+  exit 1
+}
+
+jmap() { # jmap <user:password> <json>
+  curl -sSfL -u "$1" -H 'Content-Type: application/json' http://localhost:8080/jmap/ -d "$2"
+}
+
+wait_for http://localhost:8080/jmap/session
+
+# Finish the setup wizard headlessly. The hostname must be "localhost",
+# because Stalwart puts it into the URLs of the JMAP session.
+bootstrap=$(jmap "admin:$ADMIN_PW" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
+  "methodCalls":[["x:Bootstrap/set",{"update":{"singleton":{"defaultHostname":"localhost",
+  "defaultDomain":"'"$DOMAIN"'","requestTlsCertificate":false,"generateDkimKeys":false}}},"c1"]]}')
+admin=$(python3 -c 'import json,sys; u=json.load(sys.stdin)["methodResponses"][0][1]["updated"]["singleton"]; print(u["username"]+":"+u["secret"])' <<<"$bootstrap")
+
+docker restart "$NAME" >/dev/null
+wait_for https://localhost/jmap/session
+
+domain_id=$(jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
+  "methodCalls":[["x:Domain/query",{},"a"]]}' |
+  python3 -c 'import json,sys; print(json.load(sys.stdin)["methodResponses"][0][1]["ids"][0])')
+
+jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
+  "methodCalls":[["x:Account/set",{"create":{"u":{"@type":"User","name":"'"$USER_NAME"'",
+  "domainId":"'"$domain_id"'","credentials":{"0":{"@type":"Password","secret":"'"$USER_PW"'"}}}}},"c1"]]}' >/dev/null
+
+cat <<VARS
+KASTELL_TEST_JMAP_URL=https://localhost/.well-known/jmap
+KASTELL_TEST_EMAIL=$USER_NAME@$DOMAIN
+KASTELL_TEST_PASSWORD=$USER_PW
+VARS

@@ -1,0 +1,32 @@
+[package]
+name = "kastell-desktop"
+description = "Kastell desktop mail client (GPUI)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "kastell"
+path = "src/main.rs"
+
+[dependencies]
+kastell-core.workspace = true
+dirs.workspace = true
+fluent-bundle.workspace = true
+gpui-kit.workspace = true
+open.workspace = true
+sys-locale.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+unic-langid.workspace = true
+url.workspace = true
+
+[dev-dependencies]
+fluent-syntax = "0.12"
+serde_json.workspace = true
+gpui-kit = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

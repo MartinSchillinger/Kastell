@@ -1,0 +1,36 @@
+app-title = Kastell
+
+sidebar-accounts = Accounts
+sidebar-add-account = Add account
+sidebar-unread = { $count } unread
+
+empty-title = Welcome to Kastell
+empty-body = Add your first account to get started.
+content-placeholder = Select a mailbox on the left.
+
+add-account-title = Add account
+add-account-email-label = Email address
+add-account-email-placeholder = name@example.com
+add-account-continue = Continue
+add-account-cancel = Cancel
+add-account-back = Back
+add-account-searching = Looking for the server for { $domain } …
+add-account-found = Server found: { $host }
+add-account-oauth-button = Sign in with browser
+add-account-oauth-hint = Kastell opens your browser. You enter your password directly with your server.
+add-account-oauth-waiting = Waiting for sign-in in the browser …
+add-account-use-password = Use a password instead
+add-account-username-label = Username
+add-account-password-label = Password or app password
+add-account-sign-in = Sign in
+add-account-signing-in = Signing in …
+add-account-manual-hint = The server could not be found automatically. Enter the address of your server.
+add-account-server-label = Server address
+add-account-server-placeholder = mail.example.com
+add-account-check-server = Check server
+
+error-invalid-email = That is not a valid email address.
+error-invalid-server = That is not a valid server address.
+error-server-not-found = No JMAP server was found for { $domain }.
+error-unauthorized = Sign-in failed. Please check username and password.
+error-generic = Something went wrong: { $details }
