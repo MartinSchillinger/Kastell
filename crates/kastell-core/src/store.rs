@@ -6,10 +6,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Result;
 use crate::account::{Account, AccountId};
-use crate::jmap::{Mailbox, sort_for_display};
+use crate::jmap::{Email, EmailPage, Mailbox, sort_for_display};
 
 /// Schema migrations. Index `i` upgrades the database to version `i + 1`.
-const MIGRATIONS: &[&str] = &["
+const MIGRATIONS: &[&str] = &[
+    "
     CREATE TABLE accounts (
         id       TEXT PRIMARY KEY,
         position INTEGER NOT NULL,
@@ -21,7 +22,28 @@ const MIGRATIONS: &[&str] = &["
         data       TEXT NOT NULL,
         PRIMARY KEY (account_id, id)
     );
-"];
+",
+    "
+    CREATE TABLE emails (
+        account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        id          TEXT NOT NULL,
+        thread_id   TEXT NOT NULL,
+        received_at TEXT NOT NULL,
+        has_body    INTEGER NOT NULL,
+        data        TEXT NOT NULL,
+        PRIMARY KEY (account_id, id)
+    );
+    CREATE INDEX emails_by_thread ON emails (account_id, thread_id);
+    CREATE TABLE mailbox_listing (
+        account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        mailbox_id  TEXT NOT NULL,
+        position    INTEGER NOT NULL,
+        email_id    TEXT NOT NULL,
+        thread_size INTEGER NOT NULL,
+        PRIMARY KEY (account_id, mailbox_id, position)
+    );
+",
+];
 
 pub struct Store {
     conn: Connection,
@@ -121,6 +143,147 @@ impl Store {
     }
 }
 
+/// A cached conversation entry of a mailbox listing.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListingEntry {
+    pub email: Email,
+    pub thread_size: usize,
+}
+
+impl Store {
+    /// Stores emails. Bodies already cached are kept when the new copy is
+    /// only a summary, so list refreshes do not throw away opened messages.
+    pub fn save_emails(&self, account: AccountId, emails: &[Email], with_body: bool) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for email in emails {
+            let mut email = email.clone();
+            if !with_body {
+                let cached: Option<String> = tx
+                    .query_row(
+                        "SELECT data FROM emails WHERE account_id = ?1 AND id = ?2 AND has_body = 1",
+                        params![account.to_string(), email.id],
+                        |row| row.get(0),
+                    )
+                    .optional()?;
+                if let Some(cached) = cached {
+                    let cached: Email = serde_json::from_str(&cached)?;
+                    email.bcc = cached.bcc;
+                    email.text_body = cached.text_body;
+                    email.html_body = cached.html_body;
+                    email.attachments = cached.attachments;
+                    email.body_values = cached.body_values;
+                }
+            }
+            let has_body = with_body || !email.body_values.is_empty();
+            tx.execute(
+                "INSERT INTO emails (account_id, id, thread_id, received_at, has_body, data)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(account_id, id) DO UPDATE SET thread_id = excluded.thread_id,
+                     received_at = excluded.received_at, has_body = excluded.has_body, data = excluded.data",
+                params![
+                    account.to_string(),
+                    email.id,
+                    email.thread_id,
+                    email.received_at,
+                    has_body,
+                    serde_json::to_string(&email)?
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Stores one page of a mailbox listing. A page at position 0 replaces
+    /// the whole cached listing; later pages replace their range.
+    pub fn save_page(&self, account: AccountId, mailbox_id: &str, page: &EmailPage) -> Result<()> {
+        self.save_emails(account, &page.emails, false)?;
+        let tx = self.conn.unchecked_transaction()?;
+        let start = i64::try_from(page.position).unwrap_or(i64::MAX);
+        tx.execute(
+            "DELETE FROM mailbox_listing WHERE account_id = ?1 AND mailbox_id = ?2 AND position >= ?3",
+            params![account.to_string(), mailbox_id, start],
+        )?;
+        {
+            let mut insert = tx.prepare(
+                "INSERT INTO mailbox_listing (account_id, mailbox_id, position, email_id, thread_size)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )?;
+            for (offset, email) in page.emails.iter().enumerate() {
+                let size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
+                insert.execute(params![
+                    account.to_string(),
+                    mailbox_id,
+                    start + i64::try_from(offset).unwrap_or(0),
+                    email.id,
+                    i64::try_from(size).unwrap_or(1)
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The cached listing of a mailbox, newest first.
+    pub fn listing(&self, account: AccountId, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.data, l.thread_size FROM mailbox_listing l
+             JOIN emails e ON e.account_id = l.account_id AND e.id = l.email_id
+             WHERE l.account_id = ?1 AND l.mailbox_id = ?2 ORDER BY l.position LIMIT ?3",
+        )?;
+        let rows = stmt
+            .query_map(params![account.to_string(), mailbox_id, i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+            })?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (data, size) = row?;
+            entries.push(ListingEntry {
+                email: serde_json::from_str(&data)?,
+                thread_size: usize::try_from(size).unwrap_or(1),
+            });
+        }
+        Ok(entries)
+    }
+
+    /// The cached emails of a conversation with bodies, oldest first. Empty
+    /// if any message of it has not been opened yet.
+    pub fn thread(&self, account: AccountId, thread_id: &str) -> Result<Vec<Email>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT data, has_body FROM emails WHERE account_id = ?1 AND thread_id = ?2 ORDER BY received_at, id",
+        )?;
+        let rows =
+            stmt.query_map(params![account.to_string(), thread_id], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?;
+        let mut emails = Vec::new();
+        for row in rows {
+            let (data, has_body): (String, bool) = row?;
+            if !has_body {
+                return Ok(Vec::new());
+            }
+            emails.push(serde_json::from_str(&data)?);
+        }
+        Ok(emails)
+    }
+
+    /// Updates a cached email in place, for example after marking it read.
+    pub fn update_email(&self, account: AccountId, email_id: &str, update: impl FnOnce(&mut Email)) -> Result<()> {
+        let data: Option<(String, bool)> = self
+            .conn
+            .query_row(
+                "SELECT data, has_body FROM emails WHERE account_id = ?1 AND id = ?2",
+                params![account.to_string(), email_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if let Some((data, has_body)) = data {
+            let mut email: Email = serde_json::from_str(&data)?;
+            update(&mut email);
+            self.save_emails(account, &[email], has_body)?;
+        }
+        Ok(())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -185,6 +348,64 @@ mod tests {
 
         store.delete_account(b.id).unwrap();
         assert!(store.mailboxes(b.id).unwrap().is_empty());
+    }
+
+    fn email(id: &str, thread: &str, received: &str, body: Option<&str>) -> Email {
+        let mut value = serde_json::json!({"id": id, "threadId": thread, "receivedAt": received, "subject": id});
+        if let Some(body) = body {
+            value["textBody"] = serde_json::json!([{"partId": "1", "type": "text/plain"}]);
+            value["bodyValues"] = serde_json::json!({"1": {"value": body}});
+        }
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn page(position: u64, emails: Vec<Email>) -> EmailPage {
+        let thread_sizes = emails.iter().map(|e| (e.thread_id.clone(), 2)).collect();
+        EmailPage { emails, thread_sizes, position, total: None, query_state: "s".into() }
+    }
+
+    #[test]
+    fn caches_listing_pages() {
+        let store = Store::open_in_memory().unwrap();
+        let acc = account("a@example.org");
+        store.save_account(&acc).unwrap();
+        let first = page(0, vec![email("e3", "t3", "3", None), email("e2", "t2", "2", None)]);
+        store.save_page(acc.id, "inbox", &first).unwrap();
+        store.save_page(acc.id, "inbox", &page(2, vec![email("e1", "t1", "1", None)])).unwrap();
+
+        let listing = store.listing(acc.id, "inbox", 10).unwrap();
+        let ids: Vec<_> = listing.iter().map(|e| e.email.id.as_str()).collect();
+        assert_eq!(ids, ["e3", "e2", "e1"]);
+        assert_eq!(listing[0].thread_size, 2);
+        assert_eq!(store.listing(acc.id, "inbox", 2).unwrap().len(), 2);
+        assert!(store.listing(acc.id, "other", 10).unwrap().is_empty());
+
+        // A fresh first page replaces everything after it.
+        store.save_page(acc.id, "inbox", &page(0, vec![email("e4", "t4", "4", None)])).unwrap();
+        assert_eq!(store.listing(acc.id, "inbox", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn keeps_bodies_when_summaries_refresh() {
+        let store = Store::open_in_memory().unwrap();
+        let acc = account("a@example.org");
+        store.save_account(&acc).unwrap();
+        store.save_emails(acc.id, &[email("e1", "t", "1", Some("Hallo"))], true).unwrap();
+        store.save_emails(acc.id, &[email("e2", "t", "2", None)], false).unwrap();
+        assert!(store.thread(acc.id, "t").unwrap().is_empty(), "e2 has no body yet");
+
+        store.save_emails(acc.id, &[email("e2", "t", "2", Some("Antwort"))], true).unwrap();
+        let mut summary = email("e1", "t", "1", None);
+        summary.keywords.insert("$seen".into(), true);
+        store.save_emails(acc.id, &[summary], false).unwrap();
+
+        let thread = store.thread(acc.id, "t").unwrap();
+        assert_eq!(thread.len(), 2);
+        assert_eq!(thread[0].text().as_deref(), Some("Hallo"), "body kept");
+        assert!(!thread[0].is_unread(), "summary fields updated");
+
+        store.update_email(acc.id, "e2", |e| e.subject = Some("neu".into())).unwrap();
+        assert_eq!(store.thread(acc.id, "t").unwrap()[1].subject.as_deref(), Some("neu"));
     }
 
     #[test]

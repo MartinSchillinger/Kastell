@@ -2,7 +2,10 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use url::Url;
 
-use super::{Mailbox, Session, capability, mailbox::sort_for_display};
+use std::collections::BTreeMap;
+
+use super::email::{BODY_PROPERTIES, SUMMARY_PROPERTIES};
+use super::{Email, EmailPage, Mailbox, Session, Thread, capability, mailbox::sort_for_display};
 use crate::{Error, Result};
 
 /// Credentials sent with every JMAP request.
@@ -129,18 +132,138 @@ impl JmapClient {
         Ok(response.list)
     }
 
+    /// The id of the primary mail account.
+    pub fn mail_account_id(&self) -> Result<String> {
+        self.session
+            .primary_account(capability::MAIL)
+            .map(str::to_owned)
+            .ok_or_else(|| Error::MissingCapability(capability::MAIL.into()))
+    }
+
     /// All mailboxes of the primary mail account, sorted for display.
     pub async fn mailboxes(&self) -> Result<Vec<Mailbox>> {
-        let account_id = self
-            .session
-            .primary_account(capability::MAIL)
-            .ok_or_else(|| Error::MissingCapability(capability::MAIL.into()))?
-            .to_owned();
+        let account_id = self.mail_account_id()?;
         let mut list: Vec<Mailbox> =
             self.get_all(&[capability::CORE, capability::MAIL], "Mailbox/get", &account_id).await?;
         sort_for_display(&mut list);
         Ok(list)
     }
+}
+
+impl JmapClient {
+    /// One page of a mailbox, one entry per conversation, newest first.
+    pub async fn mailbox_page(&self, mailbox_id: &str, position: u64, limit: u64) -> Result<EmailPage> {
+        let account = self.mail_account_id()?;
+        let calls = [
+            MethodCall(
+                "Email/query".into(),
+                json!({
+                    "accountId": account,
+                    "filter": {"inMailbox": mailbox_id},
+                    "sort": [{"property": "receivedAt", "isAscending": false}],
+                    "collapseThreads": true,
+                    "position": position,
+                    "limit": limit,
+                    "calculateTotal": true
+                }),
+                "q".into(),
+            ),
+            MethodCall(
+                "Email/get".into(),
+                json!({
+                    "accountId": account,
+                    "#ids": {"resultOf": "q", "name": "Email/query", "path": "/ids"},
+                    "properties": SUMMARY_PROPERTIES
+                }),
+                "g".into(),
+            ),
+            MethodCall(
+                "Thread/get".into(),
+                json!({
+                    "accountId": account,
+                    "#ids": {"resultOf": "g", "name": "Email/get", "path": "/list/*/threadId"}
+                }),
+                "t".into(),
+            ),
+        ];
+        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
+        let query = response_args(&responses, "q")?;
+        let ids: Vec<String> = serde_json::from_value(query["ids"].clone())?;
+        let emails: GetResponse<Email> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
+        let threads: GetResponse<Thread> = serde_json::from_value(response_args(&responses, "t")?.clone())?;
+        Ok(EmailPage {
+            emails: order_by_ids(emails.list, &ids),
+            thread_sizes: threads.list.into_iter().map(|t| (t.id, t.email_ids.len())).collect(),
+            position: query["position"].as_u64().unwrap_or(position),
+            total: query["total"].as_u64(),
+            query_state: query["queryState"].as_str().unwrap_or_default().to_owned(),
+        })
+    }
+
+    /// All emails of a conversation with their bodies, oldest first.
+    pub async fn thread_emails(&self, thread_id: &str) -> Result<Vec<Email>> {
+        let account = self.mail_account_id()?;
+        let properties: Vec<&str> = SUMMARY_PROPERTIES.iter().chain(BODY_PROPERTIES).copied().collect();
+        let calls = [
+            MethodCall("Thread/get".into(), json!({"accountId": account, "ids": [thread_id]}), "t".into()),
+            MethodCall(
+                "Email/get".into(),
+                json!({
+                    "accountId": account,
+                    "#ids": {"resultOf": "t", "name": "Thread/get", "path": "/list/*/emailIds"},
+                    "properties": properties,
+                    "fetchTextBodyValues": true,
+                    "fetchHTMLBodyValues": true,
+                    "maxBodyValueBytes": MAX_BODY_BYTES
+                }),
+                "g".into(),
+            ),
+        ];
+        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
+        let threads: GetResponse<Thread> = serde_json::from_value(response_args(&responses, "t")?.clone())?;
+        let order = threads.list.into_iter().next().map(|t| t.email_ids).unwrap_or_default();
+        let emails: GetResponse<Email> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
+        Ok(order_by_ids(emails.list, &order))
+    }
+
+    /// Sets or clears a keyword such as `$seen` on several emails.
+    pub async fn set_keyword(&self, email_ids: &[String], keyword: &str, value: bool) -> Result<()> {
+        let account = self.mail_account_id()?;
+        let patch = if value { Value::Bool(true) } else { Value::Null };
+        let update: serde_json::Map<String, Value> =
+            email_ids.iter().map(|id| (id.clone(), json!({ format!("keywords/{keyword}"): patch }))).collect();
+        let calls = [MethodCall("Email/set".into(), json!({"accountId": account, "update": update}), "s".into())];
+        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
+        check_set_errors(response_args(&responses, "s")?, "notUpdated")
+    }
+}
+
+/// Bodies larger than this are truncated by the server.
+const MAX_BODY_BYTES: u64 = 2_000_000;
+
+fn response_args<'a>(responses: &'a [MethodResponse], call_id: &str) -> Result<&'a Value> {
+    responses.iter().find(|r| r.2 == call_id).map(|r| &r.1).ok_or_else(|| Error::Jmap {
+        kind: "serverFail".into(),
+        description: format!("no response for call {call_id}"),
+    })
+}
+
+/// Reports the first entry of `notCreated`, `notUpdated` or `notDestroyed`.
+fn check_set_errors(args: &Value, field: &str) -> Result<()> {
+    if let Some((_, error)) = args.get(field).and_then(Value::as_object).and_then(|m| m.iter().next()) {
+        return Err(Error::Jmap {
+            kind: error["type"].as_str().unwrap_or("unknown").to_owned(),
+            description: error["description"].as_str().unwrap_or_default().to_owned(),
+        });
+    }
+    Ok(())
+}
+
+/// Puts `items` into the order of `ids`. Servers may return `/get` results
+/// in any order; unknown ids are skipped.
+fn order_by_ids(items: Vec<Email>, ids: &[String]) -> Vec<Email> {
+    let mut by_id: BTreeMap<String, Email> = items.into_iter().map(|e| (e.id.clone(), e)).collect();
+    ids.iter().filter_map(|id| by_id.remove(id)).collect()
 }
 
 /// Fetches a JMAP session resource, with or without credentials.
@@ -194,6 +317,21 @@ mod tests {
             resolve_server_url(&session, "https://api.example.org/jmap/").unwrap().as_str(),
             "https://api.example.org/jmap/"
         );
+    }
+
+    #[test]
+    fn orders_get_results_by_ids_and_skips_missing() {
+        let email = |id: &str| -> Email { serde_json::from_value(json!({"id": id})).unwrap() };
+        let ordered = order_by_ids(vec![email("b"), email("a"), email("c")], &["c".into(), "x".into(), "a".into()]);
+        let ids: Vec<_> = ordered.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, ["c", "a"]);
+    }
+
+    #[test]
+    fn reports_set_errors() {
+        assert!(check_set_errors(&json!({"updated": {"a": null}}), "notUpdated").is_ok());
+        let err = check_set_errors(&json!({"notUpdated": {"a": {"type": "notFound"}}}), "notUpdated").unwrap_err();
+        assert!(matches!(err, Error::Jmap { kind, .. } if kind == "notFound"));
     }
 
     #[test]

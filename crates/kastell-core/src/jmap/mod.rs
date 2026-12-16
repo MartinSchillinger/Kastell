@@ -4,10 +4,12 @@
 //! contacts, Sieve) are added as the app needs them.
 
 mod client;
+mod email;
 mod mailbox;
 mod session;
 
 pub use client::{Credentials, JmapClient, MethodCall, MethodResponse};
+pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, keyword};
 pub use mailbox::{Mailbox, MailboxRole, sort_for_display};
 pub use session::{Session, SessionAccount};
 

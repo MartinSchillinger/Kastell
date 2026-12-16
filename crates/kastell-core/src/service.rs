@@ -7,10 +7,10 @@ use url::Url;
 
 use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
 use crate::discovery::Discovery;
-use crate::jmap::{Credentials, JmapClient, Mailbox};
+use crate::jmap::{Credentials, Email, JmapClient, Mailbox, keyword};
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
-use crate::store::Store;
+use crate::store::{ListingEntry, Store};
 use crate::{Error, Result};
 
 /// How long Kastell waits for the browser sign-in to finish.
@@ -158,6 +158,55 @@ impl Kastell {
         let mailboxes = self.connect(account).await?.mailboxes().await?;
         self.store().replace_mailboxes(account.id, &mailboxes)?;
         Ok(mailboxes)
+    }
+
+    /// The cached conversations of a mailbox, for instant display.
+    pub fn cached_listing(&self, account: AccountId, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        self.store().listing(account, mailbox_id, limit)
+    }
+
+    /// Fetches the newest conversations of a mailbox and updates the cache.
+    pub async fn sync_listing(&self, account: &Account, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let client = self.connect(account).await?;
+        let page = client.mailbox_page(mailbox_id, 0, limit as u64).await?;
+        let store = self.store();
+        store.save_page(account.id, mailbox_id, &page)?;
+        store.listing(account.id, mailbox_id, limit)
+    }
+
+    /// Loads a conversation with bodies. Falls back to the cache when the
+    /// server cannot be reached.
+    pub async fn open_thread(&self, account: &Account, thread_id: &str) -> Result<Vec<Email>> {
+        let fetched = match self.connect(account).await {
+            Ok(client) => client.thread_emails(thread_id).await,
+            Err(e) => Err(e),
+        };
+        match fetched {
+            Ok(emails) => {
+                self.store().save_emails(account.id, &emails, true)?;
+                Ok(emails)
+            }
+            Err(error) => {
+                let cached = self.store().thread(account.id, thread_id)?;
+                if cached.is_empty() { Err(error) } else { Ok(cached) }
+            }
+        }
+    }
+
+    /// Marks emails as read or unread on the server and in the cache.
+    pub async fn set_read(&self, account: &Account, email_ids: &[String], read: bool) -> Result<()> {
+        self.connect(account).await?.set_keyword(email_ids, keyword::SEEN, read).await?;
+        let store = self.store();
+        for id in email_ids {
+            store.update_email(account.id, id, |email| {
+                if read {
+                    email.keywords.insert(keyword::SEEN.into(), true);
+                } else {
+                    email.keywords.remove(keyword::SEEN);
+                }
+            })?;
+        }
+        Ok(())
     }
 
     /// Removes an account, its cache and its secrets.
