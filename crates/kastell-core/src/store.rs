@@ -7,6 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use crate::Result;
 use crate::account::{Account, AccountId};
 use crate::jmap::{Email, EmailPage, Mailbox, sort_for_display};
+use crate::mcp::{Access, Request, RequestStatus};
 
 /// Schema migrations. Index `i` upgrades the database to version `i + 1`.
 const MIGRATIONS: &[&str] = &[
@@ -51,10 +52,31 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account_id, data_type)
     );
 ",
+    "
+    CREATE TABLE mcp_access (
+        account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        level      TEXT NOT NULL
+    );
+    CREATE TABLE mcp_requests (
+        id         TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        created_at INTEGER NOT NULL,
+        status     TEXT NOT NULL,
+        data       TEXT NOT NULL
+    );
+",
 ];
 
 pub struct Store {
     conn: Connection,
+}
+
+/// Where Kastell keeps its database. The desktop app and the MCP server
+/// use the same file.
+pub fn default_path() -> std::path::PathBuf {
+    std::env::var_os("KASTELL_DB")
+        .map(Into::into)
+        .unwrap_or_else(|| dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Kastell").join("kastell.db"))
 }
 
 impl Store {
@@ -70,6 +92,8 @@ impl Store {
     }
 
     fn init(conn: Connection) -> Result<Self> {
+        // The desktop app and the MCP server share the database file.
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
@@ -252,6 +276,79 @@ impl Store {
             });
         }
         Ok(entries)
+    }
+
+    /// How AI assistants may use an account through MCP. Read-only unless set.
+    pub fn mcp_access(&self, account: AccountId) -> Result<Access> {
+        let level: Option<String> = self
+            .conn
+            .query_row("SELECT level FROM mcp_access WHERE account_id = ?1", [account.to_string()], |row| row.get(0))
+            .optional()?;
+        Ok(level.and_then(|l| Access::parse(&l)).unwrap_or_default())
+    }
+
+    pub fn set_mcp_access(&self, account: AccountId, access: Access) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO mcp_access (account_id, level) VALUES (?1, ?2)
+             ON CONFLICT(account_id) DO UPDATE SET level = excluded.level",
+            params![account.to_string(), access.as_str()],
+        )?;
+        Ok(())
+    }
+
+    pub fn save_mcp_request(&self, request: &Request) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO mcp_requests (id, account_id, created_at, status, data) VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET status = excluded.status, data = excluded.data",
+            params![
+                request.id,
+                request.account.to_string(),
+                request.created_at,
+                request.status.as_str(),
+                serde_json::to_string(request)?
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn mcp_request(&self, id: &str) -> Result<Option<Request>> {
+        let row: Option<(String, String)> = self
+            .conn
+            .query_row("SELECT data, status FROM mcp_requests WHERE id = ?1", [id], |row| {
+                Ok((row.get(0)?, row.get(1)?))
+            })
+            .optional()?;
+        let Some((data, status)) = row else { return Ok(None) };
+        let mut request: Request = serde_json::from_str(&data)?;
+        request.status = RequestStatus::parse(&status).unwrap_or(request.status);
+        Ok(Some(request))
+    }
+
+    /// Requests waiting for the user's decision, oldest first.
+    pub fn pending_mcp_requests(&self) -> Result<Vec<Request>> {
+        let mut stmt =
+            self.conn.prepare("SELECT data FROM mcp_requests WHERE status = 'pending' ORDER BY created_at")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut list = Vec::new();
+        for data in rows {
+            list.push(serde_json::from_str(&data?)?);
+        }
+        Ok(list)
+    }
+
+    /// Records a decision unless the request was already decided.
+    /// Returns whether it changed anything.
+    pub fn decide_mcp_request(&self, id: &str, status: RequestStatus) -> Result<bool> {
+        let Some(mut request) = self.mcp_request(id)? else { return Ok(false) };
+        if request.status != RequestStatus::Pending {
+            return Ok(false);
+        }
+        request.status = status;
+        let changed = self.conn.execute(
+            "UPDATE mcp_requests SET status = ?2, data = ?3 WHERE id = ?1 AND status = 'pending'",
+            params![id, status.as_str(), serde_json::to_string(&request)?],
+        )?;
+        Ok(changed > 0)
     }
 
     /// The last synced JMAP state of a data type such as `Email`.
@@ -451,6 +548,36 @@ mod tests {
         // A fresh first page replaces everything after it.
         store.save_page(acc.id, "inbox", &page(0, vec![email("e4", "t4", "4", None)])).unwrap();
         assert_eq!(store.listing(acc.id, "inbox", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn database_lives_in_a_kastell_folder() {
+        if std::env::var_os("KASTELL_DB").is_none() {
+            assert!(default_path().ends_with("Kastell/kastell.db"));
+        }
+    }
+
+    #[test]
+    fn keeps_mcp_access_and_requests() {
+        use crate::mcp::{Access, Action, Request, RequestStatus};
+        let store = Store::open_in_memory().unwrap();
+        let acc = account("a@example.org");
+        store.save_account(&acc).unwrap();
+        assert_eq!(store.mcp_access(acc.id).unwrap(), Access::Read, "read-only by default");
+        store.set_mcp_access(acc.id, Access::Draft).unwrap();
+        assert_eq!(store.mcp_access(acc.id).unwrap(), Access::Draft);
+
+        let request =
+            Request::new(acc.id, Action::Delete { thread_id: "t".into(), mailbox_id: "m".into(), subject: "s".into() });
+        store.save_mcp_request(&request).unwrap();
+        assert_eq!(store.pending_mcp_requests().unwrap(), vec![request.clone()]);
+        assert!(store.decide_mcp_request(&request.id, RequestStatus::Approved).unwrap());
+        assert!(!store.decide_mcp_request(&request.id, RequestStatus::Denied).unwrap(), "decided only once");
+        assert_eq!(store.mcp_request(&request.id).unwrap().unwrap().status, RequestStatus::Approved);
+        assert!(store.pending_mcp_requests().unwrap().is_empty());
+
+        store.delete_account(acc.id).unwrap();
+        assert!(store.mcp_request(&request.id).unwrap().is_none(), "removed with the account");
     }
 
     #[test]

@@ -1,0 +1,140 @@
+//! Rules for AI assistants that use Kastell through MCP.
+//!
+//! The MCP server (crate `kastell-mcp`) and the desktop app share these
+//! settings through the database: how far each account is open to
+//! assistants, and the requests to send or delete that wait for the user's
+//! confirmation in Kastell.
+
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::account::AccountId;
+
+/// What assistants may do with an account.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Access {
+    /// The account is invisible to assistants.
+    Off,
+    /// Read mailboxes and messages, search.
+    #[default]
+    Read,
+    /// Also write drafts. Sending and deleting additionally need the user's
+    /// confirmation in Kastell, every time.
+    Draft,
+}
+
+impl Access {
+    pub const ALL: [Access; 3] = [Access::Off, Access::Read, Access::Draft];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::Read => "read",
+            Self::Draft => "draft",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.as_str() == value)
+    }
+
+    pub fn can_read(self) -> bool {
+        self != Self::Off
+    }
+
+    pub fn can_write(self) -> bool {
+        self == Self::Draft
+    }
+}
+
+/// An action an assistant asked for that the user must confirm.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum Action {
+    /// Send a saved draft.
+    Send { draft_id: String, to: Vec<String>, subject: String },
+    /// Move a conversation to the trash.
+    Delete { thread_id: String, mailbox_id: String, subject: String },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum RequestStatus {
+    Pending,
+    Approved,
+    Denied,
+    /// Nobody decided in time.
+    Expired,
+}
+
+impl RequestStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Approved => "approved",
+            Self::Denied => "denied",
+            Self::Expired => "expired",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        [Self::Pending, Self::Approved, Self::Denied, Self::Expired].into_iter().find(|s| s.as_str() == value)
+    }
+}
+
+/// How long a request waits for the user before it expires.
+pub const REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Request {
+    pub id: String,
+    pub account: AccountId,
+    /// Seconds since the Unix epoch.
+    pub created_at: i64,
+    pub status: RequestStatus,
+    pub action: Action,
+}
+
+impl Request {
+    pub fn new(account: AccountId, action: Action) -> Self {
+        let created_at = SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        Self {
+            id: uuid::Uuid::new_v4().to_string(),
+            account,
+            created_at: i64::try_from(created_at).unwrap_or(i64::MAX),
+            status: RequestStatus::Pending,
+            action,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn access_defaults_to_read_only() {
+        assert_eq!(Access::default(), Access::Read);
+        assert!(Access::Read.can_read() && !Access::Read.can_write());
+        assert!(!Access::Off.can_read());
+        assert!(Access::Draft.can_write());
+        for access in Access::ALL {
+            assert_eq!(Access::parse(access.as_str()), Some(access));
+        }
+        assert_eq!(Access::parse("write"), None);
+    }
+
+    #[test]
+    fn requests_round_trip() {
+        let request = Request::new(
+            AccountId::new(),
+            Action::Send { draft_id: "d".into(), to: vec!["a@b.c".into()], subject: "Hi".into() },
+        );
+        let json = serde_json::to_string(&request).unwrap();
+        assert!(json.contains("\"type\":\"send\""));
+        assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request);
+        assert_eq!(RequestStatus::parse("approved"), Some(RequestStatus::Approved));
+    }
+}

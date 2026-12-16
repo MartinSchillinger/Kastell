@@ -352,6 +352,27 @@ impl JmapClient {
         check_set_errors(response_args(&responses, "s")?, "notUpdated")
     }
 
+    /// Emails with their bodies, in the order of `ids`.
+    pub async fn emails_with_bodies(&self, ids: &[String]) -> Result<Vec<Email>> {
+        let account = self.mail_account_id()?;
+        let properties: Vec<&str> = SUMMARY_PROPERTIES.iter().chain(BODY_PROPERTIES).copied().collect();
+        let calls = [MethodCall(
+            "Email/get".into(),
+            json!({
+                "accountId": account,
+                "ids": ids,
+                "properties": properties,
+                "fetchTextBodyValues": true,
+                "fetchHTMLBodyValues": true,
+                "maxBodyValueBytes": MAX_BODY_BYTES
+            }),
+            "g".into(),
+        )];
+        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
+        let emails: GetResponse<Email> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
+        Ok(order_by_ids(emails.list, ids))
+    }
+
     /// Sets or clears a keyword such as `$seen` on several emails.
     pub async fn set_keyword(&self, email_ids: &[String], keyword: &str, value: bool) -> Result<()> {
         let account = self.mail_account_id()?;
