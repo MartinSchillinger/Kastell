@@ -29,12 +29,39 @@ calendars and contacts sync over one protocol without extra setup.
 
 ## Building
 
-Kastell needs Rust 1.100 or newer (`rust-toolchain.toml` selects it).
+Kastell needs Rust 1.100 or newer. Install Rust with [rustup](https://rustup.rs);
+`rust-toolchain.toml` then selects the right version on the first build.
+
+### Linux
+
+GPUI needs a C compiler, `pkg-config` and the development files of a few
+system libraries (fontconfig, freetype, xkbcommon, Wayland, Vulkan, X11/xcb,
+zstd, ALSA, OpenSSL, D-Bus). The script installs them with apt, dnf, pacman
+or zypper:
 
 ```sh
-# Linux only: system libraries for GPUI
-scripts/install-linux-deps.sh
+scripts/install-linux-deps.sh           # install (asks for sudo)
+scripts/install-linux-deps.sh --check   # only list what is missing
+```
 
+A build error such as `The system library 'fontconfig' required by crate
+'yeslogic-fontconfig-sys' was not found` means these packages are missing.
+
+### macOS
+
+Install Xcode from the App Store (not only the Command Line Tools), open it
+once to accept the licence, then run `sudo xcode-select -s /Applications/Xcode.app`.
+GPUI compiles its Metal shaders with the `metal` tool that comes with Xcode.
+
+### Windows
+
+Install the [Visual Studio Build Tools](https://visualstudio.microsoft.com/downloads/#build-tools-for-visual-studio-2022)
+with the workload "Desktop development with C++" (MSVC and the Windows SDK).
+rustup offers to install them on first setup.
+
+### Run
+
+```sh
 cargo run -p kastell-desktop --release
 ```
 
