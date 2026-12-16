@@ -86,6 +86,20 @@ impl JmapClient {
         &self.session
     }
 
+    pub(super) fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    pub(super) fn credentials(&self) -> &Credentials {
+        &self.credentials
+    }
+
+    /// The upload URL of the session for an account (RFC 8620, section 6.1).
+    pub(super) fn upload_url(&self, account_id: &str) -> Result<Url> {
+        let template = self.session.upload_url.replace("{accountId}", account_id);
+        resolve_server_url(&self.api_url, &template)
+    }
+
     /// Sends a batch of method calls and returns their responses in order.
     ///
     /// A method-level `error` response is turned into [`Error::Jmap`].
@@ -241,7 +255,7 @@ impl JmapClient {
 /// Bodies larger than this are truncated by the server.
 const MAX_BODY_BYTES: u64 = 2_000_000;
 
-fn response_args<'a>(responses: &'a [MethodResponse], call_id: &str) -> Result<&'a Value> {
+pub(super) fn response_args<'a>(responses: &'a [MethodResponse], call_id: &str) -> Result<&'a Value> {
     responses.iter().find(|r| r.2 == call_id).map(|r| &r.1).ok_or_else(|| Error::Jmap {
         kind: "serverFail".into(),
         description: format!("no response for call {call_id}"),
@@ -249,7 +263,7 @@ fn response_args<'a>(responses: &'a [MethodResponse], call_id: &str) -> Result<&
 }
 
 /// Reports the first entry of `notCreated`, `notUpdated` or `notDestroyed`.
-fn check_set_errors(args: &Value, field: &str) -> Result<()> {
+pub(super) fn check_set_errors(args: &Value, field: &str) -> Result<()> {
     if let Some((_, error)) = args.get(field).and_then(Value::as_object).and_then(|m| m.iter().next()) {
         return Err(Error::Jmap {
             kind: error["type"].as_str().unwrap_or("unknown").to_owned(),

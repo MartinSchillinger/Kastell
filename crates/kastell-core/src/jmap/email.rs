@@ -21,6 +21,19 @@ impl Address {
     }
 }
 
+/// Formats addresses as `Name <address>` separated by commas, the way they
+/// are typed into an address field.
+pub fn format_addresses(addresses: &[Address]) -> String {
+    addresses
+        .iter()
+        .map(|a| match a.name.as_deref().map(str::trim) {
+            Some(name) if !name.is_empty() => format!("{name} <{}>", a.email),
+            _ => a.email.clone(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// A part of the MIME structure (RFC 8621, 4.1.4).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -244,6 +257,16 @@ mod tests {
         let mut plain = email.clone();
         plain.html_body = plain.text_body.clone();
         assert_eq!(plain.html(), None, "a text part listed as HTML body is not HTML");
+    }
+
+    #[test]
+    fn formats_address_lists() {
+        let list = [
+            Address { name: Some("Ada".into()), email: "ada@example.org".into() },
+            Address { name: None, email: "bob@example.org".into() },
+        ];
+        assert_eq!(format_addresses(&list), "Ada <ada@example.org>, bob@example.org");
+        assert_eq!(format_addresses(&[]), "");
     }
 
     #[test]

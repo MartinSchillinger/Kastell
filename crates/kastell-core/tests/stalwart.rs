@@ -66,7 +66,7 @@ async fn password_sign_in_loads_mailboxes() {
         .await
         .unwrap();
     let mailboxes = kastell.cached_mailboxes(account.id).unwrap();
-    assert_eq!(mailboxes.first().and_then(|m| m.role.clone()), Some(MailboxRole::Inbox));
+    assert_eq!(mailboxes.first().and_then(|m| m.role), Some(MailboxRole::Inbox));
     assert!(mailboxes.iter().any(|m| m.role == Some(MailboxRole::Sent)));
 
     let synced = kastell.sync_mailboxes(&account).await.unwrap();
@@ -192,5 +192,107 @@ mod mail {
 
     fn uuid_like() -> String {
         format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
+    }
+}
+
+mod sending {
+    use super::*;
+    use kastell_core::account::Account;
+    use kastell_core::compose::{Draft, QuoteTexts};
+    use kastell_core::jmap::{Address, Email};
+
+    async fn signed_in(server: &Server) -> (Kastell, Account) {
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        (kastell, account)
+    }
+
+    async fn draft_to_self(kastell: &Kastell, account: &Account, server: &Server, subject: &str) -> Draft {
+        let identities = kastell.identities(account).await.unwrap();
+        let identity = identities.iter().find(|i| i.email == server.email).expect("an identity for the account");
+        let mut draft = Draft::new(identity);
+        draft.to = vec![Address { name: Some("Ich".into()), email: server.email.clone() }];
+        draft.subject = subject.to_owned();
+        draft.body = format!("Hallo!{}", draft.body);
+        draft
+    }
+
+    /// Waits until a message with the subject is in the mailbox.
+    async fn wait_for(kastell: &Kastell, account: &Account, role: MailboxRole, subject: &str) -> Email {
+        let mailbox = kastell.mailbox_with_role(account, role).await.unwrap();
+        for _ in 0..40 {
+            let listing = kastell.sync_listing(account, &mailbox, 100).await.unwrap();
+            if let Some(entry) = listing.into_iter().find(|e| e.email.subject.as_deref() == Some(subject)) {
+                return entry.email;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        panic!("{subject:?} did not arrive in {role:?}");
+    }
+
+    async fn in_mailbox(kastell: &Kastell, account: &Account, role: MailboxRole, email_id: &str) -> bool {
+        let mailbox = kastell.mailbox_with_role(account, role).await.unwrap();
+        kastell.sync_listing(account, &mailbox, 200).await.unwrap().iter().any(|e| e.email.id == email_id)
+    }
+
+    fn tag() -> String {
+        format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
+    }
+
+    #[tokio::test]
+    async fn sends_with_attachment_and_replies_in_the_same_thread() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        let subject = format!("Senden {}", tag());
+        let mut draft = draft_to_self(&kastell, &account, &server, &subject).await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notiz.txt");
+        std::fs::write(&file, "Anhang-Inhalt").unwrap();
+        draft.attachments.push(kastell.attach_file(&account, &file).await.unwrap());
+        draft.saved_as = Some(kastell.save_draft(&account, &draft).await.unwrap());
+
+        let sent = kastell.send(&account, &draft, 0).await.unwrap();
+        assert!(in_mailbox(&kastell, &account, MailboxRole::Sent, &sent.email_id).await);
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await);
+        let saved_draft = draft.saved_as.as_deref().unwrap();
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, saved_draft).await, "draft replaced");
+
+        let received = wait_for(&kastell, &account, MailboxRole::Inbox, &subject).await;
+        let thread = kastell.open_thread(&account, &received.thread_id).await.unwrap();
+        let inbox = kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+        let original = thread.iter().find(|e| e.is_in(&inbox)).unwrap();
+        assert_eq!(original.attachments.len(), 1);
+        assert_eq!(original.attachments[0].name.as_deref(), Some("notiz.txt"));
+        assert!(original.text().unwrap().starts_with("Hallo!"));
+
+        let identity = kastell.identities(&account).await.unwrap().remove(0);
+        let texts = QuoteTexts { reply_header: "{name} schrieb:".into(), forward_header: "--".into() };
+        let reply = Draft::reply(original, &identity, false, &texts, "heute");
+        assert_eq!(reply.subject, format!("Re: {subject}"));
+        kastell.send(&account, &reply, 0).await.unwrap();
+        let answer = wait_for(&kastell, &account, MailboxRole::Inbox, &reply.subject).await;
+        assert_eq!(answer.thread_id, received.thread_id, "the reply joins the conversation");
+    }
+
+    #[tokio::test]
+    async fn undo_send_moves_the_message_back_to_drafts() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        let subject = format!("Rückgängig {}", tag());
+        let draft = draft_to_self(&kastell, &account, &server, &subject).await;
+
+        let sent = kastell.send(&account, &draft, 120).await.unwrap();
+        assert!(sent.send_at.is_some(), "the server holds the message");
+        kastell.cancel_send(&account, &sent).await.unwrap();
+        assert!(in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await);
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Sent, &sent.email_id).await);
+
+        kastell.discard_draft(&account, &sent.email_id).await.unwrap();
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await);
     }
 }

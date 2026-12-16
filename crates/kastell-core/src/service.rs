@@ -6,8 +6,9 @@ use std::time::SystemTime;
 use url::Url;
 
 use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
+use crate::compose::{Attachment, Draft};
 use crate::discovery::Discovery;
-use crate::jmap::{Credentials, Email, JmapClient, Mailbox, keyword};
+use crate::jmap::{Credentials, Email, Identity, JmapClient, Mailbox, MailboxRole, SentMessage, keyword};
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
 use crate::store::{ListingEntry, Store};
@@ -209,10 +210,85 @@ impl Kastell {
         Ok(())
     }
 
+    /// The sender identities of an account. Stalwart creates one per address.
+    pub async fn identities(&self, account: &Account) -> Result<Vec<Identity>> {
+        self.connect(account).await?.identities().await
+    }
+
+    /// The id of the mailbox with a role, from the cache or the server.
+    pub async fn mailbox_with_role(&self, account: &Account, role: MailboxRole) -> Result<String> {
+        let find = |list: &[Mailbox]| list.iter().find(|m| m.role.as_ref() == Some(&role)).map(|m| m.id.clone());
+        if let Some(id) = find(&self.cached_mailboxes(account.id)?) {
+            return Ok(id);
+        }
+        let synced = self.sync_mailboxes(account).await?;
+        find(&synced).ok_or_else(|| Error::MissingMailbox(format!("{role:?}").to_lowercase()))
+    }
+
+    /// Saves a draft on the server and returns its new id.
+    pub async fn save_draft(&self, account: &Account, draft: &Draft) -> Result<String> {
+        let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
+        self.connect(account).await?.save_draft(draft, &drafts).await
+    }
+
+    /// Deletes a saved draft.
+    pub async fn discard_draft(&self, account: &Account, draft_id: &str) -> Result<()> {
+        self.connect(account).await?.destroy_emails(&[draft_id.to_owned()]).await
+    }
+
+    /// Uploads a file from disk as an attachment.
+    pub async fn attach_file(&self, account: &Account, path: &std::path::Path) -> Result<Attachment> {
+        let data = tokio::fs::read(path).await?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
+        let media_type = media_type_for(&name);
+        let blob = self.connect(account).await?.upload(data, media_type).await?;
+        Ok(Attachment { blob_id: blob.blob_id, name, media_type: media_type.to_owned(), size: blob.size })
+    }
+
+    /// Sends a message, held back by the server for `undo_secs` seconds.
+    pub async fn send(&self, account: &Account, draft: &Draft, undo_secs: u32) -> Result<SentMessage> {
+        let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
+        let sent = self.mailbox_with_role(account, MailboxRole::Sent).await?;
+        self.connect(account).await?.send(draft, &drafts, &sent, undo_secs).await
+    }
+
+    /// Undoes sending while the server still holds the message. It is back in drafts afterwards.
+    pub async fn cancel_send(&self, account: &Account, sent: &SentMessage) -> Result<()> {
+        let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
+        let sent_box = self.mailbox_with_role(account, MailboxRole::Sent).await?;
+        self.connect(account).await?.cancel_send(sent, &drafts, &sent_box).await
+    }
+
     /// Removes an account, its cache and its secrets.
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
         self.store().delete_account(id)?;
         self.secrets.delete_all(id)
+    }
+}
+
+/// A media type from the file extension. Servers detect the real type
+/// themselves; this only gives recipients a sensible hint.
+pub fn media_type_for(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match extension.as_str() {
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "zip" => "application/zip",
+        "ics" => "text/calendar",
+        "vcf" => "text/vcard",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        _ => "application/octet-stream",
     }
 }
 
@@ -338,5 +414,12 @@ mod tests {
             serde_json::from_str(&secrets.get(account.id, SecretKind::OAuthTokens).unwrap().unwrap()).unwrap();
         assert_eq!(stored.access_token, "fresh");
         assert_eq!(stored.refresh_token.as_deref(), Some("rt-2"));
+    }
+
+    #[test]
+    fn guesses_media_types() {
+        assert_eq!(media_type_for("Plan.PDF"), "application/pdf");
+        assert_eq!(media_type_for("foto.jpeg"), "image/jpeg");
+        assert_eq!(media_type_for("README"), "application/octet-stream");
     }
 }

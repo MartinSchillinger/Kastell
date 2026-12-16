@@ -7,11 +7,13 @@ mod client;
 mod email;
 mod mailbox;
 mod session;
+mod submission;
 
 pub use client::{Credentials, JmapClient, MethodCall, MethodResponse};
-pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, keyword};
+pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, format_addresses, keyword};
 pub use mailbox::{Mailbox, MailboxRole, sort_for_display};
 pub use session::{Session, SessionAccount};
+pub use submission::{Identity, SentMessage, UploadedBlob};
 
 /// Capability URIs used by Kastell.
 pub mod capability {
