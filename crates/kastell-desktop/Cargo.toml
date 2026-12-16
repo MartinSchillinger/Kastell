@@ -16,6 +16,7 @@ kastell-core.workspace = true
 dirs.workspace = true
 fluent-bundle.workspace = true
 gpui-kit.workspace = true
+jiff.workspace = true
 open.workspace = true
 sys-locale.workspace = true
 tokio.workspace = true

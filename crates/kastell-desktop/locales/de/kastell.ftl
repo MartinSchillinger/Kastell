@@ -34,3 +34,18 @@ error-invalid-server = Das ist keine gültige Serveradresse.
 error-server-not-found = Für { $domain } wurde kein JMAP-Server gefunden.
 error-unauthorized = Anmeldung fehlgeschlagen. Bitte prüfe Benutzername und Passwort.
 error-generic = Etwas ist schiefgelaufen: { $details }
+
+list-loading = Lade Nachrichten …
+list-empty = Keine Nachrichten in diesem Ordner.
+list-no-subject = (Kein Betreff)
+list-thread-count = { $count } Nachrichten
+
+reader-empty = Wähle eine Nachricht aus.
+reader-from = Von
+reader-to = An
+reader-cc = Kopie
+reader-attachments = Anhänge
+reader-images-blocked = { $count } externe Bilder wurden blockiert, um dich vor Tracking zu schützen.
+reader-load-images = Bilder laden
+
+error-load = Konnte nicht geladen werden: { $details }

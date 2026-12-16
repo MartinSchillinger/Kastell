@@ -158,3 +158,102 @@ fn adds_a_stalwart_account_through_the_dialog(cx: &mut TestAppContext) {
         assert!(entry.mailboxes.iter().any(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)));
     });
 }
+
+/// Reads a conversation with a tracking pixel: the list shows it, the reader
+/// blocks the remote image until the user allows it, and it gets marked read.
+#[gpui_kit::test]
+fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
+    let (Ok(url), Ok(email), Ok(password)) = (
+        std::env::var("KASTELL_TEST_JMAP_URL"),
+        std::env::var("KASTELL_TEST_EMAIL"),
+        std::env::var("KASTELL_TEST_PASSWORD"),
+    ) else {
+        eprintln!("KASTELL_TEST_JMAP_URL not set, skipping");
+        return;
+    };
+    let state = AppState::in_memory_with(kastell_core::http::HttpOptions { accept_invalid_certs: true });
+    let session_url = url::Url::parse(&url).unwrap();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+
+    // Set up the account and a message through the core, outside the UI.
+    let core = state.core.clone();
+    let (account, inbox) = futures_block_on(state.run({
+        let (email, password, tag) = (email.clone(), password.clone(), tag.clone());
+        async move {
+            let address = kastell_core::account::EmailAddress::parse(&email).unwrap();
+            let account =
+                core.add_password_account(address, session_url.clone(), email.clone(), password).await.unwrap();
+            let inbox = core.cached_mailboxes(account.id).unwrap().remove(0);
+            let client = core.connect(&account).await.unwrap();
+            let body = format!("<p>Hallo {tag}</p><img src=\"https://tracker.example/{tag}.gif\">");
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.id.clone(): true},
+                "from": [{"name": "Newsletter", "email": "news@kastell.test"}],
+                "to": [{"email": email}],
+                "subject": format!("Angebot {tag}"),
+                "receivedAt": "2026-12-16T12:00:00Z",
+                "bodyStructure": {"type": "text/html", "partId": "1"},
+                "bodyValues": {"1": {"value": body}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            (account, inbox)
+        }
+    }));
+
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{}", account.id, inbox.id)), cx);
+    })
+    .unwrap();
+
+    let subject = format!("Angebot {tag}");
+    let thread_id = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = main.read(cx).mail_view().cloned().unwrap();
+            let view = view.read(cx);
+            let found = view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject.as_str()));
+            if let Some(entry) = found {
+                assert!(entry.email.is_unread());
+                *thread_id.borrow_mut() = entry.email.thread_id.clone();
+            }
+            found.is_some()
+        })
+    });
+    let thread_id = thread_id.into_inner();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("thread-{thread_id}")), cx);
+    })
+    .unwrap();
+
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().unwrap().read(cx).open_thread().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("reader").label(), Some(subject.as_str()));
+        let banner = window.find("images-blocked");
+        assert_eq!(banner.label(), Some("1 externe Bilder wurden blockiert, um dich vor Tracking zu schützen."));
+        window.click("load-images", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("images-blocked").is_none());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let view = main.read(cx).mail_view().unwrap().read(cx);
+        let entry = view.listing().iter().find(|e| e.email.thread_id == thread_id).unwrap();
+        assert!(!entry.email.is_unread(), "opening marks the message as read");
+    });
+}
+
+fn futures_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    let mut future = std::pin::pin!(future);
+    let mut context = std::task::Context::from_waker(std::task::Waker::noop());
+    loop {
+        if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
+            return value;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}

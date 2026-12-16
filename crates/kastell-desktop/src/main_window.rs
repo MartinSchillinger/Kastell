@@ -11,6 +11,7 @@ use kastell_core::jmap::Mailbox;
 
 use crate::add_account::{AddAccountEvent, AddAccountView};
 use crate::i18n::{t, t_args};
+use crate::mail_view::MailView;
 use crate::state::AppState;
 use crate::theme;
 
@@ -24,6 +25,7 @@ pub struct AccountEntry {
 pub struct MainWindow {
     accounts: Vec<AccountEntry>,
     selected: Option<(AccountId, String)>,
+    mail_view: Option<Entity<MailView>>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
     _appearance: Subscription,
 }
@@ -31,7 +33,8 @@ pub struct MainWindow {
 impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = theme::follow_system(window, cx);
-        let mut this = Self { accounts: Vec::new(), selected: None, add_account: None, _appearance: appearance };
+        let mut this =
+            Self { accounts: Vec::new(), selected: None, mail_view: None, add_account: None, _appearance: appearance };
         this.load_cached(cx);
         this.sync_all(cx);
         this
@@ -39,6 +42,19 @@ impl MainWindow {
 
     pub fn accounts(&self) -> &[AccountEntry] {
         &self.accounts
+    }
+
+    pub fn mail_view(&self) -> Option<&Entity<MailView>> {
+        self.mail_view.as_ref()
+    }
+
+    /// Shows a mailbox in the message list.
+    pub fn select_mailbox(&mut self, account_id: AccountId, mailbox_id: String, cx: &mut Context<Self>) {
+        let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
+        let account = entry.account.clone();
+        self.selected = Some((account_id, mailbox_id.clone()));
+        self.mail_view = Some(cx.new(|cx| MailView::new(account, mailbox_id, cx)));
+        cx.notify();
     }
 
     pub fn is_adding_account(&self) -> bool {
@@ -94,8 +110,14 @@ impl MainWindow {
             this.add_account = None;
             if let AddAccountEvent::Added(account) = event {
                 this.load_cached(cx);
-                if let Some(inbox) = this.accounts.iter().find(|e| e.account.id == account.id) {
-                    this.selected = inbox.mailboxes.first().map(|m| (account.id, m.id.clone()));
+                let inbox = this
+                    .accounts
+                    .iter()
+                    .find(|e| e.account.id == account.id)
+                    .and_then(|e| e.mailboxes.first())
+                    .map(|m| m.id.clone());
+                if let Some(inbox) = inbox {
+                    this.select_mailbox(account.id, inbox, cx);
                 }
             }
             cx.notify();
@@ -146,8 +168,7 @@ impl MainWindow {
                         .child(mailbox.name.clone())
                         .children(unread)
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            this.selected = Some((account_id, mailbox_id.clone()));
-                            cx.notify();
+                            this.select_mailbox(account_id, mailbox_id.clone(), cx);
                         })),
                 );
             }
@@ -157,6 +178,7 @@ impl MainWindow {
         div()
             .id("sidebar")
             .w(px(260.))
+            .flex_none()
             .h_full()
             .flex()
             .flex_col()
@@ -183,8 +205,10 @@ impl MainWindow {
                 .role(Role::Group)
                 .test_support()
                 .aria_label(t(cx, "empty-title"))
+                .size_full()
                 .flex()
                 .flex_col()
+                .justify_center()
                 .items_center()
                 .gap_3()
                 .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(t(cx, "empty-title")))
@@ -197,7 +221,17 @@ impl MainWindow {
                 )
                 .into_any_element();
         }
-        div().text_color(theme.muted_foreground).child(t(cx, "content-placeholder")).into_any_element()
+        if let Some(view) = &self.mail_view {
+            return view.clone().into_any_element();
+        }
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_color(theme.muted_foreground)
+            .child(t(cx, "content-placeholder"))
+            .into_any_element()
     }
 }
 
@@ -216,7 +250,7 @@ impl Render for MainWindow {
             .bg(background)
             .text_color(foreground)
             .child(self.render_sidebar(cx))
-            .child(div().flex_1().h_full().flex().items_center().justify_center().child(content))
+            .child(div().flex_1().h_full().min_w_0().child(content))
             .children(dialog)
     }
 }

@@ -158,7 +158,7 @@ mod mail {
         assert_eq!(thread[0].sender().unwrap().display(), "Ada Lovelace");
         assert!(thread[0].is_unread());
 
-        client.set_keyword(&[first.clone()], keyword::SEEN, true).await.unwrap();
+        client.set_keyword(std::slice::from_ref(&first), keyword::SEEN, true).await.unwrap();
         let thread = client.thread_emails(&entry.thread_id).await.unwrap();
         assert!(!thread[0].is_unread());
         assert!(thread[1].is_unread());

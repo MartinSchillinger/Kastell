@@ -6,8 +6,11 @@
 
 pub mod add_account;
 pub mod flow;
+pub mod format;
 pub mod i18n;
+pub mod mail_view;
 pub mod main_window;
+pub mod reader;
 pub mod state;
 pub mod theme;
 

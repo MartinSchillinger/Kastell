@@ -34,3 +34,18 @@ error-invalid-server = That is not a valid server address.
 error-server-not-found = No JMAP server was found for { $domain }.
 error-unauthorized = Sign-in failed. Please check username and password.
 error-generic = Something went wrong: { $details }
+
+list-loading = Loading messages …
+list-empty = No messages in this folder.
+list-no-subject = (No subject)
+list-thread-count = { $count } messages
+
+reader-empty = Select a message.
+reader-from = From
+reader-to = To
+reader-cc = Cc
+reader-attachments = Attachments
+reader-images-blocked = { $count } remote images were blocked to protect you from tracking.
+reader-load-images = Load images
+
+error-load = Could not be loaded: { $details }
