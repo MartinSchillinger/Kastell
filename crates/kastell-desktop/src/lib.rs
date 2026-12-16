@@ -5,6 +5,7 @@
 //! event loop (see [`state`]).
 
 pub mod add_account;
+pub mod compose_view;
 pub mod flow;
 pub mod format;
 pub mod i18n;

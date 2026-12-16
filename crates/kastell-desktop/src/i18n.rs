@@ -115,13 +115,22 @@ mod tests {
         }
     }
 
+    const ARGS: &[(&str, &str)] = &[
+        ("count", "3"),
+        ("domain", "example.org"),
+        ("host", "h"),
+        ("details", "d"),
+        ("name", "n"),
+        ("date", "1.1."),
+        ("addresses", "a"),
+    ];
+
     #[test]
     fn every_message_formats_without_errors() {
         for (lang, source) in LANGUAGES {
             let i18n = I18n::new(lang);
             for key in keys(source) {
-                let text =
-                    i18n.t_args(&key, &[("count", "3"), ("domain", "example.org"), ("host", "h"), ("details", "d")]);
+                let text = i18n.t_args(&key, ARGS);
                 assert_ne!(text, key, "{lang}: {key} did not format");
                 assert!(!text.contains('\u{2068}'), "no isolation marks");
             }

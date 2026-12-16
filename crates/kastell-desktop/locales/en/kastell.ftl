@@ -49,3 +49,40 @@ reader-images-blocked = { $count } remote images were blocked to protect you fro
 reader-load-images = Load images
 
 error-load = Could not be loaded: { $details }
+
+sidebar-compose = New message
+
+reader-reply = Reply
+reader-reply-all = Reply all
+reader-forward = Forward
+reader-edit-draft = Edit draft
+
+compose-title = New message
+compose-from = From
+compose-to = To
+compose-cc = Cc
+compose-bcc = Bcc
+compose-show-cc = Cc/Bcc
+compose-subject = Subject
+compose-body = Message
+compose-attach = Attach file
+compose-attaching = Uploading attachment …
+compose-remove-attachment = Remove { $name }
+compose-send = Send
+compose-sending = Sending …
+compose-discard = Discard
+compose-close = Close
+compose-loading = Loading senders …
+compose-saving = Saving draft …
+compose-saved = Draft saved
+compose-reply-header = On { $date }, { $name } wrote:
+compose-forward-header = ---------- Forwarded message ----------
+error-no-recipients = Please enter at least one recipient.
+error-no-identity = This account has no sender address set up.
+error-invalid-recipients = These addresses are not valid: { $addresses }
+error-send = Sending failed, the message is in your drafts: { $details }
+
+undo-sending = Sending message …
+undo-send = Undo
+undo-canceled = Sending cancelled. The message is back in your drafts.
+undo-too-late = Too late, the message has already been sent.

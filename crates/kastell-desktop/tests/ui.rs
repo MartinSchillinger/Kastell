@@ -4,6 +4,7 @@
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{AppContext, Context, Entity, Role, TestAppContext, Window, WindowHandle, px, size};
+use kastell_desktop::compose_view;
 use kastell_desktop::i18n::I18n;
 use kastell_desktop::main_window::MainWindow;
 use kastell_desktop::state::AppState;
@@ -54,6 +55,16 @@ fn invalid_email_shows_translated_error(cx: &mut TestAppContext) {
         let error = window.find("error");
         assert_eq!(error.role(), Some(Role::Alert));
         assert_eq!(error.label(), Some("Das ist keine gültige E-Mail-Adresse."));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn compose_needs_an_account(cx: &mut TestAppContext) {
+    let (window, _) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("compose-button").disabled(), Some(true));
     })
     .unwrap();
 }
@@ -245,6 +256,175 @@ fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
         let entry = view.listing().iter().find(|e| e.email.thread_id == thread_id).unwrap();
         assert!(!entry.email.is_unread(), "opening marks the message as read");
     });
+
+    // Reply: the compose pane opens addressed to the sender, with the quote.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("reply-0", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("compose").label(), Some(format!("Re: {subject}").as_str()));
+        assert_eq!(window.find("compose-to").value(), Some("Newsletter <news@kastell.test>"));
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let draft = main.read(cx).compose_view().unwrap().read(cx).current_draft(cx);
+        assert!(draft.body.contains("schrieb Newsletter:"), "{}", draft.body);
+        assert!(draft.body.contains(&format!("> Hallo {tag}")), "{}", draft.body);
+    });
+}
+
+/// Writes a message, checks the validation, sends it to oneself, undoes
+/// sending and finally discards the restored draft.
+#[gpui_kit::test]
+fn composes_sends_and_undoes(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let subject = format!("Rückgängig {tag}");
+    let (window, main) = open_main_window_with(cx, state.clone());
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_ne!(window.find("compose-button").disabled(), Some(true));
+        window.click("compose-button", cx);
+    })
+    .unwrap();
+    let editing = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    };
+    wait_until(cx, editing);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-send", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("compose-error").label(), Some("Bitte gib mindestens einen Empfänger an."));
+
+        window.click("compose-to", cx);
+        window.input("kaputt", cx);
+        window.click("compose-send", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("compose-error").label(), Some("Diese Adressen sind ungültig: kaputt"));
+
+        window.press("cmd-a", cx);
+        window.press("ctrl-a", cx);
+        window.press("backspace", cx);
+        window.input(&format!("Ich <{}>", account.email), cx);
+        window.click("compose-subject", cx);
+        window.input(&subject, cx);
+        window.click("compose-body", cx);
+        window.input("Hallo Welt", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("compose").label(), Some(subject.as_str()), "the subject becomes the title");
+        window.click("compose-send", cx);
+    })
+    .unwrap();
+
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).toast().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("compose").is_none(), "the pane closes after sending");
+        assert_eq!(window.find("toast").label(), Some("Nachricht wird gesendet …"));
+        window.click("undo-send", cx);
+    })
+    .unwrap();
+
+    // Undo reopens the message, which is back in the drafts on the server.
+    wait_until(cx, editing);
+    let draft_id = cx.update(|cx| {
+        let view = main.read(cx).compose_view().unwrap().read(cx);
+        let draft = view.current_draft(cx);
+        assert_eq!(draft.subject, subject);
+        assert_eq!(draft.to[0].email, account.email.to_string());
+        assert!(draft.body.starts_with("Hallo Welt"));
+        draft.saved_as.clone().expect("the restored message is a saved draft")
+    });
+    let core = state.core.clone();
+    let in_drafts = {
+        let (account, draft_id) = (account.clone(), draft_id.clone());
+        move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
+            let drafts = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Drafts).await.unwrap();
+            core.sync_listing(&account, &drafts, 200).await.unwrap().iter().any(|e| e.email.id == draft_id)
+        }
+    };
+    assert!(futures_block_on(state.run(in_drafts.clone()(core.clone()))));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("toast").is_none());
+        window.click("compose-discard", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert!(main.read(cx).compose_view().is_none()));
+    let mut gone = false;
+    for _ in 0..40 {
+        if !futures_block_on(state.run(in_drafts.clone()(core.clone()))) {
+            gone = true;
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(gone, "discarding deletes the draft");
+}
+
+/// Drafts are saved on the server a few seconds after the last change.
+#[gpui_kit::test]
+fn saves_drafts_automatically(cx: &mut TestAppContext) {
+    let Some((state, _account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-button", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("compose-subject", cx);
+        window.input("Entwurf", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(main.read(cx).compose_view().unwrap().read(cx).draft().saved_as.is_none()));
+    cx.executor().advance_clock(compose_view::AUTOSAVE_DELAY);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).compose_view().unwrap().read(cx).draft().saved_as.is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("compose-status").label(), Some("Entwurf gespeichert"));
+        window.click("compose-discard", cx);
+    })
+    .unwrap();
+}
+
+/// An app state with the Stalwart test account, when the server is configured.
+fn stalwart_account() -> Option<(AppState, kastell_core::account::Account)> {
+    let (Ok(url), Ok(email), Ok(password)) = (
+        std::env::var("KASTELL_TEST_JMAP_URL"),
+        std::env::var("KASTELL_TEST_EMAIL"),
+        std::env::var("KASTELL_TEST_PASSWORD"),
+    ) else {
+        eprintln!("KASTELL_TEST_JMAP_URL not set, skipping");
+        return None;
+    };
+    let state = AppState::in_memory_with(kastell_core::http::HttpOptions { accept_invalid_certs: true });
+    let core = state.core.clone();
+    let session_url = url::Url::parse(&url).unwrap();
+    let account = futures_block_on(state.run(async move {
+        let address = kastell_core::account::EmailAddress::parse(&email).unwrap();
+        core.add_password_account(address, session_url, email, password).await.unwrap()
+    }));
+    Some((state, account))
 }
 
 fn futures_block_on<T>(future: impl std::future::Future<Output = T>) -> T {

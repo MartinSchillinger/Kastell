@@ -94,18 +94,7 @@ impl Draft {
     pub fn forward(original: &Email, identity: &Identity, texts: &QuoteTexts) -> Self {
         let mut draft = Self::new(identity);
         draft.subject = prefixed("Fwd:", original.subject.as_deref().unwrap_or_default(), &["fwd:", "wg:", "fw:"]);
-        draft.attachments = original
-            .attachments
-            .iter()
-            .filter_map(|part| {
-                Some(Attachment {
-                    blob_id: part.blob_id.clone()?,
-                    name: part.name.clone().unwrap_or_else(|| "attachment".into()),
-                    media_type: part.media_type.clone(),
-                    size: part.size,
-                })
-            })
-            .collect();
+        draft.attachments = attachments_of(original);
         let from = crate::jmap::format_addresses(original.from.as_deref().unwrap_or_default());
         let to = crate::jmap::format_addresses(original.to.as_deref().unwrap_or_default());
         let text = original.text().unwrap_or_else(|| original.preview.clone());
@@ -116,6 +105,27 @@ impl Draft {
             draft.body
         );
         draft
+    }
+
+    /// Continues editing a saved draft. The identity is the one whose address
+    /// matches the draft's sender, else the first.
+    pub fn from_saved(email: &Email, identities: &[Identity]) -> Option<Self> {
+        let sender = email.sender().map(|a| a.email.to_ascii_lowercase());
+        let identity =
+            identities.iter().find(|i| Some(i.email.to_ascii_lowercase()) == sender).or_else(|| identities.first())?;
+        Some(Self {
+            identity_id: identity.id.clone(),
+            from: email.sender().cloned().or_else(|| Some(identity.address())),
+            to: email.to.clone().unwrap_or_default(),
+            cc: email.cc.clone().unwrap_or_default(),
+            bcc: email.bcc.clone().unwrap_or_default(),
+            subject: email.subject.clone().unwrap_or_default(),
+            body: email.text().unwrap_or_default(),
+            in_reply_to: email.in_reply_to.clone().unwrap_or_default(),
+            references: email.references.clone().unwrap_or_default(),
+            attachments: attachments_of(email),
+            saved_as: Some(email.id.clone()),
+        })
     }
 
     /// Everyone who receives the message.
@@ -161,6 +171,21 @@ impl Draft {
         }
         email
     }
+}
+
+fn attachments_of(email: &Email) -> Vec<Attachment> {
+    email
+        .attachments
+        .iter()
+        .filter_map(|part| {
+            Some(Attachment {
+                blob_id: part.blob_id.clone()?,
+                name: part.name.clone().unwrap_or_else(|| "attachment".into()),
+                media_type: part.media_type.clone(),
+                size: part.size,
+            })
+        })
+        .collect()
 }
 
 /// The signature with the conventional "-- " separator, or nothing.
@@ -314,6 +339,21 @@ mod tests {
         assert!(multi["keywords"].get("$draft").is_none());
         assert_eq!(multi["bodyStructure"]["type"], "multipart/mixed");
         assert_eq!(multi["bodyStructure"]["subParts"][1]["blobId"], "b9");
+    }
+
+    #[test]
+    fn continues_a_saved_draft() {
+        let mut saved = original();
+        saved.from = Some(vec![Address { name: None, email: "MARTIN@example.org".into() }]);
+        saved.bcc = Some(vec![Address { name: None, email: "archiv@example.org".into() }]);
+        let other: Identity = serde_json::from_value(json!({"id": "i0", "email": "other@example.org"})).unwrap();
+        let draft = Draft::from_saved(&saved, &[other, identity()]).unwrap();
+        assert_eq!(draft.identity_id, "i1");
+        assert_eq!(draft.saved_as.as_deref(), Some("e1"));
+        assert_eq!(draft.body, "Zeile 1\n\nZeile 2");
+        assert_eq!(draft.bcc[0].email, "archiv@example.org");
+        assert_eq!(draft.attachments.len(), 1);
+        assert!(Draft::from_saved(&saved, &[]).is_none());
     }
 
     #[test]

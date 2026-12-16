@@ -2,16 +2,21 @@
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use std::time::Duration;
+
+use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
+    Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px,
 };
 use kastell_core::account::{Account, AccountId};
-use kastell_core::jmap::Mailbox;
+use kastell_core::compose::Draft;
+use kastell_core::jmap::{Mailbox, SentMessage};
 
 use crate::add_account::{AddAccountEvent, AddAccountView};
+use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::i18n::{t, t_args};
-use crate::mail_view::MailView;
+use crate::mail_view::{MailView, MailViewEvent};
 use crate::state::AppState;
 use crate::theme;
 
@@ -22,19 +27,35 @@ pub struct AccountEntry {
     pub mailboxes: Vec<Mailbox>,
 }
 
+/// The bar shown after sending, while the server still holds the message.
+pub struct Toast {
+    pub undo: Option<(Account, SentMessage, Draft)>,
+    pub message: SharedString,
+    _timer: Task<()>,
+}
+
 pub struct MainWindow {
     accounts: Vec<AccountEntry>,
     selected: Option<(AccountId, String)>,
-    mail_view: Option<Entity<MailView>>,
+    mail_view: Option<(Entity<MailView>, Subscription)>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
+    compose: Option<(Entity<ComposeView>, Subscription)>,
+    toast: Option<Toast>,
     _appearance: Subscription,
 }
 
 impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = theme::follow_system(window, cx);
-        let mut this =
-            Self { accounts: Vec::new(), selected: None, mail_view: None, add_account: None, _appearance: appearance };
+        let mut this = Self {
+            accounts: Vec::new(),
+            selected: None,
+            mail_view: None,
+            add_account: None,
+            compose: None,
+            toast: None,
+            _appearance: appearance,
+        };
         this.load_cached(cx);
         this.sync_all(cx);
         this
@@ -45,15 +66,119 @@ impl MainWindow {
     }
 
     pub fn mail_view(&self) -> Option<&Entity<MailView>> {
-        self.mail_view.as_ref()
+        self.mail_view.as_ref().map(|(view, _)| view)
+    }
+
+    pub fn compose_view(&self) -> Option<&Entity<ComposeView>> {
+        self.compose.as_ref().map(|(view, _)| view)
+    }
+
+    pub fn toast(&self) -> Option<&Toast> {
+        self.toast.as_ref()
+    }
+
+    /// The account new messages are sent from: the selected one, else the first.
+    fn current_account(&self) -> Option<Account> {
+        let selected = self.selected.as_ref().map(|(id, _)| *id);
+        self.accounts
+            .iter()
+            .find(|e| Some(e.account.id) == selected)
+            .or_else(|| self.accounts.first())
+            .map(|e| e.account.clone())
+    }
+
+    /// Opens the compose pane in place of the message list.
+    pub fn compose(&mut self, mode: ComposeMode, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.current_account() else { return };
+        let view = cx.new(|cx| ComposeView::new(account, mode, window, cx));
+        let subscription = cx.subscribe(&view, |this, view, event: &ComposeEvent, cx| {
+            if let ComposeEvent::Sent { account, sent } = event {
+                let draft = view.read(cx).draft().clone();
+                let undo = Some(((**account).clone(), sent.clone(), draft));
+                this.show_toast(t(cx, "undo-sending"), undo, Duration::from_secs(UNDO_SECS.into()), cx);
+            }
+            this.compose = None;
+            this.refresh_mail_view(cx);
+            cx.notify();
+        });
+        self.compose = Some((view, subscription));
+        cx.notify();
+    }
+
+    fn show_toast(
+        &mut self,
+        message: SharedString,
+        undo: Option<(Account, SentMessage, Draft)>,
+        duration: Duration,
+        cx: &mut Context<Self>,
+    ) {
+        let timer = cx.background_executor().timer(duration);
+        let _timer = cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |this, cx| {
+                this.toast = None;
+                this.refresh_mail_view(cx);
+                cx.notify();
+            })
+            .ok();
+        });
+        self.toast = Some(Toast { undo, message, _timer });
+        cx.notify();
+    }
+
+    /// Cancels the message in the toast and reopens it for editing.
+    pub fn undo_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((account, sent, mut draft)) = self.toast.as_mut().and_then(|toast| toast.undo.take()) else {
+            return;
+        };
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run({
+            let (account, sent) = (account.clone(), sent.clone());
+            async move { core.cancel_send(&account, &sent).await }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(()) => {
+                    this.toast = None;
+                    draft.saved_as = Some(sent.email_id);
+                    this.compose(ComposeMode::Restore(Box::new(draft)), window, cx);
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "undo send failed");
+                    this.show_toast(t(cx, "undo-too-late"), None, Duration::from_secs(5), cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn refresh_mail_view(&self, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.mail_view {
+            view.update(cx, |view, cx| view.refresh(cx));
+        }
     }
 
     /// Shows a mailbox in the message list.
-    pub fn select_mailbox(&mut self, account_id: AccountId, mailbox_id: String, cx: &mut Context<Self>) {
+    pub fn select_mailbox(
+        &mut self,
+        account_id: AccountId,
+        mailbox_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
         let account = entry.account.clone();
         self.selected = Some((account_id, mailbox_id.clone()));
-        self.mail_view = Some(cx.new(|cx| MailView::new(account, mailbox_id, cx)));
+        let view = cx.new(|cx| MailView::new(account, mailbox_id, cx));
+        let subscription = cx.subscribe_in(&view, window, |this, _, event: &MailViewEvent, window, cx| match event {
+            MailViewEvent::Compose(mode) => this.compose(mode.clone(), window, cx),
+        });
+        self.mail_view = Some((view, subscription));
+        self.compose = None;
         cx.notify();
     }
 
@@ -106,7 +231,7 @@ impl MainWindow {
 
     pub fn open_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.new(|cx| AddAccountView::new(window, cx));
-        let subscription = cx.subscribe(&view, |this, _, event: &AddAccountEvent, cx| {
+        let subscription = cx.subscribe_in(&view, window, |this, _, event: &AddAccountEvent, window, cx| {
             this.add_account = None;
             if let AddAccountEvent::Added(account) = event {
                 this.load_cached(cx);
@@ -117,7 +242,7 @@ impl MainWindow {
                     .and_then(|e| e.mailboxes.first())
                     .map(|m| m.id.clone());
                 if let Some(inbox) = inbox {
-                    this.select_mailbox(account.id, inbox, cx);
+                    this.select_mailbox(account.id, inbox, window, cx);
                 }
             }
             cx.notify();
@@ -167,8 +292,8 @@ impl MainWindow {
                         .hover(|el| el.bg(theme.secondary))
                         .child(mailbox.name.clone())
                         .children(unread)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.select_mailbox(account_id, mailbox_id.clone(), cx);
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
                         })),
                 );
             }
@@ -188,6 +313,13 @@ impl MainWindow {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
+            .child(
+                Button::new("compose-button")
+                    .primary()
+                    .label(t(cx, "sidebar-compose"))
+                    .disabled(self.accounts.is_empty())
+                    .on_click(cx.listener(|this, _, window, cx| this.compose(ComposeMode::New, window, cx))),
+            )
             .child(div().px_2().text_sm().font_weight(FontWeight::SEMIBOLD).child(t(cx, "sidebar-accounts")))
             .child(list)
             .child(
@@ -221,7 +353,10 @@ impl MainWindow {
                 )
                 .into_any_element();
         }
-        if let Some(view) = &self.mail_view {
+        if let Some((view, _)) = &self.compose {
+            return view.clone().into_any_element();
+        }
+        if let Some((view, _)) = &self.mail_view {
             return view.clone().into_any_element();
         }
         div()
@@ -243,6 +378,33 @@ impl Render for MainWindow {
         let dialog = self.add_account.as_ref().map(|(view, _)| {
             div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
         });
+        let toast = self.toast.as_ref().map(|toast| {
+            let undo = toast.undo.is_some().then(|| {
+                Button::new("undo-send")
+                    .label(t(cx, "undo-send"))
+                    .on_click(cx.listener(|this, _, window, cx| this.undo_send(window, cx)))
+            });
+            div().absolute().bottom_4().left_0().right_0().flex().justify_center().child(
+                div()
+                    .id("toast")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(toast.message.clone())
+                    .flex()
+                    .items_center()
+                    .gap_4()
+                    .px_4()
+                    .py_2()
+                    .rounded_lg()
+                    .shadow_lg()
+                    .bg(cx.theme().popover)
+                    .text_color(cx.theme().popover_foreground)
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .child(toast.message.clone())
+                    .children(undo),
+            )
+        });
         div()
             .size_full()
             .relative()
@@ -251,6 +413,7 @@ impl Render for MainWindow {
             .text_color(foreground)
             .child(self.render_sidebar(cx))
             .child(div().flex_1().h_full().min_w_0().child(content))
+            .children(toast)
             .children(dialog)
     }
 }

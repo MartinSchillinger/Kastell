@@ -4,7 +4,7 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::Button;
 use gpui_kit::component::text::TextView;
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, IntoElement, ParentElement, Render, Role, SharedString, Styled,
+    AnyElement, Context, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role, SharedString, Styled,
     TestSupportExt, Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
@@ -13,6 +13,7 @@ use kastell_core::html::RemoteImages;
 use kastell_core::jmap::Email;
 use kastell_core::store::ListingEntry;
 
+use crate::compose_view::ComposeMode;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
 use crate::reader::{self, Body, MessageView};
@@ -28,6 +29,12 @@ pub struct OpenThread {
     pub remote_images: RemoteImages,
 }
 
+/// Requests for the main window.
+#[derive(Debug, Clone)]
+pub enum MailViewEvent {
+    Compose(ComposeMode),
+}
+
 pub struct MailView {
     account: Account,
     mailbox_id: String,
@@ -36,6 +43,8 @@ pub struct MailView {
     error: Option<String>,
     thread: Option<OpenThread>,
 }
+
+impl EventEmitter<MailViewEvent> for MailView {}
 
 impl MailView {
     pub fn new(account: Account, mailbox_id: String, cx: &mut Context<Self>) -> Self {
@@ -194,7 +203,38 @@ impl MailView {
         list
     }
 
-    fn render_message(view: MessageView, index: usize, cx: &App) -> AnyElement {
+    fn render_actions(email: &Email, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let compose = |mode: ComposeMode| cx.listener(move |_, _, _, cx| cx.emit(MailViewEvent::Compose(mode.clone())));
+        let boxed = Box::new(email.clone());
+        let mut row = div().flex().flex_wrap().gap_2();
+        if email.has_keyword(kastell_core::jmap::keyword::DRAFT) {
+            row = row.child(
+                Button::new(SharedString::from(format!("edit-draft-{index}")))
+                    .label(t(cx, "reader-edit-draft"))
+                    .on_click(compose(ComposeMode::SavedDraft(boxed))),
+            );
+            return row.into_any_element();
+        }
+        row.child(
+            Button::new(SharedString::from(format!("reply-{index}")))
+                .label(t(cx, "reader-reply"))
+                .on_click(compose(ComposeMode::Reply { original: boxed.clone(), all: false })),
+        )
+        .child(
+            Button::new(SharedString::from(format!("reply-all-{index}")))
+                .label(t(cx, "reader-reply-all"))
+                .on_click(compose(ComposeMode::Reply { original: boxed.clone(), all: true })),
+        )
+        .child(
+            Button::new(SharedString::from(format!("forward-{index}")))
+                .label(t(cx, "reader-forward"))
+                .on_click(compose(ComposeMode::Forward(boxed))),
+        )
+        .into_any_element()
+    }
+
+    fn render_message(view: MessageView, email: &Email, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let actions = Self::render_actions(email, index, cx);
         let theme = cx.theme();
         let language = cx.global::<I18n>().language();
         let header_row = |label: SharedString, value: String| {
@@ -251,6 +291,7 @@ impl MailView {
             )
             .children(attachments)
             .child(body)
+            .child(actions)
             .into_any_element()
     }
 
@@ -292,8 +333,13 @@ impl MailView {
                 )
         });
         let subject = reader::thread_subject(&thread.emails);
-        let messages: Vec<AnyElement> =
-            views.into_iter().enumerate().map(|(i, view)| Self::render_message(view, i, cx)).collect();
+        let emails = thread.emails.clone();
+        let messages: Vec<AnyElement> = views
+            .into_iter()
+            .zip(&emails)
+            .enumerate()
+            .map(|(i, (view, email))| Self::render_message(view, email, i, cx))
+            .collect();
         div()
             .id("reader")
             .role(Role::Article)
