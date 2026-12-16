@@ -62,6 +62,16 @@ struct GetResponse<T> {
     list: Vec<T>,
 }
 
+/// Changes to emails since a known state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmailChanges {
+    pub new_state: String,
+    pub has_more: bool,
+    /// Created and updated emails, as summaries.
+    pub changed: Vec<Email>,
+    pub destroyed: Vec<String>,
+}
+
 /// An authenticated connection to one JMAP server.
 #[derive(Debug, Clone)]
 pub struct JmapClient {
@@ -94,6 +104,11 @@ impl JmapClient {
         &self.credentials
     }
 
+    /// Resolves a URL announced in the session.
+    pub(super) fn resolve(&self, announced: &str) -> Result<Url> {
+        resolve_server_url(&self.api_url, announced)
+    }
+
     /// The upload URL of the session for an account (RFC 8620, section 6.1).
     pub(super) fn upload_url(&self, account_id: &str) -> Result<Url> {
         let template = self.session.upload_url.replace("{accountId}", account_id);
@@ -104,8 +119,9 @@ impl JmapClient {
     ///
     /// A method-level `error` response is turned into [`Error::Jmap`].
     pub async fn call(&self, using: &[&str], calls: &[MethodCall]) -> Result<Vec<MethodResponse>> {
-        let request = self.http.post(self.api_url.clone()).json(&Request { using, method_calls: calls });
-        let response = self.credentials.apply(request).send().await?;
+        let body = Request { using, method_calls: calls };
+        let response =
+            send_with_retry(|| self.credentials.apply(self.http.post(self.api_url.clone()).json(&body))).await?;
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Error::Unauthorized);
@@ -255,6 +271,55 @@ impl JmapClient {
         Ok(order_by_ids(emails.list, &order))
     }
 
+    /// The current `Email` state, to start delta sync from.
+    pub async fn email_state(&self) -> Result<String> {
+        let account = self.mail_account_id()?;
+        let calls = [MethodCall("Email/get".into(), json!({"accountId": account, "ids": []}), "g".into())];
+        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
+        Ok(response_args(&responses, "g")?["state"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// What changed since a state (RFC 8620, 5.2), with the summaries of
+    /// created and updated emails.
+    pub async fn email_changes(&self, since_state: &str, max_changes: u64) -> Result<EmailChanges> {
+        let account = self.mail_account_id()?;
+        let calls = [
+            MethodCall(
+                "Email/changes".into(),
+                json!({"accountId": account, "sinceState": since_state, "maxChanges": max_changes}),
+                "c".into(),
+            ),
+            MethodCall(
+                "Email/get".into(),
+                json!({
+                    "accountId": account,
+                    "#ids": {"resultOf": "c", "name": "Email/changes", "path": "/created"},
+                    "properties": SUMMARY_PROPERTIES
+                }),
+                "n".into(),
+            ),
+            MethodCall(
+                "Email/get".into(),
+                json!({
+                    "accountId": account,
+                    "#ids": {"resultOf": "c", "name": "Email/changes", "path": "/updated"},
+                    "properties": SUMMARY_PROPERTIES
+                }),
+                "u".into(),
+            ),
+        ];
+        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
+        let changes = response_args(&responses, "c")?;
+        let created: GetResponse<Email> = serde_json::from_value(response_args(&responses, "n")?.clone())?;
+        let updated: GetResponse<Email> = serde_json::from_value(response_args(&responses, "u")?.clone())?;
+        Ok(EmailChanges {
+            new_state: changes["newState"].as_str().unwrap_or_default().to_owned(),
+            has_more: changes["hasMoreChanges"].as_bool().unwrap_or(false),
+            changed: created.list.into_iter().chain(updated.list).collect(),
+            destroyed: serde_json::from_value(changes["destroyed"].clone()).unwrap_or_default(),
+        })
+    }
+
     /// The ids and mailboxes of all emails in some conversations.
     pub async fn thread_members(&self, thread_ids: &[String]) -> Result<Vec<Email>> {
         let account = self.mail_account_id()?;
@@ -333,11 +398,14 @@ pub(crate) async fn fetch_session(
     session_url: &Url,
     credentials: Option<&Credentials>,
 ) -> Result<Session> {
-    let mut request = http.get(session_url.clone()).header("Accept", "application/json");
-    if let Some(credentials) = credentials {
-        request = credentials.apply(request);
-    }
-    let response = request.send().await?;
+    let response = send_with_retry(|| {
+        let request = http.get(session_url.clone()).header("Accept", "application/json");
+        match credentials {
+            Some(credentials) => credentials.apply(request),
+            None => request,
+        }
+    })
+    .await?;
     let status = response.status();
     if status == reqwest::StatusCode::UNAUTHORIZED || status == reqwest::StatusCode::FORBIDDEN {
         return Err(Error::Unauthorized);
@@ -346,6 +414,32 @@ pub(crate) async fn fetch_session(
         return Err(Error::HttpStatus { status: status.as_u16(), url: response.url().to_string() });
     }
     Ok(response.json().await?)
+}
+
+/// Sends a request, waiting and retrying when the server answers
+/// 429 Too Many Requests (at most three times, honouring `Retry-After`).
+pub(crate) async fn send_with_retry(
+    build: impl Fn() -> reqwest::RequestBuilder,
+) -> std::result::Result<reqwest::Response, reqwest::Error> {
+    let mut attempt = 0;
+    loop {
+        let response = build().send().await?;
+        if response.status() != reqwest::StatusCode::TOO_MANY_REQUESTS || attempt == 3 {
+            return Ok(response);
+        }
+        attempt += 1;
+        tokio::time::sleep(retry_delay(response.headers().get("retry-after"), attempt)).await;
+    }
+}
+
+/// The pause before retry number `attempt`: the server's `Retry-After`
+/// seconds if given, else growing steps; never more than ten seconds.
+fn retry_delay(header: Option<&reqwest::header::HeaderValue>, attempt: u32) -> std::time::Duration {
+    let seconds = header.and_then(|v| v.to_str().ok()).and_then(|v| v.trim().parse::<u64>().ok());
+    let delay = seconds
+        .map(std::time::Duration::from_secs)
+        .unwrap_or(std::time::Duration::from_millis(500 * 2u64.pow(attempt)));
+    delay.min(std::time::Duration::from_secs(10))
 }
 
 /// Resolves a URL announced in the session against the session URL.
@@ -386,6 +480,15 @@ mod tests {
         let ordered = order_by_ids(vec![email("b"), email("a"), email("c")], &["c".into(), "x".into(), "a".into()]);
         let ids: Vec<_> = ordered.iter().map(|e| e.id.as_str()).collect();
         assert_eq!(ids, ["c", "a"]);
+    }
+
+    #[test]
+    fn retry_delay_follows_retry_after_with_a_cap() {
+        let header = |v: &str| reqwest::header::HeaderValue::from_str(v).unwrap();
+        assert_eq!(retry_delay(Some(&header("2")), 1), std::time::Duration::from_secs(2));
+        assert_eq!(retry_delay(Some(&header("3600")), 1), std::time::Duration::from_secs(10));
+        assert_eq!(retry_delay(None, 1), std::time::Duration::from_secs(1));
+        assert_eq!(retry_delay(Some(&header("bald")), 2), std::time::Duration::from_secs(2));
     }
 
     #[test]

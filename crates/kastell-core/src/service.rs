@@ -14,6 +14,19 @@ use crate::secrets::{SecretKind, SecretStore};
 use crate::store::{ListingEntry, Store};
 use crate::{Error, Result};
 
+/// Pauses between reconnects of the push connection.
+const PUSH_RETRY_MIN: std::time::Duration = std::time::Duration::from_secs(2);
+const PUSH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// What [`Kastell::sync_changes`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncOutcome {
+    pub changed: Vec<String>,
+    pub destroyed: Vec<String>,
+    /// The cache could not be updated incrementally; reload listings.
+    pub reset: bool,
+}
+
 /// How long Kastell waits for the browser sign-in to finish.
 const OAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
@@ -22,11 +35,23 @@ pub struct Kastell {
     http: reqwest::Client,
     store: Mutex<Store>,
     secrets: Arc<dyn SecretStore>,
+    /// Connected clients, so that not every operation fetches the session.
+    clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
 }
+
+struct CachedClient {
+    client: JmapClient,
+    connected: std::time::Instant,
+    /// When the access token expires, for OAuth accounts.
+    expires: Option<SystemTime>,
+}
+
+/// How long a fetched session is reused before it is fetched again.
+const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 
 impl Kastell {
     pub fn new(http: reqwest::Client, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
-        Self { http, store: Mutex::new(store), secrets }
+        Self { http, store: Mutex::new(store), secrets, clients: Mutex::new(Default::default()) }
     }
 
     pub fn http(&self) -> &reqwest::Client {
@@ -131,10 +156,15 @@ impl Kastell {
     /// Current credentials of an account. Refreshes OAuth tokens when needed
     /// and stores the new ones.
     pub async fn credentials(&self, account: &Account) -> Result<Credentials> {
+        Ok(self.credentials_until(account).await?.0)
+    }
+
+    /// Credentials and, for OAuth, when they expire.
+    async fn credentials_until(&self, account: &Account) -> Result<(Credentials, Option<SystemTime>)> {
         match &account.auth {
             AuthMethod::Password { username } => {
                 let password = self.secrets.get(account.id, SecretKind::Password)?.ok_or(Error::Unauthorized)?;
-                Ok(Credentials::Basic { username: username.clone(), password })
+                Ok((Credentials::Basic { username: username.clone(), password }, None))
             }
             AuthMethod::OAuth { client_id, token_endpoint, .. } => {
                 let stored = self.secrets.get(account.id, SecretKind::OAuthTokens)?.ok_or(Error::Unauthorized)?;
@@ -144,14 +174,28 @@ impl Kastell {
                     tokens = oauth::refresh(&self.http, token_endpoint, client_id, refresh_token).await?;
                     self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
                 }
-                Ok(Credentials::Bearer(tokens.access_token))
+                let expires =
+                    tokens.expires_at.map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+                Ok((Credentials::Bearer(tokens.access_token), expires))
             }
         }
     }
 
+    /// A connected client for the account. Sessions are reused for an hour,
+    /// and OAuth tokens are refreshed shortly before they expire.
     pub async fn connect(&self, account: &Account) -> Result<JmapClient> {
-        let credentials = self.credentials(account).await?;
-        JmapClient::connect(self.http.clone(), &account.session_url, credentials).await
+        let soon = SystemTime::now() + std::time::Duration::from_secs(60);
+        if let Some(cached) = self.clients.lock().expect("clients mutex").get(&account.id)
+            && cached.connected.elapsed() < SESSION_TTL
+            && cached.expires.is_none_or(|expires| soon < expires)
+        {
+            return Ok(cached.client.clone());
+        }
+        let (credentials, expires) = self.credentials_until(account).await?;
+        let client = JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+        let cached = CachedClient { client: client.clone(), connected: std::time::Instant::now(), expires };
+        self.clients.lock().expect("clients mutex").insert(account.id, cached);
+        Ok(client)
     }
 
     /// Fetches the mailboxes from the server and updates the cache.
@@ -337,8 +381,81 @@ impl Kastell {
         Ok(ids)
     }
 
+    /// Brings the email cache up to date with `Email/changes`. Returns the
+    /// ids of created, updated and destroyed emails. On the first call, or
+    /// when the server cannot calculate the changes, only the current state
+    /// is recorded and `reset` is set: callers then reload their listings.
+    pub async fn sync_changes(&self, account: &Account) -> Result<SyncOutcome> {
+        let client = self.connect(account).await?;
+        let mut outcome = SyncOutcome::default();
+        let Some(mut state) = self.store().sync_state(account.id, "Email")? else {
+            let current = client.email_state().await?;
+            self.store().set_sync_state(account.id, "Email", Some(&current))?;
+            outcome.reset = true;
+            return Ok(outcome);
+        };
+        loop {
+            let changes = match client.email_changes(&state, 500).await {
+                Err(Error::Jmap { kind, .. }) if kind == "cannotCalculateChanges" => {
+                    self.store().set_sync_state(account.id, "Email", None)?;
+                    return Box::pin(self.sync_changes(account)).await;
+                }
+                other => other?,
+            };
+            let store = self.store();
+            store.save_emails(account.id, &changes.changed, false)?;
+            store.delete_emails(account.id, &changes.destroyed)?;
+            store.set_sync_state(account.id, "Email", Some(&changes.new_state))?;
+            outcome.changed.extend(changes.changed.into_iter().map(|e| e.id));
+            outcome.destroyed.extend(changes.destroyed);
+            state = changes.new_state;
+            if !changes.has_more {
+                return Ok(outcome);
+            }
+        }
+    }
+
+    /// Listens for push notifications of an account and reports the
+    /// account on `notify` whenever mail or mailboxes change. Reconnects
+    /// with growing pauses after errors. Ends when `notify` is closed or
+    /// the account was removed.
+    pub async fn watch(&self, account: Account, notify: tokio::sync::mpsc::UnboundedSender<AccountId>) {
+        let mut pause = PUSH_RETRY_MIN;
+        loop {
+            if notify.is_closed() || !matches!(self.store().account(account.id), Ok(Some(_))) {
+                return;
+            }
+            let started = std::time::Instant::now();
+            let result = match self.connect(&account).await {
+                Ok(client) => {
+                    let mail_account = client.mail_account_id().unwrap_or_default();
+                    client
+                        .listen(|change| {
+                            if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"]) {
+                                let _ = notify.send(account.id);
+                            }
+                        })
+                        .await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = result {
+                tracing::info!(%error, account = %account.id, "push connection ended");
+            }
+            // A connection that lived for a while was fine: start over with short pauses.
+            if started.elapsed() > PUSH_RETRY_MAX {
+                pause = PUSH_RETRY_MIN;
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(PUSH_RETRY_MAX);
+            // Changes may have been missed while disconnected.
+            let _ = notify.send(account.id);
+        }
+    }
+
     /// Removes an account, its cache and its secrets.
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
+        self.clients.lock().expect("clients mutex").remove(&id);
         self.store().delete_account(id)?;
         self.secrets.delete_all(id)
     }

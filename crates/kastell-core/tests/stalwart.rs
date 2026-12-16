@@ -249,6 +249,44 @@ mod mail {
         assert!(client.thread_members(&thread).await.unwrap().is_empty(), "destroyed in the trash");
     }
 
+    #[tokio::test]
+    async fn push_and_delta_sync_report_new_mail() {
+        let Some(server) = server() else { return };
+        let kastell =
+            Arc::new(Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default())));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        assert!(kastell.sync_changes(&account).await.unwrap().reset, "first sync only records the state");
+        assert!(!kastell.sync_changes(&account).await.unwrap().reset, "then it syncs changes");
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let watcher = tokio::spawn({
+            let (kastell, account) = (kastell.clone(), account.clone());
+            async move { kastell.watch(account, tx).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+
+        let inbox = kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+        let client = client(&server).await;
+        let tag = uuid_like();
+        let id = create_email(&client, &inbox, &format!("Push {tag}"), "neu", &format!("<{tag}@k>"), None).await;
+
+        let notified = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await;
+        assert_eq!(notified.unwrap(), Some(account.id), "push reports the change");
+        let outcome = kastell.sync_changes(&account).await.unwrap();
+        assert!(outcome.changed.contains(&id));
+
+        client.destroy_emails(std::slice::from_ref(&id)).await.unwrap();
+        let outcome = kastell.sync_changes(&account).await.unwrap();
+        assert!(outcome.destroyed.contains(&id));
+
+        drop(rx);
+        watcher.abort();
+    }
+
     fn uuid_like() -> String {
         format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
     }
@@ -343,6 +381,9 @@ mod sending {
         let Some(server) = server() else { return };
         let (kastell, account) = signed_in(&server).await;
         let tag = tag();
+        // Stalwart creates the default identity on the first Identity/get,
+        // but only if the account has none yet.
+        kastell.identities(&account).await.unwrap();
         let mut identity = kastell
             .save_identity(
                 &account,

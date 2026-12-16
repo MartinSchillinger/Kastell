@@ -614,6 +614,51 @@ fn searches_and_organises_conversations(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(!mail_view(&main, cx).read(cx).is_searching()));
 }
 
+/// New mail shows up in the open mailbox by itself, through push.
+#[gpui_kit::test]
+fn new_mail_appears_through_push(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let account = account.clone();
+        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+    }));
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).listing().is_empty()));
+    // Give the push connection a moment to open.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let subject = format!("Push {tag}");
+    let core = state.core.clone();
+    futures_block_on(state.run({
+        let (account, inbox, subject) = (account.clone(), inbox.clone(), subject.clone());
+        async move {
+            let client = core.connect(&account).await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox: true},
+                "from": [{"email": "push@kastell.test"}],
+                "subject": subject,
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/plain", "partId": "1"},
+                "bodyValues": {"1": {"value": "neu"}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+        }
+    }));
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            mail_view(&main, cx).read(cx).listing().iter().any(|e| e.email.subject.as_deref() == Some(subject.as_str()))
+        })
+    });
+}
+
 fn mail_view(main: &Entity<MainWindow>, cx: &gpui_kit::App) -> Entity<kastell_desktop::mail_view::MailView> {
     main.read(cx).mail_view().cloned().expect("a mailbox is open")
 }

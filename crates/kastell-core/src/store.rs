@@ -43,6 +43,14 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account_id, mailbox_id, position)
     );
 ",
+    "
+    CREATE TABLE sync_state (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        data_type  TEXT NOT NULL,
+        state      TEXT NOT NULL,
+        PRIMARY KEY (account_id, data_type)
+    );
+",
 ];
 
 pub struct Store {
@@ -246,6 +254,47 @@ impl Store {
         Ok(entries)
     }
 
+    /// The last synced JMAP state of a data type such as `Email`.
+    pub fn sync_state(&self, account: AccountId, data_type: &str) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT state FROM sync_state WHERE account_id = ?1 AND data_type = ?2",
+                params![account.to_string(), data_type],
+                |row| row.get(0),
+            )
+            .optional()?)
+    }
+
+    pub fn set_sync_state(&self, account: AccountId, data_type: &str, state: Option<&str>) -> Result<()> {
+        match state {
+            Some(state) => self.conn.execute(
+                "INSERT INTO sync_state (account_id, data_type, state) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(account_id, data_type) DO UPDATE SET state = excluded.state",
+                params![account.to_string(), data_type, state],
+            )?,
+            None => self.conn.execute(
+                "DELETE FROM sync_state WHERE account_id = ?1 AND data_type = ?2",
+                params![account.to_string(), data_type],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// Forgets emails that were deleted on the server.
+    pub fn delete_emails(&self, account: AccountId, email_ids: &[String]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for id in email_ids {
+            tx.execute(
+                "DELETE FROM mailbox_listing WHERE account_id = ?1 AND email_id = ?2",
+                params![account.to_string(), id],
+            )?;
+            tx.execute("DELETE FROM emails WHERE account_id = ?1 AND id = ?2", params![account.to_string(), id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
     /// Removes conversations from the cached listing of a mailbox, after
     /// they were moved away or deleted.
     pub fn remove_from_listing(&self, account: AccountId, mailbox_id: &str, thread_ids: &[String]) -> Result<()> {
@@ -402,6 +451,26 @@ mod tests {
         // A fresh first page replaces everything after it.
         store.save_page(acc.id, "inbox", &page(0, vec![email("e4", "t4", "4", None)])).unwrap();
         assert_eq!(store.listing(acc.id, "inbox", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn keeps_sync_states_and_deletes_emails() {
+        let store = Store::open_in_memory().unwrap();
+        let acc = account("a@example.org");
+        store.save_account(&acc).unwrap();
+        assert_eq!(store.sync_state(acc.id, "Email").unwrap(), None);
+        store.set_sync_state(acc.id, "Email", Some("s1")).unwrap();
+        store.set_sync_state(acc.id, "Email", Some("s2")).unwrap();
+        assert_eq!(store.sync_state(acc.id, "Email").unwrap().as_deref(), Some("s2"));
+        store.set_sync_state(acc.id, "Email", None).unwrap();
+        assert_eq!(store.sync_state(acc.id, "Email").unwrap(), None);
+
+        store
+            .save_page(acc.id, "inbox", &page(0, vec![email("e1", "t1", "1", None), email("e2", "t2", "2", None)]))
+            .unwrap();
+        store.delete_emails(acc.id, &["e1".into()]).unwrap();
+        let ids: Vec<_> = store.listing(acc.id, "inbox", 10).unwrap().into_iter().map(|e| e.email.id).collect();
+        assert_eq!(ids, ["e2"]);
     }
 
     #[test]

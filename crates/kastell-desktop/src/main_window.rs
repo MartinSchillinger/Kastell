@@ -43,12 +43,34 @@ pub struct MainWindow {
     compose: Option<(Entity<ComposeView>, Subscription)>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     toast: Option<Toast>,
+    push: tokio::sync::mpsc::UnboundedSender<AccountId>,
+    _push_listener: Task<()>,
     _appearance: Subscription,
 }
 
 impl MainWindow {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let appearance = theme::follow_system(window, cx);
+        let (push, mut changes) = tokio::sync::mpsc::unbounded_channel::<AccountId>();
+        let push_listener = cx.spawn(async move |this, cx| {
+            while let Some(first) = changes.recv().await {
+                // Several notifications often arrive together; handle each account once.
+                let mut accounts = vec![first];
+                while let Ok(next) = changes.try_recv() {
+                    if !accounts.contains(&next) {
+                        accounts.push(next);
+                    }
+                }
+                let alive = this.update(cx, |this, cx| {
+                    for id in accounts {
+                        this.on_remote_change(id, cx);
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        });
         let mut this = Self {
             accounts: Vec::new(),
             selected: None,
@@ -57,11 +79,51 @@ impl MainWindow {
             compose: None,
             settings: None,
             toast: None,
+            push,
+            _push_listener: push_listener,
             _appearance: appearance,
         };
         this.load_cached(cx);
         this.sync_all(cx);
+        for entry in &this.accounts {
+            this.watch(entry.account.clone(), cx);
+        }
         this
+    }
+
+    /// Starts listening for push notifications of an account.
+    fn watch(&self, account: Account, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let notify = self.push.clone();
+        drop(state.run(async move { core.watch(account, notify).await }));
+    }
+
+    /// Something changed on the server: update the cache, the mailboxes
+    /// and the open listing.
+    fn on_remote_change(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        let Some(account) = self.accounts.iter().find(|e| e.account.id == id).map(|e| e.account.clone()) else {
+            return;
+        };
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let sync = state.run({
+            let account = account.clone();
+            async move { core.sync_changes(&account).await }
+        });
+        cx.spawn(async move |this, cx| {
+            if let Err(error) = sync.await {
+                tracing::warn!(%error, "delta sync failed");
+            }
+            this.update(cx, |this, cx| {
+                this.sync_account(account, cx);
+                if this.selected.as_ref().is_some_and(|(selected, _)| *selected == id) {
+                    this.refresh_mail_view(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     pub fn accounts(&self) -> &[AccountEntry] {
@@ -276,6 +338,7 @@ impl MainWindow {
             this.add_account = None;
             if let AddAccountEvent::Added(account) = event {
                 this.load_cached(cx);
+                this.watch(account.clone(), cx);
                 let inbox = this
                     .accounts
                     .iter()
