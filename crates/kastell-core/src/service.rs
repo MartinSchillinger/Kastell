@@ -1,0 +1,293 @@
+//! High-level operations the UI calls: add accounts, connect, sync.
+
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
+
+use url::Url;
+
+use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
+use crate::discovery::Discovery;
+use crate::jmap::{Credentials, JmapClient, Mailbox};
+use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
+use crate::secrets::{SecretKind, SecretStore};
+use crate::store::Store;
+use crate::{Error, Result};
+
+/// How long Kastell waits for the browser sign-in to finish.
+const OAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The Kastell core service: one per app instance.
+pub struct Kastell {
+    http: reqwest::Client,
+    store: Mutex<Store>,
+    secrets: Arc<dyn SecretStore>,
+}
+
+impl Kastell {
+    pub fn new(http: reqwest::Client, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
+        Self { http, store: Mutex::new(store), secrets }
+    }
+
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().expect("store mutex poisoned")
+    }
+
+    pub fn accounts(&self) -> Result<Vec<Account>> {
+        self.store().accounts()
+    }
+
+    pub fn cached_mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>> {
+        self.store().mailboxes(account)
+    }
+
+    /// Signs in with a password, checks it against the server and saves the
+    /// account. Nothing is saved if the sign-in fails.
+    pub async fn add_password_account(
+        &self,
+        email: EmailAddress,
+        session_url: Url,
+        username: String,
+        password: String,
+    ) -> Result<Account> {
+        let credentials = Credentials::Basic { username: username.clone(), password: password.clone() };
+        let client = JmapClient::connect(self.http.clone(), &session_url, credentials).await?;
+        let account = Account::new(email, session_url, AuthMethod::Password { username });
+        self.secrets.set(account.id, SecretKind::Password, &password)?;
+        if let Err(e) = self.save_new_account(&account, &client).await {
+            self.secrets.delete_all(account.id).ok();
+            return Err(e);
+        }
+        Ok(account)
+    }
+
+    /// Runs the OAuth flow in the browser and saves the account.
+    ///
+    /// `open_browser` is called with the URL the user must visit. The future
+    /// resolves once the browser has redirected back to Kastell.
+    pub async fn add_oauth_account(
+        &self,
+        email: EmailAddress,
+        discovery: &Discovery,
+        metadata: &ServerMetadata,
+        open_browser: impl FnOnce(&Url),
+    ) -> Result<Account> {
+        let redirect = LoopbackRedirect::bind().await?;
+        let client_id = match &metadata.registration_endpoint {
+            Some(endpoint) => oauth::register_client(&self.http, endpoint, redirect.redirect_uri()).await?,
+            None => oauth::DEFAULT_CLIENT_ID.to_owned(),
+        };
+        let request =
+            oauth::authorization_request(metadata, &client_id, redirect.redirect_uri(), Some(&email.to_string()));
+        open_browser(&request.url);
+        let code = tokio::time::timeout(OAUTH_TIMEOUT, redirect.wait_for_code(&request.state))
+            .await
+            .map_err(|_| Error::OAuth("no sign-in within 10 minutes".into()))??;
+        let tokens = oauth::exchange_code(&self.http, &metadata.token_endpoint, &request, &code).await?;
+        self.finish_oauth_account(email, discovery.session_url.clone(), metadata, client_id, tokens).await
+    }
+
+    /// Saves an OAuth account once tokens are known. Split from
+    /// [`Self::add_oauth_account`] so it can be tested without a browser.
+    pub async fn finish_oauth_account(
+        &self,
+        email: EmailAddress,
+        session_url: Url,
+        metadata: &ServerMetadata,
+        client_id: String,
+        tokens: Tokens,
+    ) -> Result<Account> {
+        let credentials = Credentials::Bearer(tokens.access_token.clone());
+        let client = JmapClient::connect(self.http.clone(), &session_url, credentials).await?;
+        let account = Account::new(
+            email,
+            session_url,
+            AuthMethod::OAuth {
+                client_id,
+                token_endpoint: metadata.token_endpoint.clone(),
+                revocation_endpoint: metadata.revocation_endpoint.clone(),
+            },
+        );
+        self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
+        if let Err(e) = self.save_new_account(&account, &client).await {
+            self.secrets.delete_all(account.id).ok();
+            return Err(e);
+        }
+        Ok(account)
+    }
+
+    async fn save_new_account(&self, account: &Account, client: &JmapClient) -> Result<()> {
+        let mailboxes = client.mailboxes().await?;
+        let store = self.store();
+        store.save_account(account)?;
+        store.replace_mailboxes(account.id, &mailboxes)?;
+        Ok(())
+    }
+
+    /// Current credentials of an account. Refreshes OAuth tokens when needed
+    /// and stores the new ones.
+    pub async fn credentials(&self, account: &Account) -> Result<Credentials> {
+        match &account.auth {
+            AuthMethod::Password { username } => {
+                let password = self.secrets.get(account.id, SecretKind::Password)?.ok_or(Error::Unauthorized)?;
+                Ok(Credentials::Basic { username: username.clone(), password })
+            }
+            AuthMethod::OAuth { client_id, token_endpoint, .. } => {
+                let stored = self.secrets.get(account.id, SecretKind::OAuthTokens)?.ok_or(Error::Unauthorized)?;
+                let mut tokens: Tokens = serde_json::from_str(&stored)?;
+                if tokens.needs_refresh(SystemTime::now()) {
+                    let refresh_token = tokens.refresh_token.as_deref().ok_or(Error::Unauthorized)?;
+                    tokens = oauth::refresh(&self.http, token_endpoint, client_id, refresh_token).await?;
+                    self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
+                }
+                Ok(Credentials::Bearer(tokens.access_token))
+            }
+        }
+    }
+
+    pub async fn connect(&self, account: &Account) -> Result<JmapClient> {
+        let credentials = self.credentials(account).await?;
+        JmapClient::connect(self.http.clone(), &account.session_url, credentials).await
+    }
+
+    /// Fetches the mailboxes from the server and updates the cache.
+    pub async fn sync_mailboxes(&self, account: &Account) -> Result<Vec<Mailbox>> {
+        let mailboxes = self.connect(account).await?.mailboxes().await?;
+        self.store().replace_mailboxes(account.id, &mailboxes)?;
+        Ok(mailboxes)
+    }
+
+    /// Removes an account, its cache and its secrets.
+    pub fn remove_account(&self, id: AccountId) -> Result<()> {
+        self.store().delete_account(id)?;
+        self.secrets.delete_all(id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::MemoryStore;
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    async fn jmap_server(auth_header: &str) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/jmap/session"))
+            .and(header("authorization", auth_header))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "capabilities": {"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}},
+                "accounts": {"b": {"name": "martin@example.org", "isPersonal": true}},
+                "primaryAccounts": {"urn:ietf:params:jmap:mail": "b"},
+                "username": "martin@example.org",
+                "apiUrl": "/jmap/",
+                "state": "1"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jmap/session"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/jmap/"))
+            .and(header("authorization", auth_header))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "methodResponses": [["Mailbox/get", {"accountId": "b", "state": "s", "notFound": [], "list": [
+                    {"id": "m2", "name": "Archiv", "role": "archive"},
+                    {"id": "m1", "name": "Posteingang", "role": "inbox", "unreadEmails": 2}
+                ]}, "0"]],
+                "sessionState": "1"
+            })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn service() -> (Kastell, Arc<MemoryStore>) {
+        let secrets = Arc::new(MemoryStore::default());
+        let kastell = Kastell::new(reqwest::Client::new(), Store::open_in_memory().unwrap(), secrets.clone());
+        (kastell, secrets)
+    }
+
+    fn email() -> EmailAddress {
+        EmailAddress::parse("martin@example.org").unwrap()
+    }
+
+    #[tokio::test]
+    async fn adds_password_account_and_caches_mailboxes() {
+        // "martin:pw" in Basic auth.
+        let server = jmap_server("Basic bWFydGluOnB3").await;
+        let (kastell, secrets) = service();
+        let session_url = Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
+
+        let account = kastell.add_password_account(email(), session_url, "martin".into(), "pw".into()).await.unwrap();
+        assert_eq!(kastell.accounts().unwrap(), vec![account.clone()]);
+        assert_eq!(secrets.get(account.id, SecretKind::Password).unwrap().as_deref(), Some("pw"));
+        let names: Vec<_> = kastell.cached_mailboxes(account.id).unwrap().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["Posteingang", "Archiv"]);
+
+        assert_eq!(kastell.sync_mailboxes(&account).await.unwrap().len(), 2);
+
+        kastell.remove_account(account.id).unwrap();
+        assert!(kastell.accounts().unwrap().is_empty());
+        assert_eq!(secrets.get(account.id, SecretKind::Password).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn wrong_password_saves_nothing() {
+        let server = jmap_server("Basic bWFydGluOnB3").await;
+        let (kastell, _) = service();
+        let session_url = Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
+        let result = kastell.add_password_account(email(), session_url, "martin".into(), "wrong".into()).await;
+        assert!(matches!(result, Err(Error::Unauthorized)));
+        assert!(kastell.accounts().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn oauth_account_refreshes_expired_tokens() {
+        let server = jmap_server("Bearer fresh").await;
+        Mock::given(method("POST"))
+            .and(path("/auth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "fresh", "refresh_token": "rt-2", "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+        let (kastell, secrets) = service();
+        let base = Url::parse(&server.uri()).unwrap();
+        let metadata = ServerMetadata {
+            issuer: None,
+            authorization_endpoint: base.join("/login").unwrap(),
+            token_endpoint: base.join("/auth/token").unwrap(),
+            registration_endpoint: None,
+            revocation_endpoint: None,
+            device_authorization_endpoint: None,
+            scopes_supported: vec![],
+            grant_types_supported: vec![],
+            code_challenge_methods_supported: vec![],
+        };
+        let tokens = Tokens { access_token: "fresh".into(), refresh_token: Some("rt-1".into()), expires_at: None };
+        let account = kastell
+            .finish_oauth_account(email(), base.join("/jmap/session").unwrap(), &metadata, "kastell".into(), tokens)
+            .await
+            .unwrap();
+        assert!(matches!(account.auth, AuthMethod::OAuth { .. }));
+
+        // Pretend the token expired: the next connect must refresh it.
+        let expired = Tokens { access_token: "stale".into(), refresh_token: Some("rt-1".into()), expires_at: Some(1) };
+        secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&expired).unwrap()).unwrap();
+        assert_eq!(kastell.sync_mailboxes(&account).await.unwrap().len(), 2);
+
+        let stored: Tokens =
+            serde_json::from_str(&secrets.get(account.id, SecretKind::OAuthTokens).unwrap().unwrap()).unwrap();
+        assert_eq!(stored.access_token, "fresh");
+        assert_eq!(stored.refresh_token.as_deref(), Some("rt-2"));
+    }
+}

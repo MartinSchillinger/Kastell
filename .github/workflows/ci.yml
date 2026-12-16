@@ -1,0 +1,60 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+
+jobs:
+  lint:
+    name: Format and Clippy
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux build dependencies
+        run: scripts/install-linux-deps.sh
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets --locked
+
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux build dependencies
+        if: runner.os == 'Linux'
+        run: scripts/install-linux-deps.sh
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --locked
+
+  stalwart:
+    name: Integration tests against Stalwart
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install Linux build dependencies
+        run: scripts/install-linux-deps.sh
+      - uses: Swatinem/rust-cache@v2
+      - name: Start Stalwart
+        run: scripts/stalwart-test-server.sh | tee -a "$GITHUB_ENV"
+      - name: Run integration tests
+        run: |
+          cargo test --locked -p kastell-core --test stalwart
+          cargo test --locked -p kastell-desktop --test ui
+      - name: Stalwart logs
+        if: failure()
+        run: docker logs kastell-stalwart
