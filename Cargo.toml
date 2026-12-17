@@ -34,6 +34,7 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
 tracing = "0.1"
+percent-encoding = "2"
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 wiremock = "0.6"

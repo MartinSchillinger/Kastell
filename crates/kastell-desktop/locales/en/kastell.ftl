@@ -277,3 +277,6 @@ filters-mark-read = Mark as read
 filters-flag = Star
 filters-add = Add rule
 filters-error-action = Every rule needs an action: move, mark as read or star.
+
+notify-new = New message
+notify-many = { $count } new messages

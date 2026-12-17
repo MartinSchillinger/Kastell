@@ -277,3 +277,6 @@ filters-mark-read = Als gelesen markieren
 filters-flag = Mit Stern markieren
 filters-add = Regel hinzufügen
 filters-error-action = Jede Regel braucht eine Aktion: verschieben, als gelesen oder mit Stern markieren.
+
+notify-new = Neue Nachricht
+notify-many = { $count } neue Nachrichten

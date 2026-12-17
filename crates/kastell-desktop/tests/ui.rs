@@ -1384,3 +1384,100 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
         core.save_filters(&account, &[]).await.unwrap();
     }));
 }
+
+/// A `mailto:` link, handed over by a second start, opens a new message.
+#[gpui_kit::test]
+fn mailto_links_open_a_new_message(cx: &mut TestAppContext) {
+    let Some((state, _account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let args =
+            vec!["mailto:ada@example.org?cc=bob@example.org&subject=Hallo%20Ada&body=Wie%20geht%27s%3F".to_owned()];
+        main.update(cx, |main, cx| main.handle_launch(&args, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    cx.update(|cx| {
+        let draft = main.read(cx).compose_view().unwrap().read(cx).current_draft(cx);
+        assert_eq!(draft.to[0].email, "ada@example.org");
+        assert_eq!(draft.cc[0].email, "bob@example.org");
+        assert_eq!(draft.subject, "Hallo Ada");
+        assert!(draft.body.starts_with("Wie geht's?"), "{:?}", draft.body);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-discard", cx);
+    })
+    .unwrap();
+}
+
+/// New mail is announced while Kastell is in the background, and the
+/// notification opens the conversation.
+#[gpui_kit::test]
+fn new_mail_is_announced_and_opens_from_the_notification(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let account = account.clone();
+        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+    }));
+    cx.update(|cx| cx.set_app_identity(kastell_desktop::IDENTIFIER, "Kastell"));
+    let (window, main) = open_main_window_with(cx, state.clone());
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| !v.read(cx).listing().is_empty())));
+    gpui_kit::VisualTestContext::from_window(window.into(), cx).deactivate_window();
+    // Give the push connection a moment to open.
+    std::thread::sleep(std::time::Duration::from_millis(700));
+
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let subject = format!("Hinweis {tag}");
+    let core = state.core.clone();
+    futures_block_on(state.run({
+        let (account, inbox, subject) = (account.clone(), inbox.clone(), subject.clone());
+        async move {
+            let client = core.connect(&account).await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox: true},
+                "from": [{"name": "Grace", "email": "grace@kastell.test"}],
+                "subject": subject,
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/plain", "partId": "1"},
+                "bodyValues": {"1": {"value": "neu"}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+        }
+    }));
+    let shown = |cx: &mut TestAppContext| {
+        cx.shown_system_notifications().into_iter().find(|n| n.body.as_ref() == subject.as_str())
+    };
+    wait_until(cx, |cx| shown(cx).is_some());
+    let notification = shown(cx).unwrap();
+    assert_eq!(notification.title.as_ref(), "Grace");
+
+    // Kastell is in the settings; the click brings back the conversation.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+    })
+    .unwrap();
+    cx.simulate_system_notification_response(gpui_kit::SystemNotificationResponse {
+        tag: notification.tag.clone(),
+        action_id: None,
+    });
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let main = main.read(cx);
+            main.settings_view().is_none()
+                && main.mail_view().is_some_and(|v| {
+                    v.read(cx)
+                        .open_thread()
+                        .is_some_and(|t| t.emails.iter().any(|e| e.subject.as_deref() == Some(subject.as_str())))
+                })
+        })
+    });
+}

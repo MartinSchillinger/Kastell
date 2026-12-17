@@ -20,6 +20,7 @@ use jiff::tz::TimeZone;
 use kastell_core::account::Account;
 use kastell_core::compose::{Draft, QuoteTexts, parse_addresses};
 use kastell_core::jmap::{Address, Email, Identity, SentMessage, format_addresses};
+use kastell_core::mailto::MailtoLink;
 
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
@@ -37,6 +38,8 @@ pub enum ComposeMode {
     New,
     /// A new message to these recipients, for example from a contact.
     To(Vec<Address>),
+    /// What a `mailto:` link asks to write.
+    Mailto(MailtoLink),
     Reply {
         original: Box<Email>,
         all: bool,
@@ -229,6 +232,13 @@ impl ComposeView {
         let draft = match self.mode.take().unwrap_or(ComposeMode::New) {
             ComposeMode::New => Draft::new(&identity),
             ComposeMode::To(recipients) => Draft { to: recipients, ..Draft::new(&identity) },
+            ComposeMode::Mailto(link) => {
+                let draft = Draft::new(&identity);
+                // The link's text goes above the signature.
+                let body =
+                    if link.body.is_empty() { draft.body.clone() } else { format!("{}{}", link.body, draft.body) };
+                Draft { to: link.to, cc: link.cc, bcc: link.bcc, subject: link.subject, body, ..draft }
+            }
             ComposeMode::Reply { original, all } => {
                 let date = format::long_date(&original.received_at, language, &TimeZone::system());
                 Draft::reply(&original, &identity, all, &texts, &date)

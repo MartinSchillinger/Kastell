@@ -25,6 +25,8 @@ const PUSH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(300);
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncOutcome {
     pub changed: Vec<String>,
+    /// New emails, as summaries, for notifications.
+    pub created: Vec<Email>,
     pub destroyed: Vec<String>,
     /// The cache could not be updated incrementally; reload listings.
     pub reset: bool,
@@ -416,6 +418,7 @@ impl Kastell {
             store.save_emails(account.id, &changes.changed, false)?;
             store.delete_emails(account.id, &changes.destroyed)?;
             store.set_sync_state(account.id, "Email", Some(&changes.new_state))?;
+            outcome.created.extend(changes.changed.iter().filter(|e| changes.created.contains(&e.id)).cloned());
             outcome.changed.extend(changes.changed.into_iter().map(|e| e.id));
             outcome.destroyed.extend(changes.destroyed);
             state = changes.new_state;

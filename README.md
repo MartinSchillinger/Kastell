@@ -23,6 +23,10 @@ calendars and contacts sync over one protocol without extra setup.
 - Vacation reply and simple filters ("mail from … goes to folder …, mark as
   read, star"), kept on the server (JMAP VacationResponse and Sieve), so they
   work while Kastell is closed.
+- System notifications for new mail while Kastell is in the background; a
+  click opens the conversation.
+- Kastell can be the system's mail program: `mailto:` links open a new
+  message, also when Kastell is already running.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.
