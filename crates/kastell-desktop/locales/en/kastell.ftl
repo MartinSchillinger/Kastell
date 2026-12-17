@@ -310,3 +310,14 @@ list-density-informative = Informative
 list-conversations = Conversations
 list-grouped = Grouped
 list-single = One by one
+
+attachment-open = Open
+attachment-save = Save as …
+
+selection-count = { $count ->
+    [one] 1 conversation selected
+   *[other] { $count } conversations selected
+}
+selection-read = Mark as read
+selection-move = Move to
+selection-clear = Clear selection

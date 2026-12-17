@@ -1894,3 +1894,186 @@ fn list_view_options_filter_and_regroup(cx: &mut TestAppContext) {
         assert_eq!(settings.options, ListOptions { filter: QuickFilter::All, grouped: false });
     });
 }
+
+/// Attachments in the reader: open writes a temporary copy for the system
+/// app, save writes the chosen file; both are buttons with a label.
+#[gpui_kit::test]
+fn opens_and_saves_attachments(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let content = format!("Rechnung {tag}\n").into_bytes();
+    let core = state.core.clone();
+    let (inbox, email_id) = futures_block_on(state.run({
+        let (account, tag, content) = (account.clone(), tag.clone(), content.clone());
+        async move {
+            let inbox = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            let blob = client.upload(content, "text/plain").await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.clone(): true},
+                "from": [{"email": "buchhaltung@kastell.test"}],
+                "subject": format!("Anhang {tag}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "multipart/mixed", "subParts": [
+                    {"type": "text/plain", "partId": "1"},
+                    {"type": "text/plain", "blobId": blob.blob_id, "name": "../rechnung.txt", "disposition": "attachment"}
+                ]},
+                "bodyValues": {"1": {"value": "Siehe Anhang"}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            let responses =
+                client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            let id = responses[0].1["created"]["e"]["id"].as_str().unwrap_or_else(|| panic!("{:?}", responses[0].1));
+            (inbox, id.to_owned())
+        }
+    }));
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    let thread = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            let found = view.listing().iter().find(|e| e.email.id == email_id);
+            if let Some(entry) = found {
+                *thread.borrow_mut() = entry.email.thread_id.clone();
+            }
+            found.is_some()
+        })
+    });
+    let thread = thread.into_inner();
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread(thread, cx)));
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("attachment-0-0").label(), Some("../rechnung.txt"));
+        assert_eq!(window.find("attachment-save-0-0").label(), Some("Speichern unter …"));
+        window.click("attachment-open-0-0", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment().is_some()));
+    let opened = cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment().unwrap().to_owned());
+    assert!(opened.starts_with(std::env::temp_dir().join("kastell-attachments")), "{opened:?}");
+    assert_eq!(opened.file_name().unwrap(), "_rechnung.txt", "no way out of the folder");
+    assert_eq!(std::fs::read(&opened).unwrap(), content);
+
+    let target = std::env::temp_dir().join(format!("kastell-saved-{tag}.txt"));
+    let path = target.clone();
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.save_attachment_to(0, 0, path, cx)));
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment() == Some(target.as_path())));
+    assert_eq!(std::fs::read(&target).unwrap(), content);
+    std::fs::remove_file(&target).ok();
+}
+
+/// Several conversations: Ctrl adds one, Shift a range; the panel moves them
+/// all. A conversation dragged onto a folder moves there.
+#[gpui_kit::test]
+fn selects_several_conversations_and_drags_them_to_folders(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let core = state.core.clone();
+    let using = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"];
+    let (source, target, ids) = futures_block_on(state.run({
+        let (account, tag) = (account.clone(), tag.clone());
+        async move {
+            let client = core.connect(&account).await.unwrap();
+            let mail = client.mail_account_id().unwrap();
+            let call = kastell_core::jmap::MethodCall(
+                "Mailbox/set".into(),
+                serde_json::json!({"accountId": mail, "create": {
+                    "s": {"name": format!("Quelle {tag}")}, "t": {"name": format!("Ziel {tag}")}
+                }}),
+                "m".into(),
+            );
+            let responses = client.call(&using, &[call]).await.unwrap();
+            let created = &responses[0].1["created"];
+            let (source, target) =
+                (created["s"]["id"].as_str().unwrap().to_owned(), created["t"]["id"].as_str().unwrap().to_owned());
+            let mut ids = Vec::new();
+            for (i, name) in ["A", "B", "C"].iter().enumerate() {
+                let create = serde_json::json!({"accountId": mail, "create": {"e": {
+                    "mailboxIds": {source.clone(): true},
+                    "from": [{"email": "liste@kastell.test"}],
+                    "subject": format!("{name} {tag}"),
+                    "receivedAt": format!("2026-12-17T10:0{i}:00Z"),
+                    "bodyStructure": {"type": "text/plain", "partId": "1"},
+                    "bodyValues": {"1": {"value": "x"}}
+                }}});
+                let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+                let responses = client.call(&using, &[call]).await.unwrap();
+                ids.push(responses[0].1["created"]["e"]["threadId"].as_str().unwrap().to_owned());
+            }
+            core.sync_mailboxes(&account).await.unwrap();
+            (source, target, ids)
+        }
+    }));
+    let (a, b, c) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+    let row = |id: &str| gpui_kit::SharedString::from(format!("thread-{id}"));
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{source}", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).listing().len() == 3));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(row(&c), cx);
+        let secondary = gpui_kit::Modifiers::secondary_key(cx);
+        window.click_with_modifiers(row(&a), secondary, cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(mail_view(&main, cx).read(cx).checked(), [c.clone(), a.clone()]));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("selection").label(), Some("2 Unterhaltungen ausgewählt"));
+        assert_eq!(window.find(row(&a)).selected(), Some(true));
+        window.click_with_modifiers(row(&b), gpui_kit::Modifiers::shift(), cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(mail_view(&main, cx).read(cx).checked(), [b.clone(), a.clone()], "range from A to B"));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("selection-move-to-{target}")), cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        assert!(view.checked().is_empty());
+        assert_eq!(
+            view.listing().iter().map(|e| e.email.thread_id.clone()).collect::<Vec<_>>(),
+            std::slice::from_ref(&c)
+        );
+    });
+
+    // Drag the last one onto the target folder.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.drag_to(row(&c), gpui_kit::SharedString::from(format!("mailbox-{}-{target}", account.id)), cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(mail_view(&main, cx).read(cx).listing().is_empty()));
+    let core = state.core.clone();
+    wait_until(cx, |_| {
+        let (core, account, target) = (core.clone(), account.clone(), target.clone());
+        let moved = futures_block_on(
+            state.run(async move { core.list_mailbox(&account, &target, Default::default(), 10).await.unwrap().len() }),
+        );
+        moved == 3
+    });
+    let core = state.core.clone();
+    futures_block_on(state.run(async move {
+        let client = core.connect(&account).await.unwrap();
+        let call = kastell_core::jmap::MethodCall(
+            "Mailbox/set".into(),
+            serde_json::json!({"accountId": client.mail_account_id().unwrap(),
+                "destroy": [source, target], "onDestroyRemoveEmails": true}),
+            "d".into(),
+        );
+        client.call(&using, &[call]).await.unwrap();
+    }));
+}

@@ -12,6 +12,8 @@ icon_assets!(
     [
         Archive,
         Check,
+        Download,
+        ExternalLink,
         FolderInput,
         Forward,
         Funnel,
@@ -105,6 +107,8 @@ mod tests {
             IconName::Plus,
             IconName::SlidersHorizontal,
             IconName::Check,
+            IconName::Download,
+            IconName::ExternalLink,
         ] {
             let path = icon.path();
             assert!(KastellAssets.load(&path).unwrap().is_some(), "{path} is missing");

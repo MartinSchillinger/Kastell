@@ -231,6 +231,17 @@ impl Kastell {
         store.listing(account.id, mailbox_id, limit)
     }
 
+    /// The content of an attachment.
+    pub async fn download_attachment(
+        &self,
+        account: &Account,
+        blob_id: &str,
+        media_type: &str,
+        name: &str,
+    ) -> Result<Vec<u8>> {
+        self.connect(account).await?.download(blob_id, media_type, name).await
+    }
+
     /// A mailbox listed with quick filter or without grouping. The default
     /// listing is synced into the cache; the others are asked from the
     /// server each time, and only their messages are cached.

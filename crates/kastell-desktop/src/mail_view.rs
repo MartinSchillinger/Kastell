@@ -60,6 +60,62 @@ fn cached_listing(
     listing
 }
 
+/// Conversations dragged from the list onto a folder.
+#[derive(Debug, Clone)]
+pub struct DraggedThreads {
+    pub account: kastell_core::account::AccountId,
+    pub thread_ids: Vec<String>,
+    /// What the drag shows: the subject, or how many are dragged.
+    pub label: SharedString,
+}
+
+/// The small card that follows the pointer while dragging.
+pub struct DragPreview(SharedString);
+
+impl Render for DragPreview {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .max_w(px(280.))
+            .px_3()
+            .py_1p5()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .text_sm()
+            .shadow_md()
+            .child(Icon::new(IconName::Mail).small().text_color(theme.primary))
+            .child(div().truncate().child(self.0.clone()))
+    }
+}
+
+/// A file name for an attachment that cannot leave the folder it is saved
+/// in: no path separators, no control characters, never empty.
+pub fn safe_file_name(name: &str) -> String {
+    let cleaned: String =
+        name.chars()
+            .map(|c| {
+                if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim();
+    if cleaned.is_empty() { "attachment".to_owned() } else { cleaned.to_owned() }
+}
+
+/// The name an attachment is saved under.
+fn attachment_file_name(part: &kastell_core::jmap::BodyPart) -> String {
+    safe_file_name(part.name.as_deref().unwrap_or_default())
+}
+
 /// The preview on one line: the server keeps the line breaks and blank
 /// lines of the body (greetings, signatures), which made list rows tall.
 pub fn one_line(text: &str) -> String {
@@ -124,6 +180,11 @@ pub struct MailView {
     view_menu_open: bool,
     /// The message chosen in the list when it shows every message on its own.
     selected_email: Option<String>,
+    last_attachment: Option<std::path::PathBuf>,
+    /// The conversations chosen with Ctrl or Shift for an action on all of them.
+    checked: Vec<String>,
+    /// Where a Shift range starts.
+    anchor: Option<String>,
     _search_subscription: Subscription,
 }
 
@@ -159,6 +220,9 @@ impl MailView {
             density: settings.density,
             view_menu_open: false,
             selected_email: None,
+            last_attachment: None,
+            checked: Vec::new(),
+            anchor: None,
             _search_subscription: subscription,
         };
         this.refresh(cx);
@@ -247,6 +311,7 @@ impl MailView {
             return;
         }
         self.options = options;
+        self.checked.clear();
         update_list_settings(cx, |settings| settings.options = options);
         if self.searching.is_none() {
             let core = cx.global::<AppState>().core.clone();
@@ -279,33 +344,78 @@ impl MailView {
     /// Moves the open conversation to another mailbox.
     pub fn move_open_thread(&mut self, to: String, cx: &mut Context<Self>) {
         let Some(thread) = &self.thread else { return };
-        let from = self.source_mailbox(thread);
-        let thread_id = thread.thread_id.clone();
-        self.run_thread_action(thread_id.clone(), cx, move |core, account| async move {
-            core.move_threads(&account, &[thread_id], &from, &to).await
-        });
+        let ids = vec![thread.thread_id.clone()];
+        self.move_threads(ids, to, cx);
     }
 
     /// Moves the open conversation to the trash, or deletes it in the trash.
     pub fn delete_open_thread(&mut self, cx: &mut Context<Self>) {
         let Some(thread) = &self.thread else { return };
-        let from = self.source_mailbox(thread);
-        let thread_id = thread.thread_id.clone();
-        self.run_thread_action(thread_id.clone(), cx, move |core, account| async move {
-            core.delete_threads(&account, &[thread_id], &from).await
+        let ids = vec![thread.thread_id.clone()];
+        self.delete_threads(ids, cx);
+    }
+
+    /// The conversations grouped by the mailbox they are shown from: the
+    /// current one, or for search results the mailbox of their message.
+    fn by_source(&self, thread_ids: &[String]) -> Vec<(String, Vec<String>)> {
+        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+        for id in thread_ids {
+            let source = match (&self.searching, &self.thread) {
+                (None, _) => self.mailbox_id.clone(),
+                (Some(_), Some(open)) if open.thread_id == *id => self.source_mailbox(open),
+                (Some(_), _) => self
+                    .listing
+                    .iter()
+                    .find(|e| e.email.thread_id == *id)
+                    .and_then(|e| e.email.mailbox_ids.keys().next().cloned())
+                    .unwrap_or_default(),
+            };
+            match groups.iter_mut().find(|(from, _)| *from == source) {
+                Some((_, ids)) => ids.push(id.clone()),
+                None => groups.push((source, vec![id.clone()])),
+            }
+        }
+        groups
+    }
+
+    /// Moves conversations to another mailbox (toolbar, selection, dragging).
+    pub fn move_threads(&mut self, thread_ids: Vec<String>, to: String, cx: &mut Context<Self>) {
+        let groups: Vec<_> = self.by_source(&thread_ids).into_iter().filter(|(from, _)| *from != to).collect();
+        if groups.is_empty() {
+            return;
+        }
+        self.run_thread_action(thread_ids, cx, move |core, account| async move {
+            for (from, ids) in groups {
+                core.move_threads(&account, &ids, &from, &to).await?;
+            }
+            Ok(())
         });
     }
 
-    /// Removes the conversation from the list right away and runs the action.
-    fn run_thread_action<F, Fut>(&mut self, thread_id: String, cx: &mut Context<Self>, action: F)
+    /// Moves conversations to the trash, or deletes them in the trash.
+    pub fn delete_threads(&mut self, thread_ids: Vec<String>, cx: &mut Context<Self>) {
+        let groups = self.by_source(&thread_ids);
+        self.run_thread_action(thread_ids, cx, move |core, account| async move {
+            for (from, ids) in groups {
+                core.delete_threads(&account, &ids, &from).await?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Removes the conversations from the list right away and runs the action.
+    fn run_thread_action<F, Fut>(&mut self, thread_ids: Vec<String>, cx: &mut Context<Self>, action: F)
     where
         F: FnOnce(std::sync::Arc<kastell_core::service::Kastell>, Account) -> Fut,
         Fut: std::future::Future<Output = kastell_core::Result<()>> + Send + 'static,
     {
         let state = cx.global::<AppState>().clone();
         let task = state.run(action(state.core.clone(), self.account.clone()));
-        self.listing.retain(|e| e.email.thread_id != thread_id);
-        self.thread = None;
+        self.listing.retain(|e| !thread_ids.contains(&e.email.thread_id));
+        if self.thread.as_ref().is_some_and(|t| thread_ids.contains(&t.thread_id)) {
+            self.thread = None;
+        }
+        self.checked.retain(|id| !thread_ids.contains(id));
         self.choosing_folder = false;
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -325,11 +435,22 @@ impl MailView {
     /// Sets or clears a keyword on the open conversation, such as unread or flagged.
     pub fn set_open_thread_keyword(&mut self, keyword: &'static str, value: bool, cx: &mut Context<Self>) {
         let Some(thread) = &self.thread else { return };
-        let thread_id = thread.thread_id.clone();
+        let ids = vec![thread.thread_id.clone()];
+        self.set_threads_keyword(ids, keyword, value, cx);
+    }
+
+    /// Sets or clears a keyword on every message of conversations.
+    pub fn set_threads_keyword(
+        &mut self,
+        thread_ids: Vec<String>,
+        keyword: &'static str,
+        value: bool,
+        cx: &mut Context<Self>,
+    ) {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let ids = vec![thread_id.clone()];
+        let ids = thread_ids.clone();
         let task = state.run(async move { core.set_threads_keyword(&account, &ids, keyword, value).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -345,12 +466,13 @@ impl MailView {
                                 }
                             }
                         };
-                        if let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) {
+                        let open = this.thread.as_ref().is_some_and(|t| thread_ids.contains(&t.thread_id));
+                        if let Some(thread) = this.thread.as_mut().filter(|_| open) {
                             thread.emails.iter_mut().for_each(apply);
                         }
                         this.listing.iter_mut().for_each(|e| apply(&mut e.email));
                         // Marking unread closes the conversation, like in other mail apps.
-                        if keyword == keyword::SEEN && !value {
+                        if open && keyword == keyword::SEEN && !value {
                             this.thread = None;
                         }
                         cx.emit(MailViewEvent::Changed);
@@ -672,6 +794,10 @@ impl MailView {
         cx.notify();
     }
 
+    pub fn account(&self) -> &Account {
+        &self.account
+    }
+
     pub fn mailbox_id(&self) -> &str {
         &self.mailbox_id
     }
@@ -826,6 +952,264 @@ impl MailView {
         !self.options.grouped && self.searching.is_none()
     }
 
+    /// The conversations chosen for an action on several at once.
+    pub fn checked(&self) -> &[String] {
+        &self.checked
+    }
+
+    /// A click on a row: Ctrl (Cmd on macOS) adds or removes it from the
+    /// selection, Shift selects the range from the last chosen row, a plain
+    /// click opens the conversation alone.
+    pub fn click_row(
+        &mut self,
+        thread_id: String,
+        email_id: String,
+        modifiers: gpui_kit::Modifiers,
+        cx: &mut Context<Self>,
+    ) {
+        if modifiers.shift {
+            self.select_range(thread_id, cx);
+        } else if modifiers.secondary(cx) {
+            self.toggle_checked(thread_id, cx);
+        } else {
+            self.checked.clear();
+            self.anchor = Some(thread_id.clone());
+            self.selected_email = Some(email_id);
+            self.select_thread(thread_id, cx);
+        }
+    }
+
+    /// Adds a conversation to the selection or takes it out. The open (or
+    /// last clicked) conversation joins the selection when it starts.
+    pub fn toggle_checked(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        if self.checked.is_empty()
+            && let Some(open) = self.thread.as_ref().map(|t| t.thread_id.clone()).or_else(|| self.anchor.clone())
+            && open != thread_id
+        {
+            self.checked.push(open);
+        }
+        if let Some(position) = self.checked.iter().position(|id| *id == thread_id) {
+            self.checked.remove(position);
+        } else {
+            self.checked.push(thread_id.clone());
+        }
+        self.anchor = Some(thread_id);
+        cx.notify();
+    }
+
+    /// Selects every conversation from the last chosen one to this one.
+    pub fn select_range(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        let start = self.anchor.clone().or_else(|| self.thread.as_ref().map(|t| t.thread_id.clone()));
+        let position = |id: &str| self.listing.iter().position(|e| e.email.thread_id == id);
+        let (Some(from), Some(to)) = (start.as_deref().and_then(position), position(&thread_id)) else {
+            return self.toggle_checked(thread_id, cx);
+        };
+        let (low, high) = if from <= to { (from, to) } else { (to, from) };
+        self.checked.clear();
+        for entry in &self.listing[low..=high] {
+            if !self.checked.contains(&entry.email.thread_id) {
+                self.checked.push(entry.email.thread_id.clone());
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.checked.clear();
+        cx.notify();
+    }
+
+    /// The panel in place of the reader while conversations are chosen:
+    /// what is chosen, and the actions for all of them.
+    fn render_selection(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let count = self.checked.len().to_string();
+        let title = t_args(cx, "selection-count", &[("count", &count)]);
+        let ids = self.checked.clone();
+        let action = |id: &'static str, icon: IconName, key: &str, cx: &mut Context<Self>| {
+            Button::new(id).outline().icon(Icon::new(icon)).label(t(cx, key))
+        };
+        let archive = self.mailbox_with_role(MailboxRole::Archive).filter(|m| m.id != self.mailbox_id).map(|m| {
+            let (to, ids) = (m.id.clone(), ids.clone());
+            action("selection-archive", IconName::Archive, "action-archive", cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.move_threads(ids.clone(), to.clone(), cx)))
+        });
+        let keyword_action =
+            |id: &'static str, icon: IconName, key: &str, word: &'static str, value: bool, cx: &mut Context<Self>| {
+                let ids = ids.clone();
+                action(id, icon, key, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_threads_keyword(ids.clone(), word, value, cx)))
+            };
+        let read = keyword_action("selection-read", IconName::Mail, "selection-read", keyword::SEEN, true, cx);
+        let unread = keyword_action("selection-unread", IconName::MailOpen, "action-unread", keyword::SEEN, false, cx);
+        let flag = keyword_action("selection-flag", IconName::Star, "action-flag", keyword::FLAGGED, true, cx);
+        let delete = {
+            let ids = ids.clone();
+            action("selection-delete", IconName::Trash, "action-delete", cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.delete_threads(ids.clone(), cx)))
+        };
+        let mut targets = div()
+            .id("selection-move")
+            .role(Role::List)
+            .test_support()
+            .aria_label(t(cx, "selection-move"))
+            .flex()
+            .flex_wrap()
+            .justify_center()
+            .gap_1();
+        for mailbox in self.mailboxes.iter().filter(|m| m.id != self.mailbox_id) {
+            let (to, ids) = (mailbox.id.clone(), ids.clone());
+            targets = targets.child(
+                Button::new(SharedString::from(format!("selection-move-to-{}", mailbox.id)))
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(crate::main_window::mailbox_icon(mailbox.role)))
+                    .label(mailbox.name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_threads(ids.clone(), to.clone(), cx))),
+            );
+        }
+        div()
+            .id("selection")
+            .role(Role::Group)
+            .test_support()
+            .aria_label(title.clone())
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_5()
+            .p_8()
+            .child(
+                div()
+                    .size(px(56.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.secondary)
+                    .child(Icon::new(IconName::Mail).large().text_color(theme.primary)),
+            )
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_2()
+                    .child(read)
+                    .child(unread)
+                    .child(flag)
+                    .children(archive)
+                    .child(delete),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_2()
+                    .max_w(px(520.))
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(t(cx, "selection-move")))
+                    .child(targets),
+            )
+            .child(
+                Button::new("selection-clear")
+                    .ghost()
+                    .label(t(cx, "selection-clear"))
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
+            )
+            .into_any_element()
+    }
+
+    /// An attachment of the open conversation: message, then attachment index.
+    fn attachment(&self, message: usize, index: usize) -> Option<kastell_core::jmap::BodyPart> {
+        self.thread.as_ref()?.emails.get(message)?.attachments.get(index).cloned()
+    }
+
+    /// Downloads an attachment and hands the bytes to `done` on the UI thread.
+    fn download_attachment(
+        &mut self,
+        message: usize,
+        index: usize,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, String, Vec<u8>, &mut Context<Self>) + 'static,
+    ) {
+        let Some(part) = self.attachment(message, index) else { return };
+        let Some(blob) = part.blob_id.clone() else { return };
+        let name = attachment_file_name(&part);
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let (media_type, download_name) = (part.media_type.clone(), name.clone());
+        let task =
+            state.run(async move { core.download_attachment(&account, &blob, &media_type, &download_name).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(bytes) => done(this, name, bytes, cx),
+                Err(error) => {
+                    this.error = Some(error.to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens an attachment in the app the system uses for its type. The
+    /// file goes to a folder of its own in the temporary directory.
+    pub fn open_attachment(&mut self, message: usize, index: usize, cx: &mut Context<Self>) {
+        let blob = self.attachment(message, index).and_then(|p| p.blob_id).unwrap_or_default();
+        self.download_attachment(message, index, cx, move |this, name, bytes, cx| {
+            let dir = std::env::temp_dir().join("kastell-attachments").join(safe_file_name(&blob));
+            let path = dir.join(name);
+            match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
+                Ok(()) => {
+                    cx.open_with_system(&path);
+                    this.last_attachment = Some(path);
+                }
+                Err(error) => this.error = Some(error.to_string()),
+            }
+            cx.notify();
+        });
+    }
+
+    /// Asks where to save an attachment, then saves it there.
+    pub fn save_attachment(&mut self, message: usize, index: usize, cx: &mut Context<Self>) {
+        let Some(part) = self.attachment(message, index) else { return };
+        let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+        let chosen = cx.prompt_for_new_path(&folder, Some(&attachment_file_name(&part)));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else { return };
+            this.update(cx, |this, cx| this.save_attachment_to(message, index, path, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Saves an attachment to the given file.
+    pub fn save_attachment_to(
+        &mut self,
+        message: usize,
+        index: usize,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.download_attachment(message, index, cx, move |this, _, bytes, cx| {
+            match std::fs::write(&path, bytes) {
+                Ok(()) => this.last_attachment = Some(path),
+                Err(error) => this.error = Some(error.to_string()),
+            }
+            cx.notify();
+        });
+    }
+
+    /// Where the last opened or saved attachment was written.
+    pub fn last_attachment(&self) -> Option<&std::path::Path> {
+        self.last_attachment.as_deref()
+    }
+
     pub fn load_remote_images(&mut self, cx: &mut Context<Self>) {
         if let Some(thread) = &mut self.thread {
             thread.remote_images = RemoteImages::Allow;
@@ -857,9 +1241,27 @@ impl MailView {
             let thread_id = email.thread_id.clone();
             let email_id = email.id.clone();
             let thread_open = self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id);
-            let selected = match (single, &self.selected_email) {
-                (true, Some(chosen)) => thread_open && *chosen == email.id,
-                _ => thread_open,
+            let selected = if self.checked.is_empty() {
+                match (single, &self.selected_email) {
+                    (true, Some(chosen)) => thread_open && *chosen == email.id,
+                    _ => thread_open,
+                }
+            } else {
+                self.checked.contains(&email.thread_id)
+            };
+            // Dragging a chosen row takes the whole selection along.
+            let dragged = if self.checked.contains(&email.thread_id) {
+                DraggedThreads {
+                    account: self.account.id,
+                    thread_ids: self.checked.clone(),
+                    label: t_args(cx, "selection-count", &[("count", &self.checked.len().to_string())]),
+                }
+            } else {
+                DraggedThreads {
+                    account: self.account.id,
+                    thread_ids: vec![email.thread_id.clone()],
+                    label: email.subject.clone().unwrap_or_default().into(),
+                }
             };
             let row_id =
                 if single { format!("list-email-{}", email.id) } else { format!("thread-{}", email.thread_id) };
@@ -1019,9 +1421,14 @@ impl MailView {
                                 )
                             }),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected_email = Some(email_id.clone());
-                        this.select_thread(thread_id.clone(), cx)
+                    .aria_selected(selected)
+                    .on_drag(dragged, |dragged, _, _, cx| {
+                        let label = dragged.label.clone();
+                        cx.new(|_| DragPreview(label))
+                    })
+                    .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                        let modifiers = event.modifiers();
+                        this.click_row(thread_id.clone(), email_id.clone(), modifiers, cx)
                     })),
             );
         }
@@ -1070,54 +1477,83 @@ impl MailView {
         .into_any_element()
     }
 
-    fn render_attachments(view: &MessageView, index: usize, cx: &App) -> Option<AnyElement> {
+    fn render_attachments(view: &MessageView, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         if view.attachments.is_empty() {
             return None;
         }
         let theme = cx.theme().clone();
         let language = cx.global::<I18n>().language();
-        let cards = view.attachments.iter().enumerate().map(|(i, attachment)| {
-            let icon = if attachment.media_type.starts_with("text/") || attachment.media_type == "application/pdf" {
-                IconName::FileText
-            } else {
-                IconName::File
-            };
-            let size = (attachment.size > 0).then(|| format::file_size(attachment.size, language));
-            div()
-                .id(SharedString::from(format!("attachment-{index}-{i}")))
-                .role(Role::ListItem)
-                .test_support()
-                .aria_label(SharedString::from(attachment.name.clone()))
-                .flex()
-                .items_center()
-                .gap_3()
-                .w(px(260.))
-                .p_3()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .size(px(36.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(theme.radius)
-                        .bg(theme.secondary)
-                        .child(Icon::new(icon).small().text_color(theme.muted_foreground)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(
-                            div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(attachment.name.clone()),
-                        )
-                        .children(size.map(|size| div().text_xs().text_color(theme.muted_foreground).child(size))),
-                )
-        });
+        let (open_label, save_label) = (t(cx, "attachment-open"), t(cx, "attachment-save"));
+        let cards: Vec<_> = view
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(i, attachment)| {
+                let icon = if attachment.media_type.starts_with("text/") || attachment.media_type == "application/pdf" {
+                    IconName::FileText
+                } else {
+                    IconName::File
+                };
+                let size = (attachment.size > 0).then(|| format::file_size(attachment.size, language));
+                div()
+                    .id(SharedString::from(format!("attachment-{index}-{i}")))
+                    .role(Role::ListItem)
+                    .test_support()
+                    .aria_label(SharedString::from(attachment.name.clone()))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .w(px(300.))
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .size(px(36.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius)
+                            .bg(theme.secondary)
+                            .child(Icon::new(icon).small().text_color(theme.muted_foreground)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(attachment.name.clone()),
+                            )
+                            .flex_1()
+                            .children(size.map(|size| div().text_xs().text_color(theme.muted_foreground).child(size))),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("attachment-open-{index}-{i}")))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::ExternalLink))
+                            .accessibility_label(open_label.clone())
+                            .tooltip(open_label.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(index, i, cx))),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("attachment-save-{index}-{i}")))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Download))
+                            .accessibility_label(save_label.clone())
+                            .tooltip(save_label.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| this.save_attachment(index, i, cx))),
+                    )
+            })
+            .collect();
         Some(
             div()
                 .flex()
@@ -1276,6 +1712,9 @@ impl MailView {
     }
 
     fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.checked.is_empty() {
+            return self.render_selection(cx);
+        }
         let theme = cx.theme().clone();
         let Some(thread) = &self.thread else {
             return div()
@@ -1400,6 +1839,15 @@ impl Render for MailView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_names_stay_in_their_folder() {
+        assert_eq!(safe_file_name("rechnung.pdf"), "rechnung.pdf");
+        assert_eq!(safe_file_name("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(safe_file_name("C:\\x\\y.txt"), "C__x_y.txt");
+        assert_eq!(safe_file_name(".."), "attachment");
+        assert_eq!(safe_file_name(""), "attachment");
+    }
 
     #[test]
     fn preview_fits_on_one_line() {
