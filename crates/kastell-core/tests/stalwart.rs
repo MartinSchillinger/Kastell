@@ -554,3 +554,73 @@ mod contacts {
         assert!(find(&mine.cached_contacts(account.id).unwrap(), &created.id).is_none());
     }
 }
+
+mod calendars {
+    use super::*;
+    use jiff::tz::TimeZone;
+    use kastell_core::jmap::{Event, EventDraft, Repeat};
+
+    async fn signed_in(server: &Server) -> (Kastell, kastell_core::account::Account) {
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        (kastell, account)
+    }
+
+    fn find<'a>(list: &'a [Event], id: &str) -> Option<&'a Event> {
+        list.iter().find(|e| e.id == id)
+    }
+
+    #[tokio::test]
+    async fn creates_repeats_moves_and_deletes_events() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        let (other, other_account) = signed_in(&server).await;
+        assert!(kastell.sync_calendars(&account).await.unwrap(), "the first sync loads everything");
+        other.sync_calendars(&other_account).await.unwrap();
+        let calendars = kastell.cached_calendars(account.id).unwrap();
+        assert!(!calendars.is_empty());
+
+        let tag =
+            format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let draft = EventDraft {
+            title: format!("Teamrunde {tag}"),
+            calendar_id: String::new(),
+            all_day: false,
+            start: "2026-12-14T10:00:00".parse().unwrap(),
+            end: "2026-12-14T11:30:00".parse().unwrap(),
+            time_zone: Some("Europe/Berlin".into()),
+            location: "Raum 3".into(),
+            description: "Wochenplanung".into(),
+            repeat: Repeat::Weekly,
+        };
+        let created = kastell.save_event(&account, None, &draft).await.unwrap();
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let saved = EventDraft::from_event(&created, &berlin);
+        assert_eq!(saved.calendar_id, calendars[0].id, "new events go to the default calendar");
+        assert_eq!(EventDraft { calendar_id: String::new(), ..saved }, draft);
+
+        // Kastell expands the weekly rule itself.
+        let from = "2026-12-01T00:00:00Z".parse().unwrap();
+        let to = "2027-01-01T00:00:00Z".parse().unwrap();
+        assert_eq!(created.occurrences(from, to, &berlin).len(), 3);
+
+        // Another copy of Kastell sees the event after a sync.
+        assert!(other.sync_calendars(&other_account).await.unwrap());
+        assert!(find(&other.cached_events(other_account.id).unwrap(), &created.id).is_some());
+
+        let moved = EventDraft { repeat: Repeat::Never, all_day: true, ..draft.clone() };
+        let updated = kastell.save_event(&account, Some(&created), &moved).await.unwrap();
+        assert!(updated.is_all_day());
+        assert_eq!(updated.repeat(), Repeat::Never);
+        assert_eq!(updated.description(), "Wochenplanung");
+
+        kastell.delete_event(&account, &created.id).await.unwrap();
+        assert!(find(&kastell.cached_events(account.id).unwrap(), &created.id).is_none());
+        assert!(other.sync_calendars(&other_account).await.unwrap());
+        assert!(find(&other.cached_events(other_account.id).unwrap(), &created.id).is_none());
+    }
+}

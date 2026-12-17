@@ -14,6 +14,11 @@ fn open_main_window(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Main
 }
 
 fn open_main_window_with(cx: &mut TestAppContext, state: AppState) -> (WindowHandle<Root>, Entity<MainWindow>) {
+    // With an account the window syncs from a real server at once; its
+    // results arrive from the core's Tokio threads at any time.
+    if !state.core.accounts().unwrap_or_default().is_empty() {
+        cx.executor().allow_parking();
+    }
     cx.update(|cx| {
         gpui_kit::init(cx);
         cx.set_global(I18n::new("de"));
@@ -1045,4 +1050,111 @@ fn manages_contacts_and_suggests_them_as_recipients(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| contacts(&main, cx).read(cx).contacts().iter().all(|c| c.id != id)));
+}
+
+/// Calendar: create a weekly event, see it in the week, edit, delete.
+#[gpui_kit::test]
+fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
+    let Some((state, _account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let title = format!("Kalendertest {tag}");
+    let (window, main) = open_main_window_with(cx, state);
+    let calendar = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).calendar_view().cloned().unwrap();
+    let replace = |window: &mut Window, cx: &mut gpui_kit::App, id: &'static str, text: &str| {
+        window.click(id, cx);
+        window.press("ctrl-a", cx);
+        window.press("cmd-a", cx);
+        window.press("backspace", cx);
+        window.input(text, cx);
+    };
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("nav-calendar").label(), Some("Kalender"));
+        window.click("nav-calendar", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| !v.read(cx).is_loading())));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("nav-calendar").selected(), Some(true));
+        assert_eq!(window.find("calendar-week").role(), Some(Role::Grid));
+        window.click("calendar-new", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-editor").label(), Some("Neuer Termin"));
+
+        // Without a title nothing is saved.
+        window.click("calendar-save", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-error").label(), Some("Bitte gib einen Titel ein."));
+
+        replace(window, cx, "calendar-title", &title);
+        replace(window, cx, "calendar-start-date", "01.03.2027");
+        replace(window, cx, "calendar-start-time", "10:00");
+        replace(window, cx, "calendar-end-date", "01.03.2027");
+        replace(window, cx, "calendar-end-time", "9:00");
+        window.click("calendar-save", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-error").label(), Some("Das Ende muss nach dem Beginn liegen."));
+
+        replace(window, cx, "calendar-end-time", "11:30");
+        replace(window, cx, "calendar-location", "Raum 1");
+        assert_eq!(window.find("calendar-repeat").label(), Some("Nie"));
+        window.click("calendar-repeat", cx);
+        window.click("calendar-repeat", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-repeat").label(), Some("Wöchentlich"));
+        window.click("calendar-save", cx);
+    })
+    .unwrap();
+
+    let event = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let view = calendar(&main, cx);
+            let view = view.read(cx);
+            if view.editor().is_some() {
+                return None;
+            }
+            view.events().iter().find(|e| e.title() == title).cloned()
+        })
+    };
+    wait_until(cx, |cx| event(cx).is_some());
+    let saved = event(cx).unwrap();
+    let id = saved.id.clone();
+    assert_eq!(saved.location(), "Raum 1");
+    assert_eq!(saved.repeat(), kastell_core::jmap::Repeat::Weekly);
+    assert_eq!(saved.duration().total(jiff::Unit::Minute).unwrap(), 90.);
+
+    // The calendar shows the week of the new event, and the series goes on.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-range").label(), Some("01.03.2027 – 07.03.2027"));
+        let first = gpui_kit::SharedString::from(format!("calendar-event-{id}-2027-03-01"));
+        assert_eq!(window.find(first).label(), Some(format!("10:00 {title}").as_str()));
+        window.click("calendar-next", cx);
+        window.render_frame(cx);
+        let next = gpui_kit::SharedString::from(format!("calendar-event-{id}-2027-03-08"));
+        window.click(next, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-editor").label(), Some("Termin bearbeiten"));
+        window.click("calendar-all-day", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("calendar-start-time").is_none());
+        window.click("calendar-save", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| event(cx).is_some_and(|e| e.is_all_day()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let day = gpui_kit::SharedString::from(format!("calendar-event-{id}-2027-03-01"));
+        assert_eq!(window.find(day.clone()).label(), Some(format!("Ganztägig {title}").as_str()));
+        window.click(day, cx);
+        window.render_frame(cx);
+        window.click("calendar-delete", cx);
+        window.render_frame(cx);
+        window.click("calendar-delete-confirm", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| calendar(&main, cx).read(cx).events().iter().all(|e| e.id != id)));
 }

@@ -12,6 +12,7 @@ ammonia.workspace = true
 base64.workspace = true
 dirs.workspace = true
 hickory-resolver.workspace = true
+jiff.workspace = true
 keyring.workspace = true
 rand.workspace = true
 reqwest.workspace = true
