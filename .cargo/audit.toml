@@ -1,0 +1,19 @@
+# cargo-audit configuration: https://docs.rs/cargo-audit
+# Each ignored advisory needs a reason. Vulnerabilities must never be ignored
+# here without an issue that tracks the fix.
+
+[advisories]
+ignore = [
+    # Unmaintained, no known vulnerability. All pulled in transitively by GPUI;
+    # revisit when GPUI and gpui-component update their dependencies.
+    "RUSTSEC-2024-0436", # paste: proc-macro used by gpui-component
+    "RUSTSEC-2026-0192", # ttf-parser: font parsing in gpui/fontdb
+    "RUSTSEC-2026-0370", # zvariant: merged into zbus 6, used by zbus 5 (accesskit, ashpd)
+    "RUSTSEC-2026-0371", # zbus_names: same as above
+    "RUSTSEC-2026-0372", # zvariant_derive: same as above
+]
+informational_warnings = ["unmaintained", "unsound", "notice"]
+
+[output]
+deny = ["warnings"]
+quiet = false

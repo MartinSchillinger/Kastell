@@ -320,3 +320,14 @@ about-checking = Looking for updates …
 about-up-to-date = Kastell is up to date.
 about-check-failed = Looking for updates did not work: { $details }
 about-no-updates = This build of Kastell gets no updates.
+
+attachment-open = Open
+attachment-save = Save as …
+
+selection-count = { $count ->
+    [one] 1 conversation selected
+   *[other] { $count } conversations selected
+}
+selection-read = Mark as read
+selection-move = Move to
+selection-clear = Clear selection

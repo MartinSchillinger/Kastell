@@ -27,7 +27,7 @@ use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::i18n::{t, t_args};
 use crate::instance;
-use crate::mail_view::{MailView, MailViewEvent};
+use crate::mail_view::{DraggedThreads, MailView, MailViewEvent};
 use crate::notifications;
 use crate::state::AppState;
 use crate::theme;
@@ -1273,6 +1273,7 @@ impl MainWindow {
                     .child(count)
             });
             let icon_color = if selected { theme.sidebar_accent_foreground } else { theme.muted_foreground };
+            let drop_bg = theme.list_active;
             list = list.child(
                 div()
                     .id(SharedString::from(format!("mailbox-{account_id}-{}", mailbox.id)))
@@ -1296,12 +1297,31 @@ impl MainWindow {
                     .child(Icon::new(mailbox_icon(mailbox.role)).small().text_color(icon_color))
                     .child(div().flex_1().min_w_0().truncate().child(mailbox.name.clone()))
                     .children(unread)
+                    .drag_over::<DraggedThreads>(
+                        move |style, dragged, _, _| {
+                            if dragged.account == account_id { style.bg(drop_bg) } else { style }
+                        },
+                    )
+                    .on_drop(cx.listener({
+                        let mailbox_id = mailbox.id.clone();
+                        move |this, dragged: &DraggedThreads, _, cx| this.drop_threads(dragged, mailbox_id.clone(), cx)
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
                     })),
             );
         }
         list
+    }
+
+    /// Conversations dropped on a folder move there.
+    pub fn drop_threads(&mut self, dragged: &DraggedThreads, to: String, cx: &mut Context<Self>) {
+        let Some((view, _)) = &self.mail_view else { return };
+        if view.read(cx).account().id != dragged.account {
+            return;
+        }
+        let ids = dragged.thread_ids.clone();
+        view.update(cx, |view, cx| view.move_threads(ids, to, cx));
     }
 
     fn render_appearance(cx: &mut Context<Self>) -> impl IntoElement + use<> {

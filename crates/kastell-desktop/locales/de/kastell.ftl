@@ -320,3 +320,14 @@ about-checking = Suche nach Updates …
 about-up-to-date = Kastell ist auf dem neuesten Stand.
 about-check-failed = Die Suche nach Updates hat nicht geklappt: { $details }
 about-no-updates = Diese Ausgabe von Kastell bekommt keine Updates.
+
+attachment-open = Öffnen
+attachment-save = Speichern unter …
+
+selection-count = { $count ->
+    [one] 1 Unterhaltung ausgewählt
+   *[other] { $count } Unterhaltungen ausgewählt
+}
+selection-read = Als gelesen markieren
+selection-move = Verschieben nach
+selection-clear = Auswahl aufheben

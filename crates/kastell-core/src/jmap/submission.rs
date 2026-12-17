@@ -1,5 +1,6 @@
 //! Identities, drafts, uploads and sending (RFC 8621, sections 6 and 7).
 
+use crate::jmap::client::send_with_retry;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
@@ -108,6 +109,21 @@ impl JmapClient {
     pub async fn upload(&self, data: Vec<u8>, media_type: &str) -> Result<UploadedBlob> {
         let account = self.mail_account_id()?;
         self.upload_to(&account, data, media_type).await
+    }
+
+    /// Downloads a blob of the mail account, such as an attachment.
+    pub async fn download(&self, blob_id: &str, media_type: &str, name: &str) -> Result<Vec<u8>> {
+        let account = self.mail_account_id()?;
+        let url = self.download_url(&account, blob_id, media_type, name)?;
+        let response = send_with_retry(|| self.credentials().apply(self.http().get(url.clone()))).await?;
+        let status = response.status();
+        if status == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(Error::Unauthorized);
+        }
+        if !status.is_success() {
+            return Err(Error::HttpStatus { status: status.as_u16(), url: url.to_string() });
+        }
+        Ok(response.bytes().await?.to_vec())
     }
 
     /// Uploads a blob into the given account, for example a Sieve script.
