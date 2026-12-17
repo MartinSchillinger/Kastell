@@ -19,8 +19,8 @@ use crate::crypto::smime::SmimeCertificate;
 use crate::discovery::Discovery;
 use crate::jmap::{
     Address, AddressBook, Calendar, CalendarChange, Contact, ContactDraft, Credentials, Email, Event, EventDraft,
-    Filters, Identity, Invitation, JmapClient, Mailbox, MailboxRole, Reply, Rule, SentMessage, ShareRights, Vacation,
-    capability, default_address_book, default_calendar, keyword,
+    Filters, Identity, Invitation, JmapClient, Mailbox, MailboxRole, Quota, Reply, Rule, SentMessage, ShareRights,
+    StorageEncryption, Vacation, capability, default_address_book, default_calendar, keyword,
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
@@ -30,6 +30,13 @@ use crate::{Error, Result};
 /// Pauses between reconnects of the push connection.
 const PUSH_RETRY_MIN: std::time::Duration = std::time::Duration::from_secs(2);
 const PUSH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Which of the account's own keys the server encrypts stored mail with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageKey {
+    OpenPgp,
+    Smime,
+}
 
 /// What [`Kastell::sync_changes`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -1028,6 +1035,43 @@ impl Kastell {
 
     pub async fn save_vacation(&self, account: &Account, vacation: &Vacation) -> Result<()> {
         self.connect(account).await?.set_vacation(vacation).await
+    }
+
+    /// The storage limits of the account; empty if it has none.
+    pub async fn quotas(&self, account: &Account) -> Result<Vec<Quota>> {
+        self.connect(account).await?.quotas().await
+    }
+
+    /// Whether the server stores the account's mail encrypted.
+    pub async fn storage_encryption(&self, account: &Account) -> Result<StorageEncryption> {
+        self.connect(account).await?.storage_encryption().await
+    }
+
+    /// Lets the server encrypt the mail it stores for the account with the
+    /// account's own public key: the OpenPGP key, or the S/MIME certificate.
+    /// Only Kastell, with the secret key, can read that mail afterwards.
+    pub async fn enable_storage_encryption(&self, account: &Account, key: StorageKey) -> Result<()> {
+        let (public, fingerprint) = match key {
+            StorageKey::OpenPgp => {
+                let certificate = self
+                    .openpgp_key(account.id)?
+                    .ok_or_else(|| Error::Crypto("the account has no OpenPGP key".into()))?;
+                (certificate.armored()?, certificate.fingerprint())
+            }
+            StorageKey::Smime => {
+                let certificate = self
+                    .smime_identity(account.id)?
+                    .ok_or_else(|| Error::Crypto("the account has no S/MIME certificate".into()))?;
+                (certificate.pem(), certificate.fingerprint())
+            }
+        };
+        let description = format!("Kastell ({})", account.email);
+        self.connect(account).await?.enable_storage_encryption(&public, &fingerprint, &description).await
+    }
+
+    /// Stops encrypting newly stored mail; encrypted mail stays encrypted.
+    pub async fn disable_storage_encryption(&self, account: &Account) -> Result<()> {
+        self.connect(account).await?.disable_storage_encryption().await
     }
 
     /// The filter rules Kastell keeps on the server.

@@ -10,10 +10,10 @@ use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, TestSupportExt, Window, div, prelude::*, px,
+    SharedString, Styled, TestSupportExt, Window, div, prelude::*, px, relative,
 };
 use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
-use kastell_core::jmap::Identity;
+use kastell_core::jmap::{Identity, Quota};
 use kastell_core::mcp::Access;
 
 use crate::encryption_settings::EncryptionView;
@@ -86,6 +86,9 @@ pub struct AccountSettingsView {
     vacation: Option<Entity<VacationView>>,
     filters: Option<Entity<FiltersView>>,
     encryption: Option<Entity<EncryptionView>>,
+    /// The account's storage limits; `None` while loading or if the
+    /// server could not tell.
+    quotas: Option<Vec<Quota>>,
 }
 
 impl EventEmitter<SettingsEvent> for AccountSettingsView {}
@@ -108,8 +111,10 @@ impl AccountSettingsView {
             vacation: None,
             filters: None,
             encryption: None,
+            quotas: None,
         };
         this.load(window, cx);
+        this.load_quotas(window, cx);
         this.open_page(window, cx);
         this
     }
@@ -261,6 +266,30 @@ impl AccountSettingsView {
                         this.rows = identities.into_iter().map(|i| Self::row(i, window, cx)).collect();
                     }
                     Err(error) => this.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())])),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub fn quotas(&self) -> Option<&[Quota]> {
+        self.quotas.as_deref()
+    }
+
+    /// Asks the server how much space the account uses.
+    fn load_quotas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move { core.quotas(&account).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(quotas) => this.quotas = Some(quotas),
+                    Err(error) => tracing::warn!(%error, "could not load the storage quota"),
                 }
                 cx.notify();
             })
@@ -568,6 +597,79 @@ impl AccountSettingsView {
         .into_any_element()
     }
 
+    /// How much of the server's space the account uses, with a warning
+    /// from 90 % on.
+    fn render_storage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let quotas = self.quotas.as_ref()?;
+        let theme = cx.theme().clone();
+        let language = cx.global::<crate::i18n::I18n>().language().to_owned();
+        let content = if quotas.is_empty() {
+            div().text_sm().text_color(theme.muted_foreground).child(t(cx, "storage-unlimited")).into_any_element()
+        } else {
+            let rows = quotas.iter().enumerate().map(|(i, quota)| {
+                let used = crate::format::file_size(quota.used, &language);
+                let share = quota.share();
+                let text = match quota.limit() {
+                    Some(limit) => t_args(
+                        cx,
+                        "storage-used-of",
+                        &[
+                            ("used", &used),
+                            ("limit", &crate::format::file_size(limit, &language)),
+                            ("percent", &format!("{:.0}", (share * 100.).floor())),
+                        ],
+                    ),
+                    None => t_args(cx, "storage-used", &[("used", &used)]),
+                };
+                let full = quota.is_nearly_full();
+                let color = if full { theme.danger } else { theme.primary };
+                #[allow(clippy::cast_possible_truncation)]
+                let fill = share.clamp(0., 1.) as f32;
+                let warning = full.then(|| {
+                    let warning = t(cx, "storage-nearly-full");
+                    div()
+                        .id(SharedString::from(format!("storage-warning-{i}")))
+                        .role(Role::Alert)
+                        .test_support()
+                        .aria_label(warning.clone())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(Icon::new(IconName::TriangleAlert))
+                        .child(warning)
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("storage-usage-{i}")))
+                            .role(Role::ProgressIndicator)
+                            .test_support()
+                            .aria_label(text.clone())
+                            .text_sm()
+                            .child(text),
+                    )
+                    .when(quota.limit().is_some(), |this| {
+                        this.child(
+                            div()
+                                .h(px(8.))
+                                .w_full()
+                                .rounded_full()
+                                .bg(theme.muted)
+                                .child(div().h_full().w(relative(fill)).rounded_full().bg(color)),
+                        )
+                    })
+                    .children(warning)
+            });
+            div().flex().flex_col().gap_4().children(rows).into_any_element()
+        };
+        Some(settings_card("account-storage", t(cx, "storage-card"), None, content, cx).into_any_element())
+    }
+
     fn render_account_details(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let row = |label: SharedString, value: String| {
@@ -651,6 +753,7 @@ impl AccountSettingsView {
             .flex_col()
             .gap_6()
             .child(settings_card("account-details", t(cx, "settings-details"), None, details, cx))
+            .children(self.render_storage(cx))
             .child(settings_card("account-remove", t(cx, "settings-remove-title"), None, remove, cx))
             .into_any_element()
     }

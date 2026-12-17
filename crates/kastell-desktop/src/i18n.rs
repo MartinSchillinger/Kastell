@@ -134,6 +134,11 @@ mod tests {
         ("source", "wkd"),
         ("issuer", "CA"),
         ("expires", "1.1.2030"),
+        ("used", "1 MB"),
+        ("limit", "1 GB"),
+        ("percent", "0"),
+        ("key", "OpenPGP"),
+        ("fingerprint", "ABCD"),
     ];
 
     #[test]

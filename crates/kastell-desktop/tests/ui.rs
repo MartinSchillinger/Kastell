@@ -814,11 +814,14 @@ fn mail_view(main: &Entity<MainWindow>, cx: &gpui_kit::App) -> Entity<kastell_de
 
 /// An app state with the Stalwart test account, when the server is configured.
 fn stalwart_account() -> Option<(AppState, kastell_core::account::Account)> {
-    let (Ok(url), Ok(email), Ok(password)) = (
-        std::env::var("KASTELL_TEST_JMAP_URL"),
-        std::env::var("KASTELL_TEST_EMAIL"),
-        std::env::var("KASTELL_TEST_PASSWORD"),
-    ) else {
+    stalwart_account_of("KASTELL_TEST_EMAIL")
+}
+
+/// Signs in to the test server as the user the variable `email` names.
+fn stalwart_account_of(email: &str) -> Option<(AppState, kastell_core::account::Account)> {
+    let (Ok(url), Ok(email), Ok(password)) =
+        (std::env::var("KASTELL_TEST_JMAP_URL"), std::env::var(email), std::env::var("KASTELL_TEST_PASSWORD"))
+    else {
         eprintln!("KASTELL_TEST_JMAP_URL not set, skipping");
         return None;
     };
@@ -3458,4 +3461,89 @@ fn reports_spam_and_brings_it_back(cx: &mut TestAppContext) {
     .unwrap();
     let keywords = wait_in(&inbox, &thread);
     assert!(keywords.contains_key("$notjunk") && !keywords.contains_key("$junk"));
+}
+
+/// The account page shows how much of the server's space the account uses.
+#[gpui_kit::test]
+fn shows_the_storage_quota(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-account", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).quotas().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("account-storage").label(), Some("Speicherplatz auf dem Server"));
+        let usage = window.find("storage-usage-0").label().unwrap().to_owned();
+        assert!(usage.contains("von 1,1 GB belegt"), "{usage}");
+        assert!(window.try_find("storage-warning-0").is_none(), "far from full");
+    })
+    .unwrap();
+}
+
+/// The encryption page lets the server store incoming mail encrypted with
+/// the account's own key, after a confirmation, and turns it off again.
+/// Runs on a user of its own, so the other tests keep reading plain mail.
+#[gpui_kit::test]
+fn encrypts_stored_mail_with_the_own_key(cx: &mut TestAppContext) {
+    use kastell_core::jmap::StorageEncryption;
+    let Some((state, account)) = stalwart_account_of("KASTELL_TEST_VAULT_EMAIL") else { return };
+    // A run that stopped half-way may have left it on.
+    let core = state.core.clone();
+    let off = account.clone();
+    futures_block_on(state.run(async move { core.disable_storage_encryption(&off).await })).unwrap();
+    let (window, main) = open_main_window_with(cx, state);
+    let encryption = |main: &Entity<MainWindow>, cx: &gpui_kit::App| {
+        main.read(cx).settings_view().unwrap().read(cx).encryption_view().cloned().unwrap()
+    };
+    let storage = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let view = encryption(&main, cx);
+            let view = view.read(cx);
+            (!view.is_storage_busy()).then(|| view.storage().cloned()).flatten()
+        })
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-encryption", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| storage(cx) == Some(StorageEncryption::Disabled));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("storage-encryption").is_some());
+        assert!(window.try_find("storage-enable-openpgp").is_none(), "needs a key first");
+        window.click("crypto-create-key", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| encryption(&main, cx).read(cx).key().is_some()));
+    let fingerprint = cx.update(|cx| encryption(&main, cx).read(cx).key().unwrap().fingerprint());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.)));
+        window.scroll("account-settings", down, cx);
+        window.render_frame(cx);
+        window.click("storage-enable-openpgp", cx);
+        window.render_frame(cx);
+        assert!(window.find("storage-confirm-text").visible(), "asks about a backup first");
+        window.click("storage-confirm", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| matches!(storage(cx), Some(StorageEncryption::Enabled { .. })));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let status = window.find("storage-status").label().unwrap().replace(' ', "");
+        assert!(status.contains(&fingerprint), "{status}");
+        assert!(window.try_find("storage-foreign-key").is_none(), "Kastell holds the key");
+        window.click("storage-disable", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| storage(cx) == Some(StorageEncryption::Disabled));
 }
