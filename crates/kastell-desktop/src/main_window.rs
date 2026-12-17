@@ -24,7 +24,7 @@ use crate::a11y::Pressable;
 use crate::account_settings::{AccountPage, AccountSettingsView, SettingsEvent, settings_card, settings_page};
 use crate::add_account::{AddAccountEvent, AddAccountView};
 use crate::background;
-use crate::calendar_view::CalendarView;
+use crate::calendar_view::{CalendarMode, CalendarView};
 use crate::commands;
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
@@ -432,6 +432,17 @@ impl MainWindow {
                     view.update(cx, |view, cx| view.new_contact(window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &CalendarPrevious, _, cx| this.page_calendar(-1, cx)))
+            .on_action(cx.listener(|this, _: &CalendarNext, _, cx| this.page_calendar(1, cx)))
+            .on_action(cx.listener(|this, _: &CalendarToday, _, cx| {
+                this.on_calendar_command(cx, |view, cx| view.go(0, cx));
+            }))
+            .on_action(cx.listener(|this, _: &CalendarDayView, _, cx| this.show_calendar_mode(CalendarMode::Day, cx)))
+            .on_action(cx.listener(|this, _: &CalendarWeekView, _, cx| this.show_calendar_mode(CalendarMode::Week, cx)))
+            .on_action(
+                cx.listener(|this, _: &CalendarMonthView, _, cx| this.show_calendar_mode(CalendarMode::Month, cx)),
+            )
+            .on_action(cx.listener(|this, _: &CalendarYearView, _, cx| this.show_calendar_mode(CalendarMode::Year, cx)))
             .on_action(cx.listener(|this, _: &NewEvent, window, cx| {
                 this.show_calendar(cx);
                 if let Some(view) = &this.calendar {
@@ -992,6 +1003,36 @@ impl MainWindow {
 
     pub fn calendar_view(&self) -> Option<&Entity<CalendarView>> {
         self.calendar.as_ref()
+    }
+
+    /// Shows the calendar and runs a command in it.
+    fn on_calendar_command(
+        &mut self,
+        cx: &mut Context<Self>,
+        command: impl FnOnce(&mut CalendarView, &mut Context<CalendarView>),
+    ) {
+        self.show_calendar(cx);
+        if let Some(view) = &self.calendar {
+            view.update(cx, command);
+        }
+    }
+
+    fn show_calendar_mode(&mut self, mode: CalendarMode, cx: &mut Context<Self>) {
+        self.on_calendar_command(cx, |view, cx| view.set_mode(mode, cx));
+    }
+
+    /// Pages the calendar with Page Up and Page Down. Elsewhere the keys
+    /// keep their usual meaning.
+    fn page_calendar(&mut self, steps: i32, cx: &mut Context<Self>) {
+        let showing = self.section == Section::Calendar
+            && self.settings_page.is_none()
+            && self.compose.is_none()
+            && self.calendar.as_ref().is_some_and(|view| view.read(cx).editor().is_none());
+        if showing {
+            self.on_calendar_command(cx, |view, cx| view.go(steps, cx));
+        } else {
+            cx.propagate();
+        }
     }
 
     /// Shows the calendar of the current account.
