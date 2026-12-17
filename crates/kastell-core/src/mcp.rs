@@ -57,6 +57,10 @@ pub enum Action {
     Send { draft_id: String, to: Vec<String>, subject: String },
     /// Move a conversation to the trash.
     Delete { thread_id: String, mailbox_id: String, subject: String },
+    /// Add an event to a calendar. `when` is the start as people read it.
+    CreateEvent { calendar: String, title: String, when: String },
+    /// Delete an event (for a recurring one, the whole series).
+    DeleteEvent { event_id: String, title: String, when: String },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

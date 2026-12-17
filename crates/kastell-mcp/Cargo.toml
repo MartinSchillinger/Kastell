@@ -13,6 +13,7 @@ name = "kastell-mcp"
 path = "src/main.rs"
 
 [dependencies]
+jiff.workspace = true
 kastell-core.workspace = true
 rmcp = { workspace = true, features = ["server", "macros", "transport-io"] }
 schemars.workspace = true

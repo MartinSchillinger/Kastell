@@ -1,17 +1,24 @@
 //! Kastell's MCP server: lets AI assistants such as Claude read mail,
-//! search, and write drafts in the accounts the user opened to them.
+//! search, write drafts, look at calendars and contacts, and plan events in
+//! the accounts the user opened to them.
 //!
 //! The rules come from the user's settings in Kastell (see
 //! [`kastell_core::mcp`]): each account is off, read-only (the default) or
-//! open for drafts. Sending and deleting always wait for the user to
-//! confirm the request in the Kastell window.
+//! open for drafts. Sending, deleting and adding events always wait for the
+//! user to confirm the request in the Kastell window.
 
 use std::sync::Arc;
 use std::time::Duration;
 
+use jiff::civil::{Date, DateTime};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan};
 use kastell_core::account::Account;
 use kastell_core::compose::{Draft, QuoteTexts, parse_addresses};
-use kastell_core::jmap::{Address, Email, Mailbox, MailboxRole, format_addresses};
+use kastell_core::jmap::{
+    Address, AddressBook, Calendar, Contact, Email, EventDraft, Mailbox, MailboxRole, Repeat, default_calendar,
+    format_addresses,
+};
 use kastell_core::mcp::{Access, Action, REQUEST_TIMEOUT, RequestStatus};
 use kastell_core::service::Kastell;
 use kastell_core::store::ListingEntry;
@@ -113,6 +120,134 @@ pub struct DeleteArgs {
     /// Defaults to the inbox.
     #[serde(default)]
     pub mailbox: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EventsArgs {
+    /// Account id or email address, from list_accounts.
+    pub account: String,
+    /// First day, as YYYY-MM-DD.
+    pub from: String,
+    /// Last day (included), as YYYY-MM-DD. Defaults to `from`. At most a
+    /// year after `from`.
+    #[serde(default)]
+    pub to: Option<String>,
+    /// Only this calendar: an id from list_calendars.
+    #[serde(default)]
+    pub calendar: Option<String>,
+    /// Only events whose title, place or description contain this text.
+    #[serde(default)]
+    pub query: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct CreateEventArgs {
+    /// Account id or email address, from list_accounts.
+    pub account: String,
+    pub title: String,
+    /// Local start as YYYY-MM-DDTHH:MM, or YYYY-MM-DD for an all-day event.
+    pub start: String,
+    /// Local end as YYYY-MM-DDTHH:MM, or the last day YYYY-MM-DD for an
+    /// all-day event. Defaults to one hour after the start (or the same day).
+    #[serde(default)]
+    pub end: Option<String>,
+    /// A calendar id from list_calendars; defaults to the account's default
+    /// calendar.
+    #[serde(default)]
+    pub calendar: Option<String>,
+    #[serde(default)]
+    pub location: Option<String>,
+    #[serde(default)]
+    pub description: Option<String>,
+    /// IANA time zone such as "Europe/Berlin"; defaults to the computer's.
+    #[serde(default)]
+    pub time_zone: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct EventArgs {
+    /// Account id or email address, from list_accounts.
+    pub account: String,
+    /// The id of an event from list_events.
+    pub event_id: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ContactSearchArgs {
+    /// Account id or email address, from list_accounts.
+    pub account: String,
+    /// Part of a name, address, company or phone number. Empty lists all.
+    #[serde(default)]
+    pub query: String,
+    /// How many contacts (1 to 100, default 25).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct CalendarInfo {
+    pub id: String,
+    pub name: String,
+    /// Who shares the calendar with the user; empty for the user's own.
+    pub shared_by: String,
+    /// Whether events may be added, changed and deleted.
+    pub writable: bool,
+    /// Whether the user shows the calendar in Kastell.
+    pub shown: bool,
+    /// Where new events go when no calendar is named.
+    pub default: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Calendars {
+    pub calendars: Vec<CalendarInfo>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct EventInfo {
+    pub id: String,
+    pub calendar_id: String,
+    pub calendar: String,
+    pub title: String,
+    /// RFC 3339 with offset; for all-day events the date.
+    pub start: String,
+    /// RFC 3339 with offset; for all-day events the day after the last one.
+    pub end: String,
+    pub all_day: bool,
+    pub location: String,
+    pub description: String,
+    /// Part of a series that repeats.
+    pub recurring: bool,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Events {
+    /// Each occurrence in the span, by start.
+    pub events: Vec<EventInfo>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct ContactInfo {
+    pub id: String,
+    pub name: String,
+    pub organization: String,
+    pub emails: Vec<String>,
+    pub phones: Vec<String>,
+    /// Who shares the address book the contact is in; empty for the user's own.
+    pub shared_by: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Contacts {
+    pub contacts: Vec<ContactInfo>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct EventCreated {
+    pub event_id: String,
+    pub calendar: String,
+    pub title: String,
+    pub start: String,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -355,6 +490,201 @@ impl KastellMcp {
         self.core.delete_threads(&account, &[args.thread_id], &mailbox).await.map_err(error)?;
         Ok(Json(Done { result: format!("Deleted {} message(s).", in_mailbox.len()) }))
     }
+
+    #[tool(description = "List the calendars of an account, the user's own and those others share with them.")]
+    async fn list_calendars(&self, Parameters(args): Parameters<AccountArgs>) -> Result<Json<Calendars>, String> {
+        let (account, _) = self.account(&args.account, Access::Read)?;
+        let calendars = self.calendars(&account).await?;
+        let default = default_calendar(&own(&calendars)).map(|c| c.id.clone());
+        let calendars = calendars
+            .iter()
+            .map(|c| CalendarInfo {
+                id: owned_key(&c.owner, &c.id),
+                name: c.name.clone(),
+                shared_by: c.owner_name.clone(),
+                writable: c.may_write(),
+                shown: c.shows_events(),
+                default: c.owner.is_empty() && default.as_deref() == Some(c.id.as_str()),
+            })
+            .collect();
+        Ok(Json(Calendars { calendars }))
+    }
+
+    #[tool(description = "List the events between two days, recurring ones once per occurrence, by start. \
+        Calendars the user switched off in Kastell are left out unless named.")]
+    async fn list_events(&self, Parameters(args): Parameters<EventsArgs>) -> Result<Json<Events>, String> {
+        let (account, _) = self.account(&args.account, Access::Read)?;
+        let first = day(&args.from)?;
+        let last = args.to.as_deref().map(day).transpose()?.unwrap_or(first);
+        if last < first {
+            return Err("The last day is before the first one.".into());
+        }
+        if first.checked_add(366.days()).is_ok_and(|limit| last > limit) {
+            return Err("Ask for at most a year at a time.".into());
+        }
+        let calendars = self.calendars(&account).await?;
+        let wanted = nonempty(&args.calendar);
+        if let Some(key) = wanted
+            && !calendars.iter().any(|c| owned_key(&c.owner, &c.id) == key)
+        {
+            return Err(format!("There is no calendar {key}. Use list_calendars."));
+        }
+        let query = args.query.as_deref().unwrap_or_default().trim().to_lowercase();
+        let zone = TimeZone::system();
+        let start_of =
+            |date: Date| date.to_zoned_datetime(zone.clone()).map(|z| z.timestamp()).map_err(|e| e.to_string());
+        let (from, to) = (start_of(first)?, start_of(last.tomorrow().map_err(|e| e.to_string())?)?);
+        let mut events = Vec::new();
+        for event in self.core.cached_events(account.id).map_err(error)? {
+            let key = owned_key(&event.owner, &event.calendar_id());
+            let calendar = calendars.iter().find(|c| owned_key(&c.owner, &c.id) == key);
+            match wanted {
+                Some(wanted) if wanted != key => continue,
+                None if calendar.is_some_and(|c| !c.shows_events()) => continue,
+                _ => {}
+            }
+            let (title, location, description) = (event.title(), event.location(), event.description());
+            let text = format!("{title}\n{location}\n{description}").to_lowercase();
+            if !query.is_empty() && !text.contains(&query) {
+                continue;
+            }
+            let recurring = event.repeat() != Repeat::Never;
+            for occurrence in event.occurrences(from, to, &zone) {
+                events.push((
+                    occurrence.start,
+                    EventInfo {
+                        id: owned_key(&event.owner, &event.id),
+                        calendar_id: key.clone(),
+                        calendar: calendar.map(|c| c.name.clone()).unwrap_or_default(),
+                        title: title.clone(),
+                        start: moment(occurrence.start, occurrence.all_day, &zone),
+                        end: moment(occurrence.end, occurrence.all_day, &zone),
+                        all_day: occurrence.all_day,
+                        location: location.clone(),
+                        description: description.clone(),
+                        recurring,
+                    },
+                ));
+            }
+        }
+        events.sort_by_key(|(start, _)| *start);
+        Ok(Json(Events { events: events.into_iter().map(|(_, e)| e).collect() }))
+    }
+
+    #[tool(description = "Find contacts of an account by name, address, company or phone number.")]
+    async fn search_contacts(&self, Parameters(args): Parameters<ContactSearchArgs>) -> Result<Json<Contacts>, String> {
+        let (account, _) = self.account(&args.account, Access::Read)?;
+        self.core.sync_contacts(&account).await.map_err(error)?;
+        let books = self.core.cached_address_books(account.id).map_err(error)?;
+        let query = args.query.trim();
+        let contacts = self
+            .core
+            .cached_contacts(account.id)
+            .map_err(error)?
+            .iter()
+            .filter(|c| query.is_empty() || c.matches(query))
+            .take(limit(args.limit))
+            .map(|c| contact_info(c, &books))
+            .collect();
+        Ok(Json(Contacts { contacts }))
+    }
+
+    #[tool(description = "Ask to add an event to a calendar. Needs draft access. The user must confirm in the \
+        Kastell window; this waits up to five minutes. Invites nobody.")]
+    async fn create_event(&self, Parameters(args): Parameters<CreateEventArgs>) -> Result<Json<EventCreated>, String> {
+        let (account, _) = self.account(&args.account, Access::Draft)?;
+        let title = args.title.trim().to_owned();
+        if title.is_empty() {
+            return Err("The event needs a title.".into());
+        }
+        let calendars = self.calendars(&account).await?;
+        let calendar = match nonempty(&args.calendar) {
+            Some(key) => calendars
+                .iter()
+                .find(|c| owned_key(&c.owner, &c.id) == key)
+                .ok_or_else(|| format!("There is no calendar {key}. Use list_calendars."))?,
+            None => {
+                let own = own(&calendars);
+                let id =
+                    default_calendar(&own).map(|c| c.id.clone()).ok_or("The account has no calendar to add to.")?;
+                calendars.iter().find(|c| c.owner.is_empty() && c.id == id).ok_or("The default calendar is gone.")?
+            }
+        };
+        if !calendar.may_write() {
+            return Err(format!("The calendar {} is shared for viewing only.", calendar.name));
+        }
+        let (all_day, start) = when(&args.start)?;
+        let end = match nonempty(&args.end) {
+            Some(text) => {
+                let (end_all_day, end) = when(text)?;
+                if end_all_day != all_day {
+                    return Err("Start and end must both be days, or both times.".into());
+                }
+                end
+            }
+            None if all_day => start,
+            None => start.checked_add(1.hour()).map_err(|e| e.to_string())?,
+        };
+        if end < start || (!all_day && end == start) {
+            return Err("The event ends before it starts.".into());
+        }
+        let time_zone = match nonempty(&args.time_zone) {
+            Some(name) => {
+                TimeZone::get(name).map_err(|_| format!("Unknown time zone {name}."))?;
+                Some(name.to_owned())
+            }
+            None => TimeZone::system().iana_name().map(str::to_owned),
+        };
+        let draft = EventDraft {
+            title: title.clone(),
+            calendar_id: calendar.id.clone(),
+            all_day,
+            start,
+            end,
+            time_zone: if all_day { None } else { time_zone },
+            location: args.location.unwrap_or_default().trim().to_owned(),
+            description: args.description.unwrap_or_default().trim().to_owned(),
+            repeat: Repeat::Never,
+        };
+        let shown = if all_day { start.date().to_string() } else { start.strftime("%Y-%m-%d %H:%M").to_string() };
+        let action = Action::CreateEvent { calendar: calendar.name.clone(), title: title.clone(), when: shown.clone() };
+        self.confirmed(&account, action).await?;
+        let event = self.core.save_event_in(&account, &calendar.owner, None, &draft).await.map_err(error)?;
+        Ok(Json(EventCreated {
+            event_id: owned_key(&event.owner, &event.id),
+            calendar: calendar.name.clone(),
+            title,
+            start: shown,
+        }))
+    }
+
+    #[tool(description = "Ask to delete an event; for a recurring one, the whole series. Needs draft access. \
+        The user must confirm in the Kastell window; this waits up to five minutes.")]
+    async fn delete_event(&self, Parameters(args): Parameters<EventArgs>) -> Result<Json<Done>, String> {
+        let (account, _) = self.account(&args.account, Access::Draft)?;
+        let calendars = self.calendars(&account).await?;
+        let (owner, id) = split_key(args.event_id.trim());
+        let event = self
+            .core
+            .cached_events(account.id)
+            .map_err(error)?
+            .into_iter()
+            .find(|e| e.owner == owner && e.id == id)
+            .ok_or_else(|| format!("There is no event {}. Use list_events.", args.event_id))?;
+        let key = owned_key(&event.owner, &event.calendar_id());
+        if calendars.iter().find(|c| owned_key(&c.owner, &c.id) == key).is_some_and(|c| !c.may_write()) {
+            return Err("The event is in a calendar shared for viewing only.".into());
+        }
+        let title = event.title();
+        let shown = event
+            .local_start()
+            .map(|s| if event.is_all_day() { s.date().to_string() } else { s.strftime("%Y-%m-%d %H:%M").to_string() })
+            .unwrap_or_default();
+        let action = Action::DeleteEvent { event_id: args.event_id.clone(), title: title.clone(), when: shown };
+        self.confirmed(&account, action).await?;
+        self.core.delete_event_in(&account, owner, id).await.map_err(error)?;
+        Ok(Json(Done { result: format!("Deleted the event \"{title}\".") }))
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -363,9 +693,10 @@ impl ServerHandler for KastellMcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("kastell", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Kastell gives access to the user's email accounts. Start with list_accounts. \
-                 Reading is always allowed for listed accounts. Drafts need draft access. \
-                 Sending and deleting need draft access and the user's confirmation in the Kastell window.",
+                "Kastell gives access to the user's email accounts, calendars and contacts. Start with \
+                 list_accounts. Reading is always allowed for listed accounts. Drafts need draft access. \
+                 Sending, deleting and adding events need draft access and the user's confirmation in the \
+                 Kastell window.",
             )
     }
 }
@@ -407,6 +738,12 @@ impl KastellMcp {
             .find(|m| matches(m, key))
             .map(|m| m.id.clone())
             .ok_or_else(|| format!("There is no mailbox {key}. Use list_mailboxes."))
+    }
+
+    /// The account's calendars, brought up to date with the server.
+    async fn calendars(&self, account: &Account) -> Result<Vec<Calendar>, String> {
+        self.core.sync_calendars(account).await.map_err(error)?;
+        self.core.cached_calendars(account.id).map_err(error)
     }
 
     /// Asks the user and turns anything but approval into an error.
@@ -493,4 +830,62 @@ fn addresses(input: &str) -> Result<Vec<Address>, String> {
 
 fn error(error: kastell_core::Error) -> String {
     error.to_string()
+}
+
+/// How tools name calendars, events and contacts: the id, after the
+/// owner's for those someone shares with the user (ids repeat across owners).
+fn owned_key(owner: &str, id: &str) -> String {
+    if owner.is_empty() { id.to_owned() } else { format!("{owner}/{id}") }
+}
+
+fn split_key(key: &str) -> (&str, &str) {
+    key.split_once('/').unwrap_or(("", key))
+}
+
+fn own(calendars: &[Calendar]) -> Vec<Calendar> {
+    calendars.iter().filter(|c| c.owner.is_empty() && c.is_subscribed).cloned().collect()
+}
+
+fn day(text: &str) -> Result<Date, String> {
+    let text = text.trim();
+    if text.len() != 10 {
+        return Err(format!("{text} is not a day like 2027-01-31."));
+    }
+    text.parse().map_err(|_| format!("{text} is not a day like 2027-01-31."))
+}
+
+/// A start or end: a day (all day) or a local date and time.
+fn when(text: &str) -> Result<(bool, DateTime), String> {
+    let text = text.trim();
+    // A date-time also reads as a date, so only plain days count as all day.
+    if text.len() == 10
+        && let Ok(date) = text.parse::<Date>()
+    {
+        return Ok((true, date.to_datetime(jiff::civil::Time::midnight())));
+    }
+    text.parse::<DateTime>()
+        .map(|t| (false, t))
+        .map_err(|_| format!("{text} is not like 2027-01-31T09:30 or 2027-01-31."))
+}
+
+/// A moment as RFC 3339 in `zone`, or only the date for all-day events.
+fn moment(at: Timestamp, all_day: bool, zone: &TimeZone) -> String {
+    let local = at.to_zoned_datetime(zone.clone());
+    if all_day { local.date().to_string() } else { local.strftime("%Y-%m-%dT%H:%M:%S%:z").to_string() }
+}
+
+fn contact_info(contact: &Contact, books: &[AddressBook]) -> ContactInfo {
+    let shared_by = books
+        .iter()
+        .find(|b| b.owner == contact.owner && !b.owner.is_empty())
+        .map(|b| b.owner_name.clone())
+        .unwrap_or_default();
+    ContactInfo {
+        id: owned_key(&contact.owner, &contact.id),
+        name: contact.display_name(),
+        organization: contact.organization().unwrap_or_default(),
+        emails: contact.emails().into_iter().map(|e| e.address).collect(),
+        phones: contact.phones().into_iter().map(|p| p.number).collect(),
+        shared_by,
+    }
 }
