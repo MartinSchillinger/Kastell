@@ -1417,6 +1417,82 @@ fn mailto_links_open_a_new_message(cx: &mut TestAppContext) {
 
 /// New mail is announced while Kastell is in the background, and the
 /// notification opens the conversation.
+/// Puts a message from Grace into the inbox, as if it had arrived.
+fn deliver(state: &AppState, account: &kastell_core::account::Account, inbox: &str, subject: &str) {
+    let core = state.core.clone();
+    futures_block_on(state.run({
+        let (account, inbox, subject) = (account.clone(), inbox.to_owned(), subject.to_owned());
+        async move {
+            let client = core.connect(&account).await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox: true},
+                "from": [{"name": "Grace", "email": "grace@kastell.test"}],
+                "subject": subject,
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/plain", "partId": "1"},
+                "bodyValues": {"1": {"value": "neu"}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+        }
+    }));
+}
+
+/// With the window closed, Kastell keeps announcing new mail, and the
+/// notification brings the window back with the conversation.
+#[gpui_kit::test]
+fn announces_new_mail_without_a_window(cx: &mut TestAppContext) {
+    use kastell_desktop::background;
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let account = account.clone();
+        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+    }));
+    cx.update(|cx| cx.set_app_identity(kastell_desktop::IDENTIFIER, "Kastell"));
+    let (window, main) = open_main_window_with(cx, state.clone());
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| !v.read(cx).listing().is_empty())));
+    cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();
+    drop(main);
+    cx.run_until_parked();
+    cx.update(background::start);
+    assert!(cx.update(|cx| background::is_running(cx)));
+    std::thread::sleep(std::time::Duration::from_millis(700));
+
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let subject = format!("Im Hintergrund {tag}");
+    deliver(&state, &account, &inbox, &subject);
+    let shown = |cx: &mut TestAppContext| {
+        cx.shown_system_notifications().into_iter().find(|n| n.body.as_ref() == subject.as_str())
+    };
+    wait_until(cx, |cx| shown(cx).is_some());
+    let notification = shown(cx).unwrap();
+
+    cx.simulate_system_notification_response(gpui_kit::SystemNotificationResponse {
+        tag: notification.tag.clone(),
+        action_id: None,
+    });
+    let reopened = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            cx.try_global::<kastell_desktop::MainWindowHandle>()
+                .and_then(|h| h.0.clone())
+                .and_then(|(_, view)| view.upgrade())
+        })
+    };
+    wait_until(cx, |cx| {
+        reopened(cx).is_some_and(|main| {
+            cx.update(|cx| {
+                main.read(cx).mail_view().is_some_and(|v| {
+                    v.read(cx)
+                        .open_thread()
+                        .is_some_and(|t| t.emails.iter().any(|e| e.subject.as_deref() == Some(subject.as_str())))
+                })
+            })
+        })
+    });
+    assert!(!cx.update(|cx| background::is_running(cx)), "the window takes over");
+}
+
 #[gpui_kit::test]
 fn new_mail_is_announced_and_opens_from_the_notification(cx: &mut TestAppContext) {
     let Some((state, account)) = stalwart_account() else { return };
@@ -1434,23 +1510,7 @@ fn new_mail_is_announced_and_opens_from_the_notification(cx: &mut TestAppContext
 
     let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let subject = format!("Hinweis {tag}");
-    let core = state.core.clone();
-    futures_block_on(state.run({
-        let (account, inbox, subject) = (account.clone(), inbox.clone(), subject.clone());
-        async move {
-            let client = core.connect(&account).await.unwrap();
-            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
-                "mailboxIds": {inbox: true},
-                "from": [{"name": "Grace", "email": "grace@kastell.test"}],
-                "subject": subject,
-                "receivedAt": jiff::Timestamp::now().to_string(),
-                "bodyStructure": {"type": "text/plain", "partId": "1"},
-                "bodyValues": {"1": {"value": "neu"}}
-            }}});
-            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
-            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
-        }
-    }));
+    deliver(&state, &account, &inbox, &subject);
     let shown = |cx: &mut TestAppContext| {
         cx.shown_system_notifications().into_iter().find(|n| n.body.as_ref() == subject.as_str())
     };

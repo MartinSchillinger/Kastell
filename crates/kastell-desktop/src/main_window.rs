@@ -21,6 +21,7 @@ use kastell_core::mcp::{Action, Request};
 use crate::a11y::Pressable;
 use crate::account_settings::{AccountPage, AccountSettingsView, SettingsEvent, settings_card, settings_page};
 use crate::add_account::{AddAccountEvent, AddAccountView};
+use crate::background;
 use crate::calendar_view::CalendarView;
 use crate::commands;
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
@@ -31,6 +32,7 @@ use crate::mail_view::{DraggedThreads, MailView, MailViewEvent};
 use crate::notifications;
 use crate::state::AppState;
 use crate::theme;
+use crate::tray;
 use crate::update::{self, Available, InstallKind};
 
 /// How often the window looks for requests from AI assistants.
@@ -193,16 +195,12 @@ impl MainWindow {
                 })
             })
         });
-        let handle = window.window_handle();
-        let weak = cx.entity().downgrade();
+        // The window takes over from Kastell's background work, and is where
+        // tray, notifications and later starts come to.
+        background::stop(cx);
+        cx.set_global(crate::MainWindowHandle(Some((window.window_handle(), cx.entity().downgrade()))));
         cx.on_system_notification_response(move |response, cx| {
-            let weak = weak.clone();
-            handle
-                .update(cx, |_, window, cx| {
-                    window.activate_window();
-                    weak.update(cx, |this, cx| this.open_notification(&response.tag, window, cx)).ok();
-                })
-                .ok();
+            crate::with_main_window(cx, move |this, window, cx| this.open_notification(&response.tag, window, cx));
         });
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -301,18 +299,8 @@ impl MainWindow {
         if created.is_empty() || cx.active_window() == Some(self.window) {
             return;
         }
-        let Some(inbox) = self
-            .accounts
-            .iter()
-            .find(|e| e.account.id == account.id)
-            .and_then(|e| e.mailboxes.iter().find(|m| m.role == Some(MailboxRole::Inbox)))
-        else {
-            return;
-        };
-        let arrivals = notifications::arrivals(created, &inbox.id);
-        for notification in notifications::notifications(account, &arrivals, cx) {
-            cx.show_system_notification(notification);
-        }
+        let Some(entry) = self.accounts.iter().find(|e| e.account.id == account.id) else { return };
+        notifications::announce(account, &entry.mailboxes, created, cx);
     }
 
     /// A click on a notification: show the account's inbox and the
@@ -548,6 +536,7 @@ impl MainWindow {
         if let Err(error) = cx.global::<AppState>().core.remove_account(id) {
             tracing::error!(%error, "could not remove account");
         }
+        tray::forget(id, cx);
         if self.selected.as_ref().is_some_and(|(account, _)| *account == id) {
             self.selected = None;
             self.mail_view = None;
@@ -945,6 +934,9 @@ impl MainWindow {
                 AccountEntry { account, mailboxes }
             })
             .collect();
+        for entry in &self.accounts {
+            tray::set_mailboxes(entry.account.id, &entry.mailboxes, cx);
+        }
     }
 
     /// Refreshes the mailboxes, contacts and calendars of every account from
@@ -1081,6 +1073,7 @@ impl MainWindow {
                         let mailboxes = mailboxes.clone();
                         view.update(cx, |view, cx| view.set_mailboxes(mailboxes, cx));
                     }
+                    tray::set_mailboxes(id, &mailboxes, cx);
                     if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == id) {
                         entry.mailboxes = mailboxes;
                         cx.notify();

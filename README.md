@@ -25,6 +25,11 @@ calendars and contacts sync over one protocol without extra setup.
   work while Kastell is closed.
 - System notifications for new mail while Kastell is in the background; a
   click opens the conversation.
+- An icon in the system tray (notification area, menu bar, or a
+  StatusNotifierItem on Linux) with a gold dot and tooltip count for unread
+  mail. While it is there, closing the window keeps Kastell running in the
+  background; new mail is still announced, and the tray menu opens Kastell,
+  writes a new message or quits.
 - Kastell can be the system's mail program: `mailto:` links open a new
   message, also when Kastell is already running.
 - Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on

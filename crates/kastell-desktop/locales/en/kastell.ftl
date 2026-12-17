@@ -321,6 +321,11 @@ about-up-to-date = Kastell is up to date.
 about-check-failed = Looking for updates did not work: { $details }
 about-no-updates = This build of Kastell gets no updates.
 
+tray-open = Open Kastell
+tray-compose = New message
+tray-quit = Quit Kastell
+tray-unread = Kastell – unread: { $count }
+
 attachment-open = Open
 attachment-save = Save as …
 
