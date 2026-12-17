@@ -467,6 +467,113 @@ mod mail {
         }
     }
 
+    /// The same mailbox over IMAP: folders, conversations, flags, moves and
+    /// changes, with the messages created over JMAP.
+    #[tokio::test]
+    async fn reads_mail_over_imap() {
+        use kastell_core::account::{Endpoint, MailServer, Security};
+        use kastell_core::list_view::{ListOptions, QuickFilter};
+        let Some(server) = server() else { return };
+        let Ok(imap) = std::env::var("KASTELL_TEST_IMAP") else {
+            eprintln!("KASTELL_TEST_IMAP not set, skipping the IMAP test");
+            return;
+        };
+        let (host, port) = imap.rsplit_once(':').expect("KASTELL_TEST_IMAP is host:port");
+        let endpoint = |port| Endpoint { host: host.to_owned(), port, security: Security::Tls };
+        let mail_server = MailServer::Imap { imap: endpoint(port.parse().unwrap()), smtp: endpoint(465) };
+
+        let client = client(&server).await;
+        let tag = uuid_like();
+        let mail_account = client.mail_account_id().unwrap();
+        let call = MethodCall(
+            "Mailbox/set".into(),
+            json!({"accountId": mail_account, "create": {"m": {"name": format!("IMAP {tag}")}}}),
+            "m".into(),
+        );
+        let responses = client.call(&[capability::CORE, capability::MAIL], &[call]).await.unwrap();
+        let folder = responses[0].1["created"]["m"]["id"].as_str().unwrap().to_owned();
+        let first_id = format!("i{tag}@kastell.test");
+        let first = create_email(&client, &folder, &format!("IMAP {tag}"), "Eins", &first_id, None).await;
+        create_email(&client, &folder, &format!("Re: IMAP {tag}"), "Zwei", &format!("j{tag}@k"), Some(&first_id)).await;
+
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+            .accepting_invalid_certs(true);
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let wrong_password = format!("{}-falsch", server.password);
+        let wrong =
+            kastell.add_imap_account(email.clone(), mail_server.clone(), server.email.clone(), wrong_password).await;
+        assert!(matches!(wrong, Err(Error::Unauthorized)), "a wrong password is refused");
+        let account =
+            kastell.add_imap_account(email, mail_server, server.email.clone(), server.password.clone()).await.unwrap();
+        assert!(!account.is_jmap());
+        assert!(!kastell.capabilities(&account).await.unwrap().calendars);
+
+        let mailboxes = kastell.sync_mailboxes(&account).await.unwrap();
+        let role = |role| mailboxes.iter().find(|m| m.role == Some(role)).map(|m| m.id.clone());
+        let (inbox, trash) = (role(MailboxRole::Inbox).unwrap(), role(MailboxRole::Trash).unwrap());
+        let imap_folder = mailboxes.iter().find(|m| m.name == format!("IMAP {tag}")).unwrap().id.clone();
+        assert!(kastell.sync_changes(&account).await.unwrap().reset, "the first sync starts over");
+
+        let list = |grouped| {
+            let (kastell, account, folder) = (&kastell, &account, &imap_folder);
+            async move {
+                let options = ListOptions { filter: QuickFilter::All, grouped };
+                kastell.list_mailbox(account, folder, options, 50).await.unwrap()
+            }
+        };
+        let grouped = list(true).await;
+        assert_eq!(grouped.len(), 1, "one entry per conversation: {grouped:?}");
+        assert_eq!(grouped[0].thread_size, 2);
+        assert_eq!(list(false).await.len(), 2);
+
+        let thread = kastell.open_thread(&account, &grouped[0].email.thread_id).await.unwrap();
+        let texts: Vec<_> = thread.iter().map(|e| e.text().unwrap_or_default()).collect();
+        assert_eq!(texts, ["Eins", "Zwei"]);
+        assert_eq!(thread[0].sender().unwrap().display(), "Ada Lovelace");
+        assert!(thread.iter().all(|e| e.is_unread()));
+
+        let threads = [grouped[0].email.thread_id.clone()];
+        kastell.set_threads_keyword(&account, &threads, keyword::SEEN, true).await.unwrap();
+        assert!(
+            !client.emails_with_bodies(std::slice::from_ref(&first)).await.unwrap()[0].is_unread(),
+            "seen over JMAP"
+        );
+
+        let found = kastell.search(&account, &format!("IMAP {tag}"), 20).await.unwrap();
+        assert!(!found.is_empty(), "search finds the conversation");
+
+        // A new message in the inbox shows up as a change.
+        let new = create_email(
+            &client,
+            &inbox_jmap(&client).await,
+            &format!("Neu {tag}"),
+            "Drei",
+            &format!("<n{tag}@k>"),
+            None,
+        )
+        .await;
+        let outcome = kastell.sync_changes(&account).await.unwrap();
+        assert!(outcome.created.iter().any(|e| e.subject.as_deref() == Some(&format!("Neu {tag}"))), "{outcome:?}");
+
+        kastell.move_threads(&account, &threads, &imap_folder, &trash).await.unwrap();
+        let moved = client.emails_with_bodies(std::slice::from_ref(&first)).await;
+        assert!(moved.map(|m| m.is_empty() || !m[0].is_in(&folder)).unwrap_or(true), "the message left the folder");
+        assert!(list(true).await.is_empty());
+        assert_ne!(inbox, trash);
+
+        client.destroy_emails(std::slice::from_ref(&new)).await.unwrap();
+        let call = MethodCall(
+            "Mailbox/set".into(),
+            json!({"accountId": mail_account, "destroy": [folder], "onDestroyRemoveEmails": true}),
+            "d".into(),
+        );
+        client.call(&[capability::CORE, capability::MAIL], &[call]).await.unwrap();
+    }
+
+    async fn inbox_jmap(client: &JmapClient) -> String {
+        client.mailboxes().await.unwrap().into_iter().find(|m| m.role == Some(MailboxRole::Inbox)).unwrap().id
+    }
+
     fn uuid_like() -> String {
         format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
     }

@@ -1,0 +1,526 @@
+//! One signed-in IMAP connection, with the commands the backend needs.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use async_imap::types::{Capabilities as ImapCapabilities, NameAttribute};
+use futures_util::TryStreamExt;
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::net::TcpStream;
+use tokio_rustls::TlsConnector;
+use tokio_rustls::client::TlsStream;
+
+use super::convert::FetchMeta;
+use crate::account::Security;
+use crate::jmap::MailboxRole;
+use crate::{Error, Result};
+
+/// How long Kastell waits for the server to accept a connection.
+const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How to sign in.
+#[derive(Clone)]
+pub enum ImapAuth {
+    Password(String),
+    /// An OAuth access token, sent with SASL XOAUTH2.
+    Bearer(String),
+}
+
+impl std::fmt::Debug for ImapAuth {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Password(_) => "Password(…)",
+            Self::Bearer(_) => "Bearer(…)",
+        })
+    }
+}
+
+/// Where and how to connect.
+#[derive(Debug, Clone)]
+pub struct ImapConfig {
+    pub host: String,
+    pub port: u16,
+    pub security: Security,
+    pub username: String,
+    pub auth: ImapAuth,
+    /// The account's address, for the sender identity.
+    pub email: String,
+    /// Accept invalid TLS certificates. Only for local test servers.
+    pub accept_invalid_certs: bool,
+}
+
+type Session = async_imap::Session<TlsStream<TcpStream>>;
+
+/// A folder as LIST reports it.
+#[derive(Debug, Clone)]
+pub struct Name {
+    pub name: String,
+    pub delimiter: Option<String>,
+    pub role: Option<MailboxRole>,
+    pub selectable: bool,
+}
+
+/// What SELECT reported.
+#[derive(Debug, Clone, Copy)]
+pub struct Selected {
+    pub uid_validity: u32,
+}
+
+/// What STATUS reported.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Status {
+    pub uid_validity: u32,
+    pub uid_next: u32,
+    pub messages: u32,
+    /// 0 if the server lacks CONDSTORE.
+    pub highest_modseq: u64,
+}
+
+/// One fetched message.
+pub struct Fetched {
+    pub uid: u32,
+    pub raw: Vec<u8>,
+    flags: Vec<String>,
+    internal_date: Option<String>,
+    size: u64,
+}
+
+impl Fetched {
+    pub fn meta(&self) -> FetchMeta {
+        FetchMeta { flags: self.flags.clone(), internal_date: self.internal_date.clone(), size: self.size }
+    }
+}
+
+/// The thread roots of a folder's messages, filled from the lowest UID
+/// not yet seen.
+#[derive(Debug, Default)]
+pub struct ThreadIndex {
+    pub uid_validity: u32,
+    pub next_uid: u32,
+    pub roots: HashMap<u32, String>,
+}
+
+pub struct Connection {
+    session: Session,
+    capabilities: ImapCapabilities,
+    selected: Option<(String, Selected)>,
+    names: Option<Vec<Name>>,
+    /// Thread roots per folder, for servers whose SEARCH can't look into
+    /// `Message-ID` and `References`.
+    pub threads: HashMap<String, ThreadIndex>,
+    broken: bool,
+    last_used: std::time::Instant,
+}
+
+fn imap_error(error: async_imap::error::Error) -> Error {
+    match error {
+        async_imap::error::Error::Io(error) => Error::Io(error),
+        async_imap::error::Error::ConnectionLost => {
+            Error::Io(std::io::Error::new(std::io::ErrorKind::ConnectionReset, "IMAP connection lost"))
+        }
+        other => Error::Imap(other.to_string()),
+    }
+}
+
+impl Connection {
+    /// Connects, secures the connection and signs in.
+    pub async fn open(config: &ImapConfig) -> Result<Self> {
+        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((config.host.as_str(), config.port)))
+            .await
+            .map_err(|_| Error::Imap(format!("{}:{} did not answer", config.host, config.port)))??;
+        let tcp = match config.security {
+            Security::Tls => tcp,
+            Security::StartTls => starttls(tcp).await?,
+        };
+        let server_name = ServerName::try_from(config.host.clone())
+            .map_err(|_| Error::Imap(format!("invalid host name {}", config.host)))?;
+        let tls = TlsConnector::from(tls_config(config.accept_invalid_certs)?).connect(server_name, tcp).await?;
+        let mut client = async_imap::Client::new(tls);
+        if config.security == Security::Tls {
+            client.read_response().await?.ok_or_else(|| Error::Imap("no greeting".into()))?;
+        }
+        let session = match &config.auth {
+            ImapAuth::Password(password) => client.login(&config.username, password).await.map_err(|(e, _)| e),
+            ImapAuth::Bearer(token) => {
+                let auth = XOAuth2 { user: config.username.clone(), token: token.clone() };
+                client.authenticate("XOAUTH2", auth).await.map_err(|(e, _)| e)
+            }
+        };
+        let mut session = session.map_err(|error| match error {
+            async_imap::error::Error::No(_) | async_imap::error::Error::Bad(_) => Error::Unauthorized,
+            other => imap_error(other),
+        })?;
+        let capabilities = session.capabilities().await.map_err(imap_error)?;
+        Ok(Self {
+            session,
+            capabilities,
+            selected: None,
+            names: None,
+            threads: HashMap::new(),
+            broken: false,
+            last_used: std::time::Instant::now(),
+        })
+    }
+
+    pub async fn logout(mut self) {
+        let _ = self.session.logout().await;
+    }
+
+    /// How long the connection has been unused.
+    pub fn idle_for(&self) -> std::time::Duration {
+        self.last_used.elapsed()
+    }
+
+    pub fn is_broken(&self) -> bool {
+        self.broken
+    }
+
+    pub fn has(&self, capability: &str) -> bool {
+        self.capabilities.has_str(capability)
+    }
+
+    fn fail(&mut self, error: async_imap::error::Error) -> Error {
+        let error = imap_error(error);
+        if matches!(error, Error::Io(_)) {
+            self.broken = true;
+        }
+        error
+    }
+
+    /// Runs a command that only answers OK or NO. Forgets the folder list,
+    /// since the command may have changed it.
+    pub async fn run(&mut self, command: &str) -> Result<()> {
+        self.last_used = std::time::Instant::now();
+        if command != "NOOP" {
+            self.names = None;
+        }
+        match self.session.run_command_and_check_ok(command).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// The folders, cached until a command changes them.
+    pub async fn list(&mut self) -> Result<Vec<Name>> {
+        if let Some(names) = &self.names {
+            return Ok(names.clone());
+        }
+        let session = &mut self.session;
+        let result: std::result::Result<Vec<_>, _> =
+            async { session.list(Some(""), Some("*")).await?.try_collect().await }.await;
+        let listed = result.map_err(|error| self.fail(error))?;
+        let names: Vec<Name> = listed
+            .iter()
+            .map(|name| {
+                let attributes = name.attributes();
+                let role = if name.name().eq_ignore_ascii_case("INBOX") {
+                    Some(MailboxRole::Inbox)
+                } else {
+                    attributes.iter().find_map(role_of)
+                };
+                Name {
+                    name: name.name().to_owned(),
+                    delimiter: name.delimiter().map(str::to_owned),
+                    role,
+                    selectable: !attributes.iter().any(|a| matches!(a, NameAttribute::NoSelect)),
+                }
+            })
+            .collect();
+        self.names = Some(names.clone());
+        Ok(names)
+    }
+
+    /// The hierarchy delimiter, such as `/` or `.`.
+    pub async fn delimiter(&mut self) -> Result<String> {
+        Ok(self.list().await?.into_iter().find_map(|n| n.delimiter).unwrap_or_else(|| "/".into()))
+    }
+
+    /// Selects a folder unless it is selected already.
+    pub async fn select(&mut self, mailbox: &str) -> Result<Selected> {
+        self.last_used = std::time::Instant::now();
+        if let Some((name, selected)) = &self.selected
+            && name == mailbox
+        {
+            return Ok(*selected);
+        }
+        self.selected = None;
+        let result = if self.has("CONDSTORE") {
+            self.session.select_condstore(mailbox).await
+        } else {
+            self.session.select(mailbox).await
+        };
+        let selected = match result {
+            Ok(mailbox) => Selected { uid_validity: mailbox.uid_validity.unwrap_or_default() },
+            Err(error) => return Err(self.fail(error)),
+        };
+        self.selected = Some((mailbox.to_owned(), selected));
+        Ok(selected)
+    }
+
+    /// Leaves a folder before it is renamed or deleted.
+    pub async fn unselect_if(&mut self, mailbox: &str) -> Result<()> {
+        if self.selected.as_ref().is_some_and(|(name, _)| name == mailbox) {
+            self.selected = None;
+            if self.has("UNSELECT") {
+                self.run("UNSELECT").await?;
+            } else {
+                self.select("INBOX").await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The UIDs in a folder that meet the criteria.
+    pub async fn search(&mut self, mailbox: &str, criteria: &str) -> Result<Vec<u32>> {
+        self.select(mailbox).await?;
+        match self.session.uid_search(criteria).await {
+            Ok(uids) => Ok(uids.into_iter().collect()),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Message counts of a folder: all and unread.
+    pub async fn counts(&mut self, mailbox: &str) -> Result<(u32, u32)> {
+        match self.session.status(mailbox, "(MESSAGES UNSEEN)").await {
+            Ok(status) => Ok((status.exists, status.unseen.unwrap_or_default())),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    pub async fn status(&mut self, mailbox: &str) -> Result<Status> {
+        let items = if self.has("CONDSTORE") {
+            "(UIDVALIDITY UIDNEXT MESSAGES HIGHESTMODSEQ)"
+        } else {
+            "(UIDVALIDITY UIDNEXT MESSAGES)"
+        };
+        match self.session.status(mailbox, items).await {
+            Ok(status) => Ok(Status {
+                uid_validity: status.uid_validity.unwrap_or_default(),
+                uid_next: status.uid_next.unwrap_or_default(),
+                messages: status.exists,
+                highest_modseq: status.highest_modseq.unwrap_or_default(),
+            }),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Messages of the selected folder: whole, or their first `bytes`.
+    pub async fn fetch(&mut self, uids: &str, bytes: Option<u32>) -> Result<Vec<Fetched>> {
+        let body = match bytes {
+            Some(bytes) => format!("BODY.PEEK[]<0.{bytes}>"),
+            None => "BODY.PEEK[]".into(),
+        };
+        let query = format!("(UID FLAGS INTERNALDATE RFC822.SIZE {body})");
+        let session = &mut self.session;
+        let result: std::result::Result<Vec<_>, _> =
+            async { session.uid_fetch(uids, &query).await?.try_collect().await }.await;
+        let fetches = result.map_err(|error| self.fail(error))?;
+        Ok(fetches
+            .iter()
+            .filter_map(|f| {
+                Some(Fetched {
+                    uid: f.uid?,
+                    raw: f.body().unwrap_or_default().to_vec(),
+                    flags: f.flags().map(|flag| flag_name(&flag)).collect(),
+                    internal_date: f.internal_date().map(|d| d.to_rfc3339()),
+                    size: f.size.unwrap_or_default().into(),
+                })
+            })
+            .collect())
+    }
+
+    /// The headers that make up a conversation (`Message-ID`,
+    /// `In-Reply-To`, `References`) of messages in the selected folder.
+    pub async fn thread_headers(&mut self, uids: &str) -> Result<Vec<(u32, Vec<u8>)>> {
+        let session = &mut self.session;
+        let query = "(UID BODY.PEEK[HEADER.FIELDS (MESSAGE-ID IN-REPLY-TO REFERENCES)])";
+        let result: std::result::Result<Vec<_>, _> =
+            async { session.uid_fetch(uids, query).await?.try_collect().await }.await;
+        let fetches = result.map_err(|error| self.fail(error))?;
+        Ok(fetches.iter().filter_map(|f| Some((f.uid?, f.header().unwrap_or_default().to_vec()))).collect())
+    }
+
+    /// UIDs in a folder whose flags changed after a mod-sequence (CONDSTORE).
+    pub async fn changed_since(&mut self, mailbox: &str, modseq: u64) -> Result<Vec<u32>> {
+        self.select(mailbox).await?;
+        let session = &mut self.session;
+        let query = format!("(UID) (CHANGEDSINCE {modseq})");
+        let result: std::result::Result<Vec<_>, _> =
+            async { session.uid_fetch("1:*", &query).await?.try_collect().await }.await;
+        let fetches = result.map_err(|error| self.fail(error))?;
+        Ok(fetches.iter().filter_map(|f| f.uid).collect())
+    }
+
+    /// Changes flags of messages in the selected folder, such as
+    /// `+FLAGS.SILENT (\Seen)`.
+    pub async fn store(&mut self, uids: &[u32], change: &str) -> Result<()> {
+        if uids.is_empty() {
+            return Ok(());
+        }
+        let set = super::convert::uid_set(uids.iter().copied());
+        let session = &mut self.session;
+        let result: std::result::Result<Vec<_>, _> =
+            async { session.uid_store(&set, change).await?.try_collect().await }.await;
+        result.map(|_| ()).map_err(|error| self.fail(error))
+    }
+
+    /// Removes deleted messages of the selected folder: only `uids` where
+    /// the server can (UIDPLUS).
+    pub async fn expunge(&mut self, uids: &[u32]) -> Result<()> {
+        let uidplus = self.has("UIDPLUS");
+        let set = super::convert::uid_set(uids.iter().copied());
+        let session = &mut self.session;
+        let result: std::result::Result<(), _> = async {
+            if uidplus {
+                session.uid_expunge(&set).await?.try_collect::<Vec<_>>().await?;
+            } else {
+                session.expunge().await?.try_collect::<Vec<_>>().await?;
+            }
+            Ok(())
+        }
+        .await;
+        result.map_err(|error| self.fail(error))
+    }
+
+    /// Moves messages to another folder, with MOVE or else copy and delete.
+    pub async fn move_uids(&mut self, from: &str, uids: &[u32], to: &str) -> Result<()> {
+        if uids.is_empty() || from == to {
+            return Ok(());
+        }
+        self.select(from).await?;
+        let set = super::convert::uid_set(uids.iter().copied());
+        if self.has("MOVE") {
+            return self.session.uid_mv(&set, to).await.map_err(|error| self.fail(error));
+        }
+        if let Err(error) = self.session.uid_copy(&set, to).await {
+            return Err(self.fail(error));
+        }
+        self.store(uids, "+FLAGS.SILENT (\\Deleted)").await?;
+        self.expunge(uids).await
+    }
+}
+
+/// The role of a folder from its SPECIAL-USE attribute (RFC 6154).
+fn role_of(attribute: &NameAttribute<'_>) -> Option<MailboxRole> {
+    match attribute {
+        NameAttribute::Sent => Some(MailboxRole::Sent),
+        NameAttribute::Drafts => Some(MailboxRole::Drafts),
+        NameAttribute::Trash => Some(MailboxRole::Trash),
+        NameAttribute::Junk => Some(MailboxRole::Junk),
+        NameAttribute::Archive => Some(MailboxRole::Archive),
+        NameAttribute::All => Some(MailboxRole::All),
+        NameAttribute::Flagged => Some(MailboxRole::Flagged),
+        _ => None,
+    }
+}
+
+fn flag_name(flag: &async_imap::types::Flag<'_>) -> String {
+    use async_imap::types::Flag;
+    match flag {
+        Flag::Seen => "\\Seen".into(),
+        Flag::Answered => "\\Answered".into(),
+        Flag::Flagged => "\\Flagged".into(),
+        Flag::Deleted => "\\Deleted".into(),
+        Flag::Draft => "\\Draft".into(),
+        Flag::Recent => "\\Recent".into(),
+        Flag::MayCreate => "\\*".into(),
+        Flag::Custom(name) => name.to_string(),
+    }
+}
+
+/// Upgrades a plain connection with STARTTLS. Reads the greeting first;
+/// the TLS session then starts without one.
+async fn starttls(tcp: TcpStream) -> Result<TcpStream> {
+    let mut reader = BufReader::new(tcp);
+    let mut line = String::new();
+    reader.read_line(&mut line).await?;
+    if !line.starts_with("* OK") {
+        return Err(Error::Imap(format!("unexpected greeting: {}", line.trim())));
+    }
+    reader.get_mut().write_all(b"k1 STARTTLS\r\n").await?;
+    loop {
+        line.clear();
+        if reader.read_line(&mut line).await? == 0 {
+            return Err(Error::Imap("the server closed the connection during STARTTLS".into()));
+        }
+        if line.starts_with("k1 OK") {
+            return Ok(reader.into_inner());
+        }
+        if line.starts_with("k1 ") {
+            return Err(Error::Imap(format!("STARTTLS refused: {}", line.trim())));
+        }
+    }
+}
+
+fn tls_config(accept_invalid_certs: bool) -> Result<Arc<ClientConfig>> {
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let builder = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| Error::Imap(e.to_string()))?;
+    let config = if accept_invalid_certs {
+        builder
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AcceptAnyCertificate(provider)))
+            .with_no_client_auth()
+    } else {
+        use rustls_platform_verifier::BuilderVerifierExt;
+        builder.with_platform_verifier().map_err(|e| Error::Imap(e.to_string()))?.with_no_client_auth()
+    };
+    Ok(Arc::new(config))
+}
+
+/// Accepts any certificate, for local test servers only.
+#[derive(Debug)]
+struct AcceptAnyCertificate(Arc<rustls::crypto::CryptoProvider>);
+
+impl ServerCertVerifier for AcceptAnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> std::result::Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> std::result::Result<HandshakeSignatureValid, rustls::Error> {
+        rustls::crypto::verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
+}
+
+/// SASL XOAUTH2 (Google, Microsoft).
+struct XOAuth2 {
+    user: String,
+    token: String,
+}
+
+impl async_imap::Authenticator for XOAuth2 {
+    type Response = String;
+
+    fn process(&mut self, _challenge: &[u8]) -> Self::Response {
+        format!("user={}\x01auth=Bearer {}\x01\x01", self.user, self.token)
+    }
+}

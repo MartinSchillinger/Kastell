@@ -6,7 +6,9 @@ use std::time::SystemTime;
 
 use url::Url;
 
-use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
+use crate::account::{Account, AccountId, AuthMethod, EmailAddress, MailServer};
+use crate::backend::imap::{ImapAuth, ImapBackend, ImapConfig};
+use crate::backend::{Capabilities, MailBackend};
 use crate::compose::{Attachment, Draft};
 use crate::crypto::keys::{Keyring, Source as KeySource, UnlockedKey};
 use crate::crypto::openpgp::Certificate;
@@ -55,6 +57,11 @@ pub struct Kastell {
     secrets: Arc<dyn SecretStore>,
     /// Connected clients, so that not every operation fetches the session.
     clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
+    /// The IMAP backends of IMAP accounts, each with its connection.
+    imap: Mutex<std::collections::HashMap<AccountId, Arc<ImapBackend>>>,
+    /// Accept invalid TLS certificates on IMAP and SMTP connections. Only
+    /// for local test servers.
+    accept_invalid_certs: bool,
 }
 
 struct CachedClient {
@@ -69,7 +76,21 @@ const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 
 impl Kastell {
     pub fn new(http: reqwest::Client, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
-        Self { http, store: Mutex::new(store), secrets, clients: Mutex::new(Default::default()) }
+        Self {
+            http,
+            store: Mutex::new(store),
+            secrets,
+            clients: Mutex::new(Default::default()),
+            imap: Mutex::new(Default::default()),
+            accept_invalid_certs: false,
+        }
+    }
+
+    /// Accepts invalid TLS certificates on IMAP and SMTP connections, as
+    /// [`crate::http::HttpOptions`] does for HTTP. Only for test servers.
+    pub fn accepting_invalid_certs(mut self, accept: bool) -> Self {
+        self.accept_invalid_certs = accept;
+        self
     }
 
     pub fn http(&self) -> &reqwest::Client {
@@ -204,6 +225,9 @@ impl Kastell {
     /// A connected client for the account. Sessions are reused for an hour,
     /// and OAuth tokens are refreshed shortly before they expire.
     pub async fn connect(&self, account: &Account) -> Result<JmapClient> {
+        if !account.is_jmap() {
+            return Err(Error::MissingCapability("JMAP".into()));
+        }
         let soon = SystemTime::now() + std::time::Duration::from_secs(60);
         if let Some(cached) = self.clients.lock().expect("clients mutex").get(&account.id)
             && cached.connected.elapsed() < SESSION_TTL
@@ -219,9 +243,88 @@ impl Kastell {
         Ok(client)
     }
 
+    /// The mail backend of an account, connected. Every mail operation goes
+    /// through it, whatever protocol the account speaks.
+    pub async fn mail(&self, account: &Account) -> Result<Arc<dyn MailBackend>> {
+        match &account.mail_server {
+            None => Ok(Arc::new(self.connect(account).await?)),
+            Some(MailServer::Imap { .. }) => {
+                if let Some(backend) = self.imap.lock().expect("imap mutex").get(&account.id) {
+                    return Ok(backend.clone());
+                }
+                let backend = Arc::new(ImapBackend::new(self.imap_config(account).await?));
+                self.imap.lock().expect("imap mutex").insert(account.id, backend.clone());
+                Ok(backend)
+            }
+        }
+    }
+
+    /// How to reach the IMAP server of an account.
+    async fn imap_config(&self, account: &Account) -> Result<ImapConfig> {
+        let Some(MailServer::Imap { imap, .. }) = &account.mail_server else {
+            return Err(Error::MissingCapability("IMAP".into()));
+        };
+        let (username, auth) = match &account.auth {
+            AuthMethod::Password { username } => {
+                let password = self.secrets.get(account.id, SecretKind::Password)?.ok_or(Error::Unauthorized)?;
+                (username.clone(), ImapAuth::Password(password))
+            }
+            AuthMethod::OAuth { .. } => {
+                let Credentials::Bearer(token) = self.credentials(account).await? else {
+                    return Err(Error::Unauthorized);
+                };
+                (account.email.to_string(), ImapAuth::Bearer(token))
+            }
+        };
+        Ok(ImapConfig {
+            host: imap.host.clone(),
+            port: imap.port,
+            security: imap.security,
+            username,
+            auth,
+            email: account.email.to_string(),
+            accept_invalid_certs: self.accept_invalid_certs,
+        })
+    }
+
+    /// Signs in to an IMAP server with a password and saves the account.
+    /// Nothing is saved if the sign-in fails.
+    pub async fn add_imap_account(
+        &self,
+        email: EmailAddress,
+        server: MailServer,
+        username: String,
+        password: String,
+    ) -> Result<Account> {
+        let MailServer::Imap { imap, .. } = &server;
+        let url = Url::parse(&format!("imap://{}:{}", imap.host, imap.port))?;
+        let mut account = Account::new(email, url, AuthMethod::Password { username });
+        account.mail_server = Some(server);
+        self.secrets.set(account.id, SecretKind::Password, &password)?;
+        let saved = async {
+            let config = self.imap_config(&account).await?;
+            ImapBackend::check(&config).await?;
+            let mailboxes = ImapBackend::new(config).mailboxes().await?;
+            let store = self.store();
+            store.save_account(&account)?;
+            store.replace_mailboxes(account.id, &mailboxes)
+        }
+        .await;
+        if let Err(e) = saved {
+            self.secrets.delete_all(account.id).ok();
+            return Err(e);
+        }
+        Ok(account)
+    }
+
+    /// What the account's server can do beyond plain mail.
+    pub async fn capabilities(&self, account: &Account) -> Result<Capabilities> {
+        Ok(self.mail(account).await?.capabilities())
+    }
+
     /// Fetches the mailboxes from the server and updates the cache.
     pub async fn sync_mailboxes(&self, account: &Account) -> Result<Vec<Mailbox>> {
-        let mailboxes = self.connect(account).await?.mailboxes().await?;
+        let mailboxes = self.mail(account).await?.mailboxes().await?;
         self.store().replace_mailboxes(account.id, &mailboxes)?;
         Ok(mailboxes)
     }
@@ -233,8 +336,8 @@ impl Kastell {
 
     /// Fetches the newest conversations of a mailbox and updates the cache.
     pub async fn sync_listing(&self, account: &Account, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
-        let client = self.connect(account).await?;
-        let page = client.mailbox_page(mailbox_id, 0, limit as u64).await?;
+        let options = crate::list_view::ListOptions::default();
+        let page = self.mail(account).await?.list(mailbox_id, &options, limit).await?;
         let store = self.store();
         store.save_page(account.id, mailbox_id, &page)?;
         store.listing(account.id, mailbox_id, limit)
@@ -248,14 +351,14 @@ impl Kastell {
         name: &str,
         parent_id: Option<&str>,
     ) -> Result<(String, Vec<Mailbox>)> {
-        let id = self.connect(account).await?.create_mailbox(name.trim(), parent_id).await?;
+        let id = self.mail(account).await?.create_mailbox(name.trim(), parent_id).await?;
         Ok((id, self.sync_mailboxes(account).await?))
     }
 
     /// Renames a folder. Folders with a role (inbox, trash, …) keep their name.
     pub async fn rename_mailbox(&self, account: &Account, id: &str, name: &str) -> Result<Vec<Mailbox>> {
         self.check_user_mailbox(account, id)?;
-        self.connect(account).await?.rename_mailbox(id, name.trim()).await?;
+        self.mail(account).await?.rename_mailbox(id, name.trim()).await?;
         self.sync_mailboxes(account).await
     }
 
@@ -267,28 +370,14 @@ impl Kastell {
             return Err(Error::Jmap { kind: "mailboxHasChild".into(), description: String::new() });
         }
         let trash = self.mailbox_with_role(account, MailboxRole::Trash).await?;
-        let client = self.connect(account).await?;
-        let ids = client.email_ids(serde_json::json!({"inMailbox": id})).await?;
-        let patches: serde_json::Map<String, serde_json::Value> = ids
-            .iter()
-            .map(|email| {
-                (
-                    email.clone(),
-                    serde_json::json!({format!("mailboxIds/{id}"): null, format!("mailboxIds/{trash}"): true}),
-                )
-            })
-            .collect();
-        client.update_emails(patches).await?;
-        client.destroy_mailbox(id).await?;
+        self.mail(account).await?.delete_mailbox(id, &trash).await?;
         self.sync_mailboxes(account).await
     }
 
     /// Marks every unread message of a folder as read; returns how many.
     pub async fn mark_mailbox_read(&self, account: &Account, id: &str) -> Result<usize> {
-        let client = self.connect(account).await?;
-        let ids = client.email_ids(serde_json::json!({"inMailbox": id, "notKeyword": keyword::SEEN})).await?;
+        let ids = self.mail(account).await?.mark_mailbox_read(id).await?;
         if !ids.is_empty() {
-            client.set_keyword(&ids, keyword::SEEN, true).await?;
             let store = self.store();
             for email in &ids {
                 store.update_email(account.id, email, |e| {
@@ -317,7 +406,7 @@ impl Kastell {
         media_type: &str,
         name: &str,
     ) -> Result<Vec<u8>> {
-        self.connect(account).await?.download(blob_id, media_type, name).await
+        self.mail(account).await?.download(blob_id, media_type, name).await
     }
 
     /// A mailbox listed with quick filter or without grouping. The default
@@ -333,8 +422,7 @@ impl Kastell {
         if options.is_default() {
             return self.sync_listing(account, mailbox_id, limit).await;
         }
-        let client = self.connect(account).await?;
-        let page = client.query_page_with(options.query_filter(mailbox_id), 0, limit as u64, options.grouped).await?;
+        let page = self.mail(account).await?.list(mailbox_id, &options, limit).await?;
         self.store().save_emails(account.id, &page.emails, false)?;
         Ok(page
             .emails
@@ -350,8 +438,8 @@ impl Kastell {
     /// Loads a conversation with bodies. Falls back to the cache when the
     /// server cannot be reached.
     pub async fn open_thread(&self, account: &Account, thread_id: &str) -> Result<Vec<Email>> {
-        let fetched = match self.connect(account).await {
-            Ok(client) => client.thread_emails(thread_id).await,
+        let fetched = match self.mail(account).await {
+            Ok(mail) => mail.thread(thread_id).await,
             Err(e) => Err(e),
         };
         match fetched {
@@ -369,7 +457,7 @@ impl Kastell {
 
     /// Marks emails as read or unread on the server and in the cache.
     pub async fn set_read(&self, account: &Account, email_ids: &[String], read: bool) -> Result<()> {
-        self.connect(account).await?.set_keyword(email_ids, keyword::SEEN, read).await?;
+        self.mail(account).await?.set_keyword(email_ids, keyword::SEEN, read).await?;
         let store = self.store();
         for id in email_ids {
             store.update_email(account.id, id, |email| {
@@ -385,16 +473,16 @@ impl Kastell {
 
     /// The sender identities of an account. Stalwart creates one per address.
     pub async fn identities(&self, account: &Account) -> Result<Vec<Identity>> {
-        self.connect(account).await?.identities().await
+        self.mail(account).await?.identities().await
     }
 
     /// Creates or updates a sender identity.
     pub async fn save_identity(&self, account: &Account, identity: &Identity) -> Result<Identity> {
-        self.connect(account).await?.save_identity(identity).await
+        self.mail(account).await?.save_identity(identity).await
     }
 
     pub async fn delete_identity(&self, account: &Account, identity_id: &str) -> Result<()> {
-        self.connect(account).await?.delete_identity(identity_id).await
+        self.mail(account).await?.delete_identity(identity_id).await
     }
 
     /// The id of the mailbox with a role, from the cache or the server.
@@ -410,12 +498,12 @@ impl Kastell {
     /// Saves a draft on the server and returns its new id.
     pub async fn save_draft(&self, account: &Account, draft: &Draft) -> Result<String> {
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
-        self.connect(account).await?.save_draft(draft, &drafts).await
+        self.mail(account).await?.save_draft(draft, &drafts).await
     }
 
     /// Deletes a saved draft.
     pub async fn discard_draft(&self, account: &Account, draft_id: &str) -> Result<()> {
-        self.connect(account).await?.destroy_emails(&[draft_id.to_owned()]).await
+        self.mail(account).await?.destroy_emails(&[draft_id.to_owned()]).await
     }
 
     /// Uploads a file from disk as an attachment.
@@ -423,7 +511,7 @@ impl Kastell {
         let data = tokio::fs::read(path).await?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
         let media_type = media_type_for(&name);
-        let blob = self.connect(account).await?.upload(data, media_type).await?;
+        let blob = self.mail(account).await?.upload(data, media_type).await?;
         Ok(Attachment { blob_id: blob.blob_id, name, media_type: media_type.to_owned(), size: blob.size })
     }
 
@@ -437,21 +525,21 @@ impl Kastell {
         let draft = &draft;
         if draft.sign || draft.encrypt {
             let raw = self.protected_message(account, draft).await?;
-            return self.connect(account).await?.send_raw(raw, draft, &drafts, &sent, undo_secs).await;
+            return self.mail(account).await?.send_raw(raw, draft, &drafts, &sent, undo_secs).await;
         }
-        self.connect(account).await?.send(draft, &drafts, &sent, undo_secs).await
+        self.mail(account).await?.send(draft, &drafts, &sent, undo_secs).await
     }
 
     /// Undoes sending while the server still holds the message. It is back in drafts afterwards.
     pub async fn cancel_send(&self, account: &Account, sent: &SentMessage) -> Result<()> {
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
         let sent_box = self.mailbox_with_role(account, MailboxRole::Sent).await?;
-        self.connect(account).await?.cancel_send(sent, &drafts, &sent_box).await
+        self.mail(account).await?.cancel_send(sent, &drafts, &sent_box).await
     }
 
     /// Searches the whole account. Results are not cached.
     pub async fn search(&self, account: &Account, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
-        let page = self.connect(account).await?.search_page(text, None, limit as u64).await?;
+        let page = self.mail(account).await?.search(text, limit).await?;
         self.store().save_emails(account.id, &page.emails, false)?;
         Ok(page
             .emails
@@ -466,9 +554,9 @@ impl Kastell {
     /// Moves the messages of conversations that are in `from` to `to`.
     /// Messages of the conversation in other mailboxes stay where they are.
     pub async fn move_threads(&self, account: &Account, thread_ids: &[String], from: &str, to: &str) -> Result<()> {
-        let client = self.connect(account).await?;
-        let members = client.thread_members(thread_ids).await?;
-        client.update_emails(move_patches(&members, from, to)).await?;
+        let mail = self.mail(account).await?;
+        let members = mail.thread_members(thread_ids).await?;
+        mail.move_emails(&members, from, to).await?;
         self.store().remove_from_listing(account.id, from, thread_ids)
     }
 
@@ -477,9 +565,9 @@ impl Kastell {
     /// junk folder or the inbox. The server learns from both.
     pub async fn mark_junk(&self, account: &Account, thread_ids: &[String], from: &str, junk: bool) -> Result<()> {
         let to = self.mailbox_with_role(account, if junk { MailboxRole::Junk } else { MailboxRole::Inbox }).await?;
-        let client = self.connect(account).await?;
-        let members = client.thread_members(thread_ids).await?;
-        client.update_emails(junk_patches(&members, from, &to, junk)).await?;
+        let mail = self.mail(account).await?;
+        let members = mail.thread_members(thread_ids).await?;
+        mail.mark_junk(&members, from, &to, junk).await?;
         if from != to {
             self.store().remove_from_listing(account.id, from, thread_ids)?;
         }
@@ -492,10 +580,10 @@ impl Kastell {
         if from != trash {
             return self.move_threads(account, thread_ids, from, &trash).await;
         }
-        let client = self.connect(account).await?;
-        let members = client.thread_members(thread_ids).await?;
+        let mail = self.mail(account).await?;
+        let members = mail.thread_members(thread_ids).await?;
         let ids: Vec<String> = members.into_iter().filter(|e| e.is_in(&trash)).map(|e| e.id).collect();
-        client.destroy_emails(&ids).await?;
+        mail.destroy_emails(&ids).await?;
         self.store().remove_from_listing(account.id, from, thread_ids)
     }
 
@@ -508,8 +596,8 @@ impl Kastell {
         keyword: &str,
         value: bool,
     ) -> Result<Vec<String>> {
-        let client = self.connect(account).await?;
-        let members = client.thread_members(thread_ids).await?;
+        let mail = self.mail(account).await?;
+        let members = mail.thread_members(thread_ids).await?;
         // Unread applies to the newest message only, like other mail apps.
         let ids: Vec<String> = if keyword == keyword::SEEN && !value {
             members.last().map(|e| e.id.clone()).into_iter().collect()
@@ -517,7 +605,7 @@ impl Kastell {
             members.iter().filter(|e| e.has_keyword(keyword) != value).map(|e| e.id.clone()).collect()
         };
         if !ids.is_empty() {
-            client.set_keyword(&ids, keyword, value).await?;
+            mail.set_keyword(&ids, keyword, value).await?;
         }
         let store = self.store();
         for id in &ids {
@@ -537,21 +625,18 @@ impl Kastell {
     /// when the server cannot calculate the changes, only the current state
     /// is recorded and `reset` is set: callers then reload their listings.
     pub async fn sync_changes(&self, account: &Account) -> Result<SyncOutcome> {
-        let client = self.connect(account).await?;
+        let mail = self.mail(account).await?;
         let mut outcome = SyncOutcome::default();
         let Some(mut state) = self.store().sync_state(account.id, "Email")? else {
-            let current = client.email_state().await?;
+            let current = mail.mail_state().await?;
             self.store().set_sync_state(account.id, "Email", Some(&current))?;
             outcome.reset = true;
             return Ok(outcome);
         };
         loop {
-            let changes = match client.email_changes(&state, 500).await {
-                Err(Error::Jmap { kind, .. }) if kind == "cannotCalculateChanges" => {
-                    self.store().set_sync_state(account.id, "Email", None)?;
-                    return Box::pin(self.sync_changes(account)).await;
-                }
-                other => other?,
+            let Some(changes) = mail.mail_changes(&state, 500).await? else {
+                self.store().set_sync_state(account.id, "Email", None)?;
+                return Box::pin(self.sync_changes(account)).await;
             };
             let store = self.store();
             store.save_emails(account.id, &changes.changed, false)?;
@@ -580,6 +665,9 @@ impl Kastell {
     /// card; later ones fetch only what changed. Returns whether anything
     /// changed. Servers without contacts have none, which is no error.
     pub async fn sync_contacts(&self, account: &Account) -> Result<bool> {
+        if !account.is_jmap() {
+            return Ok(false);
+        }
         let mut client = self.connect(account).await?;
         if client.contacts_account_id().is_err() {
             return Ok(false);
@@ -790,6 +878,9 @@ impl Kastell {
     /// Brings the calendar cache up to date, like [`Self::sync_contacts`]:
     /// the user's own calendars and those other users share with them.
     pub async fn sync_calendars(&self, account: &Account) -> Result<bool> {
+        if !account.is_jmap() {
+            return Ok(false);
+        }
         let mut client = self.connect(account).await?;
         if client.calendars_account_id().is_err() {
             return Ok(false);
@@ -952,6 +1043,9 @@ impl Kastell {
     /// can read.
     pub async fn invitation(&self, account: &Account, email: &Email) -> Result<Option<Invitation>> {
         let Some(blob) = crate::jmap::invitation_part(email).and_then(|p| p.blob_id.clone()) else { return Ok(None) };
+        if !account.is_jmap() {
+            return Ok(None);
+        }
         let client = self.connect(account).await?;
         if client.calendars_account_id().is_err() {
             return Ok(None);
@@ -1093,6 +1187,11 @@ impl Kastell {
     /// with growing pauses after errors. Ends when `notify` is closed or
     /// the account was removed.
     pub async fn watch(&self, account: Account, notify: tokio::sync::mpsc::UnboundedSender<AccountId>) {
+        // IMAP accounts get IDLE push in a later step; until then the app
+        // syncs them on its own schedule.
+        if !account.is_jmap() {
+            return;
+        }
         let mut pause = PUSH_RETRY_MIN;
         loop {
             if notify.is_closed() || !matches!(self.store().account(account.id), Ok(Some(_))) {
@@ -1137,7 +1236,7 @@ impl Kastell {
 
     /// One email with its body, or `None` if it does not exist.
     pub async fn email(&self, account: &Account, email_id: &str) -> Result<Option<Email>> {
-        let mut emails = self.connect(account).await?.emails_with_bodies(&[email_id.to_owned()]).await?;
+        let mut emails = self.mail(account).await?.emails_with_bodies(&[email_id.to_owned()]).await?;
         self.learn_autocrypt(&emails);
         Ok(emails.pop())
     }
@@ -1346,10 +1445,10 @@ impl Kastell {
 
     /// The signed or encrypted message as it goes out, built locally.
     async fn protected_message(&self, account: &Account, draft: &Draft) -> Result<Vec<u8>> {
-        let client = self.connect(account).await?;
+        let mail = self.mail(account).await?;
         let mut attachments = Vec::new();
         for attachment in &draft.attachments {
-            let data = client.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
+            let data = mail.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
             attachments.push(MimeAttachment {
                 name: attachment.name.clone(),
                 media_type: attachment.media_type.clone(),
@@ -1414,7 +1513,7 @@ impl Kastell {
         if !crate::crypto::looks_protected(email) {
             return Ok(None);
         }
-        let raw = self.connect(account).await?.download(&email.blob_id, "message/rfc822", "message.eml").await?;
+        let raw = self.mail(account).await?.download(&email.blob_id, "message/rfc822", "message.eml").await?;
         self.keyring(|keyring| {
             let keys = keyring.secret_keys(account.id)?;
             let pgp: Vec<_> = keys.iter().map(UnlockedKey::as_pair).collect();
@@ -1439,6 +1538,7 @@ impl Kastell {
     /// Removes an account, its cache and its secrets.
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
         self.clients.lock().expect("clients mutex").remove(&id);
+        self.imap.lock().expect("imap mutex").remove(&id);
         self.store().delete_account(id)?;
         self.secrets.delete_all(id)
     }

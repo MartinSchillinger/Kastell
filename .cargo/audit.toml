@@ -11,6 +11,10 @@ ignore = [
     "RUSTSEC-2026-0370", # zvariant: merged into zbus 6, used by zbus 5 (accesskit, ashpd)
     "RUSTSEC-2026-0371", # zbus_names: same as above
     "RUSTSEC-2026-0372", # zvariant_derive: same as above
+    # Unmaintained, no known vulnerability. Pulled in by async-imap 0.12 (the
+    # IMAP backend); revisit when async-imap drops them.
+    "RUSTSEC-2026-0543", # chrono: dates of IMAP FETCH responses
+    "RUSTSEC-2026-0441", # pin-utils: pin macros inside async-imap
     # Vulnerabilities in dependencies of rPGP 0.22 (the latest release) that
     # do not reach Kastell in practice; tracked in issue #35.
     "RUSTSEC-2023-0071", # rsa 0.9 Marvin attack: RSA only for imported keys, no timing oracle
