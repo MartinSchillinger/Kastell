@@ -11,6 +11,11 @@ ignore = [
     "RUSTSEC-2026-0370", # zvariant: merged into zbus 6, used by zbus 5 (accesskit, ashpd)
     "RUSTSEC-2026-0371", # zbus_names: same as above
     "RUSTSEC-2026-0372", # zvariant_derive: same as above
+    # Vulnerabilities in dependencies of rPGP 0.22 (the latest release) that
+    # do not reach Kastell in practice; tracked in issue #35.
+    "RUSTSEC-2023-0071", # rsa 0.9 Marvin attack: RSA only for imported keys, no timing oracle
+    "RUSTSEC-2026-0387", # crypto-bigint 0.5: only NIST curves from imported keys
+    "RUSTSEC-2026-0620", # curve25519-dalek 4.1: AVX-512 backend needs nightly; Kastell builds on stable
 ]
 informational_warnings = ["unmaintained", "unsound", "notice"]
 

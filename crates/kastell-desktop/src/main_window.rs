@@ -1844,6 +1844,7 @@ impl MainWindow {
                     AccountPage::Identities => (IconName::Signature, "settings-identities"),
                     AccountPage::Vacation => (IconName::TreePalm, "vacation-title"),
                     AccountPage::Filters => (IconName::Funnel, "filters-title"),
+                    AccountPage::Encryption => (IconName::Lock, "crypto-title"),
                     AccountPage::Assistants => (IconName::Bot, "mcp-title"),
                     AccountPage::Account => (IconName::UserCog, "settings-account"),
                 };

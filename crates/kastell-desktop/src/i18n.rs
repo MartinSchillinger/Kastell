@@ -129,6 +129,8 @@ mod tests {
         ("version", "1.2.3"),
         ("folder", "f"),
         ("number", "1"),
+        ("signer", "x@y.z"),
+        ("path", "/tmp/k.asc"),
     ];
 
     #[test]

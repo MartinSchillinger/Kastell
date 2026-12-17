@@ -9,10 +9,12 @@
 //!   loopback redirect (RFC 7636, RFC 8252), plus dynamic client registration.
 //! * [`jmap`] is a small typed JMAP client (RFC 8620, RFC 8621).
 //! * [`account`] and [`store`] hold the configured accounts and the local cache.
+//! * [`crypto`] signs, encrypts and decrypts mail with OpenPGP.
 //! * [`secrets`] keeps passwords and tokens in the operating system keychain.
 
 pub mod account;
 pub mod compose;
+pub mod crypto;
 pub mod discovery;
 pub mod error;
 pub mod html;

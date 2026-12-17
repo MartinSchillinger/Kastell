@@ -168,6 +168,60 @@ impl JmapClient {
     /// email moves from drafts to sent; the saved draft is replaced.
     pub async fn send(&self, draft: &Draft, drafts: &str, sent: &str, hold_secs: u32) -> Result<SentMessage> {
         let account = self.mail_account_id()?;
+        let mut create = json!({"m": draft.to_email_object(drafts, true)});
+        create["m"]["keywords"][keyword::SEEN] = json!(true);
+        let mut email_args = json!({"accountId": account, "create": create});
+        if let Some(old) = &draft.saved_as {
+            email_args["destroy"] = json!([old]);
+        }
+        let email_call = MethodCall("Email/set".into(), email_args, "e".into());
+        self.submit(email_call, draft, drafts, sent, hold_secs).await
+    }
+
+    /// Sends a message that is already complete, such as a signed or
+    /// encrypted one: it is uploaded, imported into drafts and submitted
+    /// like [`JmapClient::send`]. `draft` gives the identity, the envelope
+    /// and the saved draft to replace.
+    pub async fn send_raw(
+        &self,
+        raw: Vec<u8>,
+        draft: &Draft,
+        drafts: &str,
+        sent: &str,
+        hold_secs: u32,
+    ) -> Result<SentMessage> {
+        let account = self.mail_account_id()?;
+        let blob = self.upload(raw, "message/rfc822").await?;
+        let import = json!({
+            "accountId": account,
+            "emails": {"m": {
+                "blobId": blob.blob_id,
+                "mailboxIds": {drafts: true},
+                "keywords": {keyword::SEEN: true, keyword::DRAFT: true}
+            }}
+        });
+        let email_call = MethodCall("Email/import".into(), import, "e".into());
+        let sent_message = self.submit(email_call, draft, drafts, sent, hold_secs).await;
+        // Email/import cannot destroy, so the old draft goes afterwards.
+        if sent_message.is_ok()
+            && let Some(old) = &draft.saved_as
+        {
+            self.destroy_emails(std::slice::from_ref(old)).await.ok();
+        }
+        sent_message
+    }
+
+    /// Runs `email_call` (which creates the email `m`) together with the
+    /// submission of that email.
+    async fn submit(
+        &self,
+        email_call: MethodCall,
+        draft: &Draft,
+        drafts: &str,
+        sent: &str,
+        hold_secs: u32,
+    ) -> Result<SentMessage> {
+        let account = self.mail_account_id()?;
         let from = draft.from.as_ref().ok_or_else(|| Error::Jmap {
             kind: "invalidProperties".into(),
             description: "a message needs a sender".into(),
@@ -177,14 +231,8 @@ impl JmapClient {
             mail_from["parameters"] = json!({"HOLDFOR": hold_secs.to_string()});
         }
         let rcpt_to: Vec<Value> = draft.recipients().map(|a| json!({"email": a.email})).collect();
-        let mut create = json!({"m": draft.to_email_object(drafts, true)});
-        create["m"]["keywords"][keyword::SEEN] = json!(true);
-        let mut email_args = json!({"accountId": account, "create": create});
-        if let Some(old) = &draft.saved_as {
-            email_args["destroy"] = json!([old]);
-        }
         let calls = [
-            MethodCall("Email/set".into(), email_args, "e".into()),
+            email_call,
             MethodCall(
                 "EmailSubmission/set".into(),
                 json!({

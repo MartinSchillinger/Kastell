@@ -502,6 +502,85 @@ mod sending {
     }
 
     #[tokio::test]
+    async fn sends_and_reads_signed_and_encrypted_mail() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        let own = kastell.create_openpgp_key(&account).unwrap();
+        assert_eq!(kastell.openpgp_key(account.id).unwrap().unwrap().fingerprint(), own.fingerprint());
+
+        // Signed only: the subject stays readable, the signature checks out.
+        let subject = format!("Signiert {}", tag());
+        let mut draft = draft_to_self(&kastell, &account, &server, &subject).await;
+        draft.sign = true;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("geheim.txt");
+        std::fs::write(&file, "Anhang-Inhalt").unwrap();
+        draft.attachments.push(kastell.attach_file(&account, &file).await.unwrap());
+        draft.saved_as = Some(kastell.save_draft(&account, &draft).await.unwrap());
+        let sent = kastell.send(&account, &draft, 0).await.unwrap();
+        assert!(in_mailbox(&kastell, &account, MailboxRole::Sent, &sent.email_id).await);
+        let saved_draft = draft.saved_as.as_deref().unwrap();
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, saved_draft).await, "draft replaced");
+        let received = wait_for(&kastell, &account, MailboxRole::Inbox, &subject).await;
+        let received = kastell.email(&account, &received.id).await.unwrap().unwrap();
+        let opened = kastell.open_protected(&account, &received).await.unwrap().expect("a signed message");
+        assert!(!opened.encrypted);
+        assert!(opened.signature.signed_by(&server.email), "{:?}", opened.signature);
+        assert!(opened.text.unwrap().starts_with("Hallo!"));
+        assert_eq!(opened.attachments[0].name, "geheim.txt");
+        assert_eq!(opened.attachments[0].data, b"Anhang-Inhalt");
+
+        // Encrypted and signed: the server only sees "...".
+        let subject = format!("Verschlüsselt {}", tag());
+        let mut draft = draft_to_self(&kastell, &account, &server, &subject).await;
+        draft.to.push(Address { name: None, email: "nobody@kastell.test".into() });
+        draft.sign = true;
+        draft.encrypt = true;
+        assert_eq!(kastell.missing_certificates(&draft).unwrap(), ["nobody@kastell.test"]);
+        assert!(matches!(kastell.send(&account, &draft, 0).await, Err(kastell_core::Error::Crypto(_))));
+        draft.to.pop();
+        assert!(kastell.missing_certificates(&draft).unwrap().is_empty());
+        let sent = kastell.send(&account, &draft, 0).await.unwrap();
+        let sent_copy = kastell.email(&account, &sent.email_id).await.unwrap().unwrap();
+        assert_eq!(sent_copy.subject.as_deref(), Some("..."));
+        assert!(!sent_copy.preview.contains("Hallo"));
+        let opened = kastell.open_protected(&account, &sent_copy).await.unwrap().expect("an encrypted message");
+        assert!(opened.encrypted);
+        assert_eq!(opened.subject.as_deref(), Some(subject.as_str()));
+        assert!(opened.signature.signed_by(&server.email));
+
+        // The copy in the inbox opens the same way.
+        let inbox = kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+        let mut found = false;
+        for _ in 0..40 {
+            for entry in kastell.sync_listing(&account, &inbox, 100).await.unwrap() {
+                if entry.email.subject.as_deref() != Some("...") {
+                    continue;
+                }
+                let email = kastell.email(&account, &entry.email.id).await.unwrap().unwrap();
+                if let Ok(Some(opened)) = kastell.open_protected(&account, &email).await
+                    && opened.subject.as_deref() == Some(subject.as_str())
+                {
+                    found = true;
+                }
+            }
+            if found {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+        }
+        assert!(found, "the encrypted message arrived and opens");
+
+        // Plain mail is left alone.
+        let plain = format!("Klartext {}", tag());
+        let draft = draft_to_self(&kastell, &account, &server, &plain).await;
+        kastell.send(&account, &draft, 0).await.unwrap();
+        let received = wait_for(&kastell, &account, MailboxRole::Inbox, &plain).await;
+        let received = kastell.email(&account, &received.id).await.unwrap().unwrap();
+        assert!(kastell.open_protected(&account, &received).await.unwrap().is_none());
+    }
+
+    #[tokio::test]
     async fn creates_updates_and_deletes_identities() {
         let Some(server) = server() else { return };
         let (kastell, account) = signed_in(&server).await;

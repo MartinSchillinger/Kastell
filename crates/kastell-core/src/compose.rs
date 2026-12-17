@@ -29,6 +29,12 @@ pub struct Draft {
     pub attachments: Vec<Attachment>,
     /// The server id of the saved draft, once it has been saved.
     pub saved_as: Option<String>,
+    /// Sign the message with the account's OpenPGP key.
+    #[serde(default)]
+    pub sign: bool,
+    /// Encrypt the message to every recipient (and the sender).
+    #[serde(default)]
+    pub encrypt: bool,
 }
 
 /// Texts that depend on the user's language.
@@ -125,6 +131,7 @@ impl Draft {
             references: email.references.clone().unwrap_or_default(),
             attachments: attachments_of(email),
             saved_as: Some(email.id.clone()),
+            ..Self::default()
         })
     }
 
