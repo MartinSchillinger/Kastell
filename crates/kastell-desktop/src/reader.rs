@@ -3,7 +3,7 @@
 use kastell_core::crypto::SignatureStatus;
 use kastell_core::crypto::pgp_mime::Opened;
 use kastell_core::html::{RemoteImages, SafeHtml, sanitize, text_to_html};
-use kastell_core::jmap::{BodyPart, BodyValue, Email};
+use kastell_core::jmap::{BodyPart, BodyValue, Email, Event, Invitation, Method, Reply};
 
 /// The body of one message, ready to render.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -155,6 +155,44 @@ pub fn thread_subject(emails: &[Email]) -> String {
     emails.first().and_then(|e| e.subject.clone()).unwrap_or_default()
 }
 
+/// When a meeting takes place, in the user's time zone: "21.12.2026,
+/// 10:00–11:00", or only the day(s) for all-day events.
+pub fn meeting_time(event: &Event, language: &str, local: &jiff::tz::TimeZone) -> String {
+    let Some(start) = event.local_start() else { return String::new() };
+    let date = |d: jiff::civil::Date| crate::calendar_view::format_date(d, language);
+    if event.is_all_day() {
+        let last =
+            start.date().checked_add(event.duration()).ok().and_then(|d| d.yesterday().ok()).unwrap_or(start.date());
+        return if last > start.date() {
+            format!("{} – {}", date(start.date()), date(last))
+        } else {
+            date(start.date())
+        };
+    }
+    let Ok(start) = start.to_zoned_datetime(event.time_zone(local)) else { return String::new() };
+    let start = start.with_time_zone(local.clone());
+    let end = start.checked_add(event.duration()).unwrap_or_else(|_| start.clone());
+    let time = |z: &jiff::ZonedDateTime| z.strftime("%H:%M").to_string();
+    if end.date() == start.date() {
+        format!("{}, {}–{}", date(start.date()), time(&start), time(&end))
+    } else {
+        format!("{}, {} – {}, {}", date(start.date()), time(&start), date(end.date()), time(&end))
+    }
+}
+
+/// The message key that says where an invitation stands.
+pub fn invitation_status_key(invitation: &Invitation) -> &'static str {
+    match (invitation.method, invitation.reply()) {
+        (Method::Cancel, _) => "invitation-cancelled",
+        (Method::Other, _) => "invitation-update",
+        (Method::Request, _) if !invitation.invites_me() => "invitation-not-for-me",
+        (Method::Request, Some(Reply::Accepted)) => "invitation-accepted",
+        (Method::Request, Some(Reply::Tentative)) => "invitation-tentative",
+        (Method::Request, Some(Reply::Declined)) => "invitation-declined",
+        (Method::Request, None) => "invitation-open",
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -250,5 +288,47 @@ mod tests {
     fn falls_back_to_preview() {
         let e = email(serde_json::json!({"id": "1", "preview": "Vorschau"}));
         assert_eq!(message_view(&e, RemoteImages::Block).body, Body::Preview("Vorschau".into()));
+    }
+
+    fn event(value: serde_json::Value) -> Event {
+        serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn meeting_times_are_shown_in_the_local_zone() {
+        let berlin = jiff::tz::TimeZone::get("Europe/Berlin").unwrap();
+        let meeting = event(serde_json::json!({
+            "id": "", "start": "2026-12-21T10:00:00", "timeZone": "America/New_York", "duration": "PT1H30M"
+        }));
+        assert_eq!(meeting_time(&meeting, "de", &berlin), "21.12.2026, 16:00–17:30");
+        let late = event(serde_json::json!({"id": "", "start": "2026-12-21T23:00:00", "duration": "PT2H"}));
+        assert_eq!(meeting_time(&late, "en", &berlin), "2026-12-21, 23:00 – 2026-12-22, 01:00");
+        let days = event(serde_json::json!({
+            "id": "", "start": "2026-12-24T00:00:00", "showWithoutTime": true, "duration": "P3D"
+        }));
+        assert_eq!(meeting_time(&days, "de", &berlin), "24.12.2026 – 26.12.2026");
+        let day = event(serde_json::json!({"id": "", "start": "2026-12-24T00:00:00", "showWithoutTime": true}));
+        assert_eq!(meeting_time(&day, "de", &berlin), "24.12.2026");
+    }
+
+    #[test]
+    fn invitation_status_follows_method_and_answer() {
+        let request = |status: &str, method| Invitation {
+            method,
+            event: event(serde_json::json!({
+                "id": "",
+                "participants": {"m": {"calendarAddress": "mailto:me@example.org", "participationStatus": status}}
+            })),
+            existing: None,
+            addresses: vec!["mailto:me@example.org".into()],
+        };
+        assert_eq!(invitation_status_key(&request("needs-action", Method::Request)), "invitation-open");
+        assert_eq!(invitation_status_key(&request("accepted", Method::Request)), "invitation-accepted");
+        assert_eq!(invitation_status_key(&request("tentative", Method::Request)), "invitation-tentative");
+        assert_eq!(invitation_status_key(&request("declined", Method::Request)), "invitation-declined");
+        assert_eq!(invitation_status_key(&request("accepted", Method::Cancel)), "invitation-cancelled");
+        let mut other = request("accepted", Method::Request);
+        other.addresses = vec!["mailto:someone@example.org".into()];
+        assert_eq!(invitation_status_key(&other), "invitation-not-for-me");
     }
 }

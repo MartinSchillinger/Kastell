@@ -44,6 +44,9 @@ calendars and contacts sync over one protocol without extra setup.
   Tested against GnuPG in both directions. Keys of others are found
   automatically: from Autocrypt headers (Kastell sends its own along), from
   contact cards, and on request from the recipients' Web Key Directory.
+- Meeting invitations show as a card in the message with Accept, Maybe and
+  Decline. The answer goes into the calendar and to the organizer (the
+  server sends it); cancelled meetings can be removed from the calendar.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.
