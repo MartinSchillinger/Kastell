@@ -2,24 +2,26 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::command::{Command, CommandState};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use std::time::Duration;
 
 use gpui_kit::component::Disableable;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, IntoElement,
-    ParentElement, Pixels, Render, Role, SharedString, Styled, Subscription, Task, TestSupportExt, Window, deferred,
-    div, img, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
+    IntoElement, MouseButton, ParentElement, Pixels, Render, Role, SharedString, Stateful, Styled, Subscription, Task,
+    TestSupportExt, Window, deferred, div, img, prelude::*, px,
 };
 use kastell_core::account::{Account, AccountId};
 use kastell_core::compose::Draft;
-use kastell_core::jmap::{Mailbox, MailboxRole, SentMessage};
+use kastell_core::jmap::{Mailbox, MailboxRole, SentMessage, keyword};
 use kastell_core::mailto::MailtoLink;
 use kastell_core::mcp::{Action, Request};
 
 use crate::account_settings::{AccountPage, AccountSettingsView, SettingsEvent, settings_card, settings_page};
 use crate::add_account::{AddAccountEvent, AddAccountView};
 use crate::calendar_view::CalendarView;
+use crate::commands;
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::i18n::{t, t_args};
@@ -97,6 +99,9 @@ pub struct MainWindow {
     window: AnyWindowHandle,
     /// Later starts of Kastell, for example from `mailto:` links.
     _requests: Option<Task<()>>,
+    /// Where keyboard shortcuts arrive when no field has the focus.
+    focus_handle: FocusHandle,
+    palette: Option<(Entity<CommandState>, FocusHandle)>,
 }
 
 impl MainWindow {
@@ -185,7 +190,11 @@ impl MainWindow {
                 })
                 .ok();
         });
+        let focus_handle = cx.focus_handle();
+        window.focus(&focus_handle, cx);
         let mut this = Self {
+            focus_handle,
+            palette: None,
             window: window.window_handle(),
             _requests: requests.flatten(),
             accounts: Vec::new(),
@@ -312,6 +321,145 @@ impl MainWindow {
         if let Some(link) = MailtoLink::from_args(args.iter().cloned()) {
             self.compose(ComposeMode::Mailto(link), window, cx);
         }
+    }
+
+    pub fn palette(&self) -> Option<&Entity<CommandState>> {
+        self.palette.as_ref().map(|(state, _)| state)
+    }
+
+    /// Opens the command palette, or closes it.
+    pub fn toggle_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.palette.is_some() {
+            self.close_palette(window, cx);
+            return;
+        }
+        let state = cx.new(|cx| CommandState::new(window, cx));
+        state.update(cx, |state, cx| state.focus(window, cx));
+        let focus = state.focus_handle(cx);
+        self.palette = Some((state, focus));
+        cx.notify();
+    }
+
+    pub fn close_palette(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The palette may be busy with its own update here: only its focus
+        // handle is looked at.
+        if let Some((_, focus)) = self.palette.take() {
+            // Shortcuts keep working after the palette's field is gone.
+            if focus.contains_focused(window, cx) || window.focused(cx).is_none() {
+                window.focus(&self.focus_handle, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    /// The mail view, after switching to mail if another section is shown.
+    fn mail_for_command(&mut self, cx: &mut Context<Self>) -> Option<Entity<MailView>> {
+        if self.section != Section::Mail || self.settings.is_some() {
+            self.show_mail(cx);
+        }
+        self.mail_view.as_ref().map(|(view, _)| view.clone())
+    }
+
+    fn on_mail_command(&mut self, cx: &mut Context<Self>, command: impl FnOnce(&mut MailView, &mut Context<MailView>)) {
+        if let Some(view) = self.mail_for_command(cx) {
+            view.update(cx, command);
+        }
+    }
+
+    /// Handles the shortcuts and the palette's commands.
+    fn register_commands(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        use commands::*;
+        root.on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.toggle_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &NewMessage, window, cx| this.compose(ComposeMode::New, window, cx)))
+            .on_action(cx.listener(|this, _: &Reply, _, cx| this.on_mail_command(cx, |v, cx| v.reply(false, cx))))
+            .on_action(cx.listener(|this, _: &ReplyAll, _, cx| this.on_mail_command(cx, |v, cx| v.reply(true, cx))))
+            .on_action(cx.listener(|this, _: &Forward, _, cx| this.on_mail_command(cx, |v, cx| v.forward(cx))))
+            .on_action(
+                cx.listener(|this, _: &Archive, _, cx| this.on_mail_command(cx, |v, cx| v.archive_open_thread(cx))),
+            )
+            .on_action(
+                cx.listener(|this, _: &Delete, _, cx| this.on_mail_command(cx, |v, cx| v.delete_open_thread(cx))),
+            )
+            .on_action(cx.listener(|this, _: &MarkUnread, _, cx| {
+                this.on_mail_command(cx, |v, cx| v.set_open_thread_keyword(keyword::SEEN, false, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFlag, _, cx| this.on_mail_command(cx, |v, cx| v.toggle_flag(cx))))
+            .on_action(cx.listener(|this, _: &NextConversation, _, cx| {
+                this.on_mail_command(cx, |v, cx| v.select_adjacent(1, cx))
+            }))
+            .on_action(cx.listener(|this, _: &PreviousConversation, _, cx| {
+                this.on_mail_command(cx, |v, cx| v.select_adjacent(-1, cx))
+            }))
+            .on_action(cx.listener(|this, _: &Search, window, cx| {
+                if let Some(view) = this.mail_for_command(cx) {
+                    view.update(cx, |view, cx| view.focus_search(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Refresh, _, cx| {
+                this.sync_all(cx);
+                this.refresh_mail_view(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ShowMail, _, cx| this.show_mail(cx)))
+            .on_action(cx.listener(|this, _: &ShowContacts, window, cx| this.show_contacts(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowCalendar, _, cx| this.show_calendar(cx)))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                if let Some(account) = this.current_account() {
+                    this.open_settings(account.id, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewContact, window, cx| {
+                this.show_contacts(window, cx);
+                if let Some((view, _)) = &this.contacts {
+                    view.update(cx, |view, cx| view.new_contact(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NewEvent, window, cx| {
+                this.show_calendar(cx);
+                if let Some(view) = &this.calendar {
+                    view.update(cx, |view, cx| view.new_event(window, cx));
+                }
+            }))
+    }
+
+    fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (state, _) = self.palette.as_ref()?;
+        let theme = cx.theme();
+        let weak = cx.entity().downgrade();
+        let close = move |window: &mut Window, cx: &mut App| {
+            weak.update(cx, |this, cx| this.close_palette(window, cx)).ok();
+        };
+        let close_too = close.clone();
+        let command = commands::palette_groups(cx)
+            .into_iter()
+            .fold(Command::new(state), |command, group| command.group(group))
+            .placeholder(t(cx, "cmd-placeholder"))
+            .aria_label(t(cx, "cmd-palette"))
+            .on_confirm(move |_, window, cx| close(window, cx))
+            .on_cancel(move |window, cx| close_too(window, cx));
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .justify_center()
+                .pt(px(96.))
+                .bg(theme.overlay)
+                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
+                .child(
+                    div()
+                        .id("command-palette")
+                        .role(Role::Dialog)
+                        .test_support()
+                        .aria_label(t(cx, "cmd-palette"))
+                        .w(px(560.))
+                        .rounded_lg()
+                        .shadow_lg()
+                        .bg(theme.popover)
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .child(command),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn accounts(&self) -> &[AccountEntry] {
@@ -1589,7 +1737,9 @@ impl Render for MainWindow {
                     .children(undo),
             )
         });
-        div()
+        let palette = self.render_palette(cx);
+        let root = div().id("main-window").track_focus(&self.focus_handle).key_context(commands::CONTEXT);
+        self.register_commands(root, cx)
             .size_full()
             .relative()
             .flex()
@@ -1617,6 +1767,7 @@ impl Render for MainWindow {
             )
             .children(toast)
             .children(dialog)
+            .children(palette)
     }
 }
 

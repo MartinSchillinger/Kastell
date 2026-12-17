@@ -280,3 +280,15 @@ filters-error-action = Every rule needs an action: move, mark as read or star.
 
 notify-new = New message
 notify-many = { $count } new messages
+
+cmd-palette = Commands
+cmd-placeholder = Search commands …
+cmd-go = Go to
+cmd-create = Create
+cmd-new-message = New message
+cmd-toggle-flag = Star or unstar
+cmd-next = Next conversation
+cmd-previous = Previous conversation
+cmd-search = Search mail
+cmd-refresh = Get mail
+cmd-settings = Settings
