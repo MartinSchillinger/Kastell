@@ -536,8 +536,8 @@ mod tests {
         let (store, secrets, account) = setup();
         let keyring = Keyring::new(&store, &secrets);
         let p12 = include_bytes!("testdata/alice.p12");
-        assert!(keyring.import_smime_identity(account, p12, "wrong").is_err());
-        let certificate = keyring.import_smime_identity(account, p12, "alice-pw").unwrap();
+        assert!(keyring.import_smime_identity(account, p12, &crate::crypto::test_password("bob")).is_err());
+        let certificate = keyring.import_smime_identity(account, p12, &crate::crypto::test_password("alice")).unwrap();
         assert_eq!(certificate.emails(), ["alice@example.org"]);
 
         // Only the locked key is in the database.

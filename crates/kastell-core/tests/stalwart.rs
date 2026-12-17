@@ -565,7 +565,13 @@ mod sending {
         let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/crypto/testdata");
         let (kastell, account) = signed_in(&server).await;
         let p12 = std::fs::read(testdata.join("martin.p12")).unwrap();
-        let own = kastell.import_smime_identity(account.id, &p12, "martin-pw").unwrap();
+        let own = kastell
+            .import_smime_identity(
+                account.id,
+                &p12,
+                std::fs::read_to_string(testdata.join("martin.pw")).unwrap().trim(),
+            )
+            .unwrap();
         assert_eq!(kastell.smime_identity(account.id).unwrap(), Some(own.clone()));
         kastell.import_smime_certificates(&std::fs::read(testdata.join("ca.pem")).unwrap()).unwrap();
 

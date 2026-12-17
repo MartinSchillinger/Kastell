@@ -536,7 +536,7 @@ mod tests {
     const BOB: &[u8] = include_bytes!("testdata/bob.pem");
 
     fn alice() -> SmimeIdentity {
-        SmimeIdentity::from_pkcs12(ALICE_P12, "alice-pw").unwrap()
+        SmimeIdentity::from_pkcs12(ALICE_P12, &crate::crypto::test_password("alice")).unwrap()
     }
 
     fn ca() -> SmimeCertificate {
@@ -554,7 +554,7 @@ mod tests {
         assert!(!alice.certificate.is_ca());
         assert!(ca().is_ca());
         assert_eq!(alice.certificate.fingerprint().len(), 64);
-        assert!(SmimeIdentity::from_pkcs12(ALICE_P12, "wrong").is_err());
+        assert!(SmimeIdentity::from_pkcs12(ALICE_P12, &crate::crypto::test_password("bob")).is_err());
         let again = SmimeCertificate::parse_all(alice.certificate.pem().as_bytes()).unwrap();
         assert_eq!(again, std::slice::from_ref(&alice.certificate));
     }
@@ -573,13 +573,13 @@ mod tests {
     #[test]
     fn encrypts_and_decrypts() {
         let alice = alice();
-        let bob = SmimeIdentity::from_pkcs12(BOB_P12, "bob-pw").unwrap();
+        let bob = SmimeIdentity::from_pkcs12(BOB_P12, &crate::crypto::test_password("bob")).unwrap();
         let message = b"Content-Type: text/plain\r\n\r\nHallo Bob\r\n";
         let encrypted = encrypt(message, &[&bob.certificate, &alice.certificate]).unwrap();
         assert_eq!(kind(&encrypted), Kind::Enveloped);
         assert_eq!(decrypt(&encrypted, &[&bob]).unwrap(), message);
         assert_eq!(decrypt(&encrypted, &[&alice]).unwrap(), message);
-        let stranger = SmimeIdentity::from_pkcs12(ALICE_P12, "alice-pw").unwrap();
+        let stranger = SmimeIdentity::from_pkcs12(ALICE_P12, &crate::crypto::test_password("alice")).unwrap();
         let only_bob = encrypt(message, &[&bob.certificate]).unwrap();
         assert!(decrypt(&only_bob, &[&stranger]).is_err());
     }

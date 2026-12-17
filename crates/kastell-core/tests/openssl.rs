@@ -40,8 +40,8 @@ fn path(name: &str) -> String {
 }
 
 fn identity(name: &str) -> SmimeIdentity {
-    SmimeIdentity::from_pkcs12(&std::fs::read(testdata(&format!("{name}.p12"))).unwrap(), &format!("{name}-pw"))
-        .unwrap()
+    let password = std::fs::read_to_string(testdata(&format!("{name}.pw"))).unwrap();
+    SmimeIdentity::from_pkcs12(&std::fs::read(testdata(&format!("{name}.p12"))).unwrap(), password.trim()).unwrap()
 }
 
 fn ca() -> SmimeCertificate {

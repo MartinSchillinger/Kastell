@@ -626,7 +626,7 @@ mod tests {
             "alice" => include_bytes!("testdata/alice.p12"),
             _ => include_bytes!("testdata/bob.p12"),
         };
-        SmimeIdentity::from_pkcs12(data, &format!("{name}-pw")).unwrap()
+        SmimeIdentity::from_pkcs12(data, &crate::crypto::test_password(name)).unwrap()
     }
 
     fn test_ca() -> SmimeCertificate {

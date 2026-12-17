@@ -18,6 +18,14 @@ pub mod pgp_mime;
 pub mod smime;
 pub mod wkd;
 
+/// The password of a test .p12 file in `testdata`. It lives in a file next
+/// to it so that no password is written into the code.
+#[cfg(test)]
+pub(crate) fn test_password(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("src/crypto/testdata/{name}.pw"));
+    std::fs::read_to_string(path).unwrap().trim().to_owned()
+}
+
 /// What a signature says about a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SignatureStatus {
