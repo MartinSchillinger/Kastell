@@ -482,8 +482,10 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
-        window.scroll("account-settings", down, cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-account", account.id)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("account-details").label(), Some("Kontodaten"));
+        assert!(window.try_find("identities").is_none(), "one page at a time");
         window.render_frame(cx);
         window.click("remove-account", cx);
         window.render_frame(cx);
@@ -515,7 +517,9 @@ fn sets_assistant_access_per_account(cx: &mut TestAppContext) {
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("mcp-settings").label(), Some("KI-Assistenten (MCP)"));
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-assistants", account.id)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("mcp-settings").label(), Some("Zugriff für Assistenten"));
         let description = window.find("mcp-access-description");
         assert_eq!(description.label(), Some("Assistenten dürfen Ordner und Nachrichten lesen und suchen."));
         assert!(window.find("mcp-config").label().is_some_and(|c| c.contains("kastell-mcp")));
@@ -1157,4 +1161,66 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| calendar(&main, cx).read(cx).events().iter().all(|e| e.id != id)));
+}
+
+/// The gear opens the settings: their menu replaces the sidebar, so no
+/// mail shows next to them, and the mail button closes them again.
+#[gpui_kit::test]
+fn settings_replace_the_sidebar(cx: &mut TestAppContext) {
+    use kastell_desktop::main_window::SettingsPage;
+    use kastell_desktop::theme::{self, Appearance};
+    let (window, main) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("compose-button").visible());
+        window.click("nav-settings", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("compose-button").is_none(), "the sidebar makes room for the settings menu");
+        assert_eq!(window.find("settings-nav").label(), Some("Einstellungen"));
+        assert_eq!(window.find("appearance-page").label(), Some("Darstellung"));
+        window.click("appearance-option-dark", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(main.read(cx).settings_page(), Some(SettingsPage::Appearance));
+        assert_eq!(theme::appearance(cx), Appearance::Dark);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("appearance-option-system", cx);
+        window.click("nav-mail", cx);
+        window.render_frame(cx);
+        assert!(window.find("compose-button").visible());
+        assert!(window.try_find("settings-nav").is_none());
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(main.read(cx).settings_page(), None));
+}
+
+/// Every account has its own pages in the settings menu.
+#[gpui_kit::test]
+fn settings_menu_lists_the_pages_of_each_account(cx: &mut TestAppContext) {
+    use kastell_desktop::account_settings::AccountPage;
+    use kastell_desktop::main_window::SettingsPage;
+    let Some((state, account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("compose-button").is_none());
+        assert!(window.try_find("message-list").is_none(), "no mail next to the settings");
+        for page in ["identities", "assistants", "account"] {
+            assert!(window.find(gpui_kit::SharedString::from(format!("settings-nav-{}-{page}", account.id))).visible());
+        }
+        assert!(window.find("identities").visible());
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-assistants", account.id)), cx);
+        window.render_frame(cx);
+        assert!(window.find("mcp-settings").visible());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(main.read(cx).settings_page(), Some(SettingsPage::Account(account.id, AccountPage::Assistants)));
+        assert_eq!(main.read(cx).settings_view().unwrap().read(cx).page(), AccountPage::Assistants);
+    });
 }

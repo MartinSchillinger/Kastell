@@ -15,7 +15,7 @@ use kastell_core::compose::Draft;
 use kastell_core::jmap::{Mailbox, MailboxRole, SentMessage};
 use kastell_core::mcp::{Action, Request};
 
-use crate::account_settings::{AccountSettingsView, SettingsEvent};
+use crate::account_settings::{AccountPage, AccountSettingsView, SettingsEvent, settings_card, settings_page};
 use crate::add_account::{AddAccountEvent, AddAccountView};
 use crate::calendar_view::CalendarView;
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
@@ -35,6 +35,14 @@ pub enum UpdateStatus {
     Available { update: Available, kind: InstallKind },
     Installing { version: String },
     Failed { update: Available, kind: InstallKind, error: SharedString },
+}
+
+/// A page of the settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SettingsPage {
+    /// Light, dark or like the system.
+    Appearance,
+    Account(AccountId, AccountPage),
 }
 
 /// The part of the app the navigation bar shows.
@@ -67,6 +75,7 @@ pub struct MainWindow {
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
     compose: Option<(Entity<ComposeView>, Subscription)>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
+    settings_page: Option<SettingsPage>,
     section: Section,
     contacts: Option<(Entity<ContactsView>, Subscription)>,
     calendar: Option<Entity<CalendarView>>,
@@ -153,6 +162,7 @@ impl MainWindow {
             add_account: None,
             compose: None,
             settings: None,
+            settings_page: None,
             section: Section::Mail,
             contacts: None,
             calendar: None,
@@ -231,20 +241,41 @@ impl MainWindow {
         self.settings.as_ref().map(|(view, _)| view)
     }
 
-    /// Shows the settings of an account in the content area.
+    /// The settings page shown, if the settings are open.
+    pub fn settings_page(&self) -> Option<SettingsPage> {
+        self.settings_page
+    }
+
+    /// Opens the settings of an account at its first page.
     pub fn open_settings(&mut self, account_id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
-        let account = entry.account.clone();
-        let view = cx.new(|cx| AccountSettingsView::new(account, window, cx));
-        let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
-            this.settings = None;
-            if let SettingsEvent::RemoveAccount(id) = event {
-                this.remove_account(*id, cx);
+        self.show_settings(SettingsPage::Account(account_id, AccountPage::Identities), window, cx);
+    }
+
+    /// Shows a settings page: the settings menu takes the place of the
+    /// sidebar and the page fills the rest of the window.
+    pub fn show_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        if let SettingsPage::Account(account_id, account_page) = page {
+            let current = self.settings.as_ref().filter(|(view, _)| view.read(cx).account().id == account_id);
+            if let Some((view, _)) = current {
+                view.update(cx, |view, cx| view.set_page(account_page, cx));
+            } else {
+                let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
+                let account = entry.account.clone();
+                let view = cx.new(|cx| AccountSettingsView::new(account, account_page, window, cx));
+                let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
+                    let SettingsEvent::RemoveAccount(id) = event;
+                    // Back to mail, or to the welcome screen if it was the last account.
+                    this.settings = None;
+                    this.settings_page = None;
+                    this.remove_account(*id, cx);
+                    cx.notify();
+                });
+                self.settings = Some((view, subscription));
             }
-            cx.notify();
-        });
+        }
         self.compose = None;
-        self.settings = Some((view, subscription));
+        self.account_menu_open = false;
+        self.settings_page = Some(page);
         cx.notify();
     }
 
@@ -509,7 +540,7 @@ impl MainWindow {
             cx.notify();
         });
         self.compose = Some((view, subscription));
-        self.settings = None;
+        self.settings_page = None;
         cx.notify();
     }
 
@@ -589,7 +620,7 @@ impl MainWindow {
             });
         self.mail_view = Some((view, subscription));
         self.compose = None;
-        self.settings = None;
+        self.settings_page = None;
         self.section = Section::Mail;
         cx.notify();
     }
@@ -652,7 +683,7 @@ impl MainWindow {
     pub fn show_calendar(&mut self, cx: &mut Context<Self>) {
         let Some(account) = self.current_account() else { return };
         self.section = Section::Calendar;
-        self.settings = None;
+        self.settings_page = None;
         self.compose = None;
         self.account_menu_open = false;
         if !self.calendar.as_ref().is_some_and(|view| view.read(cx).account().id == account.id) {
@@ -696,7 +727,7 @@ impl MainWindow {
     pub fn show_contacts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(account) = self.current_account() else { return };
         self.section = Section::Contacts;
-        self.settings = None;
+        self.settings_page = None;
         self.compose = None;
         self.account_menu_open = false;
         let current = self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == account.id);
@@ -714,7 +745,7 @@ impl MainWindow {
     /// Back to the mail of the current account.
     pub fn show_mail(&mut self, cx: &mut Context<Self>) {
         self.section = Section::Mail;
-        self.settings = None;
+        self.settings_page = None;
         cx.notify();
     }
 
@@ -811,23 +842,22 @@ impl MainWindow {
     /// The narrow bar on the far left: the app's sections and the settings.
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let settings = self.current_entry().map(|entry| {
-            let account_id = entry.account.id;
-            let label = t_args(cx, "sidebar-settings", &[("account", &entry.account.email.to_string())]);
-            let open = cx.listener(move |this, _, window, cx| this.open_settings(account_id, window, cx));
-            rail_item(
-                format!("account-settings-{account_id}"),
-                IconName::Settings,
-                label,
-                self.settings.is_some(),
-                open,
-                cx,
-            )
-        });
+        let in_settings = self.settings_page.is_some();
+        let settings = match self.current_entry() {
+            Some(entry) => {
+                let account_id = entry.account.id;
+                let label = t_args(cx, "sidebar-settings", &[("account", &entry.account.email.to_string())]);
+                let open = cx.listener(move |this, _, window, cx| this.open_settings(account_id, window, cx));
+                rail_item(format!("account-settings-{account_id}"), IconName::Settings, label, in_settings, open, cx)
+            }
+            None => {
+                let open = cx.listener(|this, _, window, cx| this.show_settings(SettingsPage::Appearance, window, cx));
+                rail_item("nav-settings".into(), IconName::Settings, t(cx, "settings-heading"), in_settings, open, cx)
+            }
+        };
         let show_mail = cx.listener(|this, _, _, cx| this.show_mail(cx));
         let show_contacts = cx.listener(|this, _, window, cx| this.show_contacts(window, cx));
         let show_calendar = cx.listener(|this, _, _, cx| this.show_calendar(cx));
-        let in_settings = self.settings.is_some();
         div()
             .id("navigation")
             .role(Role::Navigation)
@@ -870,7 +900,7 @@ impl MainWindow {
                 cx,
             ))
             .child(div().flex_1())
-            .children(settings)
+            .child(settings)
     }
 
     fn render_folders(&self, entry: &AccountEntry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -1185,7 +1215,166 @@ impl MainWindow {
             .child(div().pt_3().border_t_1().border_color(theme.sidebar_border).child(appearance))
     }
 
+    /// The settings menu, in place of the sidebar while the settings are open.
+    fn render_settings_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let current = self.settings_page;
+        let item =
+            |id: SharedString, icon: IconName, label: SharedString, page: SettingsPage, cx: &mut Context<Self>| {
+                let active = current == Some(page);
+                div()
+                    .id(id)
+                    .role(Role::Tab)
+                    .test_support()
+                    .aria_label(label.clone())
+                    .aria_selected(active)
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(36.))
+                    .px_3()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .when(active, |el| {
+                        el.bg(theme.sidebar_accent)
+                            .text_color(theme.sidebar_accent_foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!active, |el| el.hover(|el| el.bg(theme.secondary)))
+                    .child(Icon::new(icon).small().text_color(if active {
+                        theme.sidebar_accent_foreground
+                    } else {
+                        theme.muted_foreground
+                    }))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_settings(page, window, cx)))
+            };
+        let general = div().flex().flex_col().gap_1().child(section_label(t(cx, "settings-general"), cx)).child(item(
+            "settings-nav-appearance".into(),
+            IconName::Palette,
+            t(cx, "appearance-label"),
+            SettingsPage::Appearance,
+            cx,
+        ));
+        let mut accounts = Vec::new();
+        for entry in &self.accounts {
+            let id = entry.account.id;
+            let mut group = div().flex().flex_col().gap_1().child(
+                div()
+                    .px_3()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .truncate()
+                    .child(entry.account.display_name.clone()),
+            );
+            for page in AccountPage::ALL {
+                let (icon, key) = match page {
+                    AccountPage::Identities => (IconName::Signature, "settings-identities"),
+                    AccountPage::Assistants => (IconName::Bot, "mcp-title"),
+                    AccountPage::Account => (IconName::UserCog, "settings-account"),
+                };
+                group = group.child(item(
+                    SharedString::from(format!("settings-nav-{id}-{}", page.id())),
+                    icon,
+                    t(cx, key),
+                    SettingsPage::Account(id, page),
+                    cx,
+                ));
+            }
+            accounts.push(group);
+        }
+        div()
+            .id("settings-nav")
+            .role(Role::TabList)
+            .test_support()
+            .aria_label(t(cx, "settings-heading"))
+            .w(theme::SIDEBAR_WIDTH)
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .p_3()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(div().px_2().pt_1().text_lg().font_weight(FontWeight::BOLD).child(t(cx, "settings-heading")))
+            .child(
+                div()
+                    .id("settings-nav-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .child(general)
+                    .children(accounts),
+            )
+    }
+
+    /// The appearance page of the settings: three cards to choose from.
+    fn render_appearance_page(cx: &mut Context<Self>) -> AnyElement {
+        let current = theme::appearance(cx);
+        let theme = cx.theme().clone();
+        let options = theme::Appearance::ALL.map(|appearance| {
+            let (icon, key, hint) = match appearance {
+                theme::Appearance::System => (IconName::Monitor, "appearance-system", "appearance-system-hint"),
+                theme::Appearance::Light => (IconName::Sun, "appearance-light", "appearance-light-hint"),
+                theme::Appearance::Dark => (IconName::Moon, "appearance-dark", "appearance-dark-hint"),
+            };
+            let active = current == appearance;
+            div()
+                .id(SharedString::from(format!("appearance-option-{}", appearance.as_str())))
+                .role(Role::RadioButton)
+                .test_support()
+                .aria_label(t(cx, key))
+                .aria_selected(active)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_4()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .cursor_pointer()
+                .when(active, |el| el.border_color(theme.primary).bg(theme.accent))
+                .when(!active, |el| el.border_color(theme.border).hover(|el| el.bg(theme.secondary)))
+                .child(Icon::new(icon).text_color(if active { theme.primary } else { theme.muted_foreground }))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(t(cx, key)))
+                .child(div().text_sm().text_color(theme.muted_foreground).child(t(cx, hint)))
+                .on_click(move |_, window, cx| theme::set_appearance(appearance, window, cx))
+        });
+        let card = settings_card(
+            "appearance-settings",
+            t(cx, "appearance-card"),
+            Some(t(cx, "appearance-hint")),
+            div().w_full().flex().gap_3().children(options),
+            cx,
+        );
+        settings_page(
+            "appearance-page",
+            t(cx, "appearance-label"),
+            t(cx, "appearance-label"),
+            None,
+            vec![card.into_any_element()],
+            cx,
+        )
+    }
+
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
+        match self.settings_page {
+            Some(SettingsPage::Appearance) => return Self::render_appearance_page(cx),
+            Some(SettingsPage::Account(..)) => {
+                if let Some((view, _)) = &self.settings {
+                    return view.clone().into_any_element();
+                }
+            }
+            None => {}
+        }
         let theme = cx.theme();
         if self.accounts.is_empty() {
             return div()
@@ -1218,9 +1407,6 @@ impl MainWindow {
                 .into_any_element();
         }
         if let Some((view, _)) = &self.compose {
-            return view.clone().into_any_element();
-        }
-        if let Some((view, _)) = &self.settings {
             return view.clone().into_any_element();
         }
         if self.section == Section::Contacts
@@ -1291,7 +1477,10 @@ impl Render for MainWindow {
             .bg(background)
             .text_color(foreground)
             .child(self.render_rail(cx))
-            .child(self.render_sidebar(cx))
+            .child(match self.settings_page {
+                Some(_) => self.render_settings_nav(cx).into_any_element(),
+                None => self.render_sidebar(cx).into_any_element(),
+            })
             .child(
                 div()
                     .flex_1()
