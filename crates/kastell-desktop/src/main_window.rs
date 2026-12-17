@@ -18,6 +18,7 @@ use kastell_core::jmap::{Mailbox, MailboxRole, SentMessage, keyword};
 use kastell_core::mailto::MailtoLink;
 use kastell_core::mcp::{Action, Request};
 
+use crate::a11y::Pressable;
 use crate::account_settings::{AccountPage, AccountSettingsView, SettingsEvent, settings_card, settings_page};
 use crate::add_account::{AddAccountEvent, AddAccountView};
 use crate::calendar_view::CalendarView;
@@ -102,6 +103,13 @@ pub struct MainWindow {
     /// Where keyboard shortcuts arrive when no field has the focus.
     focus_handle: FocusHandle,
     palette: Option<(Entity<CommandState>, FocusHandle)>,
+    _focus_lost: Subscription,
+}
+
+impl Focusable for MainWindow {
+    fn focus_handle(&self, _cx: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
 }
 
 impl MainWindow {
@@ -192,8 +200,15 @@ impl MainWindow {
         });
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
+        // A closed pane or editor takes the focus with it: give it back to
+        // the nearest part still shown, so the keyboard keeps working.
+        let focus_lost = cx.on_focus_lost(window, |this, window, cx| {
+            let target = window.focus_lost_restore_target(cx).unwrap_or_else(|| this.focus_handle.clone());
+            window.focus(&target, cx);
+        });
         let mut this = Self {
             focus_handle,
+            _focus_lost: focus_lost,
             palette: None,
             window: window.window_handle(),
             _requests: requests.flatten(),
@@ -1211,6 +1226,7 @@ impl MainWindow {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("mailbox-{account_id}-{}", mailbox.id)))
+                    .pressable(cx)
                     .role(Role::TreeItem)
                     .test_support()
                     .aria_label(SharedString::from(mailbox.name.clone()))
@@ -1308,6 +1324,7 @@ impl MainWindow {
             menu = menu.child(
                 div()
                     .id(SharedString::from(format!("switch-account-{id}")))
+                    .pressable(cx)
                     .role(Role::MenuItem)
                     .test_support()
                     .aria_label(SharedString::from(entry.account.email.to_string()))
@@ -1332,6 +1349,7 @@ impl MainWindow {
             .child(
                 div()
                     .id("account-switcher")
+                    .pressable(cx)
                     .role(Role::Button)
                     .test_support()
                     .aria_label(t(cx, "sidebar-switch-account"))
@@ -1383,6 +1401,7 @@ impl MainWindow {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("account-{id}")))
+                    .pressable(cx)
                     .role(Role::ListItem)
                     .test_support()
                     .aria_label(SharedString::from(email.clone()))
@@ -1469,6 +1488,7 @@ impl MainWindow {
                 div()
                     .id(id)
                     .role(Role::Tab)
+                    .pressable(cx)
                     .test_support()
                     .aria_label(label.clone())
                     .aria_selected(active)
@@ -1534,6 +1554,7 @@ impl MainWindow {
         let add_account = div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(
             div()
                 .id("add-account-button")
+                .pressable(cx)
                 .role(Role::Button)
                 .test_support()
                 .aria_label(add_label.clone())
@@ -1799,6 +1820,7 @@ fn rail_item(
     div()
         .id(SharedString::from(id))
         .role(Role::Button)
+        .pressable(cx)
         .test_support()
         .aria_label(label)
         .aria_selected(active)

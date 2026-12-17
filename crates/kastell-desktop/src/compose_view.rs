@@ -22,6 +22,7 @@ use kastell_core::compose::{Draft, QuoteTexts, parse_addresses};
 use kastell_core::jmap::{Address, Email, Identity, SentMessage, format_addresses};
 use kastell_core::mailto::MailtoLink;
 
+use crate::a11y::Pressable;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
 use crate::state::AppState;
@@ -354,6 +355,7 @@ impl ComposeView {
             let name = address.name.clone().unwrap_or_default();
             div()
                 .id(SharedString::from(format!("suggestion-{index}")))
+                .pressable(cx)
                 .role(Role::ListItem)
                 .test_support()
                 .aria_label(SharedString::from(format_addresses(std::slice::from_ref(address))))
@@ -637,6 +639,7 @@ impl ComposeView {
             row = row.child(
                 div()
                     .id(SharedString::from(format!("from-{}", identity.id)))
+                    .pressable(cx)
                     .role(Role::RadioButton)
                     .test_support()
                     .aria_label(SharedString::from(identity.email.clone()))
@@ -811,6 +814,7 @@ impl Render for ComposeView {
                 div()
                     .id("compose-body")
                     .test_support()
+                    .role(Role::Group)
                     .flex_1()
                     .min_h(px(160.))
                     .border_t_1()
