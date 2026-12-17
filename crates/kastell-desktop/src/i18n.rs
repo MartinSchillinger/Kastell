@@ -127,6 +127,8 @@ mod tests {
         ("subject", "s"),
         ("recipients", "r"),
         ("version", "1.2.3"),
+        ("folder", "f"),
+        ("number", "1"),
     ];
 
     #[test]

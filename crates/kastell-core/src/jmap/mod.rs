@@ -1,5 +1,5 @@
 //! A small, typed JMAP client (RFC 8620 core, RFC 8621 mail, RFC 9610
-//! contacts, RFC 8984 calendars).
+//! contacts, RFC 8984 calendars, RFC 9661 Sieve).
 //!
 //! Only what Kastell uses is modelled. Further data types (calendars,
 //! contacts, Sieve) are added as the app needs them.
@@ -8,6 +8,7 @@ mod calendar;
 mod client;
 mod contact;
 mod email;
+mod filters;
 mod mailbox;
 mod push;
 mod session;
@@ -22,6 +23,7 @@ pub use contact::{
     default_address_book,
 };
 pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, format_addresses, keyword};
+pub use filters::{Filters, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, parse_script, script};
 pub use mailbox::{Mailbox, MailboxRole, sort_for_display};
 pub use push::{SseEvent, SseParser, StateChange};
 pub use session::{Session, SessionAccount};

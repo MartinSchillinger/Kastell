@@ -13,6 +13,7 @@ pub mod contacts_view;
 pub mod flow;
 pub mod format;
 pub mod i18n;
+pub mod mail_rules;
 pub mod mail_view;
 pub mod main_window;
 pub mod reader;

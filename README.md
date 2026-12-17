@@ -20,6 +20,9 @@ calendars and contacts sync over one protocol without extra setup.
 - Calendars from the server (JMAP for Calendars): a week view, and events
   you can create, edit, repeat and delete. Repeating events are expanded by
   Kastell itself, so every server shows them the same way.
+- Vacation reply and simple filters ("mail from … goes to folder …, mark as
+  read, star"), kept on the server (JMAP VacationResponse and Sieve), so they
+  work while Kastell is closed.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.

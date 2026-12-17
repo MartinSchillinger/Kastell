@@ -1217,7 +1217,7 @@ fn settings_menu_lists_the_pages_of_each_account(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("compose-button").is_none());
         assert!(window.try_find("message-list").is_none(), "no mail next to the settings");
-        for page in ["identities", "assistants", "account"] {
+        for page in ["identities", "vacation", "filters", "assistants", "account"] {
             assert!(window.find(gpui_kit::SharedString::from(format!("settings-nav-{}-{page}", account.id))).visible());
         }
         assert!(window.find("identities").visible());
@@ -1244,4 +1244,143 @@ fn settings_menu_lists_the_pages_of_each_account(cx: &mut TestAppContext) {
         let inbox = entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)).unwrap();
         assert_eq!(main.mail_view().unwrap().read(cx).mailbox_id(), inbox.id);
     });
+}
+
+/// Vacation reply and filters are edited in the account's settings and
+/// written to the server.
+#[gpui_kit::test]
+fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
+    use kastell_desktop::mail_rules::Status;
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let runner = state.clone();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (window, main) = open_main_window_with(cx, state);
+    let settings = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).settings_view().cloned().unwrap();
+    let replace = |window: &mut Window, cx: &mut gpui_kit::App, id: gpui_kit::SharedString, text: &str| {
+        window.click(id, cx);
+        window.press("ctrl-a", cx);
+        window.press("cmd-a", cx);
+        window.press("backspace", cx);
+        window.input(text, cx);
+    };
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-vacation", account.id)), cx);
+    })
+    .unwrap();
+    let vacation_ready = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            settings(&main, cx)
+                .read(cx)
+                .vacation_view()
+                .is_some_and(|v| matches!(v.read(cx).status(), Status::Ready | Status::Saved))
+        })
+    };
+    wait_until(cx, vacation_ready);
+    let body = cx.update(|cx| settings(&main, cx).read(cx).vacation_view().unwrap().read(cx).body().clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("vacation").label(), Some("Abwesenheit"));
+        window.click("vacation-enabled", cx);
+        // Turned on without a text: not saved.
+        body.update(cx, |body, cx| body.set_value("", window, cx));
+        window.click("vacation-save", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("vacation-error").label(), Some("Bitte gib einen Text für die Antwort ein."));
+        replace(window, cx, "vacation-from".into(), "01.01.2099");
+        replace(window, cx, "vacation-to".into(), "15.01.2099");
+        replace(window, cx, "vacation-subject".into(), &format!("Weg {tag}"));
+        body.update(cx, |body, cx| body.set_value("Bin im Urlaub.", window, cx));
+        window.click("vacation-save", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            settings(&main, cx).read(cx).vacation_view().is_some_and(|v| *v.read(cx).status() == Status::Saved)
+        })
+    });
+    let saved = futures_block_on(runner.run({
+        let (core, account) = (core.clone(), account.clone());
+        async move { core.vacation(&account).await.unwrap() }
+    }));
+    assert!(saved.is_enabled);
+    assert_eq!(saved.subject, Some(format!("Weg {tag}")));
+    assert_eq!(saved.text_body.as_deref(), Some("Bin im Urlaub."));
+    assert!(saved.from_date.as_deref().is_some_and(|d| d.starts_with("2098-12-31") || d.starts_with("2099-01-01")));
+
+    // Filters: a rule without an action is refused, then one that moves mail.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-filters", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            settings(&main, cx)
+                .read(cx)
+                .filters_view()
+                .is_some_and(|v| matches!(v.read(cx).status(), Status::Ready | Status::Saved))
+        })
+    });
+    let before = cx.update(|cx| settings(&main, cx).read(cx).filters_view().unwrap().read(cx).rows().len());
+    let new = before;
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("filters").label(), Some("Filter"));
+        window.click("filter-add", cx);
+        window.render_frame(cx);
+        replace(window, cx, format!("filter-value-{new}").into(), &format!("ui-{tag}"));
+        window.click("filters-save", cx);
+        window.render_frame(cx);
+        assert!(window.find("filters-error").label().unwrap().starts_with("Jede Regel braucht"));
+        assert_eq!(window.find(gpui_kit::SharedString::from(format!("filter-field-{new}"))).label(), Some("Absender"));
+        window.click(gpui_kit::SharedString::from(format!("filter-field-{new}")), cx);
+        window.click(gpui_kit::SharedString::from(format!("filter-field-{new}")), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(gpui_kit::SharedString::from(format!("filter-field-{new}"))).label(), Some("Betreff"));
+        window.click(gpui_kit::SharedString::from(format!("filter-move-{new}")), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(gpui_kit::SharedString::from(format!("filter-folders-{new}"))).role(), Some(Role::List));
+    })
+    .unwrap();
+    let trash = cx.update(|cx| {
+        let entry = main.read(cx).accounts().iter().find(|e| e.account.id == account.id).unwrap().clone();
+        entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::jmap::MailboxRole::Trash)).unwrap().clone()
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click(gpui_kit::SharedString::from(format!("filter-folder-{new}-{}", trash.id)), cx);
+        window.click(gpui_kit::SharedString::from(format!("filter-read-{new}")), cx);
+        window.render_frame(cx);
+        let label = format!("In „{}“ verschieben", trash.name);
+        assert_eq!(
+            window.find(gpui_kit::SharedString::from(format!("filter-move-{new}"))).label(),
+            Some(label.as_str())
+        );
+        window.click("filters-save", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            settings(&main, cx).read(cx).filters_view().is_some_and(|v| *v.read(cx).status() == Status::Saved)
+        })
+    });
+    let filters = futures_block_on(runner.run({
+        let (core, account) = (core.clone(), account.clone());
+        async move { core.filters(&account).await.unwrap() }
+    }));
+    let rule = filters.rules.iter().find(|r| r.value == format!("ui-{tag}")).expect("the rule is on the server");
+    assert_eq!(rule.field, kastell_core::jmap::RuleField::Subject);
+    assert_eq!(rule.move_to.as_ref().map(|m| m.id.as_str()), Some(trash.id.as_str()));
+    assert!(rule.mark_read && !rule.flag);
+    assert!(filters.active);
+
+    // Clean up: no vacation reply and no rules for the other tests.
+    futures_block_on(runner.run(async move {
+        core.save_vacation(&account, &kastell_core::jmap::Vacation::default()).await.unwrap();
+        core.save_filters(&account, &[]).await.unwrap();
+    }));
 }

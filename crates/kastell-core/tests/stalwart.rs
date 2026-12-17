@@ -441,6 +441,56 @@ mod sending {
         assert!(kastell.identities(&account).await.unwrap().iter().all(|i| i.id != identity.id));
     }
 
+    /// Kastell's filter script sorts incoming mail on the server.
+    #[tokio::test]
+    async fn filters_sort_incoming_mail_and_vacation_round_trips() {
+        use kastell_core::jmap::{Rule, RuleField, RuleMailbox, Vacation};
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+
+        // A vacation that starts far in the future, so it never answers
+        // the other tests' mail.
+        let vacation = Vacation {
+            is_enabled: true,
+            from_date: Some("2099-01-01T00:00:00Z".into()),
+            to_date: Some("2099-01-15T00:00:00Z".into()),
+            subject: Some("Bin weg".into()),
+            text_body: Some("Ich bin im Urlaub.".into()),
+        };
+        kastell.save_vacation(&account, &vacation).await.unwrap();
+        assert_eq!(kastell.vacation(&account).await.unwrap(), vacation);
+        kastell.save_vacation(&account, &Vacation::default()).await.unwrap();
+        assert!(!kastell.vacation(&account).await.unwrap().is_enabled);
+
+        let tag = tag();
+        let target = kastell.mailbox_with_role(&account, MailboxRole::Trash).await.unwrap();
+        let rules = vec![Rule {
+            field: RuleField::Subject,
+            value: format!("Filter {tag}"),
+            move_to: Some(RuleMailbox { id: target.clone(), name: "Trash".into() }),
+            mark_read: true,
+            flag: true,
+        }];
+        kastell.save_filters(&account, &rules).await.unwrap();
+        let filters = kastell.filters(&account).await.unwrap();
+        assert_eq!(filters.rules, rules);
+        assert!(filters.active);
+        assert_eq!(filters.other_active, None);
+
+        let subject = format!("Filter {tag}");
+        let draft = draft_to_self(&kastell, &account, &server, &subject).await;
+        kastell.send(&account, &draft, 0).await.unwrap();
+        let filed = wait_for(&kastell, &account, MailboxRole::Trash, &subject).await;
+        assert!(filed.keywords.contains_key("$seen"), "marked as read");
+        assert!(filed.keywords.contains_key("$flagged"), "flagged");
+
+        // Without rules the script stays but is switched off.
+        kastell.save_filters(&account, &[]).await.unwrap();
+        let filters = kastell.filters(&account).await.unwrap();
+        assert!(filters.rules.is_empty());
+        assert!(!filters.active);
+    }
+
     #[tokio::test]
     async fn undo_send_moves_the_message_back_to_drafts() {
         let Some(server) = server() else { return };

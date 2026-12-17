@@ -257,7 +257,7 @@ impl MainWindow {
         if let SettingsPage::Account(account_id, account_page) = page {
             let current = self.settings.as_ref().filter(|(view, _)| view.read(cx).account().id == account_id);
             if let Some((view, _)) = current {
-                view.update(cx, |view, cx| view.set_page(account_page, cx));
+                view.update(cx, |view, cx| view.set_page(account_page, window, cx));
             } else {
                 let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
                 let account = entry.account.clone();
@@ -1262,6 +1262,8 @@ impl MainWindow {
             for page in AccountPage::ALL {
                 let (icon, key) = match page {
                     AccountPage::Identities => (IconName::Signature, "settings-identities"),
+                    AccountPage::Vacation => (IconName::TreePalm, "vacation-title"),
+                    AccountPage::Filters => (IconName::Funnel, "filters-title"),
                     AccountPage::Assistants => (IconName::Bot, "mcp-title"),
                     AccountPage::Account => (IconName::UserCog, "settings-account"),
                 };
