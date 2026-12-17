@@ -26,6 +26,11 @@ fn gpg(home: &Path, args: &[&str], input: &[u8]) -> (bool, Vec<u8>, String) {
 }
 
 fn gpg_available() -> bool {
+    // The gpg of Git for Windows is an MSYS program that does not understand
+    // Windows paths; the formats are the same on every platform anyway.
+    if cfg!(windows) {
+        return false;
+    }
     Command::new("gpg").arg("--version").output().is_ok_and(|output| output.status.success())
 }
 
