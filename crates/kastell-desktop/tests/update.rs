@@ -98,9 +98,11 @@ async fn rejects_a_package_signed_with_another_key() {
 }
 
 #[tokio::test]
-async fn reports_an_unreachable_server() {
+async fn reports_a_failing_server() {
+    // A dropped mock server's port can be reused by a parallel test, so
+    // the server stays up and answers with an error instead.
     let server = MockServer::start().await;
+    Mock::given(method("GET")).respond_with(ResponseTemplate::new(500)).mount(&server).await;
     let source = source(&server, "0.1.0", TEST_KEY);
-    drop(server);
     assert!(blocking(move || update::check(&source)).await.is_err());
 }
