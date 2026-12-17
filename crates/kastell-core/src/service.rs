@@ -15,9 +15,9 @@ use crate::crypto::pgp_mime::{
 use crate::crypto::smime::SmimeCertificate;
 use crate::discovery::Discovery;
 use crate::jmap::{
-    Address, AddressBook, Calendar, Contact, ContactDraft, Credentials, Email, Event, EventDraft, Filters, Identity,
-    Invitation, JmapClient, Mailbox, MailboxRole, Reply, Rule, SentMessage, Vacation, default_address_book,
-    default_calendar, keyword,
+    Address, AddressBook, Calendar, CalendarChange, Contact, ContactDraft, Credentials, Email, Event, EventDraft,
+    Filters, Identity, Invitation, JmapClient, Mailbox, MailboxRole, Reply, Rule, SentMessage, Vacation,
+    default_address_book, default_calendar, keyword,
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
@@ -832,6 +832,49 @@ impl Kastell {
             self.delete_event(account, &event.id).await?;
         }
         Ok(Invitation { existing: None, ..invitation.clone() })
+    }
+
+    /// Creates a calendar and brings the cache up to date.
+    pub async fn create_calendar(
+        &self,
+        account: &Account,
+        name: &str,
+        color: Option<&str>,
+        default: bool,
+    ) -> Result<String> {
+        let id = self.connect(account).await?.create_calendar(name, color, default).await?;
+        self.sync_calendars(account).await?;
+        Ok(id)
+    }
+
+    /// Changes a calendar (name, colour, shown, switched on, order) and
+    /// brings the cache up to date.
+    pub async fn update_calendar(&self, account: &Account, id: &str, change: &CalendarChange) -> Result<()> {
+        self.update_calendars(account, &[(id.to_owned(), change.clone())]).await
+    }
+
+    /// Changes several calendars of an account, for example their order,
+    /// and syncs once at the end.
+    pub async fn update_calendars(&self, account: &Account, changes: &[(String, CalendarChange)]) -> Result<()> {
+        let client = self.connect(account).await?;
+        for (id, change) in changes {
+            client.update_calendar(id, change).await?;
+        }
+        self.sync_calendars(account).await.map(drop)
+    }
+
+    pub async fn set_default_calendar(&self, account: &Account, id: &str) -> Result<()> {
+        self.connect(account).await?.set_default_calendar(id).await?;
+        self.sync_calendars(account).await.map(drop)
+    }
+
+    /// Deletes a calendar and its events on the server and in the cache.
+    pub async fn delete_calendar(&self, account: &Account, id: &str) -> Result<()> {
+        self.connect(account).await?.destroy_calendar(id).await?;
+        let gone: Vec<String> =
+            self.store().events(account.id)?.into_iter().filter(|e| e.calendar_id() == id).map(|e| e.id).collect();
+        self.store().delete_events(account.id, &gone)?;
+        self.sync_calendars(account).await.map(drop)
     }
 
     pub async fn delete_event(&self, account: &Account, id: &str) -> Result<()> {

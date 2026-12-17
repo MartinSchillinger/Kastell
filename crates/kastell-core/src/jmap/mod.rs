@@ -16,7 +16,8 @@ mod session;
 mod submission;
 
 pub use calendar::{
-    Calendar, CalendarRights, Event, EventChanges, EventDraft, Occurrence, Repeat, default_calendar, parse_local,
+    Calendar, CalendarChange, CalendarRights, Event, EventChanges, EventDraft, Occurrence, Repeat, default_calendar,
+    parse_local,
 };
 pub use client::{Credentials, EmailChanges, JmapClient, MethodCall, MethodResponse};
 pub use contact::{

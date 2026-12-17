@@ -37,6 +37,10 @@ pub struct Calendar {
     pub sort_order: u32,
     #[serde(default = "yes")]
     pub is_visible: bool,
+    /// Off for a calendar the user switched off: Kastell then hides its
+    /// events and greys it out in the list.
+    #[serde(default = "yes")]
+    pub is_subscribed: bool,
     #[serde(default)]
     pub my_rights: Option<CalendarRights>,
 }
@@ -52,11 +56,57 @@ pub struct CalendarRights {
     pub may_write_all: bool,
     #[serde(default)]
     pub may_write_own: bool,
+    /// Missing means yes: servers without rights own all their calendars.
+    #[serde(default = "yes")]
+    pub may_delete: bool,
 }
 
 impl Calendar {
     pub fn may_write(&self) -> bool {
         self.my_rights.as_ref().is_none_or(|r| r.may_write_all || r.may_write_own)
+    }
+
+    pub fn may_delete(&self) -> bool {
+        self.my_rights.as_ref().is_none_or(|r| r.may_delete)
+    }
+
+    /// Whether its events show: switched on and not hidden.
+    pub fn shows_events(&self) -> bool {
+        self.is_visible && self.is_subscribed
+    }
+}
+
+/// What to change about a calendar; `None` leaves a property as it is.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct CalendarChange {
+    pub name: Option<String>,
+    /// A CSS colour such as `#3366cc`.
+    pub color: Option<String>,
+    pub is_visible: Option<bool>,
+    pub is_subscribed: Option<bool>,
+    pub sort_order: Option<u32>,
+}
+
+impl CalendarChange {
+    /// The JMAP patch for `Calendar/set`.
+    pub fn patch(&self) -> Map<String, Value> {
+        let mut patch = Map::new();
+        if let Some(name) = &self.name {
+            patch.insert("name".into(), json!(name));
+        }
+        if let Some(color) = &self.color {
+            patch.insert("color".into(), json!(color));
+        }
+        if let Some(visible) = self.is_visible {
+            patch.insert("isVisible".into(), json!(visible));
+        }
+        if let Some(subscribed) = self.is_subscribed {
+            patch.insert("isSubscribed".into(), json!(subscribed));
+        }
+        if let Some(order) = self.sort_order {
+            patch.insert("sortOrder".into(), json!(order));
+        }
+        patch
     }
 }
 
@@ -530,6 +580,55 @@ impl JmapClient {
         Ok(list)
     }
 
+    async fn calendar_set(&self, mut args: Value) -> Result<Value> {
+        args["accountId"] = json!(self.calendars_account_id()?);
+        let responses = self.call(USING, &[MethodCall("Calendar/set".into(), args, "s".into())]).await?;
+        Ok(response_args(&responses, "s")?.clone())
+    }
+
+    /// Creates a calendar and returns its id. With `default`, it becomes the
+    /// calendar new events go to.
+    pub async fn create_calendar(&self, name: &str, color: Option<&str>, default: bool) -> Result<String> {
+        let mut calendar = json!({"name": name});
+        if let Some(color) = color {
+            calendar["color"] = json!(color);
+        }
+        let mut args = json!({"create": {"new": calendar}});
+        if default {
+            args["onSuccessSetIsDefault"] = json!("#new");
+        }
+        let response = self.calendar_set(args).await?;
+        if let Some(error) = response["notCreated"].get("new") {
+            return Err(set_error(error));
+        }
+        response["created"]["new"]["id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Jmap { kind: "serverFail".into(), description: "no id for new calendar".into() })
+    }
+
+    pub async fn update_calendar(&self, id: &str, change: &CalendarChange) -> Result<()> {
+        let response = self.calendar_set(json!({"update": { id: change.patch() }})).await?;
+        match response["notUpdated"].get(id) {
+            Some(error) => Err(set_error(error)),
+            None => Ok(()),
+        }
+    }
+
+    /// Makes a calendar the one new events go to.
+    pub async fn set_default_calendar(&self, id: &str) -> Result<()> {
+        self.calendar_set(json!({"onSuccessSetIsDefault": id})).await.map(drop)
+    }
+
+    /// Deletes a calendar with all its events.
+    pub async fn destroy_calendar(&self, id: &str) -> Result<()> {
+        let response = self.calendar_set(json!({"destroy": [id], "onDestroyRemoveEvents": true})).await?;
+        match response["notDestroyed"].get(id) {
+            Some(error) => Err(set_error(error)),
+            None => Ok(()),
+        }
+    }
+
     /// Every event and the state to sync on from.
     pub async fn all_events(&self) -> Result<(String, Vec<Event>)> {
         let account = self.calendars_account_id()?;
@@ -640,6 +739,16 @@ pub(super) fn set_error(error: &Value) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calendar_changes_patch_only_what_changes() {
+        let change = CalendarChange { color: Some("#336699".into()), is_visible: Some(false), ..Default::default() };
+        assert_eq!(Value::Object(change.patch()), json!({"color": "#336699", "isVisible": false}));
+        assert!(CalendarChange::default().patch().is_empty());
+        let calendar: Calendar = serde_json::from_value(json!({"id": "c", "isSubscribed": false})).unwrap();
+        assert!(calendar.is_visible && !calendar.is_subscribed && !calendar.shows_events());
+        assert!(calendar.may_write() && calendar.may_delete());
+    }
 
     fn event(json: Value) -> Event {
         serde_json::from_value(json).unwrap()

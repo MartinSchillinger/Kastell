@@ -1073,7 +1073,7 @@ fn manages_contacts_and_suggests_them_as_recipients(cx: &mut TestAppContext) {
 /// Calendar: create a weekly event, see it in the week, edit, delete.
 #[gpui_kit::test]
 fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
-    let Some((state, _account)) = stalwart_account() else { return };
+    let Some((state, account)) = stalwart_account() else { return };
     let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let title = format!("Kalendertest {tag}");
     let (window, main) = open_main_window_with(cx, state);
@@ -1134,7 +1134,7 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
             if view.editor().is_some() {
                 return None;
             }
-            view.events().iter().find(|e| e.title() == title).cloned()
+            view.events().into_iter().find(|e| e.title() == title).cloned()
         })
     };
     wait_until(cx, |cx| event(cx).is_some());
@@ -1148,11 +1148,11 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("calendar-range").label(), Some("01.03.2027 – 07.03.2027"));
-        let first = gpui_kit::SharedString::from(format!("calendar-event-{id}-2027-03-01"));
+        let first = gpui_kit::SharedString::from(format!("calendar-event-{}-{id}-2027-03-01", account.id));
         assert_eq!(window.find(first).label(), Some(format!("10:00 {title}").as_str()));
         window.click("calendar-next", cx);
         window.render_frame(cx);
-        let next = gpui_kit::SharedString::from(format!("calendar-event-{id}-2027-03-08"));
+        let next = gpui_kit::SharedString::from(format!("calendar-event-{}-{id}-2027-03-08", account.id));
         window.click(next, cx);
         window.render_frame(cx);
         assert_eq!(window.find("calendar-editor").label(), Some("Termin bearbeiten"));
@@ -1166,7 +1166,7 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        let day = gpui_kit::SharedString::from(format!("calendar-event-{id}-2027-03-01"));
+        let day = gpui_kit::SharedString::from(format!("calendar-event-{}-{id}-2027-03-01", account.id));
         assert_eq!(window.find(day.clone()).label(), Some(format!("Ganztägig {title}").as_str()));
         window.click(day, cx);
         window.render_frame(cx);
@@ -1266,6 +1266,220 @@ fn switches_and_pages_the_calendar_views(cx: &mut TestAppContext) {
             kastell_desktop::calendar_view::CalendarMode::Week
         );
     });
+}
+
+/// Calendar: the events of every account show together, and the sidebar
+/// groups the calendars by account.
+#[gpui_kit::test]
+fn shows_the_calendars_of_all_accounts(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+    let core = state.core.clone();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let url = url::Url::parse(&std::env::var("KASTELL_TEST_JMAP_URL").unwrap()).unwrap();
+    let password = std::env::var("KASTELL_TEST_PASSWORD").unwrap();
+    let peer = futures_block_on(state.run({
+        let core = core.clone();
+        async move {
+            let address = kastell_core::account::EmailAddress::parse(&peer_email).unwrap();
+            core.add_password_account(address, url, peer_email, password).await.unwrap()
+        }
+    }));
+    let draft = kastell_core::jmap::EventDraft {
+        title: format!("Bea plant {tag}"),
+        calendar_id: String::new(),
+        all_day: true,
+        start: "2027-05-20T00:00:00".parse().unwrap(),
+        end: "2027-05-20T00:00:00".parse().unwrap(),
+        time_zone: None,
+        location: String::new(),
+        description: String::new(),
+        repeat: kastell_core::jmap::Repeat::Never,
+    };
+    let event = futures_block_on(state.run({
+        let (core, peer) = (core.clone(), peer.clone());
+        async move { core.save_event(&peer, None, &draft).await.unwrap() }
+    }));
+
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-calendar", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| !v.read(cx).is_loading())));
+    cx.update(|cx| {
+        let accounts = main.read(cx).calendar_view().unwrap().read(cx).accounts();
+        assert!(accounts.contains(&account.id) && accounts.contains(&peer.id), "both accounts in one calendar");
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("calendar-jump", cx);
+        window.input("20.05.2027", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let peer_group = gpui_kit::SharedString::from(format!("calendar-account-{}", peer.id));
+    let own_group = gpui_kit::SharedString::from(format!("calendar-account-{}", account.id));
+    let element = gpui_kit::SharedString::from(format!("calendar-event-{}-{}-2027-05-20", peer.id, event.id));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(own_group).is_some());
+        assert!(window.find(peer_group).label().is_some_and(|l| l.contains("bea@")));
+        assert_eq!(window.find(element).label(), Some(format!("Ganztägig Bea plant {tag}").as_str()));
+    })
+    .unwrap();
+    futures_block_on(state.run(async move { core.delete_event(&peer, &event.id).await.unwrap() }));
+}
+
+/// Calendar sidebar: add a calendar, colour, rename, hide and switch it
+/// off (its events go), and delete it.
+#[gpui_kit::test]
+fn manages_calendars_in_the_sidebar(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let name = format!("Verein {tag}");
+    let (window, main) = open_main_window_with(cx, state.clone());
+    let view = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).calendar_view().cloned().unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-calendar", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| !v.read(cx).is_loading())));
+    let calendar = |cx: &mut TestAppContext, name: &str| {
+        cx.update(|cx| {
+            let view = view(&main, cx);
+            let view = view.read(cx);
+            view.sources()[0].calendars.iter().find(|c| c.name.starts_with(name)).cloned()
+        })
+    };
+
+    let add = gpui_kit::SharedString::from(format!("calendar-add-{}", account.id));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-sidebar").role(), Some(Role::Navigation));
+        window.click(add, cx);
+        window.render_frame(cx);
+        window.click("calendar-create-name", cx);
+        window.input(&name, cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| calendar(cx, &name).is_some());
+    let created = calendar(cx, &name).unwrap();
+    assert!(created.color.is_some(), "a new calendar gets a colour");
+    let key = format!("{}-{}", account.id, created.id);
+
+    // An event in the new calendar, to see it come and go.
+    let draft = kastell_core::jmap::EventDraft {
+        title: format!("Training {tag}"),
+        calendar_id: created.id.clone(),
+        all_day: false,
+        start: "2027-04-14T18:00:00".parse().unwrap(),
+        end: "2027-04-14T19:00:00".parse().unwrap(),
+        time_zone: None,
+        location: String::new(),
+        description: String::new(),
+        repeat: kastell_core::jmap::Repeat::Never,
+    };
+    let event = futures_block_on(state.run({
+        let (core, account) = (core.clone(), account.clone());
+        async move { core.save_event(&account, None, &draft).await.unwrap() }
+    }));
+    let element = gpui_kit::SharedString::from(format!("calendar-event-{}-{}-2027-04-14", account.id, event.id));
+    cx.update(|cx| view(&main, cx).update(cx, |view, cx| view.reload_cached(cx)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("calendar-jump", cx);
+        window.input("14.04.2027", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    let manage = gpui_kit::SharedString::from(format!("calendar-manage-{key}"));
+    let visible = gpui_kit::SharedString::from(format!("calendar-visible-{key}"));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(element.clone()).is_some(), "the event shows");
+        window.click(manage.clone(), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-color-5").label(), Some("Rot"));
+        window.click("calendar-color-5", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        calendar(cx, &name).is_some_and(|c| c.color.as_deref() == Some("#d64545"))
+            && !cx.update(|cx| view(&main, cx).read(cx).is_busy())
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("calendar-rename", cx);
+        window.press("ctrl-a", cx);
+        window.press("cmd-a", cx);
+        window.press("backspace", cx);
+        window.input(&format!("Sport {tag}"), cx);
+        window.click("calendar-rename-save", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        calendar(cx, &format!("Sport {tag}")).is_some() && !cx.update(|cx| view(&main, cx).read(cx).is_busy())
+    });
+
+    // Hidden: the event goes; shown again: it is back.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(visible.clone(), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(element.clone()).is_none(), "a hidden calendar hides its events");
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        calendar(cx, &format!("Sport {tag}")).is_some_and(|c| !c.is_visible)
+            && !cx.update(|cx| view(&main, cx).read(cx).is_busy())
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(visible.clone(), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(element.clone()).is_some());
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        calendar(cx, &format!("Sport {tag}")).is_some_and(|c| c.is_visible)
+            && !cx.update(|cx| view(&main, cx).read(cx).is_busy())
+    });
+
+    // Switched off: the events go and the checkbox no longer works.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("calendar-toggle-active", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(element.clone()).is_none());
+        assert_eq!(window.find("calendar-toggle-active").label(), Some("Aktivieren"));
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        calendar(cx, &format!("Sport {tag}")).is_some_and(|c| !c.is_subscribed)
+            && !cx.update(|cx| view(&main, cx).read(cx).is_busy())
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("calendar-delete-calendar", cx);
+        window.render_frame(cx);
+        window.click("calendar-delete-calendar-confirm", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        calendar(cx, &format!("Sport {tag}")).is_none() && !cx.update(|cx| view(&main, cx).read(cx).is_busy())
+    });
+    let events = futures_block_on(state.run(async move { core.cached_events(account.id).unwrap() }));
+    assert!(events.iter().all(|e| e.id != event.id), "the calendar's events are gone");
 }
 
 /// The gear opens the settings: their menu replaces the sidebar, so no

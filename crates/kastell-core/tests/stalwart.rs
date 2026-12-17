@@ -965,6 +965,56 @@ mod calendars {
         assert!(other.sync_calendars(&other_account).await.unwrap());
         assert!(find(&other.cached_events(other_account.id).unwrap(), &created.id).is_none());
     }
+
+    /// Calendars can be added, renamed, coloured, hidden, switched off and
+    /// deleted with their events. (Changing the default calendar is left
+    /// out: other tests rely on it while they run.)
+    #[tokio::test]
+    async fn manages_calendars() {
+        use kastell_core::jmap::CalendarChange;
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        kastell.sync_calendars(&account).await.unwrap();
+        let tag =
+            format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let name = format!("Verein {tag}");
+        let id = kastell.create_calendar(&account, &name, Some("#3366cc"), false).await.unwrap();
+        let cached = |kastell: &Kastell| kastell.cached_calendars(account.id).unwrap().into_iter().find(|c| c.id == id);
+        let calendar = cached(&kastell).expect("the new calendar is cached");
+        assert_eq!((calendar.name.as_str(), calendar.color.as_deref()), (name.as_str(), Some("#3366cc")));
+        assert!(!calendar.is_default);
+        assert!(calendar.shows_events() && calendar.may_delete());
+
+        let change = CalendarChange {
+            name: Some(format!("Sportverein {tag}")),
+            color: Some("#aa3300".into()),
+            is_visible: Some(false),
+            is_subscribed: Some(false),
+            sort_order: Some(7),
+        };
+        kastell.update_calendar(&account, &id, &change).await.unwrap();
+        let calendar = cached(&kastell).unwrap();
+        assert_eq!(calendar.name, format!("Sportverein {tag}"));
+        assert_eq!(calendar.color.as_deref(), Some("#aa3300"));
+        assert!(!calendar.is_visible && !calendar.is_subscribed && !calendar.shows_events());
+        assert_eq!(calendar.sort_order, 7);
+
+        let draft = EventDraft {
+            title: format!("Training {tag}"),
+            calendar_id: id.clone(),
+            all_day: false,
+            start: "2027-01-12T18:00:00".parse().unwrap(),
+            end: "2027-01-12T19:30:00".parse().unwrap(),
+            time_zone: Some("Europe/Berlin".into()),
+            location: String::new(),
+            description: String::new(),
+            repeat: Repeat::Never,
+        };
+        let event = kastell.save_event(&account, None, &draft).await.unwrap();
+        kastell.delete_calendar(&account, &id).await.unwrap();
+        assert!(cached(&kastell).is_none());
+        assert!(find(&kastell.cached_events(account.id).unwrap(), &event.id).is_none(), "its events are gone too");
+    }
 }
 
 mod invitations {

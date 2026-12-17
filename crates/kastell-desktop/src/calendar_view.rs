@@ -1,11 +1,13 @@
-//! The calendar of one account: a day, a week, a month or a year of events,
-//! and a form to create, edit or delete one.
+//! The calendars of all accounts: a day, a week, a month or a year of
+//! events, a sidebar to manage the calendars, and a form to create, edit or
+//! delete an event.
 //!
 //! The events come from the local cache at once and are refreshed from the
 //! server. Recurring events are expanded by the core for the span on screen.
 //! Saving and deleting go to the server first; the cache follows.
 
 use std::collections::HashMap;
+use std::ops::Deref;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -13,15 +15,15 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Subscription, TestSupportExt, Window, div, point,
-    prelude::*, px, relative,
+    AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, Hsla, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Subscription, TestSupportExt,
+    Window, div, point, prelude::*, px, relative,
 };
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
-use kastell_core::account::Account;
-use kastell_core::jmap::{Calendar, Event, EventDraft, Occurrence, Repeat, default_calendar};
+use kastell_core::account::{Account, AccountId};
+use kastell_core::jmap::{Calendar, CalendarChange, Event, EventDraft, Occurrence, Repeat, default_calendar};
 
 use crate::a11y::Pressable;
 pub use crate::calendar_period::{CalendarMode, week_start};
@@ -68,6 +70,11 @@ pub fn repeat_key(repeat: Repeat) -> &'static str {
     }
 }
 
+/// The element id of an event on a day, unique across accounts.
+pub fn event_element_id(account: AccountId, event: &str, date: Date) -> SharedString {
+    SharedString::from(format!("calendar-event-{account}-{event}-{date}"))
+}
+
 /// The translation key of a month's name, 1 for January.
 pub fn month_key(month: i8) -> String {
     format!("calendar-month-{month}")
@@ -112,6 +119,8 @@ pub fn parse_time(text: &str) -> Option<Time> {
 pub struct Editor {
     /// `None` for a new event.
     pub event: Option<Event>,
+    /// The account the event belongs to, or goes to.
+    pub account: AccountId,
     pub title: Entity<InputState>,
     pub start_date: Entity<InputState>,
     pub start_time: Entity<InputState>,
@@ -176,10 +185,81 @@ impl Editor {
     }
 }
 
+/// The calendars and events of one account.
+pub struct Source {
+    pub account: Account,
+    pub calendars: Vec<Calendar>,
+    pub events: Vec<Event>,
+}
+
+impl Source {
+    fn calendar(&self, id: &str) -> Option<&Calendar> {
+        self.calendars.iter().find(|c| c.id == id)
+    }
+
+    /// Calendars in the order the user gave them.
+    pub fn ordered(&self) -> Vec<&Calendar> {
+        let mut list: Vec<&Calendar> = self.calendars.iter().collect();
+        list.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.name.cmp(&b.name)));
+        list
+    }
+}
+
+/// An occurrence on screen, with its account and the colour of its calendar.
+#[derive(Debug, Clone)]
+pub struct Shown {
+    pub account: AccountId,
+    pub occurrence: Occurrence,
+    pub color: Option<Hsla>,
+}
+
+impl Deref for Shown {
+    type Target = Occurrence;
+
+    fn deref(&self) -> &Occurrence {
+        &self.occurrence
+    }
+}
+
+/// The colours offered for calendars, with the keys of their names. They
+/// stay readable on light and dark backgrounds.
+pub const CALENDAR_COLORS: [(&str, &str); 8] = [
+    ("#2f6fde", "calendar-color-blue"),
+    ("#0f9d8f", "calendar-color-teal"),
+    ("#3a9a3a", "calendar-color-green"),
+    ("#c99a06", "calendar-color-gold"),
+    ("#e07a1f", "calendar-color-orange"),
+    ("#d64545", "calendar-color-red"),
+    ("#c2457a", "calendar-color-pink"),
+    ("#6b7a90", "calendar-color-slate"),
+];
+
+/// Reads a CSS colour as `#rgb` or `#rrggbb`.
+pub fn parse_color(text: &str) -> Option<Hsla> {
+    let hex = text.trim().strip_prefix('#')?;
+    let value = match hex.len() {
+        3 => {
+            let digits: Vec<u32> = hex.chars().map(|c| c.to_digit(16)).collect::<Option<_>>()?;
+            digits.iter().fold(0, |acc, d| (acc << 8) | (d * 17))
+        }
+        6 => u32::from_str_radix(hex, 16).ok()?,
+        _ => return None,
+    };
+    Some(gpui_kit::rgb(value).into())
+}
+
+/// The calendar whose management panel is open.
+struct Managing {
+    account: AccountId,
+    calendar: String,
+    name: Entity<InputState>,
+    confirm_delete: bool,
+}
+
 pub struct CalendarView {
-    account: Account,
-    calendars: Vec<Calendar>,
-    events: Vec<Event>,
+    sources: Vec<Source>,
+    /// New events go to this account's default calendar.
+    current: AccountId,
     zone: TimeZone,
     mode: CalendarMode,
     /// The day in focus; the span on screen is the one of `mode` around it.
@@ -189,24 +269,34 @@ pub struct CalendarView {
     scroll_to_morning: bool,
     jump: Option<(Entity<InputState>, Subscription)>,
     editor: Option<Editor>,
+    managing: Option<Managing>,
+    creating: Option<(AccountId, Entity<InputState>, Subscription)>,
     loading: bool,
+    /// Syncs still running.
+    syncing: usize,
     busy: bool,
     confirm_delete: bool,
     error: Option<SharedString>,
 }
 
 impl CalendarView {
-    pub fn new(account: Account, cx: &mut Context<Self>) -> Self {
+    /// The calendar of `accounts`; new events go to `current`.
+    pub fn new(accounts: Vec<Account>, current: AccountId, cx: &mut Context<Self>) -> Self {
         let core = cx.global::<AppState>().core.clone();
-        let events = core.cached_events(account.id).unwrap_or_default();
-        let calendars = core.cached_calendars(account.id).unwrap_or_default();
+        let sources: Vec<Source> = accounts
+            .into_iter()
+            .map(|account| Source {
+                events: core.cached_events(account.id).unwrap_or_default(),
+                calendars: core.cached_calendars(account.id).unwrap_or_default(),
+                account,
+            })
+            .collect();
         let zone = TimeZone::system();
         let focus = ZonedDateTime::now().with_time_zone(zone.clone()).date();
         let mut this = Self {
-            account,
-            loading: calendars.is_empty(),
-            calendars,
-            events,
+            loading: sources.iter().all(|s| s.calendars.is_empty()),
+            sources,
+            current,
             zone,
             mode: calendar_settings(cx).mode,
             focus,
@@ -214,6 +304,9 @@ impl CalendarView {
             scroll_to_morning: true,
             jump: None,
             editor: None,
+            managing: None,
+            creating: None,
+            syncing: 0,
             busy: false,
             confirm_delete: false,
             error: None,
@@ -222,12 +315,37 @@ impl CalendarView {
         this
     }
 
-    pub fn account(&self) -> &Account {
-        &self.account
+    /// The accounts shown, in order.
+    pub fn accounts(&self) -> Vec<AccountId> {
+        self.sources.iter().map(|s| s.account.id).collect()
     }
 
-    pub fn events(&self) -> &[Event] {
-        &self.events
+    pub fn has_account(&self, id: AccountId) -> bool {
+        self.sources.iter().any(|s| s.account.id == id)
+    }
+
+    /// The account new events go to.
+    pub fn set_current(&mut self, id: AccountId) {
+        if self.has_account(id) {
+            self.current = id;
+        }
+    }
+
+    pub fn sources(&self) -> &[Source] {
+        &self.sources
+    }
+
+    fn source(&self, id: AccountId) -> Option<&Source> {
+        self.sources.iter().find(|s| s.account.id == id)
+    }
+
+    fn source_mut(&mut self, id: AccountId) -> Option<&mut Source> {
+        self.sources.iter_mut().find(|s| s.account.id == id)
+    }
+
+    /// The cached events of every account.
+    pub fn events(&self) -> Vec<&Event> {
+        self.sources.iter().flat_map(|s| &s.events).collect()
     }
 
     pub fn editor(&self) -> Option<&Editor> {
@@ -276,67 +394,329 @@ impl CalendarView {
 
     /// Every occurrence between two days (the second one not included),
     /// all-day events first, then by start.
-    pub fn occurrences_between(&self, first: Date, end: Date) -> Vec<Occurrence> {
+    /// Calendars that are hidden or switched off keep their events to
+    /// themselves.
+    pub fn occurrences_between(&self, first: Date, end: Date) -> Vec<Shown> {
         let (from, to) = (self.day_start(first), self.day_start(end));
-        let mut list: Vec<Occurrence> =
-            self.events.iter().flat_map(|event| event.occurrences(from, to, &self.zone)).collect();
+        let mut list = Vec::new();
+        for source in &self.sources {
+            for event in &source.events {
+                let calendar = source.calendar(&event.calendar_id());
+                if calendar.is_some_and(|c| !c.shows_events()) {
+                    continue;
+                }
+                let color = calendar.and_then(|c| c.color.as_deref()).and_then(parse_color);
+                list.extend(event.occurrences(from, to, &self.zone).into_iter().map(|occurrence| Shown {
+                    account: source.account.id,
+                    occurrence,
+                    color,
+                }));
+            }
+        }
         list.sort_by(|a, b| (!a.all_day, a.start, &a.title).cmp(&(!b.all_day, b.start, &b.title)));
         list
     }
 
     /// Every occurrence of the span on screen.
-    pub fn visible_occurrences(&self) -> Vec<Occurrence> {
+    pub fn visible_occurrences(&self) -> Vec<Shown> {
         self.occurrences_between(self.mode.start(self.focus), self.mode.end(self.focus))
     }
 
     /// The occurrences that touch a day, in the order of `list`.
-    fn on_day<'a>(&self, list: &'a [Occurrence], date: Date) -> Vec<&'a Occurrence> {
+    fn on_day<'a>(&self, list: &'a [Shown], date: Date) -> Vec<&'a Shown> {
         let (from, to) = (self.day_start(date), self.day_start(date.tomorrow().unwrap_or(date)));
         list.iter().filter(|o| o.start < to && (o.end > from || o.start >= from)).collect()
     }
 
-    /// The calendars new events can go to.
-    pub fn writable_calendars(&self) -> Vec<&Calendar> {
-        self.calendars.iter().filter(|c| c.may_write()).collect()
+    /// The calendars an event can go to: for a new event every writable,
+    /// switched-on calendar of every account; for an existing one those of
+    /// its own account (events cannot move between accounts).
+    pub fn writable_calendars(&self, only: Option<AccountId>) -> Vec<(AccountId, &Calendar)> {
+        self.sources
+            .iter()
+            .filter(|s| only.is_none_or(|id| id == s.account.id))
+            .flat_map(|s| s.ordered().into_iter().map(move |c| (s.account.id, c)))
+            .filter(|(_, c)| c.may_write() && c.is_subscribed)
+            .collect()
     }
 
     /// Shows the cache again, for example after a sync elsewhere.
     pub fn reload_cached(&mut self, cx: &mut Context<Self>) {
+        for id in self.accounts() {
+            self.reload_account(id, cx);
+        }
+    }
+
+    /// Shows the cache of one account again.
+    pub fn reload_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
         let core = cx.global::<AppState>().core.clone();
-        match core
-            .cached_events(self.account.id)
-            .and_then(|events| Ok((events, core.cached_calendars(self.account.id)?)))
-        {
+        let loaded = core.cached_events(id).and_then(|events| Ok((events, core.cached_calendars(id)?)));
+        match loaded {
             Ok((events, calendars)) => {
-                self.events = events;
-                self.calendars = calendars;
+                if let Some(source) = self.source_mut(id) {
+                    source.events = events;
+                    source.calendars = calendars;
+                }
             }
             Err(error) => self.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())])),
         }
         cx.notify();
     }
 
-    /// Fetches what changed on the server.
+    /// Fetches what changed on the server, for every account.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        if self.sources.is_empty() {
+            self.loading = false;
+        }
+        for id in self.accounts() {
+            self.refresh_account(id, cx);
+        }
+    }
+
+    /// Fetches what changed on the server for one account.
+    pub fn refresh_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        let Some(account) = self.source(id).map(|s| s.account.clone()) else { return };
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let account = self.account.clone();
+        self.syncing += 1;
         let task = state.run(async move { core.sync_calendars(&account).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                this.loading = false;
+                this.syncing = this.syncing.saturating_sub(1);
+                if this.syncing == 0 {
+                    this.loading = false;
+                }
                 match result {
-                    Ok(_) => this.reload_cached(cx),
+                    Ok(_) => this.reload_account(id, cx),
                     Err(error) => {
                         this.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())]));
-                        cx.notify();
                     }
                 }
+                cx.notify();
             })
             .ok();
         })
         .detach();
+    }
+
+    /// Runs a calendar change on the server, then shows the account's cache
+    /// again. On failure the error shows and the cache undoes any change
+    /// made on screen ahead of time.
+    fn calendar_task(
+        &mut self,
+        account: AccountId,
+        task: impl Future<Output = kastell_core::Result<()>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = true;
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if let Err(error) = result {
+                    this.error = Some(t_args(cx, "calendar-error-manage", &[("details", &error.to_string())]));
+                }
+                this.reload_account(account, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Changes calendars of an account: on screen at once, then on the server.
+    pub fn change_calendars(
+        &mut self,
+        account: AccountId,
+        changes: Vec<(String, CalendarChange)>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(source) = self.source_mut(account) else { return };
+        for (id, change) in &changes {
+            let Some(calendar) = source.calendars.iter_mut().find(|c| c.id == *id) else { continue };
+            if let Some(name) = &change.name {
+                calendar.name = name.clone();
+            }
+            if let Some(color) = &change.color {
+                calendar.color = Some(color.clone());
+            }
+            if let Some(visible) = change.is_visible {
+                calendar.is_visible = visible;
+            }
+            if let Some(subscribed) = change.is_subscribed {
+                calendar.is_subscribed = subscribed;
+            }
+            if let Some(order) = change.sort_order {
+                calendar.sort_order = order;
+            }
+        }
+        let user = source.account.clone();
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run(async move { core.update_calendars(&user, &changes).await });
+        self.calendar_task(account, task, cx);
+    }
+
+    fn change_calendar(&mut self, account: AccountId, id: &str, change: CalendarChange, cx: &mut Context<Self>) {
+        self.change_calendars(account, vec![(id.to_owned(), change)], cx);
+    }
+
+    /// Shows or hides the events of a calendar.
+    pub fn toggle_visible(&mut self, account: AccountId, id: &str, cx: &mut Context<Self>) {
+        let Some(calendar) = self.source(account).and_then(|s| s.calendar(id)) else { return };
+        let change = CalendarChange { is_visible: Some(!calendar.is_visible), ..Default::default() };
+        self.change_calendar(account, id, change, cx);
+    }
+
+    /// Shows every calendar of an account, or hides them all when any shows.
+    pub fn toggle_account(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let Some(source) = self.source(account) else { return };
+        let show = !source.calendars.iter().any(|c| c.is_subscribed && c.is_visible);
+        let changes = source
+            .calendars
+            .iter()
+            .filter(|c| c.is_subscribed && c.is_visible != show)
+            .map(|c| (c.id.clone(), CalendarChange { is_visible: Some(show), ..Default::default() }))
+            .collect();
+        self.change_calendars(account, changes, cx);
+    }
+
+    /// Switches a calendar off (its events hide and it greys out) or on.
+    pub fn toggle_subscribed(&mut self, account: AccountId, id: &str, cx: &mut Context<Self>) {
+        let Some(calendar) = self.source(account).and_then(|s| s.calendar(id)) else { return };
+        let change = CalendarChange { is_subscribed: Some(!calendar.is_subscribed), ..Default::default() };
+        self.change_calendar(account, id, change, cx);
+    }
+
+    pub fn set_color(&mut self, account: AccountId, id: &str, color: &str, cx: &mut Context<Self>) {
+        let change = CalendarChange { color: Some(color.to_owned()), ..Default::default() };
+        self.change_calendar(account, id, change, cx);
+    }
+
+    /// Moves a calendar up (-1) or down (1) in its account's list.
+    pub fn move_calendar(&mut self, account: AccountId, id: &str, delta: i32, cx: &mut Context<Self>) {
+        let Some(source) = self.source(account) else { return };
+        let mut ids: Vec<String> = source.ordered().into_iter().map(|c| c.id.clone()).collect();
+        let Some(from) = ids.iter().position(|c| c == id) else { return };
+        let to = (from as i64 + i64::from(delta)).clamp(0, ids.len() as i64 - 1) as usize;
+        if from == to {
+            return;
+        }
+        let moved = ids.remove(from);
+        ids.insert(to, moved);
+        let changes = ids
+            .into_iter()
+            .enumerate()
+            .filter(|(order, id)| source.calendar(id).is_some_and(|c| c.sort_order != *order as u32))
+            .map(|(order, id)| (id, CalendarChange { sort_order: Some(order as u32), ..Default::default() }))
+            .collect();
+        self.change_calendars(account, changes, cx);
+    }
+
+    /// Makes a calendar the one new events of its account go to.
+    pub fn set_default(&mut self, account: AccountId, id: &str, cx: &mut Context<Self>) {
+        let Some(source) = self.source_mut(account) else { return };
+        for calendar in &mut source.calendars {
+            calendar.is_default = calendar.id == id;
+        }
+        let user = source.account.clone();
+        let id = id.to_owned();
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run(async move { core.set_default_calendar(&user, &id).await });
+        self.calendar_task(account, task, cx);
+    }
+
+    /// Opens or closes the settings of a calendar in the sidebar.
+    pub fn manage(&mut self, account: AccountId, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.managing.as_ref().is_some_and(|m| m.account == account && m.calendar == id) {
+            self.managing = None;
+        } else {
+            let name = self.source(account).and_then(|s| s.calendar(id)).map(|c| c.name.clone()).unwrap_or_default();
+            let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
+            self.managing = Some(Managing { account, calendar: id.to_owned(), name: input, confirm_delete: false });
+        }
+        cx.notify();
+    }
+
+    /// Saves the name typed into the open calendar settings.
+    pub fn rename_managed(&mut self, cx: &mut Context<Self>) {
+        let Some(managing) = &self.managing else { return };
+        let name = managing.name.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.error = Some(t(cx, "calendar-error-name"));
+            cx.notify();
+            return;
+        }
+        let (account, id) = (managing.account, managing.calendar.clone());
+        self.change_calendar(account, &id, CalendarChange { name: Some(name), ..Default::default() }, cx);
+    }
+
+    pub fn ask_delete_calendar(&mut self, cx: &mut Context<Self>) {
+        if let Some(managing) = &mut self.managing {
+            managing.confirm_delete = !managing.confirm_delete;
+            cx.notify();
+        }
+    }
+
+    /// Deletes the calendar whose settings are open, with its events.
+    pub fn delete_managed(&mut self, cx: &mut Context<Self>) {
+        let Some(managing) = self.managing.take() else { return };
+        let Some(source) = self.source_mut(managing.account) else { return };
+        source.calendars.retain(|c| c.id != managing.calendar);
+        let user = source.account.clone();
+        let id = managing.calendar;
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run(async move { core.delete_calendar(&user, &id).await });
+        self.calendar_task(managing.account, task, cx);
+    }
+
+    /// Shows the field for a new calendar's name under an account.
+    pub fn start_create(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = t(cx, "calendar-create-placeholder");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.create(cx);
+            }
+        });
+        window.focus(&input.focus_handle(cx), cx);
+        self.creating = Some((account, input, subscription));
+        cx.notify();
+    }
+
+    pub fn cancel_create(&mut self, cx: &mut Context<Self>) {
+        self.creating = None;
+        cx.notify();
+    }
+
+    /// Creates a calendar with the typed name and the next free colour.
+    pub fn create(&mut self, cx: &mut Context<Self>) {
+        let Some((account, input, _)) = &self.creating else { return };
+        let account = *account;
+        let name = input.read(cx).value().trim().to_owned();
+        if name.is_empty() {
+            self.error = Some(t(cx, "calendar-error-name"));
+            cx.notify();
+            return;
+        }
+        let Some(source) = self.source(account) else { return };
+        let used: Vec<&str> = source.calendars.iter().filter_map(|c| c.color.as_deref()).collect();
+        let color = CALENDAR_COLORS
+            .iter()
+            .map(|(color, _)| *color)
+            .find(|color| !used.contains(color))
+            .unwrap_or(CALENDAR_COLORS[0].0)
+            .to_owned();
+        let user = source.account.clone();
+        self.creating = None;
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run(async move { core.create_calendar(&user, &name, Some(&color), false).await.map(drop) });
+        self.calendar_task(account, task, cx);
     }
 
     /// Pages by `steps` spans of the current view, or back to today with 0.
@@ -374,7 +754,14 @@ impl CalendarView {
         true
     }
 
-    fn open_editor(&mut self, draft: EventDraft, event: Option<Event>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_editor(
+        &mut self,
+        account: AccountId,
+        draft: EventDraft,
+        event: Option<Event>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let language = cx.global::<I18n>().language();
         let input = |value: String, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| InputState::new(window, cx).default_value(value))
@@ -391,6 +778,7 @@ impl CalendarView {
         window.focus(&title.focus_handle(cx), cx);
         self.editor = Some(Editor {
             event,
+            account,
             title,
             start_date,
             start_time,
@@ -426,7 +814,15 @@ impl CalendarView {
     /// A new one-hour event at a given time, for a double click into the
     /// calendar.
     pub fn new_event_at(&mut self, start: DateTime, window: &mut Window, cx: &mut Context<Self>) {
-        let calendar_id = default_calendar(&self.calendars).map(|c| c.id.clone()).unwrap_or_default();
+        let usable = |source: &Source| {
+            let calendars: Vec<Calendar> = source.calendars.iter().filter(|c| c.is_subscribed).cloned().collect();
+            default_calendar(&calendars).map(|c| (source.account.id, c.id.clone()))
+        };
+        let (account, calendar_id) = self
+            .source(self.current)
+            .and_then(usable)
+            .or_else(|| self.sources.iter().find_map(usable))
+            .unwrap_or((self.current, String::new()));
         let draft = EventDraft {
             title: String::new(),
             calendar_id,
@@ -438,14 +834,16 @@ impl CalendarView {
             description: String::new(),
             repeat: Repeat::Never,
         };
-        self.open_editor(draft, None, window, cx);
+        self.open_editor(account, draft, None, window, cx);
     }
 
     /// Opens the form for an event (for a recurring one, the whole series).
-    pub fn edit(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(event) = self.events.iter().find(|e| e.id == id).cloned() else { return };
+    pub fn edit(&mut self, account: AccountId, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(event) = self.source(account).and_then(|s| s.events.iter().find(|e| e.id == id)).cloned() else {
+            return;
+        };
         let draft = EventDraft::from_event(&event, &self.zone);
-        self.open_editor(draft, Some(event), window, cx);
+        self.open_editor(account, draft, Some(event), window, cx);
     }
 
     pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
@@ -473,12 +871,18 @@ impl CalendarView {
 
     /// Moves the event to the next writable calendar.
     pub fn cycle_calendar(&mut self, cx: &mut Context<Self>) {
-        let ids: Vec<String> = self.writable_calendars().iter().map(|c| c.id.clone()).collect();
+        let Some(editor) = &self.editor else { return };
+        let only = editor.event.is_some().then_some(editor.account);
+        let ids: Vec<(AccountId, String)> =
+            self.writable_calendars(only).into_iter().map(|(account, c)| (account, c.id.clone())).collect();
         if let Some(editor) = &mut self.editor
             && !ids.is_empty()
         {
-            let next = ids.iter().position(|id| *id == editor.calendar_id).map_or(0, |i| (i + 1) % ids.len());
-            editor.calendar_id = ids[next].clone();
+            let next = ids
+                .iter()
+                .position(|(account, id)| *account == editor.account && *id == editor.calendar_id)
+                .map_or(0, |i| (i + 1) % ids.len());
+            (editor.account, editor.calendar_id) = ids[next].clone();
             cx.notify();
         }
     }
@@ -498,11 +902,12 @@ impl CalendarView {
             }
         };
         let existing = editor.event.clone();
+        let Some(account) = self.source(editor.account).map(|s| s.account.clone()) else { return };
         self.busy = true;
         self.error = None;
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let account = self.account.clone();
+        let account_id = account.id;
         let task = state.run(async move { core.save_event(&account, existing.as_ref(), &draft).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -514,7 +919,7 @@ impl CalendarView {
                         if let Some(start) = event.local_start() {
                             this.focus = start.date();
                         }
-                        this.reload_cached(cx);
+                        this.reload_account(account_id, cx);
                     }
                     Err(error) => {
                         this.error = Some(t_args(cx, "calendar-error-save", &[("details", &error.to_string())]));
@@ -534,15 +939,17 @@ impl CalendarView {
     }
 
     pub fn delete_edited(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.editor.as_ref().and_then(|e| e.event.as_ref()).map(|e| e.id.clone()) else { return };
+        let Some(editor) = &self.editor else { return };
+        let Some(id) = editor.event.as_ref().map(|e| e.id.clone()) else { return };
+        let Some(account) = self.source(editor.account).map(|s| s.account.clone()) else { return };
         if self.busy {
             return;
         }
         self.busy = true;
         self.confirm_delete = false;
+        let account_id = account.id;
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let account = self.account.clone();
         let task = state.run({
             let id = id.clone();
             async move { core.delete_event(&account, &id).await }
@@ -553,7 +960,9 @@ impl CalendarView {
                 this.busy = false;
                 match result {
                     Ok(()) => {
-                        this.events.retain(|e| e.id != id);
+                        if let Some(source) = this.source_mut(account_id) {
+                            source.events.retain(|e| e.id != id);
+                        }
                         this.editor = None;
                     }
                     Err(error) => {
@@ -712,7 +1121,7 @@ impl CalendarView {
 
     /// The time an occurrence shows on a day: "Ganztägig", "Fortsetzung"
     /// or its start.
-    fn time_label(&self, occurrence: &Occurrence, date: Date, cx: &App) -> String {
+    fn time_label(&self, occurrence: &Shown, date: Date, cx: &App) -> String {
         if occurrence.all_day {
             t(cx, "calendar-all-day").to_string()
         } else if occurrence.start < self.day_start(date) {
@@ -722,19 +1131,21 @@ impl CalendarView {
         }
     }
 
-    fn title_of(occurrence: &Occurrence, cx: &App) -> String {
+    fn title_of(occurrence: &Shown, cx: &App) -> String {
         if occurrence.title.is_empty() { t(cx, "calendar-no-title").to_string() } else { occurrence.title.clone() }
     }
 
     /// One event as a small entry of a day: in the all-day row, the month
     /// view and a short list.
-    fn render_chip(&self, occurrence: &Occurrence, date: Date, cx: &mut Context<Self>) -> AnyElement {
+    fn render_chip(&self, occurrence: &Shown, date: Date, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let id = occurrence.event_id.clone();
+        let account = occurrence.account;
         let time = self.time_label(occurrence, date, cx);
         let title = Self::title_of(occurrence, cx);
+        let color = occurrence.color.unwrap_or(theme.primary);
         div()
-            .id(SharedString::from(format!("calendar-event-{}-{date}", occurrence.event_id)))
+            .id(event_element_id(occurrence.account, &occurrence.event_id, date))
             .pressable(cx)
             .role(Role::ListItem)
             .test_support()
@@ -747,34 +1158,37 @@ impl CalendarView {
             .py_0p5()
             .rounded_md()
             .border_l_2()
-            .border_color(theme.primary)
-            .when(occurrence.all_day, |el| el.bg(theme.primary).text_color(theme.primary_foreground))
-            .when(!occurrence.all_day, |el| el.bg(theme.secondary).hover(|el| el.bg(theme.list_hover)))
+            .border_color(color)
+            .when(occurrence.all_day, |el| el.bg(color.opacity(0.3)))
+            .when(!occurrence.all_day, |el| el.bg(color.opacity(0.12)))
+            .hover(|el| el.bg(color.opacity(0.4)))
             .cursor_pointer()
             .text_xs()
             .when(!occurrence.all_day, |el| el.child(div().flex_none().text_color(theme.muted_foreground).child(time)))
             .child(div().font_weight(FontWeight::MEDIUM).truncate().child(title))
-            .on_click(cx.listener(move |this, _, window, cx| this.edit(&id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.edit(account, &id, window, cx)))
             .into_any_element()
     }
 
     /// One timed event as a block in the hour grid of a day.
     fn render_block(
         &self,
-        occurrence: &Occurrence,
+        occurrence: &Shown,
         date: Date,
         (column, columns): (usize, usize),
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let id = occurrence.event_id.clone();
+        let account = occurrence.account;
         let (top, bottom) = self.minutes_on_day(occurrence, date);
         let height = ((bottom - top).max(20) as f32) * HOUR_HEIGHT / 60.;
         let time = self.time_label(occurrence, date, cx);
         let title = Self::title_of(occurrence, cx);
         let width = 1. / columns as f32;
+        let color = occurrence.color.unwrap_or(theme.primary);
         div()
-            .id(SharedString::from(format!("calendar-event-{}-{date}", occurrence.event_id)))
+            .id(event_element_id(occurrence.account, &occurrence.event_id, date))
             .pressable(cx)
             .role(Role::ListItem)
             .test_support()
@@ -795,9 +1209,9 @@ impl CalendarView {
                     .py_0p5()
                     .rounded_md()
                     .border_l_2()
-                    .border_color(theme.primary)
-                    .bg(theme.secondary)
-                    .hover(|el| el.bg(theme.list_hover))
+                    .border_color(color)
+                    .bg(theme.background.blend(color.opacity(0.15)))
+                    .hover(|el| el.bg(theme.background.blend(color.opacity(0.35))))
                     .cursor_pointer()
                     .text_xs()
                     .child(div().text_color(theme.muted_foreground).child(time))
@@ -807,13 +1221,13 @@ impl CalendarView {
                             .then(|| div().truncate().opacity(0.8).child(occurrence.location.clone())),
                     ),
             )
-            .on_click(cx.listener(move |this, _, window, cx| this.edit(&id, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.edit(account, &id, window, cx)))
             .into_any_element()
     }
 
     /// Start and end of an occurrence in minutes after midnight of `date`,
     /// cut to the day.
-    fn minutes_on_day(&self, occurrence: &Occurrence, date: Date) -> (i32, i32) {
+    fn minutes_on_day(&self, occurrence: &Shown, date: Date) -> (i32, i32) {
         let from = self.day_start(date);
         let to = self.day_start(date.tomorrow().unwrap_or(date));
         let minutes = |at: Timestamp| {
@@ -904,7 +1318,7 @@ impl CalendarView {
             }
             all_day = all_day.child(chips);
 
-            let timed: Vec<&Occurrence> = on_day.into_iter().filter(|o| !o.all_day).collect();
+            let timed: Vec<&Shown> = on_day.into_iter().filter(|o| !o.all_day).collect();
             let spans: Vec<(i32, i32)> = timed.iter().map(|o| self.minutes_on_day(o, date)).collect();
             let places = lay_out_side_by_side(&spans);
             let mut column = div()
@@ -1195,6 +1609,287 @@ impl CalendarView {
             .into_any_element()
     }
 
+    /// The list of calendars, grouped by account, with a checkbox each to
+    /// show or hide it and its settings behind a button.
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mut list = div()
+            .id("calendar-sidebar")
+            .role(Role::Navigation)
+            .test_support()
+            .aria_label(t(cx, "calendar-list"))
+            .flex_none()
+            .w(px(240.))
+            .h_full()
+            .overflow_y_scroll()
+            .border_r_1()
+            .border_color(theme.border)
+            .p_3()
+            .flex()
+            .flex_col()
+            .gap_3();
+        for source in &self.sources {
+            let account = source.account.id;
+            let email = source.account.email.to_string();
+            let toggle_label = t_args(cx, "calendar-toggle-account", &[("account", &email)]);
+            let mut group = div().flex().flex_col().gap_1().child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("calendar-account-{account}")))
+                            .pressable(cx)
+                            .role(Role::Button)
+                            .test_support()
+                            .aria_label(toggle_label.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .px_1()
+                            .rounded_md()
+                            .cursor_pointer()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .hover(|el| el.bg(theme.list_hover))
+                            .truncate()
+                            .child(email),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("calendar-add-{account}")))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Plus))
+                            .tooltip(t(cx, "calendar-create"))
+                            .on_click(cx.listener(move |this, _, window, cx| this.start_create(account, window, cx))),
+                    ),
+            );
+            if let Some((creating, input, _)) = &self.creating
+                && *creating == account
+            {
+                group = group.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            Input::new(input).id("calendar-create-name").small().aria_label(t(cx, "calendar-create")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_1()
+                                .child(
+                                    Button::new("calendar-create-save")
+                                        .primary()
+                                        .xsmall()
+                                        .label(t(cx, "calendar-create-save"))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+                                )
+                                .child(
+                                    Button::new("calendar-create-cancel")
+                                        .ghost()
+                                        .xsmall()
+                                        .label(t(cx, "add-account-cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| this.cancel_create(cx))),
+                                ),
+                        ),
+                );
+            }
+            for calendar in source.ordered() {
+                let id = calendar.id.clone();
+                let key = format!("{account}-{id}");
+                let color = calendar.color.as_deref().and_then(parse_color).unwrap_or(theme.primary);
+                let managed = self.managing.as_ref().filter(|m| m.account == account && m.calendar == calendar.id);
+                let name = if calendar.is_default {
+                    format!("{} ({})", calendar.name, t(cx, "calendar-default"))
+                } else {
+                    calendar.name.clone()
+                };
+                let row = div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .when(!calendar.is_subscribed, |el| el.opacity(0.5))
+                    .child(div().flex_none().size(px(10.)).rounded_full().bg(color))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Checkbox::new(SharedString::from(format!("calendar-visible-{key}")))
+                                .label(SharedString::from(name))
+                                .checked(calendar.is_visible)
+                                .disabled(!calendar.is_subscribed)
+                                .on_click(cx.listener({
+                                    let id = id.clone();
+                                    move |this, _, _, cx| this.toggle_visible(account, &id, cx)
+                                })),
+                        ),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("calendar-manage-{key}")))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Settings))
+                            .selected(managed.is_some())
+                            .tooltip(t_args(cx, "calendar-manage", &[("name", &calendar.name)]))
+                            .on_click(cx.listener({
+                                let id = id.clone();
+                                move |this, _, window, cx| this.manage(account, &id, window, cx)
+                            })),
+                    );
+                group = group.child(row);
+                if let Some(managing) = managed {
+                    group = group.child(self.render_manage(account, calendar, managing, cx));
+                }
+            }
+            list = list.child(group);
+        }
+        list.into_any_element()
+    }
+
+    /// The settings of one calendar: colour, name, default, on/off, order
+    /// and delete.
+    fn render_manage(
+        &self,
+        account: AccountId,
+        calendar: &Calendar,
+        managing: &Managing,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = calendar.id.clone();
+        let mut swatches = div().flex().flex_wrap().gap_1();
+        for (index, (color, key)) in CALENDAR_COLORS.iter().enumerate() {
+            let fill = parse_color(color).unwrap_or(theme.primary);
+            let chosen = calendar.color.as_deref().is_some_and(|c| c.eq_ignore_ascii_case(color));
+            let id = id.clone();
+            swatches = swatches.child(
+                div()
+                    .id(SharedString::from(format!("calendar-color-{index}")))
+                    .pressable(cx)
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label(t(cx, key))
+                    .size(px(20.))
+                    .rounded_full()
+                    .cursor_pointer()
+                    .bg(fill)
+                    .when(chosen, |el| el.border_2().border_color(theme.foreground))
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_color(account, &id, color, cx))),
+            );
+        }
+        let small = |id: &'static str, key: &str, cx: &App| Button::new(id).outline().xsmall().label(t(cx, key));
+        let delete = calendar.may_delete().then(|| {
+            if managing.confirm_delete {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(div().text_xs().child(t(cx, "calendar-delete-calendar-text")))
+                    .child(
+                        div()
+                            .flex()
+                            .gap_1()
+                            .child(
+                                Button::new("calendar-delete-calendar-confirm")
+                                    .danger()
+                                    .xsmall()
+                                    .label(t(cx, "calendar-delete-calendar"))
+                                    .disabled(self.busy)
+                                    .on_click(cx.listener(|this, _, _, cx| this.delete_managed(cx))),
+                            )
+                            .child(
+                                Button::new("calendar-delete-calendar-cancel")
+                                    .ghost()
+                                    .xsmall()
+                                    .label(t(cx, "add-account-cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.ask_delete_calendar(cx))),
+                            ),
+                    )
+                    .into_any_element()
+            } else {
+                Button::new("calendar-delete-calendar")
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Trash))
+                    .label(t(cx, "calendar-delete-calendar"))
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_delete_calendar(cx)))
+                    .into_any_element()
+            }
+        });
+        div()
+            .id("calendar-manage-panel")
+            .role(Role::Group)
+            .test_support()
+            .aria_label(t_args(cx, "calendar-manage", &[("name", &calendar.name)]))
+            .ml_4()
+            .p_2()
+            .rounded_md()
+            .bg(theme.secondary)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-color")))
+            .child(swatches)
+            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-name")))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().child(
+                        Input::new(&managing.name).id("calendar-rename").small().aria_label(t(cx, "calendar-name")),
+                    ))
+                    .child(
+                        small("calendar-rename-save", "settings-save", cx)
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.rename_managed(cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_1()
+                    .when(!calendar.is_default && calendar.may_write() && calendar.is_subscribed, |el| {
+                        let id = id.clone();
+                        el.child(
+                            small("calendar-set-default", "calendar-set-default", cx)
+                                .on_click(cx.listener(move |this, _, _, cx| this.set_default(account, &id, cx))),
+                        )
+                    })
+                    .child({
+                        let id = id.clone();
+                        small(
+                            "calendar-toggle-active",
+                            if calendar.is_subscribed { "calendar-deactivate" } else { "calendar-activate" },
+                            cx,
+                        )
+                        .on_click(cx.listener(move |this, _, _, cx| this.toggle_subscribed(account, &id, cx)))
+                    })
+                    .child({
+                        let id = id.clone();
+                        Button::new("calendar-move-up")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::ArrowUp))
+                            .tooltip(t(cx, "calendar-move-up"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.move_calendar(account, &id, -1, cx)))
+                    })
+                    .child({
+                        let id = id.clone();
+                        Button::new("calendar-move-down")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::ArrowDown))
+                            .tooltip(t(cx, "calendar-move-down"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.move_calendar(account, &id, 1, cx)))
+                    }),
+            )
+            .children(delete)
+            .into_any_element()
+    }
+
     fn render_calendar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let body = match self.mode {
@@ -1212,10 +1907,17 @@ impl CalendarView {
             .flex()
             .flex_col()
             .children(self.render_error(cx))
-            .when(self.loading && self.events.is_empty(), |el| {
+            .when(self.loading && self.sources.iter().all(|s| s.events.is_empty()), |el| {
                 el.child(div().p_4().text_sm().text_color(theme.muted_foreground).child(t(cx, "calendar-loading")))
             })
-            .child(div().flex_1().min_h_0().child(body))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .child(self.render_sidebar(cx))
+                    .child(div().flex_1().min_w_0().h_full().child(body)),
+            )
             .into_any_element()
     }
 
@@ -1242,9 +1944,16 @@ impl CalendarView {
                 el.child(div().w(px(110.)).child(field(time_id, "calendar-time", time, cx)))
             })
         };
-        let calendars = self.writable_calendars();
-        let calendar_name =
-            calendars.iter().find(|c| c.id == editor.calendar_id).map(|c| c.name.clone()).unwrap_or_default();
+        let calendars = self.writable_calendars(editor.event.is_some().then_some(editor.account));
+        let several_accounts = self.sources.len() > 1;
+        let calendar_name = calendars
+            .iter()
+            .find(|(account, c)| *account == editor.account && c.id == editor.calendar_id)
+            .map(|(account, c)| match self.source(*account) {
+                Some(source) if several_accounts => format!("{} · {}", c.name, source.account.email),
+                _ => c.name.clone(),
+            })
+            .unwrap_or_default();
         let calendar_choice = (calendars.len() > 1).then(|| {
             div()
                 .flex()
@@ -1439,6 +2148,19 @@ mod tests {
         assert_eq!(parse_date("1.2.3.4", 2026), None);
         assert_eq!(format_date(christmas, "de"), "24.12.2026");
         assert_eq!(format_date(christmas, "en"), "2026-12-24");
+    }
+
+    #[test]
+    fn reads_calendar_colours() {
+        let red: Hsla = gpui_kit::rgb(0xd64545).into();
+        assert_eq!(parse_color("#d64545"), Some(red));
+        assert_eq!(parse_color(" #D64545 "), Some(red));
+        assert_eq!(parse_color("#fff"), parse_color("#ffffff"));
+        assert_eq!(parse_color("red"), None);
+        assert_eq!(parse_color("#12345"), None);
+        for (color, _) in CALENDAR_COLORS {
+            assert!(parse_color(color).is_some());
+        }
     }
 
     #[test]
