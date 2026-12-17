@@ -60,10 +60,28 @@ impl AppState {
         future: impl Future<Output = T> + Send + 'static,
     ) -> impl Future<Output = T> + 'static {
         let (tx, rx) = tokio::sync::oneshot::channel();
+        let mut sender = QuietSender(Some(tx));
         self.runtime.spawn(async move {
-            let _ = tx.send(future.await);
+            let value = future.await;
+            if let Some(tx) = sender.0.take() {
+                let _ = tx.send(value);
+            }
         });
         async move { rx.await.expect("core task was cancelled") }
+    }
+}
+
+/// Holds the sender of a core result. Tasks are only cancelled when the
+/// runtime shuts down with the app; dropping the sender then would wake the
+/// waiting GPUI task from a Tokio thread while GPUI is shutting down too.
+/// So a sender that never sent is leaked instead, and nobody is woken.
+struct QuietSender<T>(Option<tokio::sync::oneshot::Sender<T>>);
+
+impl<T> Drop for QuietSender<T> {
+    fn drop(&mut self) {
+        if let Some(tx) = self.0.take() {
+            std::mem::forget(tx);
+        }
     }
 }
 

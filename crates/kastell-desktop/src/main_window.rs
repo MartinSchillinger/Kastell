@@ -18,6 +18,7 @@ use kastell_core::mcp::{Action, Request};
 use crate::account_settings::{AccountSettingsView, SettingsEvent};
 use crate::add_account::{AddAccountEvent, AddAccountView};
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
+use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::i18n::{t, t_args};
 use crate::mail_view::{MailView, MailViewEvent};
 use crate::state::AppState;
@@ -33,6 +34,13 @@ pub enum UpdateStatus {
     Available { update: Available, kind: InstallKind },
     Installing { version: String },
     Failed { update: Available, kind: InstallKind, error: SharedString },
+}
+
+/// The part of the app the navigation bar shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Mail,
+    Contacts,
 }
 
 /// An account with its mailboxes as shown in the sidebar.
@@ -57,6 +65,8 @@ pub struct MainWindow {
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
     compose: Option<(Entity<ComposeView>, Subscription)>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
+    section: Section,
+    contacts: Option<(Entity<ContactsView>, Subscription)>,
     toast: Option<Toast>,
     mcp_requests: Vec<Request>,
     _mcp_poll: Task<()>,
@@ -140,6 +150,8 @@ impl MainWindow {
             add_account: None,
             compose: None,
             settings: None,
+            section: Section::Mail,
+            contacts: None,
             toast: None,
             mcp_requests: Vec::new(),
             _mcp_poll: mcp_poll,
@@ -182,6 +194,7 @@ impl MainWindow {
             let account = account.clone();
             async move { core.sync_changes(&account).await }
         });
+        self.sync_contacts(account.clone(), cx);
         cx.spawn(async move |this, cx| {
             if let Err(error) = sync.await {
                 tracing::warn!(%error, "delta sync failed");
@@ -238,6 +251,10 @@ impl MainWindow {
         if self.selected.as_ref().is_some_and(|(account, _)| *account == id) {
             self.selected = None;
             self.mail_view = None;
+        }
+        if self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == id) {
+            self.contacts = None;
+            self.section = Section::Mail;
         }
         self.load_cached(cx);
         cx.notify();
@@ -564,6 +581,7 @@ impl MainWindow {
         self.mail_view = Some((view, subscription));
         self.compose = None;
         self.settings = None;
+        self.section = Section::Mail;
         cx.notify();
     }
 
@@ -587,11 +605,69 @@ impl MainWindow {
             .collect();
     }
 
-    /// Refreshes the mailboxes of every account from the servers.
+    /// Refreshes the mailboxes and contacts of every account from the servers.
     fn sync_all(&mut self, cx: &mut Context<Self>) {
         for entry in &self.accounts {
             self.sync_account(entry.account.clone(), cx);
+            self.sync_contacts(entry.account.clone(), cx);
         }
+    }
+
+    /// Brings the contacts cache of an account up to date, for the contacts
+    /// view and for completing recipients.
+    fn sync_contacts(&self, account: Account, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.contacts
+            && view.read(cx).account().id == account.id
+        {
+            view.update(cx, |view, cx| view.refresh(cx));
+            return;
+        }
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let id = account.id;
+        let task = state.run(async move { core.sync_contacts(&account).await });
+        // A foreground task, like the other syncs: the result arrives from
+        // the core's runtime thread.
+        cx.spawn(async move |_, _| {
+            if let Err(error) = task.await {
+                tracing::warn!(%error, account = %id, "contact sync failed");
+            }
+        })
+        .detach();
+    }
+
+    pub fn section(&self) -> Section {
+        self.section
+    }
+
+    pub fn contacts_view(&self) -> Option<&Entity<ContactsView>> {
+        self.contacts.as_ref().map(|(view, _)| view)
+    }
+
+    /// Shows the contacts of the current account.
+    pub fn show_contacts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.current_account() else { return };
+        self.section = Section::Contacts;
+        self.settings = None;
+        self.compose = None;
+        self.account_menu_open = false;
+        let current = self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == account.id);
+        if !current {
+            let view = cx.new(|cx| ContactsView::new(account, window, cx));
+            let subscription =
+                cx.subscribe_in(&view, window, |this, _, event: &ContactsEvent, window, cx| match event {
+                    ContactsEvent::Compose(address) => this.compose(ComposeMode::To(vec![address.clone()]), window, cx),
+                });
+            self.contacts = Some((view, subscription));
+        }
+        cx.notify();
+    }
+
+    /// Back to the mail of the current account.
+    pub fn show_mail(&mut self, cx: &mut Context<Self>) {
+        self.section = Section::Mail;
+        self.settings = None;
+        cx.notify();
     }
 
     fn sync_account(&self, account: Account, cx: &mut Context<Self>) {
@@ -661,6 +737,7 @@ impl MainWindow {
     /// Shows the inbox (or first folder) of another account.
     pub fn switch_account(&mut self, account_id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
         self.account_menu_open = false;
+        let section = self.section;
         let first = self.accounts.iter().find(|e| e.account.id == account_id).and_then(|e| {
             e.mailboxes
                 .iter()
@@ -676,10 +753,13 @@ impl MainWindow {
                 cx.notify();
             }
         }
+        if section == Section::Contacts {
+            self.show_contacts(window, cx);
+        }
     }
 
     /// The narrow bar on the far left: the app's sections and the settings.
-    /// Contacts and calendar join mail here once Kastell has them.
+    /// The calendar joins mail and contacts here once Kastell has it.
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let settings = self.current_entry().map(|entry| {
@@ -695,10 +775,9 @@ impl MainWindow {
                 cx,
             )
         });
-        let show_mail = cx.listener(|this, _, _, cx| {
-            this.settings = None;
-            cx.notify();
-        });
+        let show_mail = cx.listener(|this, _, _, cx| this.show_mail(cx));
+        let show_contacts = cx.listener(|this, _, window, cx| this.show_contacts(window, cx));
+        let in_settings = self.settings.is_some();
         div()
             .id("navigation")
             .role(Role::Navigation)
@@ -720,8 +799,16 @@ impl MainWindow {
                 "nav-mail".into(),
                 IconName::Mail,
                 t(cx, "nav-mail"),
-                self.settings.is_none(),
+                !in_settings && self.section == Section::Mail,
                 show_mail,
+                cx,
+            ))
+            .child(rail_item(
+                "nav-contacts".into(),
+                IconName::Users,
+                t(cx, "nav-contacts"),
+                !in_settings && self.section == Section::Contacts,
+                show_contacts,
                 cx,
             ))
             .child(div().flex_1())
@@ -1076,6 +1163,11 @@ impl MainWindow {
             return view.clone().into_any_element();
         }
         if let Some((view, _)) = &self.settings {
+            return view.clone().into_any_element();
+        }
+        if self.section == Section::Contacts
+            && let Some((view, _)) = &self.contacts
+        {
             return view.clone().into_any_element();
         }
         if let Some((view, _)) = &self.mail_view {

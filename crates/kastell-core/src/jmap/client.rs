@@ -57,9 +57,9 @@ struct Response {
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct GetResponse<T> {
+pub(super) struct GetResponse<T> {
     #[serde(default = "Vec::new")]
-    list: Vec<T>,
+    pub(super) list: Vec<T>,
 }
 
 /// Changes to emails since a known state.
@@ -151,7 +151,12 @@ impl JmapClient {
     }
 
     /// Calls a single `Foo/get` method and returns the `list`.
-    async fn get_all<T: DeserializeOwned>(&self, using: &[&str], method: &str, account_id: &str) -> Result<Vec<T>> {
+    pub(super) async fn get_all<T: DeserializeOwned>(
+        &self,
+        using: &[&str],
+        method: &str,
+        account_id: &str,
+    ) -> Result<Vec<T>> {
         let call = MethodCall(method.to_owned(), json!({ "accountId": account_id, "ids": null }), "0".into());
         let mut responses = self.call(using, &[call]).await?;
         let MethodResponse(_, args, _) = responses.pop().ok_or_else(|| Error::Jmap {
