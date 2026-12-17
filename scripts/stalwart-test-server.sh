@@ -22,7 +22,7 @@ fi
 
 docker rm -f "$NAME" >/dev/null 2>&1 || true
 docker run -d --name "$NAME" -e STALWART_RECOVERY_ADMIN="admin:$ADMIN_PW" \
-  -p 8080:8080 -p 443:443 "$IMAGE" >/dev/null
+  -p 8080:8080 -p 443:443 -p 993:993 "$IMAGE" >/dev/null
 
 wait_for() {
   for _ in $(seq 1 60); do
@@ -73,4 +73,5 @@ KASTELL_TEST_JMAP_URL=https://localhost/.well-known/jmap
 KASTELL_TEST_EMAIL=$USER_NAME@$DOMAIN
 KASTELL_TEST_PASSWORD=$USER_PW
 KASTELL_TEST_PEER_EMAIL=$PEER_NAME@$DOMAIN
+KASTELL_TEST_IMAP=localhost:993
 VARS

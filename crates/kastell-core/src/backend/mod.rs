@@ -12,6 +12,7 @@
 //! Calendars, contacts and filter rules still go to the JMAP client
 //! directly; they get their own traits together with CalDAV and CardDAV.
 
+pub mod imap;
 mod jmap;
 
 use futures_util::future::BoxFuture;

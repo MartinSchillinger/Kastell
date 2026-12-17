@@ -6,7 +6,8 @@ use std::time::SystemTime;
 
 use url::Url;
 
-use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
+use crate::account::{Account, AccountId, AuthMethod, EmailAddress, MailServer};
+use crate::backend::imap::{ImapAuth, ImapBackend, ImapConfig};
 use crate::backend::{Capabilities, MailBackend};
 use crate::compose::{Attachment, Draft};
 use crate::crypto::keys::{Keyring, Source as KeySource, UnlockedKey};
@@ -56,6 +57,11 @@ pub struct Kastell {
     secrets: Arc<dyn SecretStore>,
     /// Connected clients, so that not every operation fetches the session.
     clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
+    /// The IMAP backends of IMAP accounts, each with its connection.
+    imap: Mutex<std::collections::HashMap<AccountId, Arc<ImapBackend>>>,
+    /// Accept invalid TLS certificates on IMAP and SMTP connections. Only
+    /// for local test servers.
+    accept_invalid_certs: bool,
 }
 
 struct CachedClient {
@@ -70,7 +76,21 @@ const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 
 impl Kastell {
     pub fn new(http: reqwest::Client, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
-        Self { http, store: Mutex::new(store), secrets, clients: Mutex::new(Default::default()) }
+        Self {
+            http,
+            store: Mutex::new(store),
+            secrets,
+            clients: Mutex::new(Default::default()),
+            imap: Mutex::new(Default::default()),
+            accept_invalid_certs: false,
+        }
+    }
+
+    /// Accepts invalid TLS certificates on IMAP and SMTP connections, as
+    /// [`crate::http::HttpOptions`] does for HTTP. Only for test servers.
+    pub fn accepting_invalid_certs(mut self, accept: bool) -> Self {
+        self.accept_invalid_certs = accept;
+        self
     }
 
     pub fn http(&self) -> &reqwest::Client {
@@ -205,6 +225,9 @@ impl Kastell {
     /// A connected client for the account. Sessions are reused for an hour,
     /// and OAuth tokens are refreshed shortly before they expire.
     pub async fn connect(&self, account: &Account) -> Result<JmapClient> {
+        if !account.is_jmap() {
+            return Err(Error::MissingCapability("JMAP".into()));
+        }
         let soon = SystemTime::now() + std::time::Duration::from_secs(60);
         if let Some(cached) = self.clients.lock().expect("clients mutex").get(&account.id)
             && cached.connected.elapsed() < SESSION_TTL
@@ -223,7 +246,75 @@ impl Kastell {
     /// The mail backend of an account, connected. Every mail operation goes
     /// through it, whatever protocol the account speaks.
     pub async fn mail(&self, account: &Account) -> Result<Arc<dyn MailBackend>> {
-        Ok(Arc::new(self.connect(account).await?))
+        match &account.mail_server {
+            None => Ok(Arc::new(self.connect(account).await?)),
+            Some(MailServer::Imap { .. }) => {
+                if let Some(backend) = self.imap.lock().expect("imap mutex").get(&account.id) {
+                    return Ok(backend.clone());
+                }
+                let backend = Arc::new(ImapBackend::new(self.imap_config(account).await?));
+                self.imap.lock().expect("imap mutex").insert(account.id, backend.clone());
+                Ok(backend)
+            }
+        }
+    }
+
+    /// How to reach the IMAP server of an account.
+    async fn imap_config(&self, account: &Account) -> Result<ImapConfig> {
+        let Some(MailServer::Imap { imap, .. }) = &account.mail_server else {
+            return Err(Error::MissingCapability("IMAP".into()));
+        };
+        let (username, auth) = match &account.auth {
+            AuthMethod::Password { username } => {
+                let password = self.secrets.get(account.id, SecretKind::Password)?.ok_or(Error::Unauthorized)?;
+                (username.clone(), ImapAuth::Password(password))
+            }
+            AuthMethod::OAuth { .. } => {
+                let Credentials::Bearer(token) = self.credentials(account).await? else {
+                    return Err(Error::Unauthorized);
+                };
+                (account.email.to_string(), ImapAuth::Bearer(token))
+            }
+        };
+        Ok(ImapConfig {
+            host: imap.host.clone(),
+            port: imap.port,
+            security: imap.security,
+            username,
+            auth,
+            email: account.email.to_string(),
+            accept_invalid_certs: self.accept_invalid_certs,
+        })
+    }
+
+    /// Signs in to an IMAP server with a password and saves the account.
+    /// Nothing is saved if the sign-in fails.
+    pub async fn add_imap_account(
+        &self,
+        email: EmailAddress,
+        server: MailServer,
+        username: String,
+        password: String,
+    ) -> Result<Account> {
+        let MailServer::Imap { imap, .. } = &server;
+        let url = Url::parse(&format!("imap://{}:{}", imap.host, imap.port))?;
+        let mut account = Account::new(email, url, AuthMethod::Password { username });
+        account.mail_server = Some(server);
+        self.secrets.set(account.id, SecretKind::Password, &password)?;
+        let saved = async {
+            let config = self.imap_config(&account).await?;
+            ImapBackend::check(&config).await?;
+            let mailboxes = ImapBackend::new(config).mailboxes().await?;
+            let store = self.store();
+            store.save_account(&account)?;
+            store.replace_mailboxes(account.id, &mailboxes)
+        }
+        .await;
+        if let Err(e) = saved {
+            self.secrets.delete_all(account.id).ok();
+            return Err(e);
+        }
+        Ok(account)
     }
 
     /// What the account's server can do beyond plain mail.
@@ -574,6 +665,9 @@ impl Kastell {
     /// card; later ones fetch only what changed. Returns whether anything
     /// changed. Servers without contacts have none, which is no error.
     pub async fn sync_contacts(&self, account: &Account) -> Result<bool> {
+        if !account.is_jmap() {
+            return Ok(false);
+        }
         let mut client = self.connect(account).await?;
         if client.contacts_account_id().is_err() {
             return Ok(false);
@@ -784,6 +878,9 @@ impl Kastell {
     /// Brings the calendar cache up to date, like [`Self::sync_contacts`]:
     /// the user's own calendars and those other users share with them.
     pub async fn sync_calendars(&self, account: &Account) -> Result<bool> {
+        if !account.is_jmap() {
+            return Ok(false);
+        }
         let mut client = self.connect(account).await?;
         if client.calendars_account_id().is_err() {
             return Ok(false);
@@ -946,6 +1043,9 @@ impl Kastell {
     /// can read.
     pub async fn invitation(&self, account: &Account, email: &Email) -> Result<Option<Invitation>> {
         let Some(blob) = crate::jmap::invitation_part(email).and_then(|p| p.blob_id.clone()) else { return Ok(None) };
+        if !account.is_jmap() {
+            return Ok(None);
+        }
         let client = self.connect(account).await?;
         if client.calendars_account_id().is_err() {
             return Ok(None);
@@ -1087,6 +1187,11 @@ impl Kastell {
     /// with growing pauses after errors. Ends when `notify` is closed or
     /// the account was removed.
     pub async fn watch(&self, account: Account, notify: tokio::sync::mpsc::UnboundedSender<AccountId>) {
+        // IMAP accounts get IDLE push in a later step; until then the app
+        // syncs them on its own schedule.
+        if !account.is_jmap() {
+            return;
+        }
         let mut pause = PUSH_RETRY_MIN;
         loop {
             if notify.is_closed() || !matches!(self.store().account(account.id), Ok(Some(_))) {
@@ -1433,6 +1538,7 @@ impl Kastell {
     /// Removes an account, its cache and its secrets.
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
         self.clients.lock().expect("clients mutex").remove(&id);
+        self.imap.lock().expect("imap mutex").remove(&id);
         self.store().delete_account(id)?;
         self.secrets.delete_all(id)
     }

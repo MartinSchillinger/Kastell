@@ -96,6 +96,33 @@ pub enum AuthMethod {
     },
 }
 
+/// How a connection to a mail server is secured.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Security {
+    /// TLS from the first byte (IMAP port 993, SMTP port 465).
+    Tls,
+    /// A plain connection upgraded with STARTTLS (ports 143 and 587).
+    /// Kastell gives up if the upgrade fails; it never signs in in the clear.
+    StartTls,
+}
+
+/// A server and port.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Endpoint {
+    pub host: String,
+    pub port: u16,
+    pub security: Security,
+}
+
+/// The servers of an account that does not speak JMAP.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "protocol", rename_all = "snake_case")]
+pub enum MailServer {
+    /// IMAP for reading, SMTP submission for sending.
+    Imap { imap: Endpoint, smtp: Endpoint },
+}
+
 /// A configured account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Account {
@@ -103,14 +130,25 @@ pub struct Account {
     pub email: EmailAddress,
     /// Name shown in the sidebar. Defaults to the email address.
     pub display_name: String,
-    /// The JMAP session resource (RFC 8620, section 2).
+    /// The JMAP session resource (RFC 8620, section 2). For accounts with a
+    /// [`MailServer`], the address of the mail server, for display.
     pub session_url: Url,
     pub auth: AuthMethod,
+    /// Set for accounts that use other protocols than JMAP. Accounts saved
+    /// before Kastell spoke IMAP have none, which means JMAP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mail_server: Option<MailServer>,
 }
 
 impl Account {
     pub fn new(email: EmailAddress, session_url: Url, auth: AuthMethod) -> Self {
-        Self { id: AccountId::new(), display_name: email.to_string(), email, session_url, auth }
+        Self { id: AccountId::new(), display_name: email.to_string(), email, session_url, auth, mail_server: None }
+    }
+
+    /// Whether the account speaks JMAP, so calendars, contacts, filters and
+    /// push work the JMAP way.
+    pub fn is_jmap(&self) -> bool {
+        self.mail_server.is_none()
     }
 }
 
