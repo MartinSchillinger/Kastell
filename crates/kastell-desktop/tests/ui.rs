@@ -1706,7 +1706,7 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     audit(cx, "mail");
     // List items are operable only where Kastell makes them so, like the
     // conversations; an attachment card in the reader is not.
-    cx.update_window(window.into(), |_, window, cx| {
+    cx.update_window(window.into(), |_, window, _cx| {
         use gpui_kit::test::TestQueryExt;
         let rows: Vec<_> = window
             .find_all_by_role(Role::ListItem)
