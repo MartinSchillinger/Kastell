@@ -1,0 +1,2 @@
+# Signed test data must stay byte for byte as committed.
+crates/kastell-desktop/tests/fixtures/** -text
