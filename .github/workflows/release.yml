@@ -69,7 +69,7 @@ jobs:
         include: ${{ fromJSON(needs.targets.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Check that the tag matches the version
         if: startsWith(github.ref, 'refs/tags/')
         shell: bash
@@ -118,7 +118,7 @@ jobs:
       - name: Collect files
         shell: bash
         run: scripts/collect-release-files.sh packages dist ${{ matrix.platform }} ${{ matrix.target }}
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.target }}
           path: dist/*
@@ -133,7 +133,7 @@ jobs:
       # The update manifest must cover every platform that was built.
       REQUIRED_PLATFORMS: ${{ needs.targets.outputs.platforms }}
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - name: Find the tag
         run: |
           if [ "$GITHUB_REF_TYPE" = tag ]; then
@@ -149,7 +149,7 @@ jobs:
             fi
           fi
           echo "TAG=$tag" >> "$GITHUB_ENV"
-      - uses: actions/download-artifact@v5
+      - uses: actions/download-artifact@v8
         with:
           path: dist
           merge-multiple: true
