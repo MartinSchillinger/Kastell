@@ -13,21 +13,23 @@ mkdir -p "$out"
 shopt -s nullglob
 for file in "$packages"/*.deb "$packages"/*.AppImage "$packages"/*.dmg "$packages"/*-setup.exe; do
   cp "$file" "$out/"
-  [ -f "$file.sig" ] && cp "$file.sig" "$out/"
+  if [ -f "$file.sig" ]; then cp "$file.sig" "$out/"; fi
 done
 
 # macOS updates replace the whole app bundle, packed as a tarball. Both
 # architectures produce the same name, so the target goes into it.
-if [ -f "$packages/Kastell.app.tar.gz" ]; then
-  cp "$packages/Kastell.app.tar.gz" "$out/Kastell_$target.app.tar.gz"
-  [ -f "$packages/Kastell.app.tar.gz.sig" ] && cp "$packages/Kastell.app.tar.gz.sig" "$out/Kastell_$target.app.tar.gz.sig"
+bundle=""
+for file in "$packages"/*.app.tar.gz; do bundle=$file; done
+if [ -n "$bundle" ]; then
+  cp "$bundle" "$out/Kastell_$target.app.tar.gz"
+  if [ -f "$bundle.sig" ]; then cp "$bundle.sig" "$out/Kastell_$target.app.tar.gz.sig"; fi
 fi
 
 # The update package, as copied to the output directory.
 update=""
 case "$platform" in
   windows-*) format=nsis; for file in "$packages"/*-setup.exe; do update="$out/$(basename "$file")"; done ;;
-  macos-*) format=app; [ -f "$packages/Kastell.app.tar.gz" ] && update="$out/Kastell_$target.app.tar.gz" ;;
+  macos-*) format=app; [ -n "$bundle" ] && update="$out/Kastell_$target.app.tar.gz" ;;
   linux-*) format=appimage; for file in "$packages"/*.AppImage; do update="$out/$(basename "$file")"; done ;;
   *) echo "unknown platform $platform" >&2; exit 1 ;;
 esac
