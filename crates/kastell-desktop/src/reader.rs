@@ -12,6 +12,15 @@ pub enum Body {
     Preview(String),
 }
 
+/// An attachment as the reader lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttachmentView {
+    pub name: String,
+    pub media_type: String,
+    /// In bytes; 0 if the server did not say.
+    pub size: u64,
+}
+
 /// One message of a conversation.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MessageView {
@@ -21,7 +30,7 @@ pub struct MessageView {
     pub cc: String,
     pub received_at: String,
     pub body: Body,
-    pub attachments: Vec<String>,
+    pub attachments: Vec<AttachmentView>,
 }
 
 impl MessageView {
@@ -46,7 +55,15 @@ pub fn message_view(email: &Email, remote_images: RemoteImages) -> MessageView {
         cc: crate::format::address_list(email.cc.as_ref()),
         received_at: email.received_at.clone(),
         body,
-        attachments: email.attachments.iter().map(|a| a.name.clone().unwrap_or_else(|| a.media_type.clone())).collect(),
+        attachments: email
+            .attachments
+            .iter()
+            .map(|a| AttachmentView {
+                name: a.name.clone().unwrap_or_else(|| a.media_type.clone()),
+                media_type: a.media_type.clone(),
+                size: a.size,
+            })
+            .collect(),
     }
 }
 
@@ -70,7 +87,7 @@ mod tests {
             "from": [{"name": "Shop", "email": "news@shop.example"}],
             "htmlBody": [{"partId": "h", "type": "text/html"}],
             "bodyValues": {"h": {"value": "<p>Angebot</p><img src='https://t.example/p.gif'><script>x()</script>"}},
-            "attachments": [{"name": "rechnung.pdf", "type": "application/pdf"}]
+            "attachments": [{"name": "rechnung.pdf", "type": "application/pdf", "size": 4404019}]
         }));
         let view = message_view(&e, RemoteImages::Block);
         assert_eq!(view.blocked_images(), 1);
@@ -78,7 +95,10 @@ mod tests {
         assert!(html.html.contains("Angebot"));
         assert!(!html.html.contains("script"));
         assert_eq!(view.from, "Shop <news@shop.example>");
-        assert_eq!(view.attachments, ["rechnung.pdf"]);
+        assert_eq!(
+            view.attachments,
+            [AttachmentView { name: "rechnung.pdf".into(), media_type: "application/pdf".into(), size: 4_404_019 }]
+        );
         assert_eq!(message_view(&e, RemoteImages::Allow).blocked_images(), 0);
         assert_eq!(thread_subject(&[e]), "Newsletter");
     }

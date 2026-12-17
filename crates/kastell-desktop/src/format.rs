@@ -28,6 +28,25 @@ pub fn long_date(received_at: &str, language: &str, tz: &TimeZone) -> String {
     }
 }
 
+/// A file size such as "4,2 MB" (German) or "4.2 MB" (English), in powers of
+/// 1000 like the file managers of all three platforms but Windows.
+pub fn file_size(bytes: u64, language: &str) -> String {
+    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    if bytes < 1000 {
+        return format!("{bytes} B");
+    }
+    #[allow(clippy::cast_precision_loss)]
+    let mut value = bytes as f64 / 1000.;
+    let mut unit = 0;
+    while value >= 999.95 && unit < UNITS.len() - 1 {
+        value /= 1000.;
+        unit += 1;
+    }
+    let text = if value < 10. { format!("{value:.1}") } else { format!("{value:.0}") };
+    let text = if language == "de" { text.replace('.', ",") } else { text };
+    format!("{text} {}", UNITS[unit])
+}
+
 /// "Ada Lovelace <ada@example.org>, bob@example.org"
 pub fn address_list(addresses: Option<&Vec<Address>>) -> String {
     addresses
@@ -46,6 +65,16 @@ pub fn address_list(addresses: Option<&Vec<Address>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_sizes() {
+        assert_eq!(file_size(512, "de"), "512 B");
+        assert_eq!(file_size(4_404_019, "de"), "4,4 MB");
+        assert_eq!(file_size(4_404_019, "en"), "4.4 MB");
+        assert_eq!(file_size(18_600_000, "de"), "19 MB");
+        assert_eq!(file_size(999_999, "en"), "1.0 MB");
+        assert_eq!(file_size(1_000, "en"), "1.0 KB");
+    }
 
     #[test]
     fn short_date_shows_time_for_today() {

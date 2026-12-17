@@ -1,17 +1,18 @@
 //! The main window: accounts and mailboxes on the left, content on the right.
 
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use std::time::Duration;
 
 use gpui_kit::component::Disableable;
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Subscription, Task, TestSupportExt, Window, div, img, prelude::*, px,
+    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, IntoElement, ParentElement, Pixels,
+    Render, Role, SharedString, Styled, Subscription, Task, TestSupportExt, Window, deferred, div, img, prelude::*, px,
 };
 use kastell_core::account::{Account, AccountId};
 use kastell_core::compose::Draft;
-use kastell_core::jmap::{Mailbox, SentMessage};
+use kastell_core::jmap::{Mailbox, MailboxRole, SentMessage};
 use kastell_core::mcp::{Action, Request};
 
 use crate::account_settings::{AccountSettingsView, SettingsEvent};
@@ -51,6 +52,7 @@ pub struct Toast {
 pub struct MainWindow {
     accounts: Vec<AccountEntry>,
     selected: Option<(AccountId, String)>,
+    account_menu_open: bool,
     mail_view: Option<(Entity<MailView>, Subscription)>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
     compose: Option<(Entity<ComposeView>, Subscription)>,
@@ -133,6 +135,7 @@ impl MainWindow {
         let mut this = Self {
             accounts: Vec::new(),
             selected: None,
+            account_menu_open: false,
             mail_view: None,
             add_account: None,
             compose: None,
@@ -148,6 +151,10 @@ impl MainWindow {
             _appearance: appearance,
         };
         this.load_cached(cx);
+        // Start in the inbox of the first account, like the mockup.
+        if let Some(first) = this.accounts.first().map(|e| e.account.id) {
+            this.switch_account(first, window, cx);
+        }
         this.sync_all(cx);
         for entry in &this.accounts {
             this.watch(entry.account.clone(), cx);
@@ -595,6 +602,12 @@ impl MainWindow {
         cx.spawn(async move |this, cx| match task.await {
             Ok(mailboxes) => {
                 this.update(cx, |this, cx| {
+                    if this.selected.as_ref().is_some_and(|(selected, _)| *selected == id)
+                        && let Some((view, _)) = &this.mail_view
+                    {
+                        let mailboxes = mailboxes.clone();
+                        view.update(cx, |view, cx| view.set_mailboxes(mailboxes, cx));
+                    }
                     if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == id) {
                         entry.mailboxes = mailboxes;
                         cx.notify();
@@ -630,101 +643,401 @@ impl MainWindow {
         cx.notify();
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let mut list = div().flex().flex_col().gap_3().flex_1();
-        for entry in &self.accounts {
-            let account_id = entry.account.id;
-            let settings_label = t_args(cx, "sidebar-settings", &[("account", &entry.account.email.to_string())]);
-            let mut group = div().flex().flex_col().gap_0p5().child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_2()
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(entry.account.display_name.clone()),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("account-settings-{account_id}")))
-                            .ghost()
-                            .compact()
-                            .label("⚙")
-                            .accessibility_label(settings_label.clone())
-                            .tooltip(settings_label)
-                            .on_click(
-                                cx.listener(move |this, _, window, cx| this.open_settings(account_id, window, cx)),
-                            ),
-                    ),
-            );
-            for mailbox in &entry.mailboxes {
-                let selected = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
-                let mailbox_id = mailbox.id.clone();
-                let unread = (mailbox.unread_emails > 0).then(|| {
-                    let count = mailbox.unread_emails.to_string();
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(count.clone())
-                        .id(SharedString::from(format!("unread-{account_id}-{}", mailbox.id)))
-                        .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
-                });
-                group = group.child(
-                    div()
-                        .id(SharedString::from(format!("mailbox-{account_id}-{}", mailbox.id)))
-                        .role(Role::TreeItem)
-                        .test_support()
-                        .aria_label(SharedString::from(mailbox.name.clone()))
-                        .flex()
-                        .justify_between()
-                        .px_2()
-                        .py_1()
-                        .rounded_md()
-                        .cursor_pointer()
-                        .when(selected, |el| el.bg(theme.list_active))
-                        .hover(|el| el.bg(theme.secondary))
-                        .child(mailbox.name.clone())
-                        .children(unread)
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
-                        })),
-                );
-            }
-            list = list.child(group);
-        }
+    /// The account whose folders the sidebar shows: the selected one, else the first.
+    fn current_entry(&self) -> Option<&AccountEntry> {
+        let selected = self.selected.as_ref().map(|(id, _)| *id);
+        self.accounts.iter().find(|e| Some(e.account.id) == selected).or_else(|| self.accounts.first())
+    }
 
+    pub fn is_account_menu_open(&self) -> bool {
+        self.account_menu_open
+    }
+
+    pub fn toggle_account_menu(&mut self, cx: &mut Context<Self>) {
+        self.account_menu_open = !self.account_menu_open;
+        cx.notify();
+    }
+
+    /// Shows the inbox (or first folder) of another account.
+    pub fn switch_account(&mut self, account_id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        self.account_menu_open = false;
+        let first = self.accounts.iter().find(|e| e.account.id == account_id).and_then(|e| {
+            e.mailboxes
+                .iter()
+                .find(|m| m.role == Some(MailboxRole::Inbox))
+                .or(e.mailboxes.first())
+                .map(|m| m.id.clone())
+        });
+        match first {
+            Some(mailbox) => self.select_mailbox(account_id, mailbox, window, cx),
+            None => {
+                self.selected = Some((account_id, String::new()));
+                self.mail_view = None;
+                cx.notify();
+            }
+        }
+    }
+
+    /// The narrow bar on the far left: the app's sections and the settings.
+    /// Contacts and calendar join mail here once Kastell has them.
+    fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let settings = self.current_entry().map(|entry| {
+            let account_id = entry.account.id;
+            let label = t_args(cx, "sidebar-settings", &[("account", &entry.account.email.to_string())]);
+            let open = cx.listener(move |this, _, window, cx| this.open_settings(account_id, window, cx));
+            rail_item(
+                format!("account-settings-{account_id}"),
+                IconName::Settings,
+                label,
+                self.settings.is_some(),
+                open,
+                cx,
+            )
+        });
+        let show_mail = cx.listener(|this, _, _, cx| {
+            this.settings = None;
+            cx.notify();
+        });
         div()
-            .id("sidebar")
-            .w(px(260.))
+            .id("navigation")
+            .role(Role::Navigation)
+            .test_support()
+            .aria_label(t(cx, "nav-label"))
+            .w(theme::RAIL_WIDTH)
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
-            .gap_3()
+            .items_center()
+            .gap_2()
+            .py_3()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(div().pb_2().child(img(theme::logo_mark(theme.mode)).size(px(32.))))
+            .child(rail_item(
+                "nav-mail".into(),
+                IconName::Mail,
+                t(cx, "nav-mail"),
+                self.settings.is_none(),
+                show_mail,
+                cx,
+            ))
+            .child(div().flex_1())
+            .children(settings)
+    }
+
+    fn render_folders(&self, entry: &AccountEntry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let account_id = entry.account.id;
+        let mut list = div()
+            .id("folders")
+            .role(Role::Tree)
+            .test_support()
+            .aria_label(t(cx, "sidebar-folders"))
+            .flex()
+            .flex_col()
+            .gap_0p5();
+        for mailbox in &entry.mailboxes {
+            let selected = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
+            let mailbox_id = mailbox.id.clone();
+            let unread = (mailbox.unread_emails > 0).then(|| {
+                let count = mailbox.unread_emails.to_string();
+                div()
+                    .id(SharedString::from(format!("unread-{account_id}-{}", mailbox.id)))
+                    .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
+                    .min_w(px(22.))
+                    .px_1p5()
+                    .rounded_full()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .flex()
+                    .justify_center()
+                    .when(selected, |el| el.bg(theme.background).text_color(theme.sidebar_accent_foreground))
+                    .when(!selected, |el| el.bg(theme.secondary).text_color(theme.muted_foreground))
+                    .child(count)
+            });
+            let icon_color = if selected { theme.sidebar_accent_foreground } else { theme.muted_foreground };
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("mailbox-{account_id}-{}", mailbox.id)))
+                    .role(Role::TreeItem)
+                    .test_support()
+                    .aria_label(SharedString::from(mailbox.name.clone()))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(36.))
+                    .px_3()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .when(selected, |el| {
+                        el.bg(theme.sidebar_accent)
+                            .text_color(theme.sidebar_accent_foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!selected, |el| el.hover(|el| el.bg(theme.secondary)))
+                    .child(Icon::new(mailbox_icon(mailbox.role)).small().text_color(icon_color))
+                    .child(div().flex_1().min_w_0().truncate().child(mailbox.name.clone()))
+                    .children(unread)
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
+                    })),
+            );
+        }
+        list
+    }
+
+    fn render_appearance(cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let current = theme::appearance(cx);
+        let theme = cx.theme();
+        let mut switcher = div()
+            .id("appearance")
+            .role(Role::RadioGroup)
+            .test_support()
+            .aria_label(t(cx, "appearance-label"))
+            .flex()
+            .gap_0p5()
+            .p_0p5()
+            .rounded(theme.radius)
+            .bg(theme.secondary);
+        for appearance in theme::Appearance::ALL {
+            let (icon, key) = match appearance {
+                theme::Appearance::System => (IconName::Monitor, "appearance-system"),
+                theme::Appearance::Light => (IconName::Sun, "appearance-light"),
+                theme::Appearance::Dark => (IconName::Moon, "appearance-dark"),
+            };
+            let label = t(cx, key);
+            switcher = switcher.child(
+                Button::new(SharedString::from(format!("appearance-{}", appearance.as_str())))
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(icon))
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+                    .toggled(current == appearance)
+                    .aria_selected(current == appearance)
+                    .on_click(move |_, window, cx| theme::set_appearance(appearance, window, cx)),
+            );
+        }
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_2()
+            .text_sm()
+            .text_color(theme.muted_foreground)
+            .child(t(cx, "appearance-label"))
+            .child(switcher)
+    }
+
+    fn render_account_menu(&self, current: AccountId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let mut menu = div()
+            .id("account-menu")
+            .role(Role::Menu)
+            .test_support()
+            .aria_label(t(cx, "sidebar-switch-account"))
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .p_1()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow_lg()
+            // A click anywhere else closes the menu.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.account_menu_open = false;
+                cx.notify();
+            }));
+        for entry in &self.accounts {
+            let id = entry.account.id;
+            menu = menu.child(
+                div()
+                    .id(SharedString::from(format!("switch-account-{id}")))
+                    .role(Role::MenuItem)
+                    .test_support()
+                    .aria_label(SharedString::from(entry.account.email.to_string()))
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.accent))
+                    .when(id == current, |el| el.bg(theme.accent))
+                    .child(account_row(&entry.account, cx))
+                    .on_click(cx.listener(move |this, _, window, cx| this.switch_account(id, window, cx))),
+            );
+        }
+        menu.child(div().h(px(1.)).my_1().bg(theme.border)).child(
+            Button::new("menu-add-account")
+                .ghost()
+                .icon(Icon::new(IconName::UserPlus))
+                .label(t(cx, "sidebar-add-account"))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.account_menu_open = false;
+                    this.open_add_account(window, cx);
+                })),
+        )
+    }
+
+    /// The button at the top of the sidebar that shows the current account
+    /// and opens the list of all accounts.
+    fn render_account_switcher(&self, entry: &AccountEntry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let menu = self.account_menu_open.then(|| self.render_account_menu(entry.account.id, cx));
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("account-switcher")
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label(t(cx, "sidebar-switch-account"))
+                    .aria_expanded(self.account_menu_open)
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.secondary))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .child(div().flex_1().min_w_0().child(account_row(&entry.account, cx)))
+                            .child(
+                                Icon::new(IconName::ChevronsUpDown).small().text_color(theme.muted_foreground).mr_2(),
+                            ),
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_account_menu(cx))),
+            )
+            .children(menu.map(|menu| deferred(div().absolute().top_full().left_0().right_0().mt_1().child(menu))))
+    }
+
+    /// The accounts with their unread count, and a button to add one.
+    fn render_accounts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let current = self.current_entry().map(|e| e.account.id);
+        let label = t(cx, "sidebar-add-account");
+        let mut list = div()
+            .id("accounts")
+            .role(Role::List)
+            .test_support()
+            .aria_label(t(cx, "sidebar-accounts"))
+            .flex()
+            .flex_col()
+            .gap_0p5();
+        for entry in &self.accounts {
+            let id = entry.account.id;
+            let email = entry.account.email.to_string();
+            let unread = entry
+                .mailboxes
+                .iter()
+                .find(|m| m.role == Some(MailboxRole::Inbox))
+                .map(|m| m.unread_emails)
+                .filter(|n| *n > 0)
+                .map(|n| div().text_xs().text_color(theme.muted_foreground).child(n.to_string()));
+            let selected = current == Some(id);
+            list = list.child(
+                div()
+                    .id(SharedString::from(format!("account-{id}")))
+                    .role(Role::ListItem)
+                    .test_support()
+                    .aria_label(SharedString::from(email.clone()))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(32.))
+                    .px_3()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
+                    .hover(|el| el.bg(theme.secondary))
+                    .child(div().size(px(8.)).flex_none().rounded_full().bg(theme::avatar_color(&theme, &email)))
+                    .child(div().flex_1().min_w_0().truncate().child(entry.account.display_name.clone()))
+                    .children(unread)
+                    .on_click(cx.listener(move |this, _, window, cx| this.switch_account(id, window, cx))),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .pr_1()
+                    .child(section_label(t(cx, "sidebar-accounts"), cx))
+                    .child(
+                        Button::new("add-account-button")
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Plus))
+                            .accessibility_label(label.clone())
+                            .tooltip(label)
+                            .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx))),
+                    ),
+            )
+            .child(list)
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self.current_entry().cloned();
+        let switcher = current.as_ref().map(|entry| self.render_account_switcher(entry, cx));
+        let folders = current.as_ref().map(|entry| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(section_label(t(cx, "sidebar-folders"), cx))
+                .child(self.render_folders(entry, cx))
+        });
+        let accounts = self.render_accounts(cx);
+        let appearance = Self::render_appearance(cx);
+        let theme = cx.theme().clone();
+
+        div()
+            .id("sidebar")
+            .w(theme::SIDEBAR_WIDTH)
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_4()
             .p_3()
             .bg(theme.sidebar)
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
+            .child(div().px_2().pt_1().text_lg().font_weight(FontWeight::BOLD).child(t(cx, "app-title")))
+            .children(switcher)
             .child(
                 Button::new("compose-button")
                     .primary()
+                    .large()
+                    .w_full()
+                    .icon(Icon::new(IconName::SquarePen))
                     .label(t(cx, "sidebar-compose"))
                     .disabled(self.accounts.is_empty())
                     .on_click(cx.listener(|this, _, window, cx| this.compose(ComposeMode::New, window, cx))),
             )
-            .child(div().px_2().text_sm().font_weight(FontWeight::SEMIBOLD).child(t(cx, "sidebar-accounts")))
-            .child(list)
             .child(
-                Button::new("add-account-button")
-                    .label(t(cx, "sidebar-add-account"))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx))),
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .children(folders)
+                    .child(accounts),
             )
+            .child(div().pt_3().border_t_1().border_color(theme.sidebar_border).child(appearance))
     }
 
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -822,6 +1135,7 @@ impl Render for MainWindow {
             .flex()
             .bg(background)
             .text_color(foreground)
+            .child(self.render_rail(cx))
             .child(self.render_sidebar(cx))
             .child(
                 div()
@@ -837,4 +1151,97 @@ impl Render for MainWindow {
             .children(toast)
             .children(dialog)
     }
+}
+
+/// The icon for a folder, by its role.
+pub fn mailbox_icon(role: Option<MailboxRole>) -> IconName {
+    match role {
+        Some(MailboxRole::Inbox) => IconName::Inbox,
+        Some(MailboxRole::Sent) => IconName::Send,
+        Some(MailboxRole::Drafts) => IconName::FileText,
+        Some(MailboxRole::Archive) => IconName::Archive,
+        Some(MailboxRole::Trash) => IconName::Trash,
+        Some(MailboxRole::Junk) => IconName::ShieldAlert,
+        Some(MailboxRole::Flagged | MailboxRole::Important) => IconName::Star,
+        Some(MailboxRole::All) => IconName::Mail,
+        _ => IconName::Folder,
+    }
+}
+
+/// A button of the navigation bar: an icon on a tinted square when active.
+fn rail_item(
+    id: String,
+    icon: IconName,
+    label: SharedString,
+    active: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id(SharedString::from(id))
+        .role(Role::Button)
+        .test_support()
+        .aria_label(label)
+        .aria_selected(active)
+        .size(px(40.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(theme.radius_lg)
+        .cursor_pointer()
+        .when(active, |el| el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
+        .when(!active, |el| el.text_color(theme.muted_foreground).hover(|el| el.bg(theme.secondary)))
+        .child(Icon::new(icon))
+        .on_click(on_click)
+        .into_any_element()
+}
+
+/// A small upper-case heading such as "FOLDERS".
+fn section_label(label: SharedString, cx: &App) -> impl IntoElement {
+    div()
+        .px_3()
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(SharedString::from(label.to_uppercase()))
+}
+
+/// A round avatar with the initials of a name. The avatar colors are light
+/// in the dark theme, so the initials take the primary foreground color.
+pub fn avatar(name: &str, key: &str, size: Pixels, cx: &App) -> Div {
+    let theme = cx.theme();
+    div()
+        .size(size)
+        .flex_none()
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(theme::avatar_color(theme, key))
+        .text_color(theme.primary_foreground)
+        .text_size(size * 0.38)
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(theme::initials(name))
+}
+
+/// Avatar, name and address of an account.
+fn account_row(account: &Account, cx: &App) -> impl IntoElement {
+    let theme = cx.theme();
+    let email = account.email.to_string();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .p_1p5()
+        .min_w_0()
+        .child(avatar(&account.display_name, &email, px(32.), cx))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .min_w_0()
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(account.display_name.clone()))
+                .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(email)),
+        )
 }

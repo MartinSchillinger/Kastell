@@ -1,11 +1,12 @@
 //! Message list and reader for one mailbox.
 
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
     SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
@@ -17,8 +18,10 @@ use kastell_core::store::ListingEntry;
 use crate::compose_view::ComposeMode;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
+use crate::main_window::avatar;
 use crate::reader::{self, Body, MessageView};
 use crate::state::AppState;
+use crate::theme;
 
 /// How many conversations are loaded per mailbox.
 pub const PAGE_SIZE: usize = 100;
@@ -240,45 +243,62 @@ impl MailView {
     }
 
     fn render_toolbar(&self, thread: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let flagged = thread.emails.iter().any(Email::is_flagged);
         let source = self.source_mailbox(thread);
+        let tool = |id: &'static str, icon: IconName, label: SharedString| {
+            Button::new(id).ghost().icon(Icon::new(icon)).accessibility_label(label.clone()).tooltip(label)
+        };
         let archive = self.mailbox_with_role(MailboxRole::Archive).filter(|m| m.id != source).map(|m| {
             let id = m.id.clone();
-            Button::new("thread-archive")
-                .label(t(cx, "action-archive"))
+            tool("thread-archive", IconName::Archive, t(cx, "action-archive"))
                 .on_click(cx.listener(move |this, _, _, cx| this.move_open_thread(id.clone(), cx)))
         });
-        let mut row = div()
+        let flag_label = t(cx, if flagged { "action-unflag" } else { "action-flag" });
+        let flag = Button::new("thread-flag")
+            .ghost()
+            .icon(
+                Icon::new(if flagged { IconName::StarFill } else { IconName::Star })
+                    .when(flagged, |icon| icon.text_color(theme.warning)),
+            )
+            .accessibility_label(flag_label.clone())
+            .tooltip(flag_label)
+            .toggled(flagged)
+            .on_click(cx.listener(move |this, _, _, cx| this.set_open_thread_keyword(keyword::FLAGGED, !flagged, cx)));
+        let separator = || div().w(px(1.)).h(px(20.)).mx_1().bg(theme.border);
+        let row = div()
+            .id("thread-toolbar")
+            .role(Role::Toolbar)
+            .test_support()
+            .aria_label(t(cx, "reader-toolbar"))
             .flex()
-            .flex_wrap()
-            .gap_2()
+            .items_center()
+            .gap_1()
+            .h(px(52.))
+            .flex_none()
+            .px_4()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(flag)
+            .child(separator())
             .children(archive)
             .child(
-                Button::new("thread-delete")
-                    .label(t(cx, "action-delete"))
-                    .on_click(cx.listener(|this, _, _, cx| this.delete_open_thread(cx))),
+                tool("thread-move", IconName::FolderInput, t(cx, "action-move"))
+                    .toggled(self.choosing_folder)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.choosing_folder = !this.choosing_folder;
+                        cx.notify();
+                    })),
             )
             .child(
-                Button::new("thread-unread")
-                    .label(t(cx, "action-unread"))
+                tool("thread-unread", IconName::MailOpen, t(cx, "action-unread"))
                     .on_click(cx.listener(|this, _, _, cx| this.set_open_thread_keyword(keyword::SEEN, false, cx))),
             )
             .child(
-                Button::new("thread-flag")
-                    .label(t(cx, if flagged { "action-unflag" } else { "action-flag" }))
-                    .toggled(flagged)
-                    .on_click(
-                        cx.listener(move |this, _, _, cx| this.set_open_thread_keyword(keyword::FLAGGED, !flagged, cx)),
-                    ),
-            )
-            .child(Button::new("thread-move").label(t(cx, "action-move")).toggled(self.choosing_folder).on_click(
-                cx.listener(|this, _, _, cx| {
-                    this.choosing_folder = !this.choosing_folder;
-                    cx.notify();
-                }),
-            ));
-        if self.choosing_folder {
+                tool("thread-delete", IconName::Trash, t(cx, "action-delete"))
+                    .on_click(cx.listener(|this, _, _, cx| this.delete_open_thread(cx))),
+            );
+        let folders = self.choosing_folder.then(|| {
             let mut folders = div()
                 .id("move-targets")
                 .role(Role::List)
@@ -287,27 +307,33 @@ impl MailView {
                 .flex()
                 .flex_wrap()
                 .gap_1()
-                .p_2()
-                .rounded_md()
-                .bg(theme.secondary);
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.muted);
             for mailbox in self.mailboxes.iter().filter(|m| m.id != source) {
                 let id = mailbox.id.clone();
                 folders = folders.child(
                     Button::new(SharedString::from(format!("move-to-{}", mailbox.id)))
                         .ghost()
+                        .small()
+                        .icon(Icon::new(crate::main_window::mailbox_icon(mailbox.role)))
                         .label(mailbox.name.clone())
                         .on_click(cx.listener(move |this, _, _, cx| this.move_open_thread(id.clone(), cx))),
                 );
             }
-            row = row.child(folders);
-        }
-        row.into_any_element()
+            folders
+        });
+        div().flex().flex_col().flex_none().child(row).children(folders).into_any_element()
     }
 
     fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
         let clear = self.searching.is_some().then(|| {
             Button::new("search-clear")
                 .ghost()
+                .small()
                 .label(t(cx, "search-clear"))
                 .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx)))
         });
@@ -315,11 +341,58 @@ impl MailView {
             .flex()
             .items_center()
             .gap_1()
-            .p_2()
+            .px_4()
+            .pb_3()
             .border_b_1()
-            .border_color(cx.theme().border)
-            .child(div().flex_1().child(Input::new(&self.search).id("search").aria_label(t(cx, "search-label"))))
+            .border_color(theme.border)
+            .child(
+                div().flex_1().child(
+                    Input::new(&self.search)
+                        .id("search")
+                        .aria_label(t(cx, "search-label"))
+                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground)),
+                ),
+            )
             .children(clear)
+    }
+
+    /// The name of the mailbox and its unread count, or the search heading.
+    fn render_list_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mailbox = self.mailboxes.iter().find(|m| m.id == self.mailbox_id);
+        let title: SharedString = match (&self.searching, mailbox) {
+            (Some(_), _) => t(cx, "search-results"),
+            (None, Some(mailbox)) => mailbox.name.clone().into(),
+            (None, None) => SharedString::default(),
+        };
+        let unread = mailbox.filter(|m| self.searching.is_none() && m.unread_emails > 0).map(|m| {
+            let count = m.unread_emails.to_string();
+            div()
+                .id("list-unread")
+                .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
+                .px_2()
+                .rounded_full()
+                .bg(theme.secondary)
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(count)
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_4()
+            .pt_4()
+            .pb_3()
+            .child(div().text_xl().font_weight(FontWeight::BOLD).truncate().child(title))
+            .children(unread)
+    }
+
+    /// New folder data from a sync, for the unread count and move targets.
+    pub fn set_mailboxes(&mut self, mailboxes: Vec<Mailbox>, cx: &mut Context<Self>) {
+        self.mailboxes = mailboxes;
+        cx.notify();
     }
 
     pub fn mailbox_id(&self) -> &str {
@@ -413,7 +486,7 @@ impl MailView {
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let language = cx.global::<I18n>().language();
         let (now, tz) = (Timestamp::now(), TimeZone::system());
         let mut list = div().id("message-list").role(Role::List).flex().flex_col().size_full().overflow_y_scroll();
@@ -424,26 +497,44 @@ impl MailView {
                 (false, true) => "search-empty",
                 (false, false) => "list-empty",
             };
-            list = list.child(div().p_4().text_color(theme.muted_foreground).child(t(cx, key)));
+            list = list.child(div().p_4().text_sm().text_color(theme.muted_foreground).child(t(cx, key)));
         }
         for entry in &self.listing {
             let email = &entry.email;
             let thread_id = email.thread_id.clone();
             let selected = self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id);
-            let sender = email.sender().map(|a| a.display().to_owned()).unwrap_or_default();
+            let unread = email.is_unread();
+            let (sender, sender_key) =
+                email.sender().map(|a| (a.display().to_owned(), a.email.clone())).unwrap_or_default();
             let subject = email.subject.clone().filter(|s| !s.trim().is_empty());
             let subject: SharedString = subject.map(Into::into).unwrap_or_else(|| t(cx, "list-no-subject"));
-            let weight = if email.is_unread() { FontWeight::BOLD } else { FontWeight::NORMAL };
             let count = (entry.thread_size > 1).then(|| {
                 div()
                     .text_xs()
-                    .px_1()
-                    .rounded_sm()
+                    .px_1p5()
+                    .rounded_full()
                     .bg(theme.secondary)
+                    .text_color(theme.muted_foreground)
                     .child(entry.thread_size.to_string())
                     .id(SharedString::from(format!("count-{}", email.id)))
                     .aria_label(t_args(cx, "list-thread-count", &[("count", &entry.thread_size.to_string())]))
             });
+            let unread_dot = unread.then(|| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .size(px(10.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(theme.background)
+                    .bg(theme.warning)
+            });
+            let attachment = email
+                .has_attachment
+                .then(|| Icon::new(IconName::Paperclip).xsmall().text_color(theme.muted_foreground));
+            let flag = email.is_flagged().then(|| Icon::new(IconName::StarFill).small().text_color(theme.warning));
+            let date_color = if unread { theme.primary } else { theme.muted_foreground };
             list = list.child(
                 div()
                     .id(SharedString::from(format!("thread-{}", email.thread_id)))
@@ -451,39 +542,90 @@ impl MailView {
                     .test_support()
                     .aria_label(subject.clone())
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .px_3()
-                    .py_2()
+                    .gap_3()
+                    .pl_4()
+                    .pr_4()
+                    .py_3()
+                    .relative()
                     .border_b_1()
                     .border_color(theme.border)
                     .cursor_pointer()
-                    .when(selected, |el| el.bg(theme.list_active))
-                    .hover(|el| el.bg(theme.secondary))
+                    .when(selected, |el| {
+                        el.bg(theme.list_active).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(theme::SELECTED_STRIPE)
+                                .bg(theme.list_active_border),
+                        )
+                    })
+                    .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
                     .child(
                         div()
+                            .relative()
+                            .flex_none()
+                            .child(avatar(&sender, &sender_key, theme::AVATAR_SIZE, cx))
+                            .children(unread_dot),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .justify_between()
-                            .gap_2()
+                            .flex_col()
+                            .gap_0p5()
                             .child(
                                 div()
                                     .flex()
-                                    .gap_1()
-                                    .font_weight(weight)
-                                    .truncate()
-                                    .children(email.is_flagged().then(|| div().text_color(theme.warning).child("★")))
-                                    .child(sender)
-                                    .children(count),
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .min_w_0()
+                                            .font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                            .child(div().truncate().child(sender))
+                                            .children(count),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_xs()
+                                            .text_color(date_color)
+                                            .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                            .child(format::short_date(&email.received_at, language, now, &tz)),
+                                    ),
                             )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(format::short_date(
-                                &email.received_at,
-                                language,
-                                now,
-                                &tz,
-                            ))),
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .truncate()
+                                    .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                    .child(subject),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .truncate()
+                                            .child(email.preview.clone()),
+                                    )
+                                    .children(attachment)
+                                    .children(flag),
+                            ),
                     )
-                    .child(div().font_weight(weight).truncate().child(subject))
-                    .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(email.preview.clone()))
                     .on_click(cx.listener(move |this, _, _, cx| this.select_thread(thread_id.clone(), cx))),
             );
         }
@@ -497,6 +639,9 @@ impl MailView {
         if email.has_keyword(kastell_core::jmap::keyword::DRAFT) {
             row = row.child(
                 Button::new(SharedString::from(format!("edit-draft-{index}")))
+                    .outline()
+                    .small()
+                    .icon(Icon::new(IconName::SquarePen))
                     .label(t(cx, "reader-edit-draft"))
                     .on_click(compose(ComposeMode::SavedDraft(boxed))),
             );
@@ -504,93 +649,205 @@ impl MailView {
         }
         row.child(
             Button::new(SharedString::from(format!("reply-{index}")))
+                .outline()
+                .small()
+                .icon(Icon::new(IconName::Reply))
                 .label(t(cx, "reader-reply"))
                 .on_click(compose(ComposeMode::Reply { original: boxed.clone(), all: false })),
         )
         .child(
             Button::new(SharedString::from(format!("reply-all-{index}")))
+                .outline()
+                .small()
+                .icon(Icon::new(IconName::ReplyAll))
                 .label(t(cx, "reader-reply-all"))
                 .on_click(compose(ComposeMode::Reply { original: boxed.clone(), all: true })),
         )
         .child(
             Button::new(SharedString::from(format!("forward-{index}")))
+                .outline()
+                .small()
+                .icon(Icon::new(IconName::Forward))
                 .label(t(cx, "reader-forward"))
                 .on_click(compose(ComposeMode::Forward(boxed))),
         )
         .into_any_element()
     }
 
+    fn render_attachments(view: &MessageView, index: usize, cx: &App) -> Option<AnyElement> {
+        if view.attachments.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let language = cx.global::<I18n>().language();
+        let cards = view.attachments.iter().enumerate().map(|(i, attachment)| {
+            let icon = if attachment.media_type.starts_with("text/") || attachment.media_type == "application/pdf" {
+                IconName::FileText
+            } else {
+                IconName::File
+            };
+            let size = (attachment.size > 0).then(|| format::file_size(attachment.size, language));
+            div()
+                .id(SharedString::from(format!("attachment-{index}-{i}")))
+                .role(Role::ListItem)
+                .test_support()
+                .aria_label(SharedString::from(attachment.name.clone()))
+                .flex()
+                .items_center()
+                .gap_3()
+                .w(px(260.))
+                .p_3()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .size(px(36.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(theme.radius)
+                        .bg(theme.secondary)
+                        .child(Icon::new(icon).small().text_color(theme.muted_foreground)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .min_w_0()
+                        .child(
+                            div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(attachment.name.clone()),
+                        )
+                        .children(size.map(|size| div().text_xs().text_color(theme.muted_foreground).child(size))),
+                )
+        });
+        Some(
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .pt_4()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(Icon::new(IconName::Paperclip).xsmall())
+                        .child(SharedString::from(t(cx, "reader-attachments").to_uppercase())),
+                )
+                .child(
+                    div()
+                        .id(SharedString::from(format!("attachments-{index}")))
+                        .role(Role::List)
+                        .test_support()
+                        .aria_label(t(cx, "reader-attachments"))
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(cards),
+                )
+                .into_any_element(),
+        )
+    }
+
     fn render_message(view: MessageView, email: &Email, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let actions = Self::render_actions(email, index, cx);
-        let theme = cx.theme();
+        let attachments = Self::render_attachments(&view, index, cx);
+        let theme = cx.theme().clone();
         let language = cx.global::<I18n>().language();
-        let header_row = |label: SharedString, value: String| {
+        let (sender, sender_email) =
+            email.sender().map(|a| (a.display().to_owned(), a.email.clone())).unwrap_or_default();
+        let recipients = |label: SharedString, value: &str| {
             (!value.is_empty()).then(|| {
                 div()
                     .flex()
-                    .gap_2()
+                    .gap_1()
                     .text_sm()
-                    .child(div().text_color(theme.muted_foreground).w(px(48.)).child(label))
-                    .child(div().flex_1().child(value))
+                    .min_w_0()
+                    .child(div().flex_none().text_color(theme.muted_foreground).child(format!("{label}:")))
+                    .child(div().min_w_0().truncate().child(value.to_owned()))
             })
         };
+        let address = (!sender_email.is_empty() && sender_email != sender)
+            .then(|| div().text_sm().text_color(theme.muted_foreground).truncate().child(format!("<{sender_email}>")));
         let body = match &view.body {
             Body::Html(html) => TextView::html(SharedString::from(format!("body-{}", view.id)), html.html.clone())
                 .selectable(true)
                 .into_any_element(),
             Body::Preview(text) => div().child(text.clone()).into_any_element(),
         };
-        let attachments = (!view.attachments.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap_2()
-                .text_sm()
-                .child(div().text_color(theme.muted_foreground).child(t(cx, "reader-attachments")))
-                .children(
-                    view.attachments
-                        .iter()
-                        .map(|name| div().px_2().rounded_sm().bg(theme.secondary).child(name.clone())),
-                )
-        });
         div()
             .id(SharedString::from(format!("message-{index}")))
             .flex()
             .flex_col()
-            .gap_3()
-            .p_4()
-            .rounded_lg()
+            .gap_4()
+            .p_5()
+            .rounded(theme.radius_lg)
             .border_1()
             .border_color(theme.border)
+            .bg(theme.background)
             .child(
                 div()
+                    .id(SharedString::from(format!("message-header-{index}")))
+                    .role(Role::Group)
+                    .test_support()
+                    .aria_label(SharedString::from(view.from.clone()))
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .children(header_row(t(cx, "reader-from"), view.from.clone()))
-                    .children(header_row(t(cx, "reader-to"), view.to.clone()))
-                    .children(header_row(t(cx, "reader-cc"), view.cc.clone()))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(format::long_date(
+                    .items_start()
+                    .gap_3()
+                    .pb_4()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(avatar(&sender, &sender_email, px(40.), cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_baseline()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(sender))
+                                    .children(address),
+                            )
+                            .children(recipients(t(cx, "reader-to"), &view.to))
+                            .children(recipients(t(cx, "reader-cc"), &view.cc)),
+                    )
+                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(format::long_date(
                         &view.received_at,
                         language,
                         &TimeZone::system(),
                     ))),
             )
-            .children(attachments)
             .child(body)
+            .children(attachments)
             .child(actions)
             .into_any_element()
     }
 
     fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme();
+        let theme = cx.theme().clone();
         let Some(thread) = &self.thread else {
             return div()
                 .size_full()
                 .flex()
+                .flex_col()
                 .items_center()
                 .justify_center()
+                .gap_3()
                 .text_color(theme.muted_foreground)
+                .child(Icon::new(IconName::Mail).large())
                 .child(t(cx, "reader-empty"))
                 .into_any_element();
         };
@@ -608,13 +865,16 @@ impl MailView {
                 .items_center()
                 .justify_between()
                 .gap_3()
-                .p_2()
-                .rounded_md()
-                .bg(theme.secondary)
+                .px_3()
+                .py_2()
+                .rounded(theme.radius)
+                .bg(theme.info)
+                .text_color(theme.info_foreground)
                 .text_sm()
                 .child(div().flex_1().min_w_0().child(text))
                 .child(
                     Button::new("load-images")
+                        .small()
                         .label(t(cx, "reader-load-images"))
                         .on_click(cx.listener(|this, _, _, cx| this.load_remote_images(cx))),
                 )
@@ -636,13 +896,20 @@ impl MailView {
             .size_full()
             .flex()
             .flex_col()
-            .gap_3()
-            .p_4()
-            .overflow_y_scroll()
-            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(subject))
             .child(toolbar)
-            .children(banner)
-            .children(messages)
+            .child(
+                div().id("reader-scroll").flex_1().min_h_0().overflow_y_scroll().child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .px_8()
+                        .py_6()
+                        .child(div().text_2xl().font_weight(FontWeight::BOLD).child(subject))
+                        .children(banner)
+                        .children(messages),
+                ),
+            )
             .into_any_element()
     }
 }
@@ -650,8 +917,7 @@ impl MailView {
 impl Render for MailView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let border = theme.border;
-        let danger = theme.danger;
+        let (border, danger, sidebar) = (theme.border, theme.danger, theme.background);
         let error = self.error.clone().map(|details| {
             let text = t_args(cx, "error-load", &[("details", &details)]);
             div()
@@ -659,7 +925,9 @@ impl Render for MailView {
                 .role(Role::Alert)
                 .test_support()
                 .aria_label(text.clone())
-                .p_2()
+                .px_4()
+                .py_2()
+                .text_sm()
                 .text_color(danger)
                 .child(text)
         });
@@ -668,13 +936,15 @@ impl Render for MailView {
             .flex()
             .child(
                 div()
-                    .w(px(360.))
+                    .w(theme::LIST_WIDTH)
                     .flex_none()
                     .h_full()
                     .flex()
                     .flex_col()
+                    .bg(sidebar)
                     .border_r_1()
                     .border_color(border)
+                    .child(self.render_list_header(cx))
                     .child(self.render_search(cx))
                     .children(error)
                     .child(self.render_list(cx)),

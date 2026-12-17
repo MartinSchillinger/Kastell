@@ -1,0 +1,91 @@
+//! The icons Kastell uses, on top of the default component icons.
+//!
+//! Only the icons listed here are embedded, not the whole Lucide catalog.
+
+use std::borrow::Cow;
+
+use gpui_kit::assets::{Assets, icon_assets};
+use gpui_kit::{AssetSource, SharedString};
+
+icon_assets!(
+    ExtraIcons,
+    [
+        Archive,
+        FolderInput,
+        Forward,
+        Mail,
+        MailOpen,
+        Monitor,
+        Paperclip,
+        Reply,
+        ReplyAll,
+        Send,
+        ShieldAlert,
+        SquarePen,
+        Trash,
+        UserPlus,
+    ]
+);
+
+/// The asset source of the app: Kastell's extra icons, then the defaults.
+pub struct KastellAssets;
+
+impl AssetSource for KastellAssets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if let Some(bytes) = ExtraIcons.load(path)? {
+            return Ok(Some(bytes));
+        }
+        Assets.load(path)
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        let mut paths = Assets.list(path)?;
+        paths.extend(ExtraIcons.list(path)?);
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui_kit::assets::IconName;
+
+    use super::*;
+
+    #[test]
+    fn every_icon_kastell_uses_is_embedded() {
+        for icon in [
+            IconName::Archive,
+            IconName::FolderInput,
+            IconName::Forward,
+            IconName::Mail,
+            IconName::MailOpen,
+            IconName::Monitor,
+            IconName::Paperclip,
+            IconName::Reply,
+            IconName::ReplyAll,
+            IconName::Send,
+            IconName::ShieldAlert,
+            IconName::SquarePen,
+            IconName::Trash,
+            IconName::UserPlus,
+            // From the default set.
+            IconName::Inbox,
+            IconName::File,
+            IconName::FileText,
+            IconName::Folder,
+            IconName::Star,
+            IconName::StarFill,
+            IconName::Search,
+            IconName::ChevronsUpDown,
+            IconName::Settings,
+            IconName::Sun,
+            IconName::Moon,
+            IconName::Plus,
+        ] {
+            let path = icon.path();
+            assert!(KastellAssets.load(&path).unwrap().is_some(), "{path} is missing");
+        }
+    }
+}
