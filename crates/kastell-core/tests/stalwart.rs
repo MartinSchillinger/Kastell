@@ -985,6 +985,62 @@ mod sending {
         assert!(!filters.active);
     }
 
+    /// The same over ManageSieve for an IMAP account, where the vacation
+    /// reply lives in Kastell's script too. Uses the peer user, so the JMAP
+    /// test above keeps its own script.
+    #[tokio::test]
+    async fn imap_accounts_keep_filters_and_vacation_over_managesieve() {
+        use kastell_core::jmap::{Rule, RuleField, RuleMailbox, Vacation};
+        let Some(server) = server() else { return };
+        let Some(mail_server) = imap_server() else { return };
+        let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+        let server = Server { email: peer_email, ..server };
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+            .accepting_invalid_certs(true);
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account =
+            kastell.add_imap_account(email, mail_server, server.email.clone(), server.password.clone()).await.unwrap();
+
+        let vacation = Vacation {
+            is_enabled: true,
+            from_date: Some("2099-01-01T00:00:00Z".into()),
+            to_date: Some("2099-01-15T00:00:00Z".into()),
+            subject: Some("Bin weg".into()),
+            text_body: Some("Ich bin \"im\" Urlaub.".into()),
+        };
+        kastell.save_vacation(&account, &vacation).await.unwrap();
+        assert_eq!(kastell.vacation(&account).await.unwrap(), vacation);
+        assert!(kastell.filters(&account).await.unwrap().active, "the script runs for the vacation reply");
+
+        let tag = tag();
+        kastell.sync_mailboxes(&account).await.unwrap();
+        let target = kastell.mailbox_with_role(&account, MailboxRole::Trash).await.unwrap();
+        let rules = vec![Rule {
+            field: RuleField::Subject,
+            value: format!("Sieve {tag}"),
+            move_to: Some(RuleMailbox { id: target.clone(), name: "Papierkorb".into() }),
+            mark_read: true,
+            flag: false,
+        }];
+        kastell.save_filters(&account, &rules).await.unwrap();
+        let filters = kastell.filters(&account).await.unwrap();
+        assert_eq!(filters.rules, rules);
+        assert!(filters.active);
+        assert_eq!(kastell.vacation(&account).await.unwrap(), vacation, "saving rules keeps the vacation");
+
+        let subject = format!("Sieve {tag}");
+        let draft = draft_to_self(&kastell, &account, &server, &subject).await;
+        kastell.send(&account, &draft, 0).await.unwrap();
+        let filed = wait_for(&kastell, &account, MailboxRole::Trash, &subject).await;
+        assert!(filed.keywords.contains_key("$seen"), "marked as read");
+
+        kastell.save_vacation(&account, &Vacation::default()).await.unwrap();
+        kastell.save_filters(&account, &[]).await.unwrap();
+        let filters = kastell.filters(&account).await.unwrap();
+        assert!(filters.rules.is_empty());
+        assert!(!filters.active, "nothing to do: switched off");
+    }
+
     #[tokio::test]
     async fn undo_send_moves_the_message_back_to_drafts() {
         let Some(server) = server() else { return };
