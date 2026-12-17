@@ -17,6 +17,9 @@ calendars and contacts sync over one protocol without extra setup.
 - Contacts from the server's address books (JMAP for Contacts): search,
   create, edit and delete them, write to them, and get them suggested while
   typing recipients. Cards keep everything Kastell does not edit.
+- Calendars from the server (JMAP for Calendars): a week view, and events
+  you can create, edit, repeat and delete. Repeating events are expanded by
+  Kastell itself, so every server shows them the same way.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.

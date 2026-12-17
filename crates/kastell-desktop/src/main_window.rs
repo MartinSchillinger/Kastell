@@ -17,6 +17,7 @@ use kastell_core::mcp::{Action, Request};
 
 use crate::account_settings::{AccountSettingsView, SettingsEvent};
 use crate::add_account::{AddAccountEvent, AddAccountView};
+use crate::calendar_view::CalendarView;
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::i18n::{t, t_args};
@@ -41,6 +42,7 @@ pub enum UpdateStatus {
 pub enum Section {
     Mail,
     Contacts,
+    Calendar,
 }
 
 /// An account with its mailboxes as shown in the sidebar.
@@ -67,6 +69,7 @@ pub struct MainWindow {
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     section: Section,
     contacts: Option<(Entity<ContactsView>, Subscription)>,
+    calendar: Option<Entity<CalendarView>>,
     toast: Option<Toast>,
     mcp_requests: Vec<Request>,
     _mcp_poll: Task<()>,
@@ -152,6 +155,7 @@ impl MainWindow {
             settings: None,
             section: Section::Mail,
             contacts: None,
+            calendar: None,
             toast: None,
             mcp_requests: Vec::new(),
             _mcp_poll: mcp_poll,
@@ -195,6 +199,7 @@ impl MainWindow {
             async move { core.sync_changes(&account).await }
         });
         self.sync_contacts(account.clone(), cx);
+        self.sync_calendars(account.clone(), cx);
         cx.spawn(async move |this, cx| {
             if let Err(error) = sync.await {
                 tracing::warn!(%error, "delta sync failed");
@@ -254,6 +259,10 @@ impl MainWindow {
         }
         if self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == id) {
             self.contacts = None;
+            self.section = Section::Mail;
+        }
+        if self.calendar.as_ref().is_some_and(|view| view.read(cx).account().id == id) {
+            self.calendar = None;
             self.section = Section::Mail;
         }
         self.load_cached(cx);
@@ -605,12 +614,51 @@ impl MainWindow {
             .collect();
     }
 
-    /// Refreshes the mailboxes and contacts of every account from the servers.
+    /// Refreshes the mailboxes, contacts and calendars of every account from
+    /// the servers.
     fn sync_all(&mut self, cx: &mut Context<Self>) {
         for entry in &self.accounts {
             self.sync_account(entry.account.clone(), cx);
             self.sync_contacts(entry.account.clone(), cx);
+            self.sync_calendars(entry.account.clone(), cx);
         }
+    }
+
+    /// Brings the calendar cache of an account up to date.
+    fn sync_calendars(&self, account: Account, cx: &mut Context<Self>) {
+        if let Some(view) = &self.calendar
+            && view.read(cx).account().id == account.id
+        {
+            view.update(cx, |view, cx| view.refresh(cx));
+            return;
+        }
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let id = account.id;
+        let task = state.run(async move { core.sync_calendars(&account).await });
+        cx.spawn(async move |_, _| {
+            if let Err(error) = task.await {
+                tracing::warn!(%error, account = %id, "calendar sync failed");
+            }
+        })
+        .detach();
+    }
+
+    pub fn calendar_view(&self) -> Option<&Entity<CalendarView>> {
+        self.calendar.as_ref()
+    }
+
+    /// Shows the calendar of the current account.
+    pub fn show_calendar(&mut self, cx: &mut Context<Self>) {
+        let Some(account) = self.current_account() else { return };
+        self.section = Section::Calendar;
+        self.settings = None;
+        self.compose = None;
+        self.account_menu_open = false;
+        if !self.calendar.as_ref().is_some_and(|view| view.read(cx).account().id == account.id) {
+            self.calendar = Some(cx.new(|cx| CalendarView::new(account, cx)));
+        }
+        cx.notify();
     }
 
     /// Brings the contacts cache of an account up to date, for the contacts
@@ -753,13 +801,14 @@ impl MainWindow {
                 cx.notify();
             }
         }
-        if section == Section::Contacts {
-            self.show_contacts(window, cx);
+        match section {
+            Section::Contacts => self.show_contacts(window, cx),
+            Section::Calendar => self.show_calendar(cx),
+            Section::Mail => {}
         }
     }
 
     /// The narrow bar on the far left: the app's sections and the settings.
-    /// The calendar joins mail and contacts here once Kastell has it.
     fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let settings = self.current_entry().map(|entry| {
@@ -777,6 +826,7 @@ impl MainWindow {
         });
         let show_mail = cx.listener(|this, _, _, cx| this.show_mail(cx));
         let show_contacts = cx.listener(|this, _, window, cx| this.show_contacts(window, cx));
+        let show_calendar = cx.listener(|this, _, _, cx| this.show_calendar(cx));
         let in_settings = self.settings.is_some();
         div()
             .id("navigation")
@@ -809,6 +859,14 @@ impl MainWindow {
                 t(cx, "nav-contacts"),
                 !in_settings && self.section == Section::Contacts,
                 show_contacts,
+                cx,
+            ))
+            .child(rail_item(
+                "nav-calendar".into(),
+                IconName::Calendar,
+                t(cx, "nav-calendar"),
+                !in_settings && self.section == Section::Calendar,
+                show_calendar,
                 cx,
             ))
             .child(div().flex_1())
@@ -1167,6 +1225,11 @@ impl MainWindow {
         }
         if self.section == Section::Contacts
             && let Some((view, _)) = &self.contacts
+        {
+            return view.clone().into_any_element();
+        }
+        if self.section == Section::Calendar
+            && let Some(view) = &self.calendar
         {
             return view.clone().into_any_element();
         }
