@@ -2271,12 +2271,27 @@ fn context_menus_for_mail_and_folders(cx: &mut TestAppContext) {
         })
     });
     let thread = thread.into_inner();
-    cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.right_click(gpui_kit::SharedString::from(format!("thread-{thread}")), cx);
-    })
-    .unwrap();
-    cx.run_until_parked();
+    // Other tests deliver mail to the same inbox; push then re-sorts the list
+    // under the pointer now and then, and the click misses. Try again.
+    let mut opened = false;
+    for _ in 0..5 {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(gpui_kit::SharedString::from(format!("thread-{thread}")), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        opened = cx
+            .update_window(window.into(), |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("popup-menu").is_some()
+            })
+            .unwrap();
+        if opened {
+            break;
+        }
+    }
+    assert!(opened, "the context menu opens");
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("popup-menu").label(), Some("Aktionen für die Unterhaltung"));

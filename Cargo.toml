@@ -23,6 +23,8 @@ base64 = "0.23"
 hickory-resolver = "0.26"
 keyring = "4"
 rand = "0.10"
+reqwest-websocket = "0.6"
+futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form"] }
 rmcp = { version = "3.15", default-features = false }
 rusqlite = { version = "0.44", features = ["bundled"] }

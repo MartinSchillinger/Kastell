@@ -27,7 +27,7 @@ pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, format_a
 pub use filters::{Filters, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, parse_script, script};
 pub use invitation::{Invitation, Method, Reply, invitation_part};
 pub use mailbox::{Mailbox, MailboxRole, sort_for_display, tree as mailbox_tree};
-pub use push::{SseEvent, SseParser, StateChange};
+pub use push::{PushTransport, SseEvent, SseParser, StateChange};
 pub use session::{Session, SessionAccount};
 pub use submission::{Identity, SentMessage, UploadedBlob};
 
@@ -40,5 +40,6 @@ pub mod capability {
     pub const CALENDARS_PARSE: &str = "urn:ietf:params:jmap:calendars:parse";
     pub const CONTACTS: &str = "urn:ietf:params:jmap:contacts";
     pub const SIEVE: &str = "urn:ietf:params:jmap:sieve";
+    pub const WEBSOCKET: &str = "urn:ietf:params:jmap:websocket";
     pub const VACATION: &str = "urn:ietf:params:jmap:vacationresponse";
 }
