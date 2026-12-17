@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::text::TextView;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
@@ -12,7 +13,7 @@ use gpui_kit::{
 use jiff::{Timestamp, tz::TimeZone};
 use kastell_core::account::Account;
 use kastell_core::html::RemoteImages;
-use kastell_core::jmap::{Email, Mailbox, MailboxRole, keyword};
+use kastell_core::jmap::{Address, Contact, Email, Mailbox, MailboxRole, keyword};
 use kastell_core::store::ListingEntry;
 
 use crate::a11y::Pressable;
@@ -40,6 +41,52 @@ pub enum MailViewEvent {
     Compose(ComposeMode),
     /// Messages were moved, deleted or marked; unread counts may differ.
     Changed,
+    /// Show the contact of this address, or start one.
+    ShowContact(Address),
+}
+
+/// The preview on one line: the server keeps the line breaks and blank
+/// lines of the body (greetings, signatures), which made list rows tall.
+pub fn one_line(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// The contact with this email address, if there is one.
+pub fn contact_for<'a>(contacts: &'a [Contact], address: &str) -> Option<&'a Contact> {
+    contacts.iter().find(|c| c.emails().iter().any(|e| e.address.eq_ignore_ascii_case(address)))
+}
+
+/// What the tooltip over a sender shows: the contact's details, or the
+/// address with a hint that it is not a contact yet.
+fn sender_tooltip(
+    contact: Option<&Contact>,
+    sender: &str,
+    address: &str,
+    hint: Option<SharedString>,
+    window: &mut Window,
+    cx: &mut App,
+) -> gpui_kit::AnyView {
+    let (title, details): (String, Vec<String>) = match contact {
+        Some(contact) => {
+            let mut details: Vec<String> = contact.organization().into_iter().collect();
+            details.extend(contact.emails().into_iter().map(|e| e.address));
+            details.extend(contact.phones().into_iter().map(|p| p.number));
+            (contact.display_name(), details)
+        }
+        None => (sender.to_owned(), vec![address.to_owned()]),
+    };
+    Tooltip::element(move |_, cx| {
+        let theme = cx.theme();
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .max_w(px(320.))
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
+            .children(details.iter().map(|line| div().text_sm().child(line.clone())))
+            .children(hint.clone().map(|hint| div().pt_1().text_xs().text_color(theme.muted_foreground).child(hint)))
+    })
+    .build(window, cx)
 }
 
 pub struct MailView {
@@ -54,6 +101,8 @@ pub struct MailView {
     /// The search shown instead of the mailbox, if any.
     searching: Option<String>,
     choosing_folder: bool,
+    /// The account's contacts, for the details over a sender.
+    contacts: Vec<Contact>,
     _search_subscription: Subscription,
 }
 
@@ -64,6 +113,7 @@ impl MailView {
         let core = cx.global::<AppState>().core.clone();
         let listing = core.cached_listing(account.id, &mailbox_id, PAGE_SIZE).unwrap_or_default();
         let mailboxes = core.cached_mailboxes(account.id).unwrap_or_default();
+        let contacts = core.cached_contacts(account.id).unwrap_or_default();
         let placeholder = t(cx, "search-placeholder");
         let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscription = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
@@ -82,6 +132,7 @@ impl MailView {
             search,
             searching: None,
             choosing_folder: false,
+            contacts,
             _search_subscription: subscription,
         };
         this.refresh(cx);
@@ -468,6 +519,7 @@ impl MailView {
 
     /// Fetches the newest conversations from the server.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.contacts = cx.global::<AppState>().core.cached_contacts(self.account.id).unwrap_or_default();
         if self.searching.is_some() {
             self.run_search(cx);
             return;
@@ -649,7 +701,24 @@ impl MailView {
                                             .gap_1()
                                             .min_w_0()
                                             .font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
-                                            .child(div().truncate().child(sender))
+                                            .child({
+                                                let contact = contact_for(&self.contacts, &sender_key).cloned();
+                                                let (name, address) = (sender.clone(), sender_key.clone());
+                                                div()
+                                                    .id(SharedString::from(format!("list-sender-{}", email.id)))
+                                                    .truncate()
+                                                    .child(sender)
+                                                    .tooltip(move |window, cx| {
+                                                        sender_tooltip(
+                                                            contact.as_ref(),
+                                                            &name,
+                                                            &address,
+                                                            None,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    })
+                                            })
                                             .children(count),
                                     )
                                     .child(
@@ -680,7 +749,7 @@ impl MailView {
                                             .text_sm()
                                             .text_color(theme.muted_foreground)
                                             .truncate()
-                                            .child(email.preview.clone()),
+                                            .child(one_line(&email.preview)),
                                     )
                                     .children(attachment)
                                     .children(flag),
@@ -816,7 +885,13 @@ impl MailView {
         )
     }
 
-    fn render_message(view: MessageView, email: &Email, index: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_message(
+        view: MessageView,
+        email: &Email,
+        contact: Option<Contact>,
+        index: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let actions = Self::render_actions(email, index, cx);
         let attachments = Self::render_attachments(&view, index, cx);
         let theme = cx.theme().clone();
@@ -878,7 +953,44 @@ impl MailView {
                                     .items_baseline()
                                     .gap_2()
                                     .min_w_0()
-                                    .child(div().font_weight(FontWeight::SEMIBOLD).truncate().child(sender))
+                                    .child({
+                                        let hint = t(
+                                            cx,
+                                            if contact.is_some() {
+                                                "sender-open-contact"
+                                            } else {
+                                                "sender-create-contact"
+                                            },
+                                        );
+                                        let (name, address) = (sender.clone(), sender_email.clone());
+                                        let target = email.sender().cloned();
+                                        div()
+                                            .id(SharedString::from(format!("sender-{index}")))
+                                            .role(Role::Link)
+                                            .test_support()
+                                            .pressable(cx)
+                                            .aria_label(SharedString::from(sender.clone()))
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .truncate()
+                                            .cursor_pointer()
+                                            .hover(|el| el.underline())
+                                            .child(sender)
+                                            .tooltip(move |window, cx| {
+                                                sender_tooltip(
+                                                    contact.as_ref(),
+                                                    &name,
+                                                    &address,
+                                                    Some(hint.clone()),
+                                                    window,
+                                                    cx,
+                                                )
+                                            })
+                                            .when_some(target, |el, target| {
+                                                el.on_click(cx.listener(move |_, _, _, cx| {
+                                                    cx.emit(MailViewEvent::ShowContact(target.clone()))
+                                                }))
+                                            })
+                                    })
                                     .children(address),
                             )
                             .children(recipients(t(cx, "reader-to"), &view.to))
@@ -946,7 +1058,11 @@ impl MailView {
             .into_iter()
             .zip(&emails)
             .enumerate()
-            .map(|(i, (view, email))| Self::render_message(view, email, i, cx))
+            .map(|(i, (view, email))| {
+                let contact =
+                    contact_for(&self.contacts, email.sender().map(|a| a.email.as_str()).unwrap_or("")).cloned();
+                Self::render_message(view, email, contact, i, cx)
+            })
             .collect();
         div()
             .id("reader")
@@ -1010,5 +1126,28 @@ impl Render for MailView {
                     .child(self.render_list(cx)),
             )
             .child(div().flex_1().min_w_0().h_full().child(self.render_reader(cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_fits_on_one_line() {
+        let preview = "Der geeeht!\r\n\r\n\n  Mit freundlichen Grüßen\n\n\nMartin";
+        assert_eq!(one_line(preview), "Der geeeht! Mit freundlichen Grüßen Martin");
+    }
+
+    #[test]
+    fn finds_the_contact_of_an_address_regardless_of_case() {
+        let contact: Contact = serde_json::from_value(serde_json::json!({
+            "id": "1",
+            "emails": {"e": {"address": "Grace@Kastell.test"}}
+        }))
+        .unwrap();
+        let contacts = vec![contact];
+        assert_eq!(contact_for(&contacts, "grace@kastell.test").map(|c| c.id.as_str()), Some("1"));
+        assert!(contact_for(&contacts, "ada@kastell.test").is_none());
     }
 }

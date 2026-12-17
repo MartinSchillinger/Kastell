@@ -281,6 +281,9 @@ filters-error-action = Jede Regel braucht eine Aktion: verschieben, als gelesen 
 notify-new = Neue Nachricht
 notify-many = { $count } neue Nachrichten
 
+sender-open-contact = Klicken, um den Kontakt zu öffnen
+sender-create-contact = Nicht in deinen Kontakten. Klicken, um ihn anzulegen
+
 cmd-palette = Befehle
 cmd-placeholder = Befehl suchen …
 cmd-go = Gehe zu

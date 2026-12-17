@@ -234,6 +234,29 @@ impl ContactsView {
         cx.notify();
     }
 
+    /// Shows the contact with this address, or starts a new one with the
+    /// name and address filled in.
+    pub fn show_address(&mut self, address: &Address, window: &mut Window, cx: &mut Context<Self>) {
+        self.filter.update(cx, |state, cx| state.set_value("", window, cx));
+        if let Some(id) = crate::mail_view::contact_for(&self.contacts, &address.email).map(|c| c.id.clone()) {
+            self.select(&id, cx);
+            return;
+        }
+        let name = address.name.clone().unwrap_or_default();
+        let name = name.trim();
+        let (given, surname) = match name.rsplit_once(' ') {
+            Some((given, surname)) => (given.trim().to_owned(), surname.to_owned()),
+            None => (name.to_owned(), String::new()),
+        };
+        let draft = ContactDraft {
+            given,
+            surname,
+            emails: vec![ContactEmail { address: address.email.clone(), label: Label::Home }],
+            ..ContactDraft::default()
+        };
+        self.open_editor(draft, None, window, cx);
+    }
+
     pub fn new_contact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.open_editor(ContactDraft::default(), None, window, cx);
     }
