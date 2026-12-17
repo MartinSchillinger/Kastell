@@ -1801,3 +1801,96 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
 
     assert!(problems.is_empty(), "accessibility problems:\n{}", problems.join("\n"));
 }
+
+/// The view options of the list: quick filters, density and grouping.
+#[gpui_kit::test]
+fn list_view_options_filter_and_regroup(cx: &mut TestAppContext) {
+    use kastell_core::list_view::{ListOptions, QuickFilter};
+    use kastell_desktop::list_settings::Density;
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let core = state.core.clone();
+    let (inbox, starred) = futures_block_on(state.run({
+        let (account, tag) = (account.clone(), tag.clone());
+        async move {
+            let inbox = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.clone(): true},
+                "keywords": {"$flagged": true},
+                "from": [{"email": "stern@kastell.test"}],
+                "subject": format!("Stern {tag}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/plain", "partId": "1"},
+                "bodyValues": {"1": {"value": "wichtig"}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            let responses =
+                client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            (inbox, responses[0].1["created"]["e"]["id"].as_str().unwrap().to_owned())
+        }
+    }));
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).is_loading()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("list-filter").role(), Some(Role::TabList));
+        assert_eq!(window.find("list-filter-all").selected(), Some(true));
+        window.click("list-filter-flagged", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).is_loading()));
+    cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        assert_eq!(view.options(), ListOptions { filter: QuickFilter::Flagged, grouped: true });
+        assert!(view.listing().iter().all(|e| e.email.is_flagged()), "only flagged conversations");
+        assert!(view.listing().iter().any(|e| e.email.id == starred));
+    });
+
+    // The view menu: density and one row per message.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("list-filter-flagged").selected(), Some(true));
+        window.click("list-view-options", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("list-view-menu").role(), Some(Role::Menu));
+        assert_eq!(window.find("list-density-medium").role(), Some(Role::MenuItemRadio));
+        window.click("list-density-compact", cx);
+        window.click("list-single", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).is_loading()));
+    cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        assert_eq!(view.density(), Density::Compact);
+        assert!(!view.options().grouped);
+        assert!(view.listing().iter().all(|e| e.thread_size == 1));
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row = gpui_kit::SharedString::from(format!("list-email-{starred}"));
+        assert_eq!(window.find(row.clone()).label(), Some(format!("Stern {tag}").as_str()));
+        window.click(row, cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+
+    // The choice holds for the next mailbox, too.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("list-filter-all", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let settings = kastell_desktop::list_settings::list_settings(cx);
+        assert_eq!(settings.density, Density::Compact);
+        assert_eq!(settings.options, ListOptions { filter: QuickFilter::All, grouped: false });
+    });
+}

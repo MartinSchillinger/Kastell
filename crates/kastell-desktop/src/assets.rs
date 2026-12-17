@@ -11,6 +11,7 @@ icon_assets!(
     ExtraIcons,
     [
         Archive,
+        Check,
         FolderInput,
         Forward,
         Funnel,
@@ -25,6 +26,7 @@ icon_assets!(
         Send,
         ShieldAlert,
         Signature,
+        SlidersHorizontal,
         SquarePen,
         Trash,
         TreePalm,
@@ -101,6 +103,8 @@ mod tests {
             IconName::Sun,
             IconName::Moon,
             IconName::Plus,
+            IconName::SlidersHorizontal,
+            IconName::Check,
         ] {
             let path = icon.path();
             assert!(KastellAssets.load(&path).unwrap().is_some(), "{path} is missing");

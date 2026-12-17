@@ -16,6 +16,7 @@ pub mod flow;
 pub mod format;
 pub mod i18n;
 pub mod instance;
+pub mod list_settings;
 pub mod mail_rules;
 pub mod mail_view;
 pub mod main_window;
@@ -34,6 +35,7 @@ pub const APP_ID: &str = "kastell";
 pub fn init(cx: &mut App, state: state::AppState) {
     gpui_kit::init(cx);
     cx.set_global(theme::AppearanceSetting::load(theme::AppearanceSetting::default_path()));
+    cx.set_global(list_settings::ListSettings::load(list_settings::ListSettings::default_path()));
     cx.set_global(i18n::I18n::from_system());
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");

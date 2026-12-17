@@ -231,6 +231,33 @@ impl Kastell {
         store.listing(account.id, mailbox_id, limit)
     }
 
+    /// A mailbox listed with quick filter or without grouping. The default
+    /// listing is synced into the cache; the others are asked from the
+    /// server each time, and only their messages are cached.
+    pub async fn list_mailbox(
+        &self,
+        account: &Account,
+        mailbox_id: &str,
+        options: crate::list_view::ListOptions,
+        limit: usize,
+    ) -> Result<Vec<ListingEntry>> {
+        if options.is_default() {
+            return self.sync_listing(account, mailbox_id, limit).await;
+        }
+        let client = self.connect(account).await?;
+        let page = client.query_page_with(options.query_filter(mailbox_id), 0, limit as u64, options.grouped).await?;
+        self.store().save_emails(account.id, &page.emails, false)?;
+        Ok(page
+            .emails
+            .into_iter()
+            .map(|email| {
+                let thread_size =
+                    if options.grouped { page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1) } else { 1 };
+                ListingEntry { email, thread_size }
+            })
+            .collect())
+    }
+
     /// Loads a conversation with bodies. Falls back to the cache when the
     /// server cannot be reached.
     pub async fn open_thread(&self, account: &Account, thread_id: &str) -> Result<Vec<Email>> {
