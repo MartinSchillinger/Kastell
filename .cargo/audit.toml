@@ -15,6 +15,9 @@ ignore = [
     # IMAP backend); revisit when async-imap drops them.
     "RUSTSEC-2026-0543", # chrono: dates of IMAP FETCH responses
     "RUSTSEC-2026-0441", # pin-utils: pin macros inside async-imap
+    # Unmaintained, no known vulnerability. Pulled in by calcard 0.3 (CalDAV
+    # and CardDAV conversion) for time zone names; revisit when calcard moves on.
+    "RUSTSEC-2026-0555", # chrono-tz
     # Vulnerabilities in dependencies of rPGP 0.22 (the latest release) that
     # do not reach Kastell in practice; tracked in issue #35.
     "RUSTSEC-2023-0071", # rsa 0.9 Marvin attack: RSA only for imported keys, no timing oracle

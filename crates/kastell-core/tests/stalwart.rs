@@ -1515,3 +1515,85 @@ mod invitations {
         assert!(kastell.connect(&account).await.unwrap().event_by_uid(&uid).await.unwrap().is_none());
     }
 }
+
+mod dav {
+    use super::*;
+    use kastell_core::jmap::{ContactDraft, ContactEmail, EventDraft, Label, Repeat};
+
+    /// The same user once over JMAP and once as an IMAP account, which gets
+    /// its calendars and contacts over CalDAV and CardDAV.
+    #[tokio::test]
+    async fn imap_accounts_read_calendars_and_contacts_over_dav() {
+        let Some(server) = server() else { return };
+        let Some(mail_server) = imap_server() else { return };
+        let jmap = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let jmap_account = jmap
+            .add_password_account(
+                email.clone(),
+                server.session_url.clone(),
+                server.email.clone(),
+                server.password.clone(),
+            )
+            .await
+            .unwrap();
+        jmap.sync_calendars(&jmap_account).await.unwrap();
+        jmap.sync_contacts(&jmap_account).await.unwrap();
+
+        let tag =
+            format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let draft = EventDraft {
+            title: format!("DAV-Runde {tag}"),
+            calendar_id: String::new(),
+            all_day: false,
+            start: "2026-12-21T10:00:00".parse().unwrap(),
+            end: "2026-12-21T11:00:00".parse().unwrap(),
+            time_zone: Some("Europe/Berlin".into()),
+            location: "Raum 5".into(),
+            description: String::new(),
+            repeat: Repeat::Weekly,
+        };
+        let event = jmap.save_event(&jmap_account, None, &draft).await.unwrap();
+        let card = ContactDraft {
+            given: "Ada".into(),
+            surname: format!("Lovelace {tag}"),
+            emails: vec![ContactEmail { address: format!("ada-{tag}@kastell.test"), label: Label::Work }],
+            ..Default::default()
+        };
+        let contact = jmap.save_contact(&jmap_account, None, &card).await.unwrap();
+
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+            .accepting_invalid_certs(true);
+        let account =
+            kastell.add_imap_account(email, mail_server, server.email.clone(), server.password.clone()).await.unwrap();
+        assert!(kastell.sync_calendars(&account).await.unwrap(), "the first sync loads everything");
+        let calendars = kastell.cached_calendars(account.id).unwrap();
+        assert!(!calendars.is_empty());
+        assert!(calendars.iter().all(|c| !c.may_write()), "read-only for now");
+        let title = |e: &kastell_core::jmap::Event| e.title() == draft.title;
+        let found =
+            kastell.cached_events(account.id).unwrap().into_iter().find(title).expect("the event came over CalDAV");
+        assert_eq!(found.location(), "Raum 5");
+        assert_eq!(found.repeat(), Repeat::Weekly);
+        assert!(calendars.iter().any(|c| c.id == found.calendar_id()));
+
+        assert!(kastell.sync_contacts(&account).await.unwrap());
+        let surname = card.surname.clone();
+        let has_card = |kastell: &Kastell| {
+            kastell
+                .cached_contacts(account.id)
+                .unwrap()
+                .iter()
+                .any(|c| ContactDraft::from_contact(c).surname == surname)
+        };
+        assert!(has_card(&kastell), "the card came over CardDAV");
+
+        // Later syncs fetch only changes: the deleted event and card go.
+        jmap.delete_event(&jmap_account, &event.id).await.unwrap();
+        jmap.delete_contact(&jmap_account, &contact.id).await.unwrap();
+        assert!(kastell.sync_calendars(&account).await.unwrap());
+        assert!(!kastell.cached_events(account.id).unwrap().iter().any(title));
+        assert!(kastell.sync_contacts(&account).await.unwrap());
+        assert!(!has_card(&kastell));
+    }
+}
