@@ -11,6 +11,9 @@ rust-version.workspace = true
 name = "kastell"
 path = "src/main.rs"
 
+[build-dependencies]
+winresource = "0.1.34"
+
 [dependencies]
 kastell-core.workspace = true
 dirs.workspace = true

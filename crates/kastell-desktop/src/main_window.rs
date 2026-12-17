@@ -7,7 +7,7 @@ use std::time::Duration;
 use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px,
+    Styled, Subscription, Task, TestSupportExt, Window, div, img, prelude::*, px,
 };
 use kastell_core::account::{Account, AccountId};
 use kastell_core::compose::Draft;
@@ -741,6 +741,14 @@ impl MainWindow {
                 .justify_center()
                 .items_center()
                 .gap_3()
+                .child(
+                    div()
+                        .id("welcome-logo")
+                        .role(Role::Image)
+                        .test_support()
+                        .aria_label(t(cx, "app-title"))
+                        .child(img(theme::logo(cx.theme().mode)).size(px(160.))),
+                )
                 .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(t(cx, "empty-title")))
                 .child(div().text_color(theme.muted_foreground).child(t(cx, "empty-body")))
                 .child(
