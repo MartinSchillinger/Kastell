@@ -929,6 +929,49 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// Picks a day of the month view for the agenda beside it.
+    pub fn select_day(&mut self, date: Date, cx: &mut Context<Self>) {
+        self.focus = date;
+        cx.notify();
+    }
+
+    /// Shows every switched-on calendar of every account.
+    pub fn show_all(&mut self, cx: &mut Context<Self>) {
+        let hidden: Vec<(AccountId, Vec<(String, CalendarChange)>)> = self
+            .sources
+            .iter()
+            .map(|source| {
+                let changes = source
+                    .calendars
+                    .iter()
+                    .filter(|c| c.is_subscribed && !c.is_visible)
+                    .map(|c| (calendar_key(c), CalendarChange { is_visible: Some(true), ..Default::default() }))
+                    .collect::<Vec<_>>();
+                (source.account.id, changes)
+            })
+            .filter(|(_, changes)| !changes.is_empty())
+            .collect();
+        for (account, changes) in hidden {
+            self.change_calendars(account, changes, cx);
+        }
+    }
+
+    /// Whether the agenda of the day in focus shows beside the calendar.
+    pub fn shows_agenda(&self) -> bool {
+        matches!(self.mode, CalendarMode::Month | CalendarMode::Year)
+    }
+
+    /// How many occurrences each calendar has in the span on screen, by
+    /// account and calendar key.
+    fn counts(&self) -> HashMap<(AccountId, String), usize> {
+        let mut counts = HashMap::new();
+        for shown in self.visible_occurrences() {
+            let owner = split_key(&shown.key).0;
+            *counts.entry((shown.account, owned_key(owner, &shown.calendar_id))).or_insert(0) += 1;
+        }
+        counts
+    }
+
     /// Shows one day, or one month, from the month and year views.
     pub fn open(&mut self, mode: CalendarMode, date: Date, cx: &mut Context<Self>) {
         self.focus = date;
@@ -1249,32 +1292,64 @@ impl CalendarView {
         let jump = self.jump.as_ref().map(|(input, _)| {
             div().w(px(124.)).child(Input::new(input).id("calendar-jump").small().aria_label(t(cx, "calendar-jump")))
         });
+        let nav = div()
+            .flex()
+            .items_center()
+            .p_0p5()
+            .gap_0p5()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary.opacity(0.5))
+            .child(
+                Button::new("calendar-prev")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ChevronLeft))
+                    .tooltip(t(cx, prev_key))
+                    .on_click(cx.listener(|this, _, _, cx| this.go(-1, cx))),
+            )
+            .child(
+                Button::new("calendar-today")
+                    .ghost()
+                    .small()
+                    .label(t(cx, "calendar-today"))
+                    .on_click(cx.listener(|this, _, _, cx| this.go(0, cx))),
+            )
+            .child(
+                Button::new("calendar-next")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::ChevronRight))
+                    .tooltip(t(cx, next_key))
+                    .on_click(cx.listener(|this, _, _, cx| this.go(1, cx))),
+            );
         div()
             .flex()
             .flex_wrap()
             .items_center()
             .justify_between()
-            .gap_2()
-            .px_4()
-            .pt_4()
-            .pb_3()
+            .gap_3()
+            .px_5()
+            .py_3()
             .border_b_1()
             .border_color(theme.border)
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).child(t(cx, "nav-calendar")))
+                    .gap_4()
                     .child(
                         div()
                             .id("calendar-range")
                             .role(Role::Heading)
                             .test_support()
                             .aria_label(SharedString::from(range.clone()))
-                            .text_color(theme.muted_foreground)
+                            .text_2xl()
+                            .font_weight(FontWeight::BOLD)
                             .child(range),
                     )
+                    .child(nav)
                     .children(week),
             )
             .child(
@@ -1287,39 +1362,15 @@ impl CalendarView {
                             .flex()
                             .p_0p5()
                             .gap_0p5()
-                            .rounded_md()
+                            .rounded_lg()
                             .border_1()
                             .border_color(theme.border)
                             .children(modes),
-                    )
-                    .child(
-                        Button::new("calendar-prev")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::ChevronLeft))
-                            .tooltip(t(cx, prev_key))
-                            .on_click(cx.listener(|this, _, _, cx| this.go(-1, cx))),
-                    )
-                    .child(
-                        Button::new("calendar-today")
-                            .outline()
-                            .small()
-                            .label(t(cx, "calendar-today"))
-                            .on_click(cx.listener(|this, _, _, cx| this.go(0, cx))),
-                    )
-                    .child(
-                        Button::new("calendar-next")
-                            .ghost()
-                            .small()
-                            .icon(Icon::new(IconName::ChevronRight))
-                            .tooltip(t(cx, next_key))
-                            .on_click(cx.listener(|this, _, _, cx| this.go(1, cx))),
                     )
                     .children(jump)
                     .child(
                         Button::new("calendar-new")
                             .primary()
-                            .small()
                             .icon(Icon::new(IconName::Plus))
                             .label(t(cx, "calendar-new"))
                             .on_click(cx.listener(|this, _, window, cx| this.new_event(window, cx))),
@@ -1365,14 +1416,14 @@ impl CalendarView {
             .px_1p5()
             .py_0p5()
             .rounded_md()
-            .border_l_2()
-            .border_color(color)
-            .when(occurrence.all_day, |el| el.bg(color.opacity(0.3)))
-            .when(!occurrence.all_day, |el| el.bg(color.opacity(0.12)))
+            .border_1()
+            .border_color(color.opacity(0.45))
+            .when(occurrence.all_day, |el| el.bg(color.opacity(0.35)))
+            .when(!occurrence.all_day, |el| el.bg(color.opacity(0.16)))
             .hover(|el| el.bg(color.opacity(0.4)))
             .cursor_pointer()
             .text_xs()
-            .when(!occurrence.all_day, |el| el.child(div().flex_none().text_color(theme.muted_foreground).child(time)))
+            .when(!occurrence.all_day, |el| el.child(div().flex_none().opacity(0.8).child(time)))
             .child(div().font_weight(FontWeight::MEDIUM).truncate().child(title))
             .on_click(cx.listener(move |this, _, window, cx| this.edit(account, &id, window, cx)))
             .into_any_element()
@@ -1617,23 +1668,22 @@ impl CalendarView {
         let occurrences = self.occurrences_between(first, end);
         let month = self.focus.month();
 
-        let mut heads = div().flex().border_b_1().border_color(theme.border).child(div().flex_none().w(px(36.)));
+        let mut heads = div().flex().border_b_1().border_color(theme.border);
         for key in WEEKDAYS {
-            heads = heads
-                .child(div().flex_1().px_2().py_1().text_sm().text_color(theme.muted_foreground).child(t(cx, key)));
+            heads = heads.child(
+                div()
+                    .flex_1()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(t(cx, key).to_uppercase()),
+            );
         }
         let mut grid = div().flex_1().min_h_0().flex().flex_col();
         for week in &weeks {
-            let mut row = div().flex_1().min_h(px(84.)).flex().border_b_1().border_color(theme.border).child(
-                div()
-                    .flex_none()
-                    .w(px(36.))
-                    .pt_1()
-                    .text_xs()
-                    .text_center()
-                    .text_color(theme.muted_foreground)
-                    .child(week_number(week[0]).to_string()),
-            );
+            let mut row = div().flex_1().min_h(px(84.)).flex().border_b_1().border_color(theme.border);
             for (index, date) in week.iter().copied().enumerate() {
                 let on_day = self.on_day(&occurrences, date);
                 let in_month = date.month() == month;
@@ -1651,11 +1701,13 @@ impl CalendarView {
                     .flex()
                     .flex_col()
                     .gap_0p5()
-                    .p_1()
-                    .border_l_1()
+                    .p_1p5()
+                    .when(index > 0, |el| el.border_l_1())
                     .border_color(theme.border)
                     .when(!in_month, |el| el.bg(theme.muted.opacity(0.4)))
-                    .when(index == 0, |el| el.border_l_1())
+                    .when(date == self.focus, |el| {
+                        el.bg(theme.primary.opacity(0.08)).border_1().border_color(theme.primary.opacity(0.5))
+                    })
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |this, event: &MouseDownEvent, window, cx| {
@@ -1667,12 +1719,15 @@ impl CalendarView {
                     .child(
                         div().flex().child(
                             div()
-                                .id(SharedString::from(format!("calendar-open-day-{date}")))
+                                .id(SharedString::from(format!("calendar-select-day-{date}")))
                                 .pressable(cx)
                                 .role(Role::Button)
                                 .test_support()
                                 .aria_label(SharedString::from(label))
-                                .px_1p5()
+                                .size(px(26.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
                                 .rounded_full()
                                 .text_sm()
                                 .cursor_pointer()
@@ -1681,7 +1736,7 @@ impl CalendarView {
                                 .when(is_today, |el| el.bg(theme.primary).text_color(theme.primary_foreground))
                                 .when(!is_today, |el| el.hover(|el| el.bg(theme.list_hover)))
                                 .child(date.day().to_string())
-                                .on_click(cx.listener(move |this, _, _, cx| this.open(CalendarMode::Day, date, cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| this.select_day(date, cx))),
                         ),
                     );
                 for occurrence in on_day.iter().take(MONTH_DAY_EVENTS) {
@@ -1827,19 +1882,65 @@ impl CalendarView {
             .test_support()
             .aria_label(t(cx, "calendar-list"))
             .flex_none()
-            .w(px(240.))
+            .w(px(260.))
             .h_full()
             .overflow_y_scroll()
             .border_r_1()
             .border_color(theme.border)
-            .p_3()
+            .bg(theme.sidebar)
+            .p_4()
             .flex()
             .flex_col()
-            .gap_3();
+            .gap_4()
+            .child(
+                Button::new("calendar-new-side")
+                    .primary()
+                    .w_full()
+                    .icon(Icon::new(IconName::CalendarPlus))
+                    .label(t(cx, "calendar-new"))
+                    .on_click(cx.listener(|this, _, window, cx| this.new_event(window, cx))),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .px_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(t(cx, "calendar-mine").to_uppercase()),
+                    )
+                    .child(
+                        div()
+                            .id("calendar-show-all")
+                            .pressable(cx)
+                            .role(Role::Button)
+                            .test_support()
+                            .aria_label(t(cx, "calendar-show-all-hint"))
+                            .text_xs()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.primary)
+                            .cursor_pointer()
+                            .hover(|el| el.underline())
+                            .child(t(cx, "calendar-show-all"))
+                            .on_click(cx.listener(|this, _, _, cx| this.show_all(cx))),
+                    ),
+            );
+        let counts = self.counts();
         for source in &self.sources {
             let account = source.account.id;
             let email = source.account.email.to_string();
+            let name = source.account.display_name.clone();
             let toggle_label = t_args(cx, "calendar-toggle-account", &[("account", &email)]);
+            let dot = source
+                .ordered()
+                .first()
+                .and_then(|c| c.color.as_deref())
+                .and_then(parse_color)
+                .unwrap_or(theme.primary);
             let mut group = div().flex().flex_col().gap_1().child(
                 div()
                     .flex()
@@ -1854,15 +1955,20 @@ impl CalendarView {
                             .aria_label(toggle_label.clone())
                             .flex_1()
                             .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
                             .px_1()
+                            .py_0p5()
                             .rounded_md()
                             .cursor_pointer()
                             .text_xs()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
                             .hover(|el| el.bg(theme.list_hover))
-                            .truncate()
-                            .child(email),
+                            .child(div().flex_none().size(px(8.)).rounded_full().bg(dot))
+                            .when(name != email, |el| {
+                                el.child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
+                            })
+                            .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(email)),
                     )
                     .child(
                         Button::new(SharedString::from(format!("calendar-add-{account}")))
@@ -1935,23 +2041,63 @@ impl CalendarView {
                 } else {
                     calendar.name.clone()
                 };
+                let count = counts.get(&(account, id.clone())).copied().unwrap_or(0);
+                let checked = calendar.is_visible && calendar.is_subscribed;
+                let subscribed = calendar.is_subscribed;
                 let row = div()
                     .flex()
                     .items_center()
                     .gap_2()
                     .when(!calendar.is_subscribed, |el| el.opacity(0.5))
-                    .child(div().flex_none().size(px(10.)).rounded_full().bg(color))
                     .child(
-                        div().flex_1().min_w_0().child(
-                            Checkbox::new(SharedString::from(format!("calendar-visible-{key}")))
-                                .label(SharedString::from(name))
-                                .checked(calendar.is_visible)
-                                .disabled(!calendar.is_subscribed)
-                                .on_click(cx.listener({
+                        div()
+                            .id(SharedString::from(format!("calendar-visible-{key}")))
+                            .when(subscribed, |el| el.pressable(cx).cursor_pointer())
+                            .role(Role::CheckBox)
+                            .test_support()
+                            .aria_label(SharedString::from(name.clone()))
+                            .aria_toggled(if checked { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .px_1()
+                            .py_1()
+                            .rounded_md()
+                            .hover(|el| el.bg(theme.list_hover))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .size(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .rounded(px(5.))
+                                    .border_2()
+                                    .border_color(color)
+                                    .when(checked, |el| el.bg(color))
+                                    .children(
+                                        checked
+                                            .then(|| Icon::new(IconName::Check).xsmall().text_color(gpui_kit::white())),
+                                    ),
+                            )
+                            .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
+                            .when(count > 0, |el| {
+                                el.child(
+                                    div()
+                                        .flex_none()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(count.to_string()),
+                                )
+                            })
+                            .when(subscribed, |el| {
+                                el.on_click(cx.listener({
                                     let id = id.clone();
                                     move |this, _, _, cx| this.toggle_visible(account, &id, cx)
-                                })),
-                        ),
+                                }))
+                            }),
                     )
                     .child(
                         Button::new(SharedString::from(format!("calendar-manage-{key}")))
@@ -2198,6 +2344,192 @@ impl CalendarView {
             .into_any_element()
     }
 
+    /// How long an occurrence takes: "45 Min", "2 Std", "1 Std 30 Min".
+    fn duration_label(occurrence: &Shown, cx: &App) -> String {
+        let minutes = (occurrence.end.as_second() - occurrence.start.as_second()).max(0) / 60;
+        let (hours, rest) = (minutes / 60, minutes % 60);
+        let hours_text = t_args(cx, "calendar-duration-hours", &[("count", &hours.to_string())]);
+        let minutes_text = t_args(cx, "calendar-duration-minutes", &[("count", &rest.to_string())]);
+        match (hours, rest) {
+            (0, _) => minutes_text.to_string(),
+            (_, 0) => hours_text.to_string(),
+            _ => format!("{hours_text} {minutes_text}"),
+        }
+    }
+
+    /// The day in focus as a list of cards beside the month and year views.
+    fn render_agenda(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let date = self.focus;
+        let weekday = WEEKDAY_NAMES[date.weekday().to_monday_zero_offset() as usize];
+        let heading = format!("{}, {}", t(cx, weekday), format_date(date, cx.global::<I18n>().language()));
+        let list = self.occurrences_between(date, date.tomorrow().unwrap_or(date));
+        let mut cards = div().flex().flex_col().gap_3().p_4();
+        if list.is_empty() {
+            cards =
+                cards.child(div().text_sm().text_color(theme.muted_foreground).child(t(cx, "calendar-agenda-empty")));
+        }
+        for (index, occurrence) in list.iter().enumerate() {
+            let color = occurrence.color.unwrap_or(theme.primary);
+            let title = Self::title_of(occurrence, cx);
+            let when = if occurrence.all_day {
+                t(cx, "calendar-all-day").to_string()
+            } else {
+                format!("{} · {}", self.time_label(occurrence, date, cx), Self::duration_label(occurrence, cx))
+            };
+            let (owner, _) = split_key(&occurrence.key);
+            let source = self.source(occurrence.account);
+            let calendar = source.and_then(|s| s.calendar(&owned_key(owner, &occurrence.calendar_id)));
+            let description = source
+                .and_then(|s| s.events.iter().find(|e| owned_key(&e.owner, &e.id) == occurrence.key))
+                .map(Event::description)
+                .unwrap_or_default();
+            let tag = match (source, calendar) {
+                (Some(source), Some(calendar)) => format!("{} · {}", source.account.display_name, calendar.name),
+                (Some(source), None) => source.account.display_name.clone(),
+                _ => String::new(),
+            };
+            let id = occurrence.key.clone();
+            let account = occurrence.account;
+            let location = occurrence.location.clone();
+            cards = cards.child(
+                div()
+                    .id(SharedString::from(format!("calendar-agenda-{index}")))
+                    .pressable(cx)
+                    .role(Role::ListItem)
+                    .test_support()
+                    .aria_label(SharedString::from(format!("{when} {title}")))
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .p_4()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .bg(theme.background)
+                    .cursor_pointer()
+                    .hover(|el| el.border_color(color.opacity(0.6)))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().flex_none().size(px(10.)).rounded_full().bg(color))
+                            .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_3()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(
+                                div().flex().items_center().gap_1().child(Icon::new(IconName::Clock).xsmall()).child(
+                                    div().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(when),
+                                ),
+                            )
+                            .when(!location.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .min_w_0()
+                                        .child(Icon::new(IconName::MapPin).xsmall())
+                                        .child(div().truncate().child(location)),
+                                )
+                            }),
+                    )
+                    .when(!description.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(theme.border)
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .line_clamp(3)
+                                .child(description),
+                        )
+                    })
+                    .when(!tag.is_empty(), |el| {
+                        el.child(
+                            div().flex().child(
+                                div()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(color.opacity(0.45))
+                                    .bg(color.opacity(0.14))
+                                    .text_xs()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(tag),
+                            ),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit(account, &id, window, cx))),
+            );
+        }
+        div()
+            .id("calendar-agenda")
+            .role(Role::Complementary)
+            .test_support()
+            .aria_label(t_args(cx, "calendar-agenda-of", &[("date", &heading)]))
+            .flex_none()
+            .w(px(320.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .border_l_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_2()
+                    .px_4()
+                    .py_3()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.muted_foreground)
+                                    .child(t(cx, "calendar-agenda").to_uppercase()),
+                            )
+                            .child(
+                                div()
+                                    .id("calendar-agenda-date")
+                                    .role(Role::Heading)
+                                    .test_support()
+                                    .aria_label(SharedString::from(heading.clone()))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(heading),
+                            ),
+                    )
+                    .child(
+                        Button::new("calendar-agenda-open-day")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::CalendarDays))
+                            .tooltip(t(cx, "calendar-agenda-open-day"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.open(CalendarMode::Day, date, cx))),
+                    ),
+            )
+            .child(div().id("calendar-agenda-list").flex_1().min_h_0().overflow_y_scroll().child(cards))
+            .into_any_element()
+    }
+
     fn render_calendar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let body = match self.mode {
@@ -2214,7 +2546,7 @@ impl CalendarView {
             .size_full()
             .flex()
             .flex_col()
-            .children(self.render_error(cx))
+            .children(self.editor.is_none().then(|| self.render_error(cx)).flatten())
             .when(self.loading && self.sources.iter().all(|s| s.events.is_empty()), |el| {
                 el.child(div().p_4().text_sm().text_color(theme.muted_foreground).child(t(cx, "calendar-loading")))
             })
@@ -2224,7 +2556,8 @@ impl CalendarView {
                     .min_h_0()
                     .flex()
                     .child(self.render_sidebar(cx))
-                    .child(div().flex_1().min_w_0().h_full().child(body)),
+                    .child(div().flex_1().min_w_0().h_full().child(body))
+                    .when(self.shows_agenda(), |el| el.child(self.render_agenda(cx))),
             )
             .into_any_element()
     }
@@ -2323,22 +2656,22 @@ impl CalendarView {
             };
             div().pt_4().border_t_1().border_color(theme.border).child(control)
         });
-        div()
+        let form = div()
             .id("calendar-editor")
             .role(Role::Form)
             .test_support()
             .aria_label(title.clone())
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_5()
-                    .px_8()
-                    .py_6()
-                    .max_w(px(720.))
-                    .child(div().text_2xl().font_weight(FontWeight::BOLD).child(title))
+                    .px_6()
+                    .pt_2()
+                    .pb_6()
                     .child(field("calendar-title", "calendar-event-title", &editor.title, cx))
                     .child(
                         Checkbox::new("calendar-all-day")
@@ -2427,6 +2760,59 @@ impl CalendarView {
                             ),
                     )
                     .children(delete),
+            );
+        // A dialog over the calendar, closed with its button or Escape.
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .bg(theme.overlay)
+            .occlude()
+            .child(
+                div()
+                    .id("calendar-editor-dialog")
+                    .role(Role::Dialog)
+                    .test_support()
+                    .aria_label(title.clone())
+                    .w(px(640.))
+                    .max_w_full()
+                    .max_h_full()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .bg(theme.popover)
+                    .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.cancel_edit(cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .px_6()
+                            .pt_5()
+                            .pb_3()
+                            .child(div().text_xl().font_weight(FontWeight::BOLD).child(title))
+                            .child(
+                                Button::new("calendar-editor-close")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Close))
+                                    .tooltip(t(cx, "calendar-editor-close"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+                            ),
+                    )
+                    .child(form),
             )
             .into_any_element()
     }
@@ -2449,17 +2835,16 @@ impl Render for CalendarView {
             self.scroll_to_morning = false;
             self.hours.set_offset(point(px(0.), px(-FIRST_HOUR * HOUR_HEIGHT)));
         }
-        let body = match &self.editor {
-            Some(editor) => self.render_editor(editor, cx),
-            None => self.render_calendar(cx),
-        };
+        let editor = self.editor.as_ref().map(|editor| self.render_editor(editor, cx));
         div()
             .id("calendar")
+            .relative()
             .size_full()
             .flex()
             .flex_col()
-            .when(self.editor.is_none(), |el| el.child(self.render_header(cx)))
-            .child(div().flex_1().min_h_0().child(body))
+            .child(self.render_header(cx))
+            .child(div().flex_1().min_h_0().child(self.render_calendar(cx)))
+            .children(editor)
     }
 }
 

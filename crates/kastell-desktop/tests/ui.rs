@@ -1123,6 +1123,9 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
         window.click("calendar-new", cx);
         window.render_frame(cx);
         assert_eq!(window.find("calendar-editor").label(), Some("Neuer Termin"));
+        // The editor opens as a dialog over the calendar.
+        assert_eq!(window.find("calendar-editor-dialog").role(), Some(Role::Dialog));
+        assert!(window.try_find("calendar-week").is_some());
 
         // Without a title nothing is saved.
         window.click("calendar-save", cx);
@@ -1185,6 +1188,30 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_until(cx, |cx| event(cx).is_some_and(|e| e.is_all_day()));
+
+    // The month view lists the picked day as cards; a card opens the
+    // editor, and its close button leaves without saving.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("calendar-mode-month", cx);
+        window.render_frame(cx);
+        window.click("calendar-select-day-2027-03-01", cx);
+        window.render_frame(cx);
+        let label = format!("Ganztägig {title}");
+        let card = (0..10)
+            .map(|i| gpui_kit::SharedString::from(format!("calendar-agenda-{i}")))
+            .find(|id| window.try_find(id.clone()).is_some_and(|c| c.label() == Some(label.as_str())))
+            .expect("the event's card in the agenda");
+        window.click(card, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-editor").label(), Some("Termin bearbeiten"));
+        window.click("calendar-editor-close", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("calendar-editor-dialog").is_none());
+        window.click("calendar-mode-week", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(calendar(&main, cx).read(cx).editor().is_none()));
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -1253,8 +1280,14 @@ fn switches_and_pages_the_calendar_views(cx: &mut TestAppContext) {
         click(window, cx, "calendar-open-month-2");
         assert_eq!(range(window, cx), "Februar 2027");
 
-        click(window, cx, "calendar-open-day-2027-02-10");
+        // A day picked in the month shows in the agenda beside it, and
+        // opens from there in the day view.
+        click(window, cx, "calendar-select-day-2027-02-10");
+        assert_eq!(range(window, cx), "Februar 2027");
+        assert_eq!(window.find("calendar-agenda-date").label(), Some("Mittwoch, 10.02.2027"));
+        click(window, cx, "calendar-agenda-open-day");
         assert_eq!(range(window, cx), "Mittwoch, 10.02.2027");
+        assert!(window.try_find("calendar-agenda").is_none(), "no agenda next to a single day");
         assert_eq!(window.find("calendar-day").role(), Some(Role::Grid));
         click(window, cx, "calendar-next");
         assert_eq!(range(window, cx), "Donnerstag, 11.02.2027");
