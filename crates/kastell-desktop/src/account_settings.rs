@@ -1,5 +1,5 @@
-//! Settings of one account: sender identities with their signatures, and
-//! removing the account from Kastell.
+//! Settings of one account: sender identities with their signatures, what
+//! AI assistants may do through MCP, and removing the account from Kastell.
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::Disableable;
@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 use kastell_core::account::{Account, AccountId, EmailAddress};
 use kastell_core::jmap::Identity;
+use kastell_core::mcp::Access;
 
 use crate::i18n::{t, t_args};
 use crate::state::AppState;
@@ -36,6 +37,8 @@ pub struct AccountSettingsView {
     error: Option<SharedString>,
     new_email: Entity<InputState>,
     confirm_remove: bool,
+    mcp_access: Access,
+    config_copied: bool,
 }
 
 impl EventEmitter<SettingsEvent> for AccountSettingsView {}
@@ -44,7 +47,17 @@ impl AccountSettingsView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = SharedString::from(account.email.to_string());
         let new_email = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
-        let mut this = Self { account, rows: Vec::new(), loading: true, error: None, new_email, confirm_remove: false };
+        let mcp_access = cx.global::<AppState>().core.mcp_access(account.id).unwrap_or_default();
+        let mut this = Self {
+            account,
+            rows: Vec::new(),
+            loading: true,
+            error: None,
+            new_email,
+            confirm_remove: false,
+            mcp_access,
+            config_copied: false,
+        };
         this.load(window, cx);
         this
     }
@@ -55,6 +68,95 @@ impl AccountSettingsView {
 
     pub fn identities(&self) -> Vec<&Identity> {
         self.rows.iter().map(|r| &r.identity).collect()
+    }
+
+    pub fn mcp_access(&self) -> Access {
+        self.mcp_access
+    }
+
+    /// Changes what assistants may do with this account. Takes effect at
+    /// once, also for a running MCP server.
+    pub fn set_mcp_access(&mut self, access: Access, cx: &mut Context<Self>) {
+        match cx.global::<AppState>().core.set_mcp_access(self.account.id, access) {
+            Ok(()) => self.mcp_access = access,
+            Err(error) => self.error = Some(t_args(cx, "error-generic", &[("details", &error.to_string())])),
+        }
+        cx.notify();
+    }
+
+    fn render_mcp(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme();
+        let (border, muted, code_bg) = (theme.border, theme.muted_foreground, theme.muted);
+        let options = Access::ALL.map(|access| {
+            let key = format!("mcp-access-{}", access.as_str());
+            Button::new(SharedString::from(key.clone()))
+                .label(t(cx, &key))
+                .tooltip(t(cx, &format!("{key}-hint")))
+                .toggled(self.mcp_access == access)
+                .when(self.mcp_access == access, |b| b.primary())
+                .on_click(cx.listener(move |this, _, _, cx| this.set_mcp_access(access, cx)))
+        });
+        let description = t(cx, &format!("mcp-access-{}-hint", self.mcp_access.as_str()));
+        let setup = (self.mcp_access != Access::Off).then(|| {
+            let config = mcp_config();
+            let copied = self.config_copied.then(|| div().text_sm().text_color(muted).child(t(cx, "mcp-copied")));
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(div().text_sm().text_color(muted).child(t(cx, "mcp-setup-hint")))
+                .child(
+                    div()
+                        .id("mcp-config")
+                        .test_support()
+                        .aria_label(SharedString::from(config.clone()))
+                        .p_2()
+                        .rounded_md()
+                        .bg(code_bg)
+                        .font_family("monospace")
+                        .text_sm()
+                        .child(config.clone()),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(Button::new("mcp-copy-config").label(t(cx, "mcp-copy")).on_click(cx.listener(
+                            move |this, _, _, cx| {
+                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(config.clone()));
+                                this.config_copied = true;
+                                cx.notify();
+                            },
+                        )))
+                        .children(copied),
+                )
+        });
+        div()
+            .id("mcp-settings")
+            .role(Role::Group)
+            .test_support()
+            .aria_label(t(cx, "mcp-title"))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_3()
+            .rounded_lg()
+            .border_1()
+            .border_color(border)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child(t(cx, "mcp-title")))
+            .child(div().text_sm().text_color(muted).child(t(cx, "mcp-intro")))
+            .child(div().flex().gap_2().children(options))
+            .child(
+                div()
+                    .id("mcp-access-description")
+                    .test_support()
+                    .aria_label(description.clone())
+                    .text_sm()
+                    .child(description),
+            )
+            .children(setup)
+            .into_any_element()
     }
 
     pub fn is_busy(&self) -> bool {
@@ -361,6 +463,35 @@ impl Render for AccountSettingsView {
                     ),
             )
             .children(error)
+            .child(div().pt_4().child(self.render_mcp(cx)))
             .child(div().pt_4().child(remove))
+    }
+}
+
+/// Where `kastell-mcp` is: next to the running Kastell program.
+pub fn mcp_program() -> std::path::PathBuf {
+    let name = if cfg!(windows) { "kastell-mcp.exe" } else { "kastell-mcp" };
+    std::env::current_exe().ok().and_then(|exe| exe.parent().map(|dir| dir.join(name))).unwrap_or_else(|| name.into())
+}
+
+/// The entry for an assistant's MCP configuration, for example Claude
+/// Desktop's `claude_desktop_config.json`.
+pub fn mcp_config() -> String {
+    let config = serde_json::json!({
+        "mcpServers": { "kastell": { "command": mcp_program().to_string_lossy() } }
+    });
+    serde_json::to_string_pretty(&config).expect("JSON")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn config_points_to_the_mcp_program() {
+        let config: serde_json::Value = serde_json::from_str(&mcp_config()).unwrap();
+        let command = config["mcpServers"]["kastell"]["command"].as_str().unwrap();
+        assert!(std::path::Path::new(command).file_stem().is_some_and(|s| s == "kastell-mcp"), "{command}");
+        assert_eq!(std::path::Path::new(command).parent(), std::env::current_exe().unwrap().parent());
     }
 }

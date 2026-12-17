@@ -12,6 +12,7 @@ use gpui_kit::{
 use kastell_core::account::{Account, AccountId};
 use kastell_core::compose::Draft;
 use kastell_core::jmap::{Mailbox, SentMessage};
+use kastell_core::mcp::{Action, Request};
 
 use crate::account_settings::{AccountSettingsView, SettingsEvent};
 use crate::add_account::{AddAccountEvent, AddAccountView};
@@ -20,6 +21,9 @@ use crate::i18n::{t, t_args};
 use crate::mail_view::{MailView, MailViewEvent};
 use crate::state::AppState;
 use crate::theme;
+
+/// How often the window looks for requests from AI assistants.
+pub const MCP_POLL: Duration = Duration::from_secs(2);
 
 /// An account with its mailboxes as shown in the sidebar.
 #[derive(Debug, Clone)]
@@ -43,6 +47,8 @@ pub struct MainWindow {
     compose: Option<(Entity<ComposeView>, Subscription)>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     toast: Option<Toast>,
+    mcp_requests: Vec<Request>,
+    _mcp_poll: Task<()>,
     push: tokio::sync::mpsc::UnboundedSender<AccountId>,
     _push_listener: Task<()>,
     _appearance: Subscription,
@@ -71,6 +77,16 @@ impl MainWindow {
                 }
             }
         });
+        // The MCP server is a separate program; it leaves its requests in
+        // the shared database.
+        let mcp_poll = cx.spawn(async move |this, cx| {
+            loop {
+                if this.update(cx, |this, cx| this.refresh_mcp_requests(cx)).is_err() {
+                    return;
+                }
+                cx.background_executor().timer(MCP_POLL).await;
+            }
+        });
         let mut this = Self {
             accounts: Vec::new(),
             selected: None,
@@ -79,6 +95,8 @@ impl MainWindow {
             compose: None,
             settings: None,
             toast: None,
+            mcp_requests: Vec::new(),
+            _mcp_poll: mcp_poll,
             push,
             _push_listener: push_listener,
             _appearance: appearance,
@@ -170,6 +188,97 @@ impl MainWindow {
         }
         self.load_cached(cx);
         cx.notify();
+    }
+
+    /// Requests from AI assistants that wait for the user, oldest first.
+    pub fn mcp_requests(&self) -> &[Request] {
+        &self.mcp_requests
+    }
+
+    pub fn refresh_mcp_requests(&mut self, cx: &mut Context<Self>) {
+        let requests = match cx.global::<AppState>().core.pending_mcp_requests() {
+            Ok(requests) => requests,
+            Err(error) => {
+                tracing::warn!(%error, "reading MCP requests failed");
+                return;
+            }
+        };
+        if requests != self.mcp_requests {
+            self.mcp_requests = requests;
+            cx.notify();
+        }
+    }
+
+    /// Answers the oldest request of an assistant.
+    pub fn decide_mcp_request(&mut self, approve: bool, cx: &mut Context<Self>) {
+        let Some(request) = self.mcp_requests.first() else { return };
+        if let Err(error) = cx.global::<AppState>().core.decide_mcp_request(&request.id, approve) {
+            tracing::warn!(%error, "answering an MCP request failed");
+        }
+        self.refresh_mcp_requests(cx);
+        if approve {
+            // The assistant sends or deletes next; show it soon.
+            let timer = cx.background_executor().timer(Duration::from_secs(3));
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                this.update(cx, |this, cx| this.refresh_mail_view(cx)).ok();
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
+    fn render_mcp_request(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let request = self.mcp_requests.first()?;
+        let account = self
+            .accounts
+            .iter()
+            .find(|e| e.account.id == request.account)
+            .map(|e| e.account.email.to_string())
+            .unwrap_or_default();
+        let message = match &request.action {
+            Action::Send { to, subject, .. } => t_args(
+                cx,
+                "mcp-request-send",
+                &[("subject", subject), ("recipients", &to.join(", ")), ("account", &account)],
+            ),
+            Action::Delete { subject, .. } => {
+                t_args(cx, "mcp-request-delete", &[("subject", subject), ("account", &account)])
+            }
+        };
+        let more = (self.mcp_requests.len() > 1).then(|| {
+            let count = (self.mcp_requests.len() - 1).to_string();
+            div().text_sm().child(t_args(cx, "mcp-request-more", &[("count", &count)]))
+        });
+        let theme = cx.theme();
+        Some(
+            div()
+                .id("mcp-request")
+                .role(Role::Alert)
+                .test_support()
+                .aria_label(message.clone())
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .bg(theme.warning)
+                .text_color(theme.warning_foreground)
+                .child(div().flex_1().min_w_0().child(message))
+                .children(more)
+                .child(
+                    Button::new("mcp-deny")
+                        .label(t(cx, "mcp-deny"))
+                        .on_click(cx.listener(|this, _, _, cx| this.decide_mcp_request(false, cx))),
+                )
+                .child(
+                    Button::new("mcp-approve")
+                        .primary()
+                        .label(t(cx, "mcp-approve"))
+                        .on_click(cx.listener(|this, _, _, cx| this.decide_mcp_request(true, cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn toast(&self) -> Option<&Toast> {
@@ -501,6 +610,7 @@ impl Render for MainWindow {
         let theme = cx.theme();
         let (background, foreground, overlay) = (theme.background, theme.foreground, theme.overlay);
         let content = self.render_content(cx);
+        let mcp_request = self.render_mcp_request(cx);
         let dialog = self.add_account.as_ref().map(|(view, _)| {
             div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
         });
@@ -538,7 +648,16 @@ impl Render for MainWindow {
             .bg(background)
             .text_color(foreground)
             .child(self.render_sidebar(cx))
-            .child(div().flex_1().h_full().min_w_0().child(content))
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .children(mcp_request)
+                    .child(div().flex_1().min_h_0().child(content)),
+            )
             .children(toast)
             .children(dialog)
     }

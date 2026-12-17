@@ -1,0 +1,29 @@
+[package]
+name = "kastell-mcp"
+description = "MCP server that lets AI assistants use Kastell mail accounts"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "kastell-mcp"
+path = "src/main.rs"
+
+[dependencies]
+kastell-core.workspace = true
+rmcp = { workspace = true, features = ["server", "macros", "transport-io"] }
+schemars.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tokio.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+rmcp = { workspace = true, features = ["client"] }
+url.workspace = true
+wiremock.workspace = true
+
+[lints]
+workspace = true

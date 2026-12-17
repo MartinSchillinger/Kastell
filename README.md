@@ -18,6 +18,7 @@ calendars and contacts sync over one protocol without extra setup.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.
+- AI assistants such as Claude can use your mail through MCP (see below).
 
 ## Layout
 
@@ -25,6 +26,7 @@ calendars and contacts sync over one protocol without extra setup.
 | --- | --- |
 | `crates/kastell-core` | UI-independent core: discovery, OAuth, JMAP client, accounts, cache, keychain |
 | `crates/kastell-desktop` | The desktop app, built with [GPUI](https://www.gpui.rs) via `gpui-kit` |
+| `crates/kastell-mcp` | `kastell-mcp`, the MCP server for AI assistants |
 | `scripts/` | Helpers for CI and local testing |
 
 ## Building
@@ -68,6 +70,44 @@ cargo run -p kastell-desktop --release
 Supported platforms: Windows 10 and 11, macOS 13 or newer, current Linux
 distributions; each on x86_64 and ARM64.
 
+## AI assistants (MCP)
+
+`kastell-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
+server. Assistants such as Claude Desktop start it and talk to it over stdio.
+It uses the same database and keychain as Kastell, so it sees the accounts
+you added there.
+
+Tools: `list_accounts`, `list_mailboxes`, `list_messages`, `search`,
+`read_thread`, `create_draft`, `send_draft` and `delete_thread`.
+
+Each account has its own setting in Kastell (account settings, "AI
+assistants"):
+
+| Setting | Assistants may |
+| --- | --- |
+| Off | not see the account |
+| Read only (default) | list mailboxes, read and search messages |
+| Drafts | also write drafts, and ask to send or delete |
+
+Sending and deleting always need your confirmation: Kastell shows a bar at
+the top of its window with *Allow* and *Decline*. Kastell must be running for
+that; a request nobody answers expires after five minutes.
+
+To set up Claude Desktop, copy the entry shown in the account settings into
+`claude_desktop_config.json` and restart Claude. It looks like this, with the
+path to `kastell-mcp` next to the Kastell program:
+
+```json
+{
+  "mcpServers": {
+    "kastell": { "command": "/path/to/kastell-mcp" }
+  }
+}
+```
+
+Build it with `cargo build -p kastell-mcp --release`; release packages
+contain it next to `kastell`.
+
 ## Tests
 
 ```sh
@@ -79,6 +119,7 @@ Integration tests run against a real Stalwart server in Docker:
 ```sh
 eval "$(scripts/stalwart-test-server.sh | sed 's/^/export /')"
 cargo test -p kastell-core --test stalwart
+cargo test -p kastell-mcp --test stalwart
 cargo test -p kastell-desktop --test ui
 scripts/stalwart-test-server.sh stop
 ```

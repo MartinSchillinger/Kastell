@@ -1,7 +1,6 @@
 //! Global app state and the bridge between GPUI and the async core.
 
 use std::future::Future;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use kastell_core::http::{self, HttpOptions};
@@ -21,7 +20,7 @@ impl gpui_kit::Global for AppState {}
 impl AppState {
     /// Opens the database in the user's data directory and uses the system keychain.
     pub fn load() -> kastell_core::Result<Self> {
-        let store = Store::open(&database_path())?;
+        let store = Store::open(&kastell_core::store::default_path())?;
         Self::with(store, Arc::new(KeychainStore::new()), &HttpOptions::default())
     }
 
@@ -61,10 +60,6 @@ impl AppState {
     }
 }
 
-fn database_path() -> PathBuf {
-    dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Kastell").join("kastell.db")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,10 +87,5 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-    }
-
-    #[test]
-    fn database_lives_in_a_kastell_folder() {
-        assert!(database_path().ends_with("Kastell/kastell.db"));
     }
 }
