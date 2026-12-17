@@ -107,7 +107,8 @@ fn cancel_closes_the_dialog(cx: &mut TestAppContext) {
 #[track_caller]
 fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     cx.executor().allow_parking();
-    for _ in 0..200 {
+    // Generous: CI runs the UI tests in parallel against one shared server.
+    for _ in 0..600 {
         cx.run_until_parked();
         if done(cx) {
             return;
@@ -1543,10 +1544,14 @@ fn shares_a_calendar_with_another_user(cx: &mut TestAppContext) {
         cx.update(|cx| {
             let view = view(&main, cx);
             let view = view.read(cx);
-            !view.is_busy() && view.shares().len() == 1
+            !view.is_busy() && (view.shares().len() == 1 || view.error().is_some())
         })
     });
-    cx.update(|cx| assert_eq!(view(&main, cx).read(cx).error(), None));
+    cx.update(|cx| {
+        let view = view(&main, cx);
+        assert_eq!(view.read(cx).error(), None, "sharing failed");
+        assert_eq!(view.read(cx).shares().len(), 1);
+    });
     cx.run_until_parked();
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
