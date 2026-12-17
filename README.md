@@ -58,6 +58,9 @@ calendars and contacts sync over one protocol without extra setup.
 - "Report spam" and "Not spam" in the toolbar, the context menu and for
   several conversations at once. They set `$junk`/`$notjunk` and move the
   mail, so Stalwart's spam filter learns from them.
+- Quick actions: under the mouse, a row of the message list shows small
+  buttons in place of the time (by default star and delete; reply, reply
+  all, read/unread, archive and spam can be added under Appearance).
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.

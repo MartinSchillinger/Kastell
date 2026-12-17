@@ -8,8 +8,9 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
-    Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
+    Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight,
+    IntoElement, ParentElement, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div,
+    ease_in_out, prelude::*, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
 use std::collections::HashMap;
@@ -25,7 +26,7 @@ use crate::a11y::Pressable;
 use crate::compose_view::ComposeMode;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
-use crate::list_settings::{Density, list_settings, update_list_settings};
+use crate::list_settings::{Density, QuickAction, list_settings, update_list_settings};
 use crate::main_window::avatar;
 use crate::reader::{self, Body, MessageView};
 use crate::state::AppState;
@@ -349,10 +350,17 @@ pub struct MailView {
     /// An answer asked for from the context menu, written once the
     /// conversation is loaded.
     pending_reply: Option<(String, ReplyKind)>,
+    /// The row under the mouse: it shows its quick actions in place of the time.
+    hovered_row: Option<String>,
+    /// The row the mouse just left: its time fades back in.
+    left_row: Option<String>,
     _search_subscription: Subscription,
 }
 
 impl EventEmitter<MailViewEvent> for MailView {}
+
+/// How long the time and the quick actions of a row take to fade in.
+const QUICK_FADE: std::time::Duration = std::time::Duration::from_millis(150);
 
 impl MailView {
     pub fn new(account: Account, mailbox_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -388,10 +396,118 @@ impl MailView {
             checked: Vec::new(),
             anchor: None,
             pending_reply: None,
+            hovered_row: None,
+            left_row: None,
             _search_subscription: subscription,
         };
         this.refresh(cx);
         this
+    }
+
+    /// The row under the mouse, if any.
+    pub fn hovered_row(&self) -> Option<&str> {
+        self.hovered_row.as_deref()
+    }
+
+    /// Follows the mouse over the rows of the list.
+    pub fn hover_row(&mut self, row: &str, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.hovered_row = Some(row.to_owned());
+        } else if self.hovered_row.as_deref() == Some(row) {
+            self.hovered_row = None;
+            self.left_row = Some(row.to_owned());
+        } else {
+            return;
+        }
+        cx.notify();
+    }
+
+    /// Runs a quick action of a row on that row's conversation.
+    pub fn run_quick_action(&mut self, action: QuickAction, thread_id: String, cx: &mut Context<Self>) {
+        let entries: Vec<&ListingEntry> = self.listing.iter().filter(|e| e.email.thread_id == thread_id).collect();
+        let unread = entries.iter().any(|e| e.email.is_unread());
+        let flagged = !entries.is_empty() && entries.iter().all(|e| e.email.is_flagged());
+        let ids = vec![thread_id.clone()];
+        match action {
+            QuickAction::Reply => self.answer_thread(thread_id, ReplyKind::Reply, cx),
+            QuickAction::ReplyAll => self.answer_thread(thread_id, ReplyKind::ReplyAll, cx),
+            QuickAction::Read => self.set_threads_keyword(ids, keyword::SEEN, unread, cx),
+            QuickAction::Flag => self.set_threads_keyword(ids, keyword::FLAGGED, !flagged, cx),
+            QuickAction::Archive => {
+                if let Some(archive) = self.quick_archive() {
+                    self.move_threads(ids, archive, cx);
+                }
+            }
+            QuickAction::Junk => {
+                let in_junk = self.searching.is_none() && self.is_junk(&self.mailbox_id);
+                self.mark_junk(ids, !in_junk, cx);
+            }
+            QuickAction::Delete => self.delete_threads(ids, cx),
+        }
+    }
+
+    /// Where the archive quick action moves to: the archive, unless the list
+    /// already shows it.
+    fn quick_archive(&self) -> Option<String> {
+        let source = if self.searching.is_none() { Some(&self.mailbox_id) } else { None };
+        self.mailbox_with_role(MailboxRole::Archive).filter(|m| Some(&m.id) != source).map(|m| m.id.clone())
+    }
+
+    /// The buttons that take the place of the time while the mouse is over a row.
+    fn render_quick_actions(&self, email: &Email, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let actions = list_settings(cx).quick_actions;
+        let in_junk = self.searching.is_none() && self.is_junk(&self.mailbox_id);
+        let has_archive = self.quick_archive().is_some();
+        let flagged = email.is_flagged();
+        let mut row = div()
+            .id(SharedString::from(format!("quick-actions-{}", email.thread_id)))
+            .role(Role::Toolbar)
+            .test_support()
+            .aria_label(t(cx, "quick-actions-label"))
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .h_4();
+        let mut any = false;
+        for action in actions.iter() {
+            let (icon, key) = match action {
+                QuickAction::Reply => (IconName::Reply, "reader-reply"),
+                QuickAction::ReplyAll => (IconName::ReplyAll, "reader-reply-all"),
+                QuickAction::Read if email.is_unread() => (IconName::MailOpen, "selection-read"),
+                QuickAction::Read => (IconName::Mail, "action-unread"),
+                QuickAction::Flag if flagged => (IconName::StarFill, "action-unflag"),
+                QuickAction::Flag => (IconName::Star, "action-flag"),
+                QuickAction::Archive if !has_archive => continue,
+                QuickAction::Archive => (IconName::Archive, "action-archive"),
+                QuickAction::Junk if in_junk => (IconName::ShieldCheck, "action-not-junk"),
+                QuickAction::Junk => (IconName::ShieldAlert, "action-junk"),
+                QuickAction::Delete => (IconName::Trash, "action-delete"),
+            };
+            any = true;
+            let label = t(cx, key);
+            let thread_id = email.thread_id.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!("quick-{}-{}", action.as_str(), email.thread_id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(icon))
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // The row itself must not open the conversation.
+                        cx.stop_propagation();
+                        this.run_quick_action(action, thread_id.clone(), cx);
+                    })),
+            );
+        }
+        any.then(|| {
+            row.with_animation(
+                SharedString::from(format!("quick-in-{}", email.thread_id)),
+                Animation::new(QUICK_FADE).with_easing(ease_in_out),
+                |row, delta| row.opacity(delta),
+            )
+            .into_any_element()
+        })
     }
 
     pub fn is_loading(&self) -> bool {
@@ -1680,9 +1796,14 @@ impl MailView {
                 .then(|| Icon::new(IconName::Paperclip).xsmall().text_color(theme.muted_foreground));
             let flag = email.is_flagged().then(|| Icon::new(IconName::StarFill).small().text_color(theme.warning));
             let date_color = if unread { theme.primary } else { theme.muted_foreground };
+            let hovered = self.hovered_row.as_deref() == Some(row_id.as_str());
+            let quick = if hovered { self.render_quick_actions(email, cx) } else { None };
+            let just_left = self.left_row.as_deref() == Some(row_id.as_str());
+            let hover_key = row_id.clone();
             list = list.child(
                 div()
                     .id(SharedString::from(row_id))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover_row(&hover_key, *hovered, cx)))
                     .pressable(cx)
                     .role(Role::ListItem)
                     .test_support()
@@ -1758,14 +1879,30 @@ impl MailView {
                                             })
                                             .children(count),
                                     )
-                                    .child(
-                                        div()
-                                            .flex_none()
-                                            .text_xs()
-                                            .text_color(date_color)
-                                            .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                            .child(format::short_date(&email.received_at, language, now, &tz)),
-                                    ),
+                                    .child(match quick {
+                                        Some(actions) => actions,
+                                        None => {
+                                            let date = div()
+                                                .id(SharedString::from(format!("list-date-{}", email.id)))
+                                                .role(Role::Paragraph)
+                                                .test_support()
+                                                .flex_none()
+                                                .text_xs()
+                                                .text_color(date_color)
+                                                .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                                .child(format::short_date(&email.received_at, language, now, &tz));
+                                            if just_left {
+                                                date.with_animation(
+                                                    SharedString::from(format!("date-in-{}", email.id)),
+                                                    Animation::new(QUICK_FADE).with_easing(ease_in_out),
+                                                    |date, delta| date.opacity(delta),
+                                                )
+                                                .into_any_element()
+                                            } else {
+                                                date.into_any_element()
+                                            }
+                                        }
+                                    }),
                             )
                             .child(
                                 div()
