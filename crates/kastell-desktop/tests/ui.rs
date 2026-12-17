@@ -191,7 +191,6 @@ fn adds_a_stalwart_account_through_the_dialog(cx: &mut TestAppContext) {
 /// provider that Kastell cannot find on its own.
 #[gpui_kit::test]
 fn adds_an_imap_account_by_hand(cx: &mut TestAppContext) {
-    kastell_desktop::flow::enable_imap();
     let (Ok(imap), Ok(smtp), Ok(email), Ok(password)) = (
         std::env::var("KASTELL_TEST_IMAP"),
         std::env::var("KASTELL_TEST_SMTP"),

@@ -248,14 +248,12 @@ impl AddAccountView {
                         .label(t(cx, "add-account-check-server"))
                         .on_click(cx.listener(|this, _, _, cx| this.submit_server(cx))),
                 )
-                .when(crate::flow::imap_enabled(), |el| {
-                    el.child(Button::new("enter-imap").ghost().label(t(cx, "add-account-imap-button")).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.flow.enter_imap();
-                            cx.notify();
-                        }),
-                    ))
-                })
+                .child(Button::new("enter-imap").ghost().label(t(cx, "add-account-imap-button")).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.flow.enter_imap();
+                        cx.notify();
+                    },
+                )))
                 .into_any_element(),
             Step::ManualImap { error, .. } => body
                 .child(div().text_sm().child(t(cx, "add-account-imap-hint")))

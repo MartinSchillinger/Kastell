@@ -7,20 +7,6 @@ use kastell_core::mail_settings::{self, ImapSettings};
 use kastell_core::oauth::ServerMetadata;
 use url::Url;
 
-/// Whether IMAP accounts can be added. They are still being built (0.6.0),
-/// so releases before that keep them hidden unless the environment variable
-/// `KASTELL_EXPERIMENTAL_IMAP` is set, or a test turns them on.
-pub fn imap_enabled() -> bool {
-    IMAP.load(std::sync::atomic::Ordering::Relaxed) || std::env::var_os("KASTELL_EXPERIMENTAL_IMAP").is_some()
-}
-
-/// Turns IMAP accounts on for this process (tests).
-pub fn enable_imap() {
-    IMAP.store(true, std::sync::atomic::Ordering::Relaxed);
-}
-
-static IMAP: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
 /// An error shown in the dialog. Each maps to a translation key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlowError {
@@ -135,10 +121,7 @@ impl AddAccountFlow {
                 Some(SignIn::OAuth(metadata)) => Step::ChooseSignIn { email, discovery, metadata: *metadata },
                 _ => Step::Password { email, server: Found::Jmap(discovery), error: None },
             },
-            Ok(server @ Found::Imap(_)) if imap_enabled() => Step::Password { email, server, error: None },
-            Ok(Found::Imap(_)) => {
-                Step::Manual { error: Some(FlowError::ServerNotFound { domain: email.domain().to_owned() }), email }
-            }
+            Ok(server @ Found::Imap(_)) => Step::Password { email, server, error: None },
             Err(error) => Step::Manual { error: Some(FlowError::from_core(&error, &email)), email },
         };
     }
@@ -146,9 +129,6 @@ impl AddAccountFlow {
     /// The user wants to enter IMAP and SMTP servers instead of a JMAP
     /// server.
     pub fn enter_imap(&mut self) {
-        if !imap_enabled() {
-            return;
-        }
         if let Step::Manual { email, .. } = &self.step {
             self.step = Step::ManualImap { email: email.clone(), error: None };
         }
@@ -326,7 +306,6 @@ mod tests {
 
     #[test]
     fn imap_servers_go_straight_to_the_password() {
-        enable_imap();
         let mut flow = AddAccountFlow::default();
         let email = flow.submit_email("ada@gmail.com").unwrap();
         let settings = mail_settings::known_provider(&email).unwrap();
@@ -342,7 +321,6 @@ mod tests {
 
     #[test]
     fn imap_servers_can_be_typed_in() {
-        enable_imap();
         let mut flow = AddAccountFlow::default();
         flow.submit_email("ada@example.org");
         flow.discovery_finished(Err(kastell_core::Error::ServerNotFound("ada@example.org".into())));
