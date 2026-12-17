@@ -105,6 +105,13 @@ pub struct ThreadIndex {
     pub roots: HashMap<u32, String>,
 }
 
+/// How long one IDLE lasts before it is renewed: servers may end it after
+/// 30 minutes (RFC 2177).
+const IDLE_RENEW: std::time::Duration = std::time::Duration::from_secs(25 * 60);
+
+/// How often servers without IDLE are asked for news.
+const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(3 * 60);
+
 pub struct Connection {
     session: Session,
     capabilities: ImapCapabilities,
@@ -352,6 +359,36 @@ impl Connection {
         match self.session.append(mailbox, Some(flags), None, raw).await {
             Ok(()) => Ok(()),
             Err(error) => Err(self.fail(error)),
+        }
+    }
+
+    /// Waits on `mailbox` and calls `on_change` whenever the server reports
+    /// something there, until the connection fails. Uses IDLE (renewed
+    /// before servers give up on it); servers without IDLE are asked with
+    /// NOOP every few minutes. Takes the connection, which does nothing
+    /// else meanwhile.
+    pub async fn watch(self, mailbox: &str, on_change: impl Fn()) -> Result<()> {
+        let has_idle = self.has("IDLE");
+        let mut session = self.session;
+        session.select(mailbox).await.map_err(imap_error)?;
+        if !has_idle {
+            loop {
+                tokio::time::sleep(POLL_EVERY).await;
+                session.noop().await.map_err(imap_error)?;
+                on_change();
+            }
+        }
+        loop {
+            let mut handle = session.idle();
+            handle.init().await.map_err(imap_error)?;
+            let response = {
+                let (wait, _stop) = handle.wait_with_timeout(IDLE_RENEW);
+                wait.await.map_err(imap_error)?
+            };
+            session = handle.done().await.map_err(imap_error)?;
+            if matches!(response, async_imap::extensions::idle::IdleResponse::NewData(_)) {
+                on_change();
+            }
         }
     }
 

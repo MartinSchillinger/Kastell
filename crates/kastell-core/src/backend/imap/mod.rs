@@ -6,7 +6,8 @@
 //! conversations are grouped by the first message id in `References`.
 //! Sending goes over SMTP ([`smtp`]); the copy for the sent folder is
 //! stored with APPEND. Undo send holds the message back in Kastell (see
-//! [`ImapBackend::send`]). IDLE push follows in a later step.
+//! [`ImapBackend::send`]). Push comes from IDLE on the inbox
+//! ([`ImapBackend::watch`]).
 
 mod connection;
 pub mod convert;
@@ -84,6 +85,13 @@ impl ImapBackend {
     pub async fn check(config: &ImapConfig) -> Result<()> {
         Connection::open(config).await?.logout().await;
         Ok(())
+    }
+
+    /// Watches the inbox on a connection of its own (IDLE) and calls
+    /// `on_change` when something happens there, until the connection
+    /// fails. Other folders are brought up to date by the regular sync.
+    pub async fn watch(config: &ImapConfig, on_change: impl Fn()) -> Result<()> {
+        Connection::open(config).await?.watch("INBOX", on_change).await
     }
 
     async fn connection(&self) -> Result<tokio::sync::MutexGuard<'_, Option<Connection>>> {
@@ -575,8 +583,10 @@ fn not_yet(what: &str) -> Error {
 
 impl MailBackend for ImapBackend {
     fn capabilities(&self) -> Capabilities {
-        // IDLE push, sending and Sieve come with the next steps.
-        Capabilities::default()
+        // Push through IDLE on the inbox (polling where the server has no
+        // IDLE). Undo send is held back in Kastell, not on the server.
+        // Sieve comes with a later step.
+        Capabilities { push: true, ..Capabilities::default() }
     }
 
     fn mailboxes(&self) -> BoxFuture<'_, Result<Vec<Mailbox>>> {
