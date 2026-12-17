@@ -800,6 +800,51 @@ mod sending {
         kastell.discard_draft(&account, &sent.email_id).await.unwrap();
         assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await);
     }
+
+    /// The server encrypts stored mail with the account's own key, and
+    /// Kastell still reads it. Runs on a user of its own, so the other
+    /// tests keep reading plain mail.
+    #[tokio::test]
+    async fn stores_mail_encrypted_and_shows_the_quota() {
+        use kastell_core::jmap::StorageEncryption;
+        use kastell_core::service::StorageKey;
+        let Some(server) = server() else { return };
+        let Ok(email) = std::env::var("KASTELL_TEST_VAULT_EMAIL") else { return };
+        let server = Server { email, ..server };
+        let (kastell, account) = signed_in(&server).await;
+
+        let quotas = kastell.quotas(&account).await.unwrap();
+        assert_eq!(quotas.len(), 1, "{quotas:?}");
+        assert_eq!(quotas[0].limit(), Some(50 * 1024 * 1024));
+
+        let key = match kastell.openpgp_key(account.id).unwrap() {
+            Some(key) => key,
+            None => kastell.create_openpgp_key(&account).unwrap(),
+        };
+        kastell.enable_storage_encryption(&account, StorageKey::OpenPgp).await.unwrap();
+        // Enabling twice reuses the key the server already has.
+        kastell.enable_storage_encryption(&account, StorageKey::OpenPgp).await.unwrap();
+        match kastell.storage_encryption(&account).await.unwrap() {
+            StorageEncryption::Enabled { fingerprints, key_type } => {
+                assert!(fingerprints.iter().any(|f| f.eq_ignore_ascii_case(&key.fingerprint())), "{fingerprints:?}");
+                assert!(key_type.contains("OpenPGP"), "{key_type}");
+            }
+            other => panic!("not enabled: {other:?}"),
+        }
+
+        let subject = format!("Tresor {}", tag());
+        let draft = draft_to_self(&kastell, &account, &server, &subject).await;
+        kastell.send(&account, &draft, 0).await.unwrap();
+        let stored = wait_for(&kastell, &account, MailboxRole::Inbox, &subject).await;
+        let stored = kastell.email(&account, &stored.id).await.unwrap().unwrap();
+        let opened = kastell.open_protected(&account, &stored).await.unwrap().expect("the stored mail is encrypted");
+        assert!(opened.encrypted);
+        assert!(opened.text.unwrap_or_default().contains("Hallo!"));
+
+        kastell.disable_storage_encryption(&account).await.unwrap();
+        assert_eq!(kastell.storage_encryption(&account).await.unwrap(), StorageEncryption::Disabled);
+        assert!(kastell.quotas(&account).await.unwrap()[0].used > 0, "the mail takes space");
+    }
 }
 
 mod contacts {

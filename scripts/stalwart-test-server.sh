@@ -13,6 +13,9 @@ ADMIN_PW=kastell-bootstrap-pw
 USER_NAME=martin
 USER_PW=kastell-test-pw
 PEER_NAME=bea
+# Stores its mail encrypted in the encryption-at-rest tests, so that the
+# others can keep reading theirs.
+VAULT_NAME=cleo
 DOMAIN=kastell.test
 
 if [[ "${1:-start}" == "stop" ]]; then
@@ -54,11 +57,18 @@ domain_id=$(jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:j
   "methodCalls":[["x:Domain/query",{},"a"]]}' |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["methodResponses"][0][1]["ids"][0])')
 
-# The second user organizes meetings in the invitation tests.
-for name in "$USER_NAME" "$PEER_NAME"; do
+# The second user organizes meetings in the invitation tests. The quotas
+# (bytes) give the storage display something to show.
+for user in "$USER_NAME:1073741824" "$PEER_NAME:0" "$VAULT_NAME:52428800"; do
+  name=${user%%:*} quota=${user#*:}
   jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
     "methodCalls":[["x:Account/set",{"create":{"u":{"@type":"User","name":"'"$name"'",
-    "domainId":"'"$domain_id"'","credentials":{"0":{"@type":"Password","secret":"'"$USER_PW"'"}}}}},"c1"]]}' >/dev/null
+    "domainId":"'"$domain_id"'","quotas":{"maxDiskQuota":'"$quota"'},
+    "credentials":{"0":{"@type":"Password","secret":"'"$USER_PW"'"}}}}},"c1"]]}' |
+    python3 -c 'import json,sys
+args = json.load(sys.stdin)["methodResponses"][0][1]
+if not args.get("created"):
+    sys.exit(f"Stalwart refused a test user: {args}")'
 done
 
 # Let users find each other by address, so calendars can be shared from
@@ -88,4 +98,5 @@ KASTELL_TEST_JMAP_URL=https://localhost/.well-known/jmap
 KASTELL_TEST_EMAIL=$USER_NAME@$DOMAIN
 KASTELL_TEST_PASSWORD=$USER_PW
 KASTELL_TEST_PEER_EMAIL=$PEER_NAME@$DOMAIN
+KASTELL_TEST_VAULT_EMAIL=$VAULT_NAME@$DOMAIN
 VARS

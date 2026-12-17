@@ -1,7 +1,8 @@
 //! The encryption settings of an account: the own OpenPGP key (create,
 //! import, back up, remove), the public keys of correspondents, and the
 //! same for S/MIME (certificate from a .p12 file, certificates of others,
-//! CAs to trust).
+//! CAs to trust), and letting the server store incoming mail encrypted
+//! with the own key.
 
 use std::path::PathBuf;
 
@@ -17,6 +18,8 @@ use kastell_core::account::Account;
 use kastell_core::crypto::keys::Source;
 use kastell_core::crypto::openpgp::Certificate;
 use kastell_core::crypto::smime::SmimeCertificate;
+use kastell_core::jmap::StorageEncryption;
+use kastell_core::service::StorageKey;
 
 use crate::account_settings::settings_card;
 use crate::i18n::{t, t_args};
@@ -47,6 +50,11 @@ pub struct EncryptionView {
     confirm_remove_smime: bool,
     /// The password of a .p12 file to import.
     smime_password: Entity<InputState>,
+    /// Whether the server stores mail encrypted; `None` until it answered.
+    storage: Option<StorageEncryption>,
+    /// The key chosen for storage encryption, waiting for confirmation.
+    confirm_storage: Option<StorageKey>,
+    storage_busy: bool,
 }
 
 impl EncryptionView {
@@ -67,9 +75,95 @@ impl EncryptionView {
             smime_certificates: Vec::new(),
             confirm_remove_smime: false,
             smime_password,
+            storage: None,
+            confirm_storage: None,
+            storage_busy: false,
         };
         this.reload(cx);
+        this.load_storage(cx);
         this
+    }
+
+    pub fn storage(&self) -> Option<&StorageEncryption> {
+        self.storage.as_ref()
+    }
+
+    pub fn is_storage_busy(&self) -> bool {
+        self.storage_busy
+    }
+
+    /// Asks the server whether it stores the account's mail encrypted.
+    fn load_storage(&mut self, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move { core.storage_encryption(&account).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.storage_busy = false;
+                match result {
+                    Ok(storage) => this.storage = Some(storage),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read the storage encryption");
+                        this.storage = Some(StorageEncryption::Unsupported);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Lets the server encrypt stored mail with the own key, after a
+    /// second click: without the secret key that mail is lost.
+    pub fn enable_storage(&mut self, key: StorageKey, cx: &mut Context<Self>) {
+        if self.confirm_storage != Some(key) {
+            self.confirm_storage = Some(key);
+            cx.notify();
+            return;
+        }
+        self.confirm_storage = None;
+        self.change_storage(Some(key), cx);
+    }
+
+    pub fn disable_storage(&mut self, cx: &mut Context<Self>) {
+        self.change_storage(None, cx);
+    }
+
+    fn change_storage(&mut self, key: Option<StorageKey>, cx: &mut Context<Self>) {
+        if self.storage_busy {
+            return;
+        }
+        self.storage_busy = true;
+        self.notice = None;
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move {
+            match key {
+                Some(key) => core.enable_storage_encryption(&account, key).await,
+                None => core.disable_storage_encryption(&account).await,
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                let done = if key.is_some() { "storage-enabled" } else { "storage-disabled" };
+                if let Err(error) = &result {
+                    this.storage_busy = false;
+                    this.notice = Some(Notice::Failed(t_args(cx, "error-generic", &[("details", &error.to_string())])));
+                } else {
+                    this.notice = Some(Notice::Done(t(cx, done)));
+                    this.load_storage(cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     fn reload(&mut self, cx: &mut Context<Self>) {
@@ -676,6 +770,140 @@ impl EncryptionView {
     }
 }
 
+impl EncryptionView {
+    /// Whether the key the server encrypts with is one Kastell holds.
+    fn holds_key(&self, fingerprints: &[String]) -> bool {
+        let own =
+            [self.key.as_ref().map(Certificate::fingerprint), self.smime.as_ref().map(SmimeCertificate::fingerprint)];
+        fingerprints.iter().any(|f| own.iter().flatten().any(|o| o.eq_ignore_ascii_case(f)))
+    }
+
+    fn render_storage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let storage = self.storage.as_ref()?;
+        let theme = cx.theme().clone();
+        let busy = self.storage_busy;
+        let muted = |text: SharedString| div().text_sm().text_color(theme.muted_foreground).child(text);
+        let content = match storage {
+            StorageEncryption::Unsupported => return None,
+            StorageEncryption::Enabled { fingerprints, key_type } => {
+                let fingerprint = fingerprints.first().map(|f| format_fingerprint(f)).unwrap_or_default();
+                let status = t_args(cx, "storage-on", &[("key", key_type), ("fingerprint", &fingerprint)]);
+                let foreign = (!self.holds_key(fingerprints)).then(|| {
+                    let text = t(cx, "storage-foreign-key");
+                    div()
+                        .id("storage-foreign-key")
+                        .role(Role::Alert)
+                        .test_support()
+                        .aria_label(text.clone())
+                        .text_sm()
+                        .text_color(theme.danger)
+                        .child(text)
+                });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .id("storage-status")
+                            .role(Role::Status)
+                            .test_support()
+                            .aria_label(status.clone())
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(Icon::new(IconName::Lock).text_color(theme.success))
+                            .child(div().text_sm().child(status)),
+                    )
+                    .children(foreign)
+                    .child(muted(t(cx, "storage-off-hint")))
+                    .child(
+                        div().child(
+                            Button::new("storage-disable")
+                                .label(t(cx, "storage-disable"))
+                                .loading(busy)
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.disable_storage(cx))),
+                        ),
+                    )
+                    .into_any_element()
+            }
+            StorageEncryption::Disabled => {
+                let mut choices: Vec<(StorageKey, &'static str)> = Vec::new();
+                if self.key.is_some() {
+                    choices.push((StorageKey::OpenPgp, "storage-enable-openpgp"));
+                }
+                if self.smime.is_some() {
+                    choices.push((StorageKey::Smime, "storage-enable-smime"));
+                }
+                let body = if let Some(key) = self.confirm_storage {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_3()
+                        .child(
+                            div()
+                                .id("storage-confirm-text")
+                                .role(Role::Alert)
+                                .test_support()
+                                .aria_label(t(cx, "storage-confirm-text"))
+                                .text_sm()
+                                .child(t(cx, "storage-confirm-text")),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .gap_2()
+                                .child(
+                                    Button::new("storage-confirm")
+                                        .primary()
+                                        .label(t(cx, "storage-confirm"))
+                                        .loading(busy)
+                                        .disabled(busy)
+                                        .on_click(cx.listener(move |this, _, _, cx| this.enable_storage(key, cx))),
+                                )
+                                .child(
+                                    Button::new("storage-cancel").ghost().label(t(cx, "add-account-cancel")).on_click(
+                                        cx.listener(|this, _, _, cx| {
+                                            this.confirm_storage = None;
+                                            cx.notify();
+                                        }),
+                                    ),
+                                ),
+                        )
+                        .into_any_element()
+                } else if choices.is_empty() {
+                    muted(t(cx, "storage-needs-key")).into_any_element()
+                } else {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .children(choices.into_iter().map(|(key, id)| {
+                            Button::new(id)
+                                .icon(Icon::new(IconName::Lock))
+                                .label(t(cx, id))
+                                .disabled(busy)
+                                .on_click(cx.listener(move |this, _, _, cx| this.enable_storage(key, cx)))
+                        }))
+                        .into_any_element()
+                };
+                div().flex().flex_col().gap_4().child(muted(t(cx, "storage-caveats"))).child(body).into_any_element()
+            }
+        };
+        Some(
+            settings_card(
+                "storage-encryption",
+                t(cx, "storage-encryption-card"),
+                Some(t(cx, "storage-intro")),
+                content,
+                cx,
+            )
+            .into_any_element(),
+        )
+    }
+}
+
 impl Render for EncryptionView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -702,5 +930,6 @@ impl Render for EncryptionView {
             .child(self.render_certificates(cx))
             .child(self.render_smime(cx))
             .child(self.render_smime_certificates(cx))
+            .children(self.render_storage(cx))
     }
 }

@@ -13,6 +13,7 @@ mod invitation;
 mod mailbox;
 mod push;
 mod session;
+mod storage;
 mod submission;
 
 pub use calendar::{
@@ -30,6 +31,7 @@ pub use invitation::{Invitation, Method, Reply, invitation_part};
 pub use mailbox::{Mailbox, MailboxRole, sort_for_display, tree as mailbox_tree};
 pub use push::{PushTransport, SseEvent, SseParser, StateChange};
 pub use session::{Session, SessionAccount};
+pub use storage::{NEARLY_FULL, Quota, StorageEncryption};
 pub use submission::{Identity, SentMessage, UploadedBlob};
 
 /// Capability URIs used by Kastell.
@@ -44,4 +46,7 @@ pub mod capability {
     pub const SIEVE: &str = "urn:ietf:params:jmap:sieve";
     pub const WEBSOCKET: &str = "urn:ietf:params:jmap:websocket";
     pub const VACATION: &str = "urn:ietf:params:jmap:vacationresponse";
+    pub const QUOTA: &str = "urn:ietf:params:jmap:quota";
+    /// Stalwart's own objects, such as account settings.
+    pub const STALWART: &str = "urn:stalwart:jmap";
 }

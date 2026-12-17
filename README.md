@@ -52,6 +52,12 @@ calendars and contacts sync over one protocol without extra setup.
   CAs and any CA you import. When an account has both OpenPGP and S/MIME,
   a switch in the editor picks one; replies follow the original. Tested
   against OpenSSL in both directions.
+- Encryption at rest on Stalwart: from the encryption settings, the server
+  can be told to encrypt every incoming message with the account's own
+  OpenPGP key or S/MIME certificate before storing it. Kastell decrypts
+  that mail like any other encrypted mail.
+- The account settings show how much of the server's storage the account
+  uses (JMAP Quotas), with a warning from 90 % on.
 - Meeting invitations show as a card in the message with Accept, Maybe and
   Decline. The answer goes into the calendar and to the organizer (the
   server sends it); cancelled meetings can be removed from the calendar.
