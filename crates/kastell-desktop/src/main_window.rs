@@ -2,6 +2,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::command::{Command, CommandState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
@@ -2064,12 +2065,38 @@ impl MainWindow {
             div().w_full().flex().gap_3().children(options),
             cx,
         );
+        let chosen = crate::list_settings::list_settings(cx).quick_actions;
+        let actions = crate::list_settings::QuickAction::ALL.map(|action| {
+            let key = match action {
+                crate::list_settings::QuickAction::Reply => "reader-reply",
+                crate::list_settings::QuickAction::ReplyAll => "reader-reply-all",
+                crate::list_settings::QuickAction::Read => "quick-action-read",
+                crate::list_settings::QuickAction::Flag => "action-flag",
+                crate::list_settings::QuickAction::Archive => "action-archive",
+                crate::list_settings::QuickAction::Junk => "action-junk",
+                crate::list_settings::QuickAction::Delete => "action-delete",
+            };
+            Checkbox::new(SharedString::from(format!("quick-action-option-{}", action.as_str())))
+                .label(t(cx, key))
+                .checked(chosen.contains(action))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    crate::list_settings::update_list_settings(cx, |settings| settings.quick_actions.toggle(action));
+                    cx.notify();
+                }))
+        });
+        let quick = settings_card(
+            "quick-actions-settings",
+            t(cx, "quick-actions-card"),
+            Some(t(cx, "quick-actions-hint")),
+            div().flex().flex_col().gap_2().children(actions),
+            cx,
+        );
         settings_page(
             "appearance-page",
             t(cx, "appearance-label"),
             t(cx, "appearance-label"),
             None,
-            vec![card.into_any_element()],
+            vec![card.into_any_element(), quick.into_any_element()],
             cx,
         )
     }

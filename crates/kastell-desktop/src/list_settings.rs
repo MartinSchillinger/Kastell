@@ -1,4 +1,5 @@
-//! How the message list looks: density, quick filter and grouping. The
+//! How the message list looks: density, quick filter, grouping and the
+//! quick actions that show on a row under the mouse. The
 //! choice holds for every mailbox and is kept next to the database.
 
 use std::path::PathBuf;
@@ -34,12 +35,98 @@ impl Density {
     }
 }
 
+/// A small button that takes the place of a row's time while the mouse is
+/// over the row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum QuickAction {
+    Reply,
+    ReplyAll,
+    Read,
+    Flag,
+    Archive,
+    Junk,
+    Delete,
+}
+
+impl QuickAction {
+    /// Every action, in the order the row shows them.
+    pub const ALL: [QuickAction; 7] = [
+        QuickAction::Reply,
+        QuickAction::ReplyAll,
+        QuickAction::Read,
+        QuickAction::Flag,
+        QuickAction::Archive,
+        QuickAction::Junk,
+        QuickAction::Delete,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            QuickAction::Reply => "reply",
+            QuickAction::ReplyAll => "reply-all",
+            QuickAction::Read => "read",
+            QuickAction::Flag => "flag",
+            QuickAction::Archive => "archive",
+            QuickAction::Junk => "junk",
+            QuickAction::Delete => "delete",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|a| a.as_str() == value.trim())
+    }
+}
+
+/// The chosen quick actions, always in the order of [`QuickAction::ALL`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QuickActions(Vec<QuickAction>);
+
+impl Default for QuickActions {
+    fn default() -> Self {
+        Self(vec![QuickAction::Flag, QuickAction::Delete])
+    }
+}
+
+impl QuickActions {
+    pub fn new(actions: impl IntoIterator<Item = QuickAction>) -> Self {
+        let chosen: Vec<QuickAction> = actions.into_iter().collect();
+        Self(QuickAction::ALL.into_iter().filter(|a| chosen.contains(a)).collect())
+    }
+
+    pub fn contains(&self, action: QuickAction) -> bool {
+        self.0.contains(&action)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = QuickAction> + '_ {
+        self.0.iter().copied()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// Adds the action, or takes it away.
+    pub fn toggle(&mut self, action: QuickAction) {
+        let on = !self.contains(action);
+        *self = Self::new(self.iter().filter(|a| *a != action).chain(on.then_some(action)));
+    }
+
+    fn parse(value: &str) -> Self {
+        Self::new(value.split(',').filter_map(QuickAction::parse))
+    }
+
+    fn to_text(&self) -> String {
+        self.iter().map(QuickAction::as_str).collect::<Vec<_>>().join(",")
+    }
+}
+
 /// The user's list choices, and where they are saved. Tests run without a
 /// file, so their choice lasts only as long as the app.
 #[derive(Debug, Clone, Default)]
 pub struct ListSettings {
     pub density: Density,
     pub options: ListOptions,
+    pub quick_actions: QuickActions,
     pub path: Option<PathBuf>,
 }
 
@@ -66,6 +153,7 @@ impl ListSettings {
                 "density" => settings.density = Density::parse(value).unwrap_or_default(),
                 "filter" => settings.options.filter = QuickFilter::parse(value).unwrap_or_default(),
                 "grouped" => settings.options.grouped = value.trim() != "false",
+                "quick_actions" => settings.quick_actions = QuickActions::parse(value),
                 _ => {}
             }
         }
@@ -74,10 +162,11 @@ impl ListSettings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "density={}\nfilter={}\ngrouped={}\n",
+            "density={}\nfilter={}\ngrouped={}\nquick_actions={}\n",
             self.density.as_str(),
             self.options.filter.as_str(),
-            self.options.grouped
+            self.options.grouped,
+            self.quick_actions.to_text()
         )
     }
 
@@ -111,10 +200,27 @@ mod tests {
         let settings = ListSettings {
             density: Density::Compact,
             options: ListOptions { filter: QuickFilter::Flagged, grouped: false },
+            quick_actions: QuickActions::new([QuickAction::Delete, QuickAction::ReplyAll]),
             path: None,
         };
         let read = ListSettings::parse(&settings.to_text());
         assert_eq!((read.density, read.options), (settings.density, settings.options));
+        assert_eq!(read.quick_actions, settings.quick_actions);
+        assert_eq!(read.quick_actions.iter().collect::<Vec<_>>(), [QuickAction::ReplyAll, QuickAction::Delete]);
+    }
+
+    #[test]
+    fn quick_actions_can_be_chosen_and_all_turned_off() {
+        let mut actions = QuickActions::default();
+        assert_eq!(actions.iter().collect::<Vec<_>>(), [QuickAction::Flag, QuickAction::Delete]);
+        actions.toggle(QuickAction::Reply);
+        actions.toggle(QuickAction::Flag);
+        assert_eq!(actions.iter().collect::<Vec<_>>(), [QuickAction::Reply, QuickAction::Delete]);
+        actions.toggle(QuickAction::Reply);
+        actions.toggle(QuickAction::Delete);
+        assert!(actions.is_empty());
+        let settings = ListSettings { quick_actions: actions, ..Default::default() };
+        assert!(ListSettings::parse(&settings.to_text()).quick_actions.is_empty());
     }
 
     #[test]
@@ -122,5 +228,6 @@ mod tests {
         let read = ListSettings::parse("density=huge\nsomething=else\n");
         assert_eq!(read.density, Density::Medium);
         assert_eq!(read.options, ListOptions::default());
+        assert_eq!(read.quick_actions, QuickActions::default());
     }
 }

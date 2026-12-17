@@ -277,6 +277,10 @@ appearance-dark-hint = Immer dunkle Flächen und helle Schrift.
 settings-identities-card = Deine Absenderadressen
 mcp-card = Zugriff für Assistenten
 appearance-card = Farbschema
+quick-actions-card = Schnellaktionen in der Nachrichtenliste
+quick-actions-hint = Zeigt diese Knöpfe statt der Uhrzeit, solange die Maus über einer Nachricht steht.
+quick-action-read = Gelesen / ungelesen
+quick-actions-label = Schnellaktionen
 
 rules-loading = Lade vom Server …
 rules-saved = Gespeichert.

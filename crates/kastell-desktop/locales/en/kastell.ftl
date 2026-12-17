@@ -277,6 +277,10 @@ appearance-dark-hint = Always dark surfaces and light text.
 settings-identities-card = Your sender addresses
 mcp-card = Access for assistants
 appearance-card = Color scheme
+quick-actions-card = Quick actions in the message list
+quick-actions-hint = Shows these buttons in place of the time while the mouse is over a message.
+quick-action-read = Read / unread
+quick-actions-label = Quick actions
 
 rules-loading = Loading from the server …
 rules-saved = Saved.

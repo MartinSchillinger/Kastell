@@ -2754,6 +2754,110 @@ fn imports_an_smime_certificate_and_sends_encrypted_mail(cx: &mut TestAppContext
     });
 }
 
+/// Under the mouse a row swaps its time for quick actions; the settings
+/// choose which ones show.
+#[gpui_kit::test]
+fn shows_quick_actions_under_the_mouse(cx: &mut TestAppContext) {
+    use kastell_core::jmap::MailboxRole;
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let subject = format!("Schnell {tag}");
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let account = account.clone();
+        async move { core.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap() }
+    }));
+    deliver(&state, &account, &inbox, &subject);
+    let (window, main) = open_main_window_with(cx, state.clone());
+
+    // Choose "Reply" in addition to the default star and bin.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        window.click("settings-nav-appearance", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("quick-actions-settings").is_some());
+        window.click("quick-action-option-reply", cx);
+        window.render_frame(cx);
+        window.click("nav-mail", cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let chosen: Vec<_> = kastell_desktop::list_settings::list_settings(cx).quick_actions.iter().collect();
+        use kastell_desktop::list_settings::QuickAction;
+        assert_eq!(chosen, [QuickAction::Reply, QuickAction::Flag, QuickAction::Delete]);
+    });
+    let found = std::cell::RefCell::new(None);
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            let entry = view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject.as_str())).cloned();
+            let done = entry.is_some();
+            *found.borrow_mut() = entry;
+            done
+        })
+    });
+    let entry = found.into_inner().unwrap();
+    let (thread, email_id) = (entry.email.thread_id.clone(), entry.email.id.clone());
+    let row = format!("thread-{thread}");
+    let id = |name: &str| gpui_kit::SharedString::from(format!("{name}-{thread}"));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(gpui_kit::SharedString::from(format!("list-date-{email_id}"))).is_some());
+        assert!(window.try_find(id("quick-actions")).is_none());
+        window.hover(gpui_kit::SharedString::from(row.clone()), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(gpui_kit::SharedString::from(format!("list-date-{email_id}"))).is_none());
+        assert!(window.try_find(id("quick-reply")).is_some());
+        assert!(window.try_find(id("quick-reply-all")).is_none());
+        window.click(id("quick-flag"), cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(mail_view(&main, cx).read(cx).hovered_row(), Some(row.as_str())));
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            mail_view(&main, cx).read(cx).listing().iter().any(|e| e.email.thread_id == thread && e.email.is_flagged())
+        })
+    });
+    // The button acts on the row without opening the conversation.
+    cx.update(|cx| assert!(mail_view(&main, cx).read(cx).open_thread().is_none()));
+
+    // Leaving the row brings the time back.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.hover("search", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(id("quick-actions")).is_none());
+        assert!(window.try_find(gpui_kit::SharedString::from(format!("list-date-{email_id}"))).is_some());
+        window.hover(gpui_kit::SharedString::from(row.clone()), cx);
+        window.render_frame(cx);
+        window.click(id("quick-delete"), cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert!(!mail_view(&main, cx).read(cx).listing().iter().any(|e| e.email.thread_id == thread));
+    });
+    let in_trash = futures_block_on(state.run({
+        let (core, account, thread) = (state.core.clone(), account.clone(), thread.clone());
+        async move {
+            let trash = core.mailbox_with_role(&account, MailboxRole::Trash).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            for _ in 0..40 {
+                let members = client.thread_members(std::slice::from_ref(&thread)).await.unwrap();
+                if members.iter().any(|e| e.is_in(&trash)) {
+                    return true;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            false
+        }
+    }));
+    assert!(in_trash, "the bin moves the conversation to the trash");
+}
+
 /// An invitation shows as a card; answering it adds the meeting to the
 /// calendar with the answer.
 #[gpui_kit::test]
