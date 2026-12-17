@@ -24,7 +24,7 @@ pub use contact::{
 };
 pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, format_addresses, keyword};
 pub use filters::{Filters, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, parse_script, script};
-pub use mailbox::{Mailbox, MailboxRole, sort_for_display};
+pub use mailbox::{Mailbox, MailboxRole, sort_for_display, tree as mailbox_tree};
 pub use push::{SseEvent, SseParser, StateChange};
 pub use session::{Session, SessionAccount};
 pub use submission::{Identity, SentMessage, UploadedBlob};

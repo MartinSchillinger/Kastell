@@ -245,7 +245,7 @@ impl JmapClient {
     }
 }
 
-fn created_id(result: &Value, creation_id: &str) -> Result<String> {
+pub(super) fn created_id(result: &Value, creation_id: &str) -> Result<String> {
     result["created"][creation_id]["id"].as_str().map(str::to_owned).ok_or_else(|| Error::Jmap {
         kind: "serverFail".into(),
         description: format!("no id for created object {creation_id}"),

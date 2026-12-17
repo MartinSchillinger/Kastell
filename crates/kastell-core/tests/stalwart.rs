@@ -218,6 +218,42 @@ mod mail {
         assert!(!entry.email.is_unread(), "cache reflects the read state");
     }
 
+    /// Folders: create one with a subfolder, rename, mark all read, delete
+    /// (messages go to the trash first); system folders stay as they are.
+    #[tokio::test]
+    async fn manages_folders() {
+        let Some(server) = server() else { return };
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        let client = client(&server).await;
+        let tag = uuid_like();
+        let (parent, _) = kastell.create_mailbox(&account, &format!("Projekte {tag}"), None).await.unwrap();
+        let (child, mailboxes) =
+            kastell.create_mailbox(&account, &format!("Kunde {tag}"), Some(&parent)).await.unwrap();
+        assert_eq!(mailboxes.iter().find(|m| m.id == child).unwrap().parent_id.as_deref(), Some(parent.as_str()));
+
+        let message = create_email(&client, &child, &format!("Ordner {tag}"), "x", &format!("<f{tag}@k>"), None).await;
+        assert_eq!(kastell.mark_mailbox_read(&account, &child).await.unwrap(), 1);
+        assert!(!client.emails_with_bodies(std::slice::from_ref(&message)).await.unwrap()[0].is_unread());
+
+        let renamed = kastell.rename_mailbox(&account, &child, &format!("Kundin {tag}")).await.unwrap();
+        assert_eq!(renamed.iter().find(|m| m.id == child).unwrap().name, format!("Kundin {tag}"));
+        assert!(kastell.delete_mailbox(&account, &parent).await.is_err(), "a folder with subfolders stays");
+        let inbox = kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+        assert!(kastell.rename_mailbox(&account, &inbox, "Anders").await.is_err(), "system folders keep their name");
+
+        let left = kastell.delete_mailbox(&account, &child).await.unwrap();
+        assert!(left.iter().all(|m| m.id != child));
+        let trash = kastell.mailbox_with_role(&account, MailboxRole::Trash).await.unwrap();
+        let moved = client.emails_with_bodies(std::slice::from_ref(&message)).await.unwrap();
+        assert!(moved[0].is_in(&trash), "the message went to the trash");
+        kastell.delete_mailbox(&account, &parent).await.unwrap();
+    }
+
     /// Quick filters and the listing without conversations, in a mailbox of
     /// its own so other tests' messages don't get in the way.
     #[tokio::test]

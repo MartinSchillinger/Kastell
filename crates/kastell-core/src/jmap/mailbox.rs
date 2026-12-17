@@ -70,9 +70,41 @@ pub fn sort_for_display(mailboxes: &mut [Mailbox]) {
     });
 }
 
+/// The mailboxes as a tree for the sidebar: each with its depth, children
+/// right after their parent, in the order of the (sorted) list.
+pub fn tree(mailboxes: &[Mailbox]) -> Vec<(&Mailbox, usize)> {
+    fn add<'a>(all: &'a [Mailbox], parent: Option<&str>, depth: usize, out: &mut Vec<(&'a Mailbox, usize)>) {
+        for mailbox in all {
+            let is_child = match parent {
+                Some(parent) => mailbox.parent_id.as_deref() == Some(parent),
+                // Roots, and mailboxes whose parent is not in the list.
+                None => mailbox.parent_id.as_deref().is_none_or(|p| !all.iter().any(|m| m.id == p)),
+            };
+            if is_child && !out.iter().any(|(m, _)| m.id == mailbox.id) {
+                out.push((mailbox, depth));
+                add(all, Some(&mailbox.id), depth + 1, out);
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(mailboxes.len());
+    add(mailboxes, None, 0, &mut out);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tree_puts_children_under_their_parent() {
+        let mut child = mailbox("c", "Kind", None);
+        child.parent_id = Some("p".into());
+        let mut orphan = mailbox("o", "Waise", None);
+        orphan.parent_id = Some("gone".into());
+        let list = vec![mailbox("i", "Inbox", Some(MailboxRole::Inbox)), child, mailbox("p", "Projekte", None), orphan];
+        let order: Vec<(&str, usize)> = tree(&list).into_iter().map(|(m, d)| (m.id.as_str(), d)).collect();
+        assert_eq!(order, [("i", 0), ("p", 0), ("c", 1), ("o", 0)]);
+    }
 
     fn mailbox(id: &str, name: &str, role: Option<MailboxRole>) -> Mailbox {
         Mailbox {
