@@ -578,6 +578,34 @@ mod mail {
         client.call(&[capability::CORE, capability::MAIL], &[call]).await.unwrap();
     }
 
+    /// IDLE: a new message in the inbox wakes the account's watcher.
+    #[tokio::test]
+    async fn imap_push_reports_new_mail() {
+        let Some(server) = server() else { return };
+        let Some(mail_server) = imap_server() else { return };
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+            .accepting_invalid_certs(true);
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account =
+            kastell.add_imap_account(email, mail_server, server.email.clone(), server.password.clone()).await.unwrap();
+        let (notify, mut changes) = tokio::sync::mpsc::unbounded_channel();
+        let client = client(&server).await;
+        let inbox = inbox_jmap(&client).await;
+        let tag = uuid_like();
+        let arrives = async {
+            // Give the watcher time to start waiting.
+            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+            let id = create_email(&client, &inbox, &format!("Push {tag}"), "x", &format!("p{tag}@k"), None).await;
+            let woke = tokio::time::timeout(std::time::Duration::from_secs(15), changes.recv()).await;
+            client.destroy_emails(&[id]).await.unwrap();
+            woke
+        };
+        tokio::select! {
+            () = kastell.watch(account.clone(), notify) => panic!("the watcher stopped"),
+            woke = arrives => assert_eq!(woke.expect("pushed in time"), Some(account.id)),
+        }
+    }
+
     async fn inbox_jmap(client: &JmapClient) -> String {
         client.mailboxes().await.unwrap().into_iter().find(|m| m.role == Some(MailboxRole::Inbox)).unwrap().id
     }

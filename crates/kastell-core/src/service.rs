@@ -1230,38 +1230,49 @@ impl Kastell {
     /// with growing pauses after errors. Ends when `notify` is closed or
     /// the account was removed.
     pub async fn watch(&self, account: Account, notify: tokio::sync::mpsc::UnboundedSender<AccountId>) {
-        // IMAP accounts get IDLE push in a later step; until then the app
-        // syncs them on its own schedule.
-        if !account.is_jmap() {
-            return;
-        }
         let mut pause = PUSH_RETRY_MIN;
         loop {
             if notify.is_closed() || !matches!(self.store().account(account.id), Ok(Some(_))) {
                 return;
             }
             let started = std::time::Instant::now();
-            let result = match self.connect(&account).await {
-                Ok(client) => {
-                    let mail_account = client.mail_account_id().unwrap_or_default();
-                    let contacts_account = client.contacts_account_id().unwrap_or_default();
-                    let calendars_account = client.calendars_account_id().unwrap_or_default();
-                    let listen = client.listen(|change| {
-                        if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"])
-                            || change.touches(&contacts_account, &["ContactCard", "AddressBook"])
-                            || change.touches(&calendars_account, &["CalendarEvent", "Calendar"])
-                        {
+            let result = if !account.is_jmap() {
+                // IMAP: IDLE on the inbox; the sync finds out what changed.
+                match self.imap_config(&account).await {
+                    Ok(config) => {
+                        let listen = ImapBackend::watch(&config, || {
                             let _ = notify.send(account.id);
+                        });
+                        tokio::select! {
+                            result = listen => result,
+                            () = notify.closed() => return,
                         }
-                    });
-                    // Whoever listened is gone (a closed window, say): hang up
-                    // instead of keeping the connection open.
-                    tokio::select! {
-                        result = listen => result,
-                        () = notify.closed() => return,
                     }
+                    Err(error) => Err(error),
                 }
-                Err(error) => Err(error),
+            } else {
+                match self.connect(&account).await {
+                    Ok(client) => {
+                        let mail_account = client.mail_account_id().unwrap_or_default();
+                        let contacts_account = client.contacts_account_id().unwrap_or_default();
+                        let calendars_account = client.calendars_account_id().unwrap_or_default();
+                        let listen = client.listen(|change| {
+                            if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"])
+                                || change.touches(&contacts_account, &["ContactCard", "AddressBook"])
+                                || change.touches(&calendars_account, &["CalendarEvent", "Calendar"])
+                            {
+                                let _ = notify.send(account.id);
+                            }
+                        });
+                        // Whoever listened is gone (a closed window, say): hang up
+                        // instead of keeping the connection open.
+                        tokio::select! {
+                            result = listen => result,
+                            () = notify.closed() => return,
+                        }
+                    }
+                    Err(error) => Err(error),
+                }
             };
             if let Err(error) = result {
                 tracing::info!(%error, account = %account.id, "push connection ended");
