@@ -14,6 +14,9 @@ calendars and contacts sync over one protocol without extra setup.
   password sign-in is always available, and the server address can be
   entered by hand.
 - Several accounts side by side, mailboxes cached locally in SQLite.
+- Contacts from the server's address books (JMAP for Contacts): search,
+  create, edit and delete them, write to them, and get them suggested while
+  typing recipients. Cards keep everything Kastell does not edit.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.

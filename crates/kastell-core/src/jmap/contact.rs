@@ -293,8 +293,7 @@ impl ContactDraft {
             phones.insert(format!("p{}", phones.len() + 1), entry);
         }
         let organization = self.organization.trim();
-        let organizations =
-            if organization.is_empty() { Value::Null } else { json!({"o1": {"name": organization}}) };
+        let organizations = if organization.is_empty() { Value::Null } else { json!({"o1": {"name": organization}}) };
         let note = self.note.trim();
         let notes = if note.is_empty() { Value::Null } else { json!({"n1": {"note": note}}) };
 
@@ -528,10 +527,9 @@ mod tests {
         let c = erika();
         let draft = ContactDraft::from_contact(&c);
         let patch = draft.properties();
-        assert_eq!(
-            patch.keys().map(String::as_str).collect::<Vec<_>>(),
-            ["emails", "name", "notes", "organizations", "phones"]
-        );
+        let mut keys: Vec<&str> = patch.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(keys, ["emails", "name", "notes", "organizations", "phones"]);
         assert_eq!(patch["name"]["full"], "Erika Muster");
         assert_eq!(patch["emails"]["e1"], json!({"address": "erika@work.example", "contexts": {"work": true}}));
         assert_eq!(patch["phones"]["p1"], json!({"number": "+49 170 1", "features": {"mobile": true}}));

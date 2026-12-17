@@ -8,6 +8,7 @@ pub mod account_settings;
 pub mod add_account;
 pub mod assets;
 pub mod compose_view;
+pub mod contacts_view;
 pub mod flow;
 pub mod format;
 pub mod i18n;

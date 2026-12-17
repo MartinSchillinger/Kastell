@@ -495,9 +495,12 @@ impl Kastell {
                 client.create_contact(&book.id, draft).await?
             }
         };
-        let contact = client.contacts(std::slice::from_ref(&id)).await?.into_iter().next().ok_or_else(|| {
-            Error::Jmap { kind: "notFound".into(), description: format!("contact {id} is gone") }
-        })?;
+        let contact = client
+            .contacts(std::slice::from_ref(&id))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Jmap { kind: "notFound".into(), description: format!("contact {id} is gone") })?;
         self.store().save_contacts(account.id, std::slice::from_ref(&contact))?;
         Ok(contact)
     }
@@ -525,8 +528,8 @@ impl Kastell {
                 if !(name_lower.contains(&text) || address.contains(&text)) || !seen.insert(address.clone()) {
                     continue;
                 }
-                let starts_with = address.starts_with(&text)
-                    || name_lower.split_whitespace().any(|word| word.starts_with(&text));
+                let starts_with =
+                    address.starts_with(&text) || name_lower.split_whitespace().any(|word| word.starts_with(&text));
                 let suggestion = Address { name: (name != email.address).then(|| name.clone()), email: email.address };
                 if starts_with { starts.push(suggestion) } else { contains.push(suggestion) }
             }
