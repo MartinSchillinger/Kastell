@@ -777,16 +777,20 @@ impl Kastell {
                     let mail_account = client.mail_account_id().unwrap_or_default();
                     let contacts_account = client.contacts_account_id().unwrap_or_default();
                     let calendars_account = client.calendars_account_id().unwrap_or_default();
-                    client
-                        .listen(|change| {
-                            if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"])
-                                || change.touches(&contacts_account, &["ContactCard", "AddressBook"])
-                                || change.touches(&calendars_account, &["CalendarEvent", "Calendar"])
-                            {
-                                let _ = notify.send(account.id);
-                            }
-                        })
-                        .await
+                    let listen = client.listen(|change| {
+                        if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"])
+                            || change.touches(&contacts_account, &["ContactCard", "AddressBook"])
+                            || change.touches(&calendars_account, &["CalendarEvent", "Calendar"])
+                        {
+                            let _ = notify.send(account.id);
+                        }
+                    });
+                    // Whoever listened is gone (a closed window, say): hang up
+                    // instead of keeping the connection open.
+                    tokio::select! {
+                        result = listen => result,
+                        () = notify.closed() => return,
+                    }
                 }
                 Err(error) => Err(error),
             };

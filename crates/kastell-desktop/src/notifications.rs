@@ -6,7 +6,7 @@
 
 use gpui_kit::{App, SharedString, SystemNotification};
 use kastell_core::account::Account;
-use kastell_core::jmap::{Email, keyword};
+use kastell_core::jmap::{Email, Mailbox, MailboxRole, keyword};
 
 use crate::i18n::{t, t_args};
 
@@ -14,6 +14,15 @@ use crate::i18n::{t, t_args};
 pub const MAX_SINGLE: usize = 3;
 
 /// The new messages worth a notification: unread, in the inbox, no drafts.
+/// Shows system notifications for new unread mail in the account's inbox.
+pub fn announce(account: &Account, mailboxes: &[Mailbox], created: &[Email], cx: &mut App) {
+    let Some(inbox) = mailboxes.iter().find(|m| m.role == Some(MailboxRole::Inbox)) else { return };
+    let arrivals = arrivals(created, &inbox.id);
+    for notification in notifications(account, &arrivals, cx) {
+        cx.show_system_notification(notification);
+    }
+}
+
 pub fn arrivals<'a>(created: &'a [Email], inbox: &str) -> Vec<&'a Email> {
     created
         .iter()

@@ -41,6 +41,7 @@ fn main() {
     app.run(move |cx| {
         kastell_desktop::init(cx, state);
         cx.set_global(PendingRequests(requests));
+        kastell_desktop::start_tray(cx);
         kastell_desktop::open_main_window(cx);
     });
 }

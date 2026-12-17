@@ -8,6 +8,7 @@ pub mod a11y;
 pub mod account_settings;
 pub mod add_account;
 pub mod assets;
+pub mod background;
 pub mod calendar_view;
 pub mod commands;
 pub mod compose_view;
@@ -24,9 +25,17 @@ pub mod notifications;
 pub mod reader;
 pub mod state;
 pub mod theme;
+pub mod tray;
 pub mod update;
 
-use gpui_kit::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{
+    AnyWindowHandle, App, AppContext, Bounds, Context, Global, QuitMode, TaskExt, WeakEntity, Window, WindowBounds,
+    WindowOptions, px, size,
+};
+
+use compose_view::ComposeMode;
+use main_window::MainWindow;
+use tray::TrayEvent;
 
 /// Window class on Linux, the name of the desktop file the packages install.
 pub const APP_ID: &str = "kastell";
@@ -45,7 +54,35 @@ pub fn init(cx: &mut App, state: state::AppState) {
 /// The app's identity towards the system, as in the installers.
 pub const IDENTIFIER: &str = "io.github.martinschillinger.kastell";
 
+/// The open main window, if there is one.
+pub struct MainWindowHandle(pub Option<(AnyWindowHandle, WeakEntity<MainWindow>)>);
+
+impl Global for MainWindowHandle {}
+
 pub fn open_main_window(cx: &mut App) {
+    open_main_window_then(cx, |_, _, _| {});
+}
+
+/// Brings the main window to the front, opening it if Kastell runs without
+/// one, and then does `then` in it.
+pub fn with_main_window(
+    cx: &mut App,
+    then: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static,
+) {
+    if let Some((handle, view)) = cx.try_global::<MainWindowHandle>().and_then(|h| h.0.clone())
+        && let Some(view) = view.upgrade()
+        && handle.update(cx, |_, window, _| window.activate_window()).is_ok()
+    {
+        handle.update(cx, |_, window, cx| view.update(cx, |main, cx| then(main, window, cx))).ok();
+        return;
+    }
+    open_main_window_then(cx, then);
+}
+
+fn open_main_window_then(
+    cx: &mut App,
+    then: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static,
+) {
     let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -55,6 +92,37 @@ pub fn open_main_window(cx: &mut App) {
         app_id: Some(APP_ID.into()),
         ..Default::default()
     };
-    gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| main_window::MainWindow::new(window, cx)))
-        .detach_and_log_err(cx);
+    let opening = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainWindow::new(window, cx)));
+    cx.spawn(async move |cx| {
+        let (handle, view) = opening.await?;
+        handle.update(cx, |_, window, cx| view.update(cx, |main, cx| then(main, window, cx)))
+    })
+    .detach_and_log_err(cx);
+}
+
+/// Puts Kastell into the tray, where the desktop has one. From then on,
+/// closing the window keeps Kastell running in the background, and the
+/// tray's menu quits it.
+pub fn start_tray(cx: &mut App) {
+    let Some(mut events) = tray::start(cx) else { return };
+    cx.set_quit_mode(QuitMode::Explicit);
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.set_global(MainWindowHandle(None));
+            background::start(cx);
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        while let Some(event) = events.recv().await {
+            cx.update(|cx| match event {
+                TrayEvent::Open => with_main_window(cx, |_, _, _| {}),
+                TrayEvent::Compose => {
+                    with_main_window(cx, |main, window, cx| main.compose(ComposeMode::New, window, cx));
+                }
+                TrayEvent::Quit => cx.quit(),
+            });
+        }
+    })
+    .detach();
 }
