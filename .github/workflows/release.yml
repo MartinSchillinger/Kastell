@@ -59,6 +59,17 @@ jobs:
         run: cargo packager --version 2>/dev/null | grep -q "$PACKAGER_VERSION" || cargo install cargo-packager --version "$PACKAGER_VERSION" --locked
       - name: Build
         run: cargo build --release --locked -p kastell-desktop -p kastell-mcp --target ${{ matrix.target }}
+      # cargo-packager downloads AppRun with mode 0764, which appimagetool
+      # now rejects. Fetched beforehand with 0755, it is used as it is.
+      - name: Prepare AppImage tools
+        if: runner.os == 'Linux'
+        run: |
+          tools="$HOME/.cache/.cargo-packager/AppImage"
+          arch=$(uname -m)
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/AppRun-$arch" \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$arch"
+          chmod 755 "$tools/AppRun-$arch"
       - name: Build installers
         shell: bash
         env:
@@ -69,8 +80,9 @@ jobs:
             echo "::warning::No update signing key; packages are built without update signatures"
             unset CARGO_PACKAGER_SIGN_PRIVATE_KEY CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD
           fi
+          # The output directory is relative to crates/kastell-desktop.
           cargo packager -p kastell-desktop --release --target ${{ matrix.target }} \
-            --formats ${{ matrix.formats }} --out-dir packages
+            --formats ${{ matrix.formats }} --out-dir ../../packages
       - name: Collect files
         shell: bash
         run: scripts/collect-release-files.sh packages dist ${{ matrix.platform }} ${{ matrix.target }}
