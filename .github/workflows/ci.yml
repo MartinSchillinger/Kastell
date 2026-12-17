@@ -47,6 +47,8 @@ jobs:
   stalwart:
     name: Integration tests against Stalwart
     runs-on: ubuntu-24.04
+    # A hanging test fails the job instead of blocking CI for hours.
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v7
       - name: Install Linux build dependencies

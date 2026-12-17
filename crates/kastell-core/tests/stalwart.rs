@@ -15,6 +15,7 @@ use kastell_core::service::Kastell;
 use kastell_core::store::Store;
 use url::Url;
 
+#[derive(Clone)]
 struct Server {
     session_url: Url,
     email: String,
@@ -895,6 +896,62 @@ mod contacts {
         assert!(mine.sync_contacts(&account).await.unwrap());
         assert!(find(&mine.cached_contacts(account.id).unwrap(), &created.id).is_none());
     }
+
+    /// An address book shared to edit shows up for the other user, who
+    /// adds a card the owner then sees; unsharing takes it away again.
+    #[tokio::test]
+    async fn shares_an_address_book_with_another_user() {
+        use kastell_core::jmap::{ShareRights, read_address_book_rights};
+        let Some(server) = server() else { return };
+        let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+        let (mine, account) = signed_in(&server).await;
+        mine.sync_contacts(&account).await.unwrap();
+        let book = mine.cached_address_books(account.id).unwrap().into_iter().find(|b| b.owner.is_empty()).unwrap();
+        mine.share_address_book(&account, &book.id, &peer_email, Some(ShareRights::Write)).await.unwrap();
+        let shared_book = mine.cached_address_books(account.id).unwrap().into_iter().find(|b| b.id == book.id).unwrap();
+        let shares = shared_book.share_with.clone().unwrap_or_default();
+        assert_eq!(shares.len(), 1);
+        assert_eq!(read_address_book_rights(shares.values().next().unwrap()), ShareRights::Write);
+
+        let peer_server = Server { email: peer_email.clone(), ..server.clone() };
+        let (peer, peer_account) = signed_in(&peer_server).await;
+        peer.sync_contacts(&peer_account).await.unwrap();
+        let theirs = peer
+            .cached_address_books(peer_account.id)
+            .unwrap()
+            .into_iter()
+            .find(|b| !b.owner.is_empty() && b.id == book.id)
+            .expect("the shared address book shows up");
+        assert_eq!(theirs.owner_name, server.email);
+        assert!(theirs.may_write());
+
+        let tag = tag();
+        let draft = ContactDraft {
+            given: "Ada".into(),
+            surname: format!("Lovelace {tag}"),
+            organization: String::new(),
+            emails: vec![ContactEmail { address: format!("ada-{tag}@kastell.test"), label: Label::Work }],
+            phones: Vec::new(),
+            note: String::new(),
+        };
+        let created = peer.save_contact_in(&peer_account, &theirs.owner, None, &draft).await.unwrap();
+        assert_eq!(created.owner, theirs.owner);
+        let cached = peer.cached_contacts(peer_account.id).unwrap();
+        assert!(cached.iter().any(|c| c.id == created.id && c.owner == theirs.owner));
+        mine.sync_contacts(&account).await.unwrap();
+        let own = mine.cached_contacts(account.id).unwrap();
+        assert!(own.iter().any(|c| c.id == created.id && c.owner.is_empty()), "the owner sees the new card");
+
+        mine.delete_contact(&account, &created.id).await.unwrap();
+        let principal = shares.keys().next().unwrap().clone();
+        mine.set_address_book_share(&account, &book.id, &principal, None).await.unwrap();
+        peer.sync_contacts(&peer_account).await.unwrap();
+        assert!(
+            peer.cached_address_books(peer_account.id).unwrap().iter().all(|b| b.owner.is_empty()),
+            "no longer shared"
+        );
+        assert!(peer.cached_contacts(peer_account.id).unwrap().iter().all(|c| c.owner.is_empty()));
+    }
 }
 
 mod calendars {
@@ -992,7 +1049,7 @@ mod calendars {
             is_subscribed: Some(false),
             sort_order: Some(7),
         };
-        kastell.update_calendar(&account, &id, &change).await.unwrap();
+        kastell.update_calendar(&account, "", &id, &change).await.unwrap();
         let calendar = cached(&kastell).unwrap();
         assert_eq!(calendar.name, format!("Sportverein {tag}"));
         assert_eq!(calendar.color.as_deref(), Some("#aa3300"));
@@ -1014,6 +1071,79 @@ mod calendars {
         kastell.delete_calendar(&account, &id).await.unwrap();
         assert!(cached(&kastell).is_none());
         assert!(find(&kastell.cached_events(account.id).unwrap(), &event.id).is_none(), "its events are gone too");
+    }
+
+    /// A calendar shared with another user shows up in their Kastell, they
+    /// can add events to it, and it goes again when sharing ends.
+    #[tokio::test]
+    async fn shares_calendars_with_another_user() {
+        use kastell_core::jmap::ShareRights;
+        let Some(server) = server() else { return };
+        let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+        let peer_server = Server { email: peer_email.clone(), ..server.clone() };
+        let (kastell, account) = signed_in(&server).await;
+        kastell.sync_calendars(&account).await.unwrap();
+        let tag =
+            format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let name = format!("Familie {tag}");
+        let id = kastell.create_calendar(&account, &name, None, false).await.unwrap();
+        kastell.share_calendar(&account, &id, &peer_email, Some(ShareRights::Write)).await.unwrap();
+        let mine = kastell.cached_calendars(account.id).unwrap().into_iter().find(|c| c.id == id).unwrap();
+        let shares = mine.share_with.clone().unwrap_or_default();
+        assert_eq!(shares.len(), 1, "shared with one user");
+        let names = kastell.principal_names(&account, &shares.keys().cloned().collect::<Vec<_>>()).await.unwrap();
+        assert_eq!(names.values().next().map(String::as_str), Some(peer_email.as_str()));
+        assert_eq!(ShareRights::from_json(shares.values().next().unwrap()), ShareRights::Write);
+
+        // The other user sees it, owned by the first, and adds an event.
+        let (peer, peer_account) = signed_in(&peer_server).await;
+        peer.sync_calendars(&peer_account).await.unwrap();
+        let shared = peer
+            .cached_calendars(peer_account.id)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == name)
+            .expect("the shared calendar shows up");
+        assert!(!shared.owner.is_empty());
+        assert_eq!(shared.owner_name, server.email);
+        assert!(shared.may_write());
+        let draft = EventDraft {
+            title: format!("Elternabend {tag}"),
+            calendar_id: shared.id.clone(),
+            all_day: false,
+            start: "2027-02-03T19:00:00".parse().unwrap(),
+            end: "2027-02-03T20:00:00".parse().unwrap(),
+            time_zone: Some("Europe/Berlin".into()),
+            location: String::new(),
+            description: String::new(),
+            repeat: Repeat::Never,
+        };
+        let event = peer.save_event_in(&peer_account, &shared.owner, None, &draft).await.unwrap();
+        assert_eq!(event.owner, shared.owner);
+        kastell.sync_calendars(&account).await.unwrap();
+        let seen = kastell.cached_events(account.id).unwrap().into_iter().find(|e| e.title() == draft.title);
+        assert!(seen.is_some_and(|e| e.owner.is_empty() && e.calendar_id() == id), "the owner sees it");
+
+        // Sharing ends: a fresh session of the other user no longer has it.
+        kastell.share_calendar(&account, &id, &peer_email, None).await.unwrap();
+        let (peer, peer_account) = signed_in(&peer_server).await;
+        peer.sync_calendars(&peer_account).await.unwrap();
+        assert!(peer.cached_calendars(peer_account.id).unwrap().iter().all(|c| c.name != name));
+        kastell.delete_calendar(&account, &id).await.unwrap();
+    }
+
+    /// Looking up an unknown user fails clearly.
+    #[tokio::test]
+    async fn sharing_with_an_unknown_user_fails() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        kastell.sync_calendars(&account).await.unwrap();
+        let calendar = kastell.cached_calendars(account.id).unwrap()[0].id.clone();
+        let error = kastell
+            .share_calendar(&account, &calendar, "nobody@kastell.test", Some(kastell_core::jmap::ShareRights::Read))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, kastell_core::Error::Jmap { ref kind, .. } if kind == "notFound"), "{error}");
     }
 }
 

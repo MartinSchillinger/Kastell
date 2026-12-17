@@ -43,6 +43,16 @@ pub struct Calendar {
     pub is_subscribed: bool,
     #[serde(default)]
     pub my_rights: Option<CalendarRights>,
+    /// Who it is shared with: principal id and rights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_with: Option<BTreeMap<String, Value>>,
+    /// The JMAP account of another user who shares this calendar; empty
+    /// for the user's own calendars. Kastell's own field, never sent.
+    #[serde(default, rename = "kastellOwner", skip_serializing_if = "String::is_empty")]
+    pub owner: String,
+    /// The name of that account, such as the other user's address.
+    #[serde(default, rename = "kastellOwnerName", skip_serializing_if = "String::is_empty")]
+    pub owner_name: String,
 }
 
 fn yes() -> bool {
@@ -73,6 +83,38 @@ impl Calendar {
     /// Whether its events show: switched on and not hidden.
     pub fn shows_events(&self) -> bool {
         self.is_visible && self.is_subscribed
+    }
+}
+
+/// What another user may do with a shared calendar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ShareRights {
+    /// See the events.
+    Read,
+    /// See, add, change and delete events.
+    Write,
+}
+
+impl ShareRights {
+    /// The JMAP `CalendarRights` object for `shareWith`.
+    pub fn to_json(self) -> Value {
+        let write = self == ShareRights::Write;
+        json!({
+            "mayReadFreeBusy": true,
+            "mayReadItems": true,
+            "mayWriteAll": write,
+            "mayWriteOwn": write,
+            "mayUpdatePrivate": write,
+            "mayRSVP": write,
+            "mayShare": false,
+            "mayDelete": false,
+            "maySetMetadata": false,
+        })
+    }
+
+    /// Reads rights from `shareWith`: writing counts when all may be written.
+    pub fn from_json(value: &Value) -> Self {
+        if value["mayWriteAll"].as_bool() == Some(true) { ShareRights::Write } else { ShareRights::Read }
     }
 }
 
@@ -123,6 +165,9 @@ pub struct Event {
     pub id: String,
     #[serde(default)]
     pub calendar_ids: BTreeMap<String, bool>,
+    /// As [`Calendar::owner`]: empty for the user's own events.
+    #[serde(default, rename = "kastellOwner", skip_serializing_if = "String::is_empty")]
+    pub owner: String,
     /// All other JSCalendar properties, unchanged.
     #[serde(flatten)]
     pub data: Map<String, Value>,
@@ -564,7 +609,19 @@ pub struct EventChanges {
 }
 
 impl JmapClient {
+    /// The same connection, with calendar and contact calls going to the account
+    /// `owner` (another user's, shared with this one). Empty means the own
+    /// account.
+    pub fn owned_by(&self, owner: &str) -> Self {
+        let mut client = self.clone();
+        client.shared_owner = (!owner.is_empty()).then(|| owner.to_owned());
+        client
+    }
+
     pub fn calendars_account_id(&self) -> Result<String> {
+        if let Some(owner) = &self.shared_owner {
+            return Ok(owner.clone());
+        }
         self.session()
             .primary_account(capability::CALENDARS)
             .map(str::to_owned)
@@ -618,6 +675,59 @@ impl JmapClient {
     /// Makes a calendar the one new events go to.
     pub async fn set_default_calendar(&self, id: &str) -> Result<()> {
         self.calendar_set(json!({"onSuccessSetIsDefault": id})).await.map(drop)
+    }
+
+    /// The principal (user) with an address. Servers may forbid looking up
+    /// users; Stalwart does unless its admin allows directory queries.
+    pub async fn find_principal(&self, email: &str) -> Result<String> {
+        let account = self.calendars_account_id()?;
+        let using = [capability::CORE, capability::PRINCIPALS];
+        let call = MethodCall(
+            "Principal/query".into(),
+            json!({"accountId": account, "filter": {"email": email.trim()}}),
+            "q".into(),
+        );
+        let responses = self.call(&using, &[call]).await?;
+        response_args(&responses, "q")?["ids"]
+            .as_array()
+            .and_then(|ids| ids.first())
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+            .ok_or_else(|| Error::Jmap { kind: "notFound".into(), description: format!("no user {email}") })
+    }
+
+    /// Names (addresses where known) of principals by id.
+    pub async fn principal_names(&self, ids: &[String]) -> Result<BTreeMap<String, String>> {
+        if ids.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        let account = self.calendars_account_id()?;
+        let using = [capability::CORE, capability::PRINCIPALS];
+        let call = MethodCall(
+            "Principal/get".into(),
+            json!({"accountId": account, "ids": ids, "properties": ["name", "email"]}),
+            "g".into(),
+        );
+        let responses = self.call(&using, &[call]).await?;
+        let mut names = BTreeMap::new();
+        for principal in response_args(&responses, "g")?["list"].as_array().into_iter().flatten() {
+            let id = principal["id"].as_str().unwrap_or_default().to_owned();
+            let name = principal["email"].as_str().or_else(|| principal["name"].as_str()).unwrap_or(&id).to_owned();
+            names.insert(id, name);
+        }
+        Ok(names)
+    }
+
+    /// Shares a calendar with a principal, changes their rights, or stops
+    /// sharing with `None`.
+    pub async fn share_calendar(&self, id: &str, principal: &str, rights: Option<ShareRights>) -> Result<()> {
+        let value = rights.map_or(Value::Null, ShareRights::to_json);
+        let path = format!("shareWith/{}", principal.replace('~', "~0").replace('/', "~1"));
+        let response = self.calendar_set(json!({"update": { id: { path: value } }})).await?;
+        match response["notUpdated"].get(id) {
+            Some(error) => Err(set_error(error)),
+            None => Ok(()),
+        }
     }
 
     /// Deletes a calendar with all its events.
