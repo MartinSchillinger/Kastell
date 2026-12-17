@@ -1,6 +1,6 @@
 //! Calendars and contacts of accounts that don't speak JMAP, over CalDAV
-//! and CardDAV. Read-only for now: the calendars and address books show up
-//! without write rights.
+//! and CardDAV. Each event or card is one resource on the server, and its
+//! URL is its id.
 
 use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -10,7 +10,10 @@ use url::Url;
 use super::Kastell;
 use crate::account::{Account, MailServer};
 use crate::dav::{self, Changes, Collection, DavClient, Kind};
-use crate::jmap::{AddressBook, AddressBookRights, Calendar, CalendarRights, Contact, Event};
+use crate::jmap::{
+    AddressBook, AddressBookRights, Calendar, CalendarRights, Contact, ContactDraft, Event, EventDraft,
+    default_address_book, default_calendar,
+};
 use crate::{Error, Result};
 
 /// How long to wait before looking for a DAV server again where none was found.
@@ -195,6 +198,126 @@ impl Kastell {
         client.changes(url, kind, &state).await
     }
 
+    /// Creates or updates an event on the CalDAV server and caches it. An
+    /// event moved to another calendar is written there and deleted from
+    /// the old one.
+    pub(super) async fn save_dav_event(
+        &self,
+        account: &Account,
+        existing: Option<&Event>,
+        draft: &EventDraft,
+    ) -> Result<Event> {
+        if existing.is_some_and(|e| e.id.contains('#')) {
+            return Err(Error::Dav("events that share a file with others can't be changed yet".into()));
+        }
+        let calendars: Vec<Calendar> =
+            self.store().calendars(account.id)?.into_iter().filter(|c| c.owner.is_empty()).collect();
+        let calendar_id = if !draft.calendar_id.is_empty() {
+            draft.calendar_id.clone()
+        } else if let Some(event) = existing {
+            event.calendar_id()
+        } else {
+            default_calendar(&calendars).ok_or_else(|| Error::Dav("no calendar that may be written".into()))?.id.clone()
+        };
+        let mut data = existing.map(|e| e.data.clone()).unwrap_or_default();
+        for (key, value) in draft.properties() {
+            if value.is_null() {
+                data.remove(&key);
+            } else {
+                data.insert(key, value);
+            }
+        }
+        let name = uuid::Uuid::new_v4().to_string();
+        data.entry("uid").or_insert_with(|| name.clone().into());
+        let old = existing.map(|e| Url::parse(&e.id)).transpose()?;
+        let moved = existing.is_some_and(|e| e.calendar_id() != calendar_id);
+        let url = match &old {
+            Some(url) if !moved => url.clone(),
+            _ => Url::parse(&calendar_id)?.join(&format!("{name}.ics"))?,
+        };
+        let event =
+            Event { id: url.to_string(), calendar_ids: [(calendar_id, true)].into(), owner: String::new(), data };
+        let client = self.dav_client(account).await?;
+        client.put(&url, Kind::Calendars, dav::event_to_ical(&event)?, Some(&url) != old.as_ref()).await?;
+        if let Some(old) = old.filter(|_| moved) {
+            client.delete(&old).await?;
+            self.store().delete_events(account.id, "", &[old.to_string()])?;
+        }
+        self.store().save_events(account.id, std::slice::from_ref(&event))?;
+        Ok(event)
+    }
+
+    pub(super) async fn delete_dav_event(&self, account: &Account, id: &str) -> Result<()> {
+        let url = Url::parse(id.split('#').next().unwrap_or(id))?;
+        self.dav_client(account).await?.delete(&url).await?;
+        let ids: Vec<String> = self
+            .store()
+            .events(account.id)?
+            .into_iter()
+            .filter(|e| of_resource(&e.id, url.as_str()))
+            .map(|e| e.id)
+            .collect();
+        self.store().delete_events(account.id, "", &ids)
+    }
+
+    /// Creates a card in the default address book (`id` is `None`) or
+    /// updates one, on the CardDAV server, and caches it.
+    pub(super) async fn save_dav_contact(
+        &self,
+        account: &Account,
+        id: Option<&str>,
+        draft: &ContactDraft,
+    ) -> Result<Contact> {
+        let existing = match id {
+            Some(id) => Some(
+                self.store()
+                    .contacts(account.id)?
+                    .into_iter()
+                    .find(|c| c.id == id)
+                    .ok_or_else(|| Error::Dav(format!("contact {id} is not known")))?,
+            ),
+            None => None,
+        };
+        let (url, book, mut card) = match existing {
+            Some(contact) => {
+                let book = contact.address_book_ids.keys().next().cloned().unwrap_or_default();
+                (Url::parse(&contact.id)?, book, contact.card)
+            }
+            None => {
+                let books = self.store().address_books(account.id)?;
+                let book = default_address_book(&books)
+                    .ok_or_else(|| Error::Dav("no address book that may be written".into()))?
+                    .id
+                    .clone();
+                let name = uuid::Uuid::new_v4().to_string();
+                let mut card = serde_json::Map::new();
+                card.insert("uid".into(), name.clone().into());
+                (Url::parse(&book)?.join(&format!("{name}.vcf"))?, book, card)
+            }
+        };
+        for (key, value) in draft.properties() {
+            if value.is_null() {
+                card.remove(&key);
+            } else {
+                card.insert(key, value);
+            }
+        }
+        let contact =
+            Contact { id: url.to_string(), address_book_ids: [(book, true)].into(), owner: String::new(), card };
+        self.dav_client(account)
+            .await?
+            .put(&url, Kind::Contacts, dav::contact_to_vcard(&contact)?, id.is_none())
+            .await?;
+        self.store().save_contacts(account.id, std::slice::from_ref(&contact))?;
+        self.learn_contact_keys(std::slice::from_ref(&contact));
+        Ok(contact)
+    }
+
+    pub(super) async fn delete_dav_contact(&self, account: &Account, id: &str) -> Result<()> {
+        self.dav_client(account).await?.delete(&Url::parse(id)?).await?;
+        self.store().delete_contacts(account.id, "", &[id.to_owned()])
+    }
+
     /// Changes a CalDAV calendar in the cache only: whether it is shown or
     /// synced, its colour, name and order are Kastell's own settings there.
     pub(super) fn update_dav_calendars(
@@ -226,18 +349,23 @@ impl Kastell {
     }
 }
 
-/// A calendar as Kastell keeps it. What the user set in Kastell (shown,
-/// synced, order, and colour or name where the server has none) stays.
+/// A calendar as Kastell keeps it. What the user set in Kastell (name,
+/// colour, shown, synced, order) stays; the server's values are only the
+/// starting point.
 fn calendar_of(collection: &Collection, position: usize, old: Option<&Calendar>) -> Calendar {
     Calendar {
         id: collection.url.to_string(),
-        name: old.filter(|_| collection.name.is_empty()).map_or_else(|| collection.name.clone(), |o| o.name.clone()),
-        color: collection.color.clone().or_else(|| old.and_then(|o| o.color.clone())),
+        name: old.map_or_else(|| collection.name.clone(), |o| o.name.clone()),
+        color: old.and_then(|o| o.color.clone()).or_else(|| collection.color.clone()),
         is_default: position == 0,
         sort_order: old.map_or(position as u32, |o| o.sort_order),
         is_visible: old.is_none_or(|o| o.is_visible),
         is_subscribed: old.is_none_or(|o| o.is_subscribed),
-        my_rights: Some(CalendarRights { may_write_all: false, may_write_own: false, may_delete: false }),
+        my_rights: Some(CalendarRights {
+            may_write_all: collection.writable,
+            may_write_own: collection.writable,
+            may_delete: false,
+        }),
         share_with: None,
         owner: String::new(),
         owner_name: String::new(),
@@ -250,7 +378,7 @@ fn address_book_of(collection: &Collection, position: usize) -> AddressBook {
         name: collection.name.clone(),
         is_default: position == 0,
         sort_order: position as u32,
-        my_rights: Some(AddressBookRights { may_write: false }),
+        my_rights: Some(AddressBookRights { may_write: collection.writable }),
         share_with: None,
         owner: String::new(),
         owner_name: String::new(),
