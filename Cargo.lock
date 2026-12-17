@@ -4434,7 +4434,7 @@ dependencies = [
 
 [[package]]
 name = "kastell-core"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "ammonia",
  "base64 0.23.1",
@@ -4460,7 +4460,7 @@ dependencies = [
 
 [[package]]
 name = "kastell-desktop"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "base64 0.23.1",
  "cargo-packager-updater",
@@ -4485,7 +4485,7 @@ dependencies = [
 
 [[package]]
 name = "kastell-mcp"
-version = "0.2.4"
+version = "0.2.5"
 dependencies = [
  "kastell-core",
  "rmcp",
