@@ -11,6 +11,7 @@
 
 mod connection;
 pub mod convert;
+pub mod sieve;
 mod smtp;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};

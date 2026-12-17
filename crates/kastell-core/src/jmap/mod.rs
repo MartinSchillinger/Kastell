@@ -26,7 +26,10 @@ pub use contact::{
     address_book_rights, default_address_book, read_address_book_rights,
 };
 pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, format_addresses, keyword};
-pub use filters::{Filters, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, parse_script, script};
+pub use filters::{
+    FileInto, Filters, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, parse_script, parse_vacation, script,
+    script_with,
+};
 pub use invitation::{Invitation, Method, Reply, invitation_part};
 pub use mailbox::{Mailbox, MailboxRole, sort_for_display, tree as mailbox_tree};
 pub use push::{PushTransport, SseEvent, SseParser, StateChange};

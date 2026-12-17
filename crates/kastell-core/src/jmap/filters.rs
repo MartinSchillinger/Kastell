@@ -20,6 +20,18 @@ pub const SCRIPT_NAME: &str = "kastell";
 
 /// The comment line that carries the rules in Kastell's script.
 const RULES_MARKER: &str = "# kastell-rules: ";
+/// The comment line that carries the vacation reply, on servers where it
+/// lives in the script too (ManageSieve).
+const VACATION_MARKER: &str = "# kastell-vacation: ";
+
+/// How a script names the folder a rule moves mail to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FileInto {
+    /// By id, with the name as fallback (RFC 9042, on JMAP servers).
+    MailboxId,
+    /// By its full IMAP name, which the rule keeps as id.
+    ImapName,
+}
 
 /// The automatic reply while the user is away.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,6 +121,12 @@ fn quote(text: &str) -> String {
 
 /// The Sieve script for a set of rules. Incomplete rules are left out.
 pub fn script(rules: &[Rule]) -> String {
+    script_with(rules, None, FileInto::MailboxId)
+}
+
+/// The Sieve script for rules and, where the server keeps it in the
+/// script, the vacation reply.
+pub fn script_with(rules: &[Rule], vacation: Option<&Vacation>, file_into: FileInto) -> String {
     let rules: Vec<&Rule> = rules.iter().filter(|r| r.is_complete()).collect();
     let json = serde_json::to_string(&rules).expect("rules are JSON");
     let mut out = String::new();
@@ -116,7 +134,41 @@ pub fn script(rules: &[Rule]) -> String {
     out.push_str(RULES_MARKER);
     out.push_str(&json);
     out.push('\n');
-    out.push_str("require [\"fileinto\", \"mailboxid\", \"imap4flags\"];\n");
+    if let Some(vacation) = vacation {
+        out.push_str(VACATION_MARKER);
+        out.push_str(&serde_json::to_string(vacation).expect("vacation is JSON"));
+        out.push('\n');
+    }
+    let mut extensions = vec!["fileinto"];
+    if file_into == FileInto::MailboxId {
+        extensions.push("mailboxid");
+    }
+    extensions.push("imap4flags");
+    let vacation = vacation.filter(|v| v.is_enabled);
+    if vacation.is_some() {
+        extensions.extend(["vacation", "date", "relational"]);
+    }
+    let list: Vec<String> = extensions.iter().map(|e| quote(e)).collect();
+    out.push_str(&format!("require [{}];\n", list.join(", ")));
+    if let Some(vacation) = vacation {
+        // Before the rules, whose `stop` would skip it. Times compare as
+        // text in UTC: "2026-12-24T08:00:00" sorts like the time it names.
+        let bound = |date: &Option<String>, op: &str| {
+            date.as_deref().map(|d| {
+                let utc = d.trim_end_matches('Z').chars().take(19).collect::<String>();
+                format!("currentdate :zone \"+0000\" :value \"{op}\" \"iso8601\" {}", quote(&utc))
+            })
+        };
+        let tests: Vec<String> =
+            [bound(&vacation.from_date, "ge"), bound(&vacation.to_date, "le")].into_iter().flatten().collect();
+        let subject = vacation.subject.as_deref().map(|s| format!(":subject {} ", quote(s))).unwrap_or_default();
+        let reply = format!("vacation {subject}{};", quote(vacation.text_body.as_deref().unwrap_or_default()));
+        if tests.is_empty() {
+            out.push_str(&format!("{reply}\n"));
+        } else {
+            out.push_str(&format!("if allof ({}) {{\n    {reply}\n}}\n", tests.join(", ")));
+        }
+    }
     for rule in rules {
         let value = quote(rule.value.trim());
         let test = match rule.field {
@@ -141,12 +193,25 @@ pub fn script(rules: &[Rule]) -> String {
             out.push_str(&format!("    addflag [{}];\n", flags.join(", ")));
         }
         if let Some(mailbox) = &rule.move_to {
-            out.push_str(&format!("    fileinto :mailboxid {} {};\n", quote(&mailbox.id), quote(&mailbox.name)));
+            match file_into {
+                FileInto::MailboxId => {
+                    out.push_str(&format!("    fileinto :mailboxid {} {};\n", quote(&mailbox.id), quote(&mailbox.name)))
+                }
+                FileInto::ImapName => out.push_str(&format!(
+                    "    fileinto {};\n",
+                    quote(&crate::backend::imap::convert::decode_mailbox_name(&mailbox.id))
+                )),
+            }
             out.push_str("    stop;\n");
         }
         out.push_str("}\n");
     }
     out
+}
+
+/// Reads the vacation reply back from a script Kastell wrote.
+pub fn parse_vacation(text: &str) -> Option<Vacation> {
+    text.lines().find_map(|line| line.strip_prefix(VACATION_MARKER)).and_then(|json| serde_json::from_str(json).ok())
 }
 
 /// Reads the rules back from a script Kastell wrote.
