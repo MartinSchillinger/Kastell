@@ -666,9 +666,14 @@ fn searches_and_organises_conversations(cx: &mut TestAppContext) {
         window.press("enter", cx);
     })
     .unwrap();
+    // Stalwart indexes new mail for full-text search in the background, so
+    // under load the first search can come back empty: search again then,
+    // like a person would.
     let thread_id = std::cell::RefCell::new(String::new());
+    let mut polls = 0;
     wait_until(cx, |cx| {
-        cx.update(|cx| {
+        polls += 1;
+        let found = cx.update(|cx| {
             let view = mail_view(&main, cx);
             let view = view.read(cx);
             assert!(view.is_searching());
@@ -677,7 +682,11 @@ fn searches_and_organises_conversations(cx: &mut TestAppContext) {
                 return true;
             }
             false
-        })
+        });
+        if !found && polls % 20 == 0 {
+            cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.run_search(cx)));
+        }
+        found
     });
     let thread_id = thread_id.into_inner();
     cx.update_window(window.into(), |_, window, cx| {
