@@ -1,5 +1,5 @@
-//! Local SQLite database: configured accounts, the mail cache and the
-//! contacts cache.
+//! Local SQLite database: configured accounts and the caches of mail,
+//! contacts and calendars.
 
 use std::path::Path;
 
@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Result;
 use crate::account::{Account, AccountId};
-use crate::jmap::{AddressBook, Contact, Email, EmailPage, Mailbox, sort_for_display};
+use crate::jmap::{AddressBook, Calendar, Contact, Email, EmailPage, Event, Mailbox, sort_for_display};
 use crate::mcp::{Access, Request, RequestStatus};
 
 /// Schema migrations. Index `i` upgrades the database to version `i + 1`.
@@ -81,6 +81,20 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account_id, id)
     );
     CREATE INDEX contacts_by_name ON contacts (account_id, sort_key);
+",
+    "
+    CREATE TABLE calendars (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        id         TEXT NOT NULL,
+        data       TEXT NOT NULL,
+        PRIMARY KEY (account_id, id)
+    );
+    CREATE TABLE events (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        id         TEXT NOT NULL,
+        data       TEXT NOT NULL,
+        PRIMARY KEY (account_id, id)
+    );
 ",
 ];
 
@@ -549,6 +563,76 @@ impl Store {
     }
 }
 
+/// The calendar cache.
+impl Store {
+    pub fn replace_calendars(&self, account: AccountId, calendars: &[Calendar]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM calendars WHERE account_id = ?1", [account.to_string()])?;
+        {
+            let mut insert = tx.prepare("INSERT INTO calendars (account_id, id, data) VALUES (?1, ?2, ?3)")?;
+            for calendar in calendars {
+                insert.execute(params![account.to_string(), calendar.id, serde_json::to_string(calendar)?])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Cached calendars, in the order the server gave them.
+    pub fn calendars(&self, account: AccountId) -> Result<Vec<Calendar>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM calendars WHERE account_id = ?1 ORDER BY rowid")?;
+        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
+        let mut list = Vec::new();
+        for data in rows {
+            list.push(serde_json::from_str(&data?)?);
+        }
+        Ok(list)
+    }
+
+    pub fn replace_events(&self, account: AccountId, events: &[Event]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM events WHERE account_id = ?1", [account.to_string()])?;
+        tx.commit()?;
+        self.save_events(account, events)
+    }
+
+    pub fn save_events(&self, account: AccountId, events: &[Event]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut upsert = tx.prepare(
+                "INSERT INTO events (account_id, id, data) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(account_id, id) DO UPDATE SET data = excluded.data",
+            )?;
+            for event in events {
+                upsert.execute(params![account.to_string(), event.id, serde_json::to_string(event)?])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_events(&self, account: AccountId, ids: &[String]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            tx.execute("DELETE FROM events WHERE account_id = ?1 AND id = ?2", params![account.to_string(), id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Every cached event of an account. Recurring events are stored once;
+    /// [`Event::occurrences`] expands them.
+    pub fn events(&self, account: AccountId) -> Result<Vec<Event>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM events WHERE account_id = ?1 ORDER BY id")?;
+        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
+        let mut list = Vec::new();
+        for data in rows {
+            list.push(serde_json::from_str(&data?)?);
+        }
+        Ok(list)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -763,6 +847,27 @@ mod tests {
         assert!(store.contacts(a.id).unwrap().is_empty());
         assert!(store.address_books(a.id).unwrap().is_empty());
         assert_eq!(names(store.all_contacts().unwrap()), ["Bob Meier"]);
+    }
+
+    #[test]
+    fn caches_calendars_and_events() {
+        let store = Store::open_in_memory().unwrap();
+        let a = account("a@example.org");
+        store.save_account(&a).unwrap();
+        let calendar: Calendar = serde_json::from_value(serde_json::json!({"id": "c1", "name": "Privat"})).unwrap();
+        store.replace_calendars(a.id, std::slice::from_ref(&calendar)).unwrap();
+        assert_eq!(store.calendars(a.id).unwrap(), [calendar]);
+        let event = |id: &str, title: &str| -> Event {
+            serde_json::from_value(serde_json::json!({"id": id, "title": title})).unwrap()
+        };
+        store.replace_events(a.id, &[event("1", "A"), event("2", "B")]).unwrap();
+        store.save_events(a.id, &[event("2", "B2")]).unwrap();
+        store.delete_events(a.id, &["1".into()]).unwrap();
+        let titles: Vec<String> = store.events(a.id).unwrap().iter().map(Event::title).collect();
+        assert_eq!(titles, ["B2"]);
+        store.delete_account(a.id).unwrap();
+        assert!(store.events(a.id).unwrap().is_empty());
+        assert!(store.calendars(a.id).unwrap().is_empty());
     }
 
     #[test]

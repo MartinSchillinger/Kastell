@@ -9,8 +9,8 @@ use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
 use crate::compose::{Attachment, Draft};
 use crate::discovery::Discovery;
 use crate::jmap::{
-    Address, AddressBook, Contact, ContactDraft, Credentials, Email, Identity, JmapClient, Mailbox, MailboxRole,
-    SentMessage, default_address_book, keyword,
+    Address, AddressBook, Calendar, Contact, ContactDraft, Credentials, Email, Event, EventDraft, Identity, JmapClient,
+    Mailbox, MailboxRole, SentMessage, default_address_book, default_calendar, keyword,
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
@@ -32,6 +32,8 @@ pub struct SyncOutcome {
 
 /// The sync state key of the contacts cache.
 const CONTACT_STATE: &str = "ContactCard";
+/// The sync state key of the calendar cache.
+const EVENT_STATE: &str = "CalendarEvent";
 
 /// How long Kastell waits for the browser sign-in to finish.
 const OAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -539,8 +541,100 @@ impl Kastell {
         Ok(starts)
     }
 
+    pub fn cached_calendars(&self, account: AccountId) -> Result<Vec<Calendar>> {
+        self.store().calendars(account)
+    }
+
+    /// The cached events of an account; recurring ones once each.
+    pub fn cached_events(&self, account: AccountId) -> Result<Vec<Event>> {
+        self.store().events(account)
+    }
+
+    /// Brings the calendar cache up to date, like [`Self::sync_contacts`].
+    pub async fn sync_calendars(&self, account: &Account) -> Result<bool> {
+        let client = self.connect(account).await?;
+        if client.calendars_account_id().is_err() {
+            return Ok(false);
+        }
+        let calendars = client.calendars().await?;
+        let calendars_changed = self.store().calendars(account.id)? != calendars;
+        if calendars_changed {
+            self.store().replace_calendars(account.id, &calendars)?;
+        }
+        let Some(mut state) = self.store().sync_state(account.id, EVENT_STATE)? else {
+            let (state, events) = client.all_events().await?;
+            let store = self.store();
+            store.replace_events(account.id, &events)?;
+            store.set_sync_state(account.id, EVENT_STATE, Some(&state))?;
+            return Ok(true);
+        };
+        let mut changed = calendars_changed;
+        loop {
+            let changes = match client.event_changes(&state, 500).await {
+                Err(Error::Jmap { kind, .. }) if kind == "cannotCalculateChanges" => {
+                    self.store().set_sync_state(account.id, EVENT_STATE, None)?;
+                    return Box::pin(self.sync_calendars(account)).await;
+                }
+                other => other?,
+            };
+            let store = self.store();
+            store.save_events(account.id, &changes.changed)?;
+            store.delete_events(account.id, &changes.destroyed)?;
+            store.set_sync_state(account.id, EVENT_STATE, Some(&changes.new_state))?;
+            changed |= !changes.changed.is_empty() || !changes.destroyed.is_empty();
+            state = changes.new_state;
+            if !changes.has_more {
+                return Ok(changed);
+            }
+        }
+    }
+
+    /// Creates an event (`existing` is `None`) or updates one, and caches the
+    /// event as the server now has it. A new event without a calendar goes
+    /// to the default one.
+    pub async fn save_event(&self, account: &Account, existing: Option<&Event>, draft: &EventDraft) -> Result<Event> {
+        let client = self.connect(account).await?;
+        let id = match existing {
+            Some(event) => {
+                client.update_event(event, draft).await?;
+                event.id.clone()
+            }
+            None => {
+                let mut draft = draft.clone();
+                if draft.calendar_id.is_empty() {
+                    let mut calendars = self.store().calendars(account.id)?;
+                    if calendars.is_empty() {
+                        calendars = client.calendars().await?;
+                        self.store().replace_calendars(account.id, &calendars)?;
+                    }
+                    draft.calendar_id = default_calendar(&calendars)
+                        .ok_or_else(|| Error::Jmap {
+                            kind: "forbidden".into(),
+                            description: "no calendar that may be written".into(),
+                        })?
+                        .id
+                        .clone();
+                }
+                client.create_event(&draft).await?
+            }
+        };
+        let event = client
+            .events(std::slice::from_ref(&id))
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Jmap { kind: "notFound".into(), description: format!("event {id} is gone") })?;
+        self.store().save_events(account.id, std::slice::from_ref(&event))?;
+        Ok(event)
+    }
+
+    pub async fn delete_event(&self, account: &Account, id: &str) -> Result<()> {
+        self.connect(account).await?.destroy_event(id).await?;
+        self.store().delete_events(account.id, &[id.to_owned()])
+    }
+
     /// Listens for push notifications of an account and reports the
-    /// account on `notify` whenever mail, mailboxes or contacts change. Reconnects
+    /// account on `notify` whenever mail, mailboxes, contacts or events change. Reconnects
     /// with growing pauses after errors. Ends when `notify` is closed or
     /// the account was removed.
     pub async fn watch(&self, account: Account, notify: tokio::sync::mpsc::UnboundedSender<AccountId>) {
@@ -554,10 +648,12 @@ impl Kastell {
                 Ok(client) => {
                     let mail_account = client.mail_account_id().unwrap_or_default();
                     let contacts_account = client.contacts_account_id().unwrap_or_default();
+                    let calendars_account = client.calendars_account_id().unwrap_or_default();
                     client
                         .listen(|change| {
                             if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"])
                                 || change.touches(&contacts_account, &["ContactCard", "AddressBook"])
+                                || change.touches(&calendars_account, &["CalendarEvent", "Calendar"])
                             {
                                 let _ = notify.send(account.id);
                             }
