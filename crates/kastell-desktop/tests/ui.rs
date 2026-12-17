@@ -57,6 +57,8 @@ fn invalid_email_shows_translated_error(cx: &mut TestAppContext) {
     let (window, _) = open_main_window(cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
+        window.click("nav-settings", cx);
+        window.render_frame(cx);
         window.click("add-account-button", cx);
         window.click("email", cx);
         window.input("kein-at-zeichen", cx);
@@ -83,6 +85,9 @@ fn cancel_closes_the_dialog(cx: &mut TestAppContext) {
     let (window, main) = open_main_window(cx);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
+        assert!(window.try_find("add-account-button").is_none(), "accounts are added in the settings");
+        window.click("nav-settings", cx);
+        window.render_frame(cx);
         window.click("add-account-button", cx);
         window.click("cancel", cx);
     })
@@ -91,7 +96,7 @@ fn cancel_closes_the_dialog(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("add-account").is_none());
-        assert!(window.find("empty-state").visible());
+        assert!(window.find("settings-nav").visible());
     })
     .unwrap();
     cx.update(|cx| assert!(!main.read(cx).is_adding_account()));
@@ -482,8 +487,10 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
-        window.scroll("account-settings", down, cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-account", account.id)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("account-details").label(), Some("Kontodaten"));
+        assert!(window.try_find("identities").is_none(), "one page at a time");
         window.render_frame(cx);
         window.click("remove-account", cx);
         window.render_frame(cx);
@@ -515,7 +522,9 @@ fn sets_assistant_access_per_account(cx: &mut TestAppContext) {
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("mcp-settings").label(), Some("KI-Assistenten (MCP)"));
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-assistants", account.id)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("mcp-settings").label(), Some("Zugriff für Assistenten"));
         let description = window.find("mcp-access-description");
         assert_eq!(description.label(), Some("Assistenten dürfen Ordner und Nachrichten lesen und suchen."));
         assert!(window.find("mcp-config").label().is_some_and(|c| c.contains("kastell-mcp")));
@@ -897,7 +906,7 @@ fn switches_accounts_from_the_sidebar(cx: &mut TestAppContext) {
         window.click("account-switcher", cx);
         window.render_frame(cx);
         assert_eq!(window.find("account-menu").role(), Some(Role::Menu));
-        assert!(window.find("menu-add-account").visible());
+        assert!(window.try_find("menu-add-account").is_none(), "accounts are added in the settings");
         window.click(gpui_kit::SharedString::from(format!("switch-account-{}", account.id)), cx);
         window.render_frame(cx);
         assert!(window.try_find("account-menu").is_none(), "choosing an account closes the menu");
@@ -932,6 +941,7 @@ fn manages_contacts_and_suggests_them_as_recipients(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("nav-contacts").selected(), Some(true));
+        assert!(window.try_find("compose-button").is_none(), "no mail sidebar next to the contacts");
         window.click("contact-new", cx);
         window.render_frame(cx);
         assert_eq!(window.find("contact-editor").label(), Some("Neuer Kontakt"));
@@ -1078,6 +1088,7 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("nav-calendar").selected(), Some(true));
+        assert!(window.try_find("compose-button").is_none(), "no mail sidebar next to the calendar");
         assert_eq!(window.find("calendar-week").role(), Some(Role::Grid));
         window.click("calendar-new", cx);
         window.render_frame(cx);
@@ -1157,4 +1168,80 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| calendar(&main, cx).read(cx).events().iter().all(|e| e.id != id)));
+}
+
+/// The gear opens the settings: their menu replaces the sidebar, so no
+/// mail shows next to them, and the mail button closes them again.
+#[gpui_kit::test]
+fn settings_replace_the_sidebar(cx: &mut TestAppContext) {
+    use kastell_desktop::main_window::SettingsPage;
+    use kastell_desktop::theme::{self, Appearance};
+    let (window, main) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("compose-button").visible());
+        window.click("nav-settings", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("compose-button").is_none(), "the sidebar makes room for the settings menu");
+        assert_eq!(window.find("settings-nav").label(), Some("Einstellungen"));
+        assert_eq!(window.find("appearance-page").label(), Some("Darstellung"));
+        window.click("appearance-option-dark", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(main.read(cx).settings_page(), Some(SettingsPage::Appearance));
+        assert_eq!(theme::appearance(cx), Appearance::Dark);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("appearance-option-system", cx);
+        window.click("nav-mail", cx);
+        window.render_frame(cx);
+        assert!(window.find("compose-button").visible());
+        assert!(window.try_find("settings-nav").is_none());
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(main.read(cx).settings_page(), None));
+}
+
+/// Every account has its own pages in the settings menu.
+#[gpui_kit::test]
+fn settings_menu_lists_the_pages_of_each_account(cx: &mut TestAppContext) {
+    use kastell_desktop::account_settings::AccountPage;
+    use kastell_desktop::main_window::SettingsPage;
+    let Some((state, account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("compose-button").is_none());
+        assert!(window.try_find("message-list").is_none(), "no mail next to the settings");
+        for page in ["identities", "assistants", "account"] {
+            assert!(window.find(gpui_kit::SharedString::from(format!("settings-nav-{}-{page}", account.id))).visible());
+        }
+        assert!(window.find("identities").visible());
+        assert!(window.find("add-account-button").visible(), "accounts are added in the settings");
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-assistants", account.id)), cx);
+        window.render_frame(cx);
+        assert!(window.find("mcp-settings").visible());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(main.read(cx).settings_page(), Some(SettingsPage::Account(account.id, AccountPage::Assistants)));
+        assert_eq!(main.read(cx).settings_view().unwrap().read(cx).page(), AccountPage::Assistants);
+    });
+
+    // Back in the mail, a folder is always open: the inbox by default.
+    cx.update_window(window.into(), |_, window, cx| window.click("nav-mail", cx)).unwrap();
+    wait_until(cx, |cx| {
+        cx.update_window(window.into(), |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.update(|cx| main.read(cx).mail_view().is_some())
+    });
+    cx.update(|cx| {
+        let main = main.read(cx);
+        let entry = main.accounts().iter().find(|e| e.account.id == account.id).unwrap();
+        let inbox = entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)).unwrap();
+        assert_eq!(main.mail_view().unwrap().read(cx).mailbox_id(), inbox.id);
+    });
 }

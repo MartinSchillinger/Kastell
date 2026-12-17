@@ -1,15 +1,17 @@
-//! Settings of one account: sender identities with their signatures, what
-//! AI assistants may do through MCP, and removing the account from Kastell.
+//! Settings of one account, one page at a time: sender identities with their
+//! signatures, what AI assistants may do through MCP, and the account itself.
+//! Also the card and page frames that every settings page uses.
 
-use gpui_kit::component::ActiveTheme;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::{
-    AnyElement, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
     SharedString, Styled, TestSupportExt, Window, div, prelude::*, px,
 };
-use kastell_core::account::{Account, AccountId, EmailAddress};
+use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
 use kastell_core::jmap::Identity;
 use kastell_core::mcp::Access;
 
@@ -18,8 +20,30 @@ use crate::state::AppState;
 
 #[derive(Debug, Clone)]
 pub enum SettingsEvent {
-    Closed,
     RemoveAccount(AccountId),
+}
+
+/// The pages of an account's settings, as the settings menu lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AccountPage {
+    /// Sender addresses and signatures.
+    Identities,
+    /// What AI assistants may do through MCP.
+    Assistants,
+    /// Account details and removing the account.
+    Account,
+}
+
+impl AccountPage {
+    pub const ALL: [AccountPage; 3] = [AccountPage::Identities, AccountPage::Assistants, AccountPage::Account];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            AccountPage::Identities => "identities",
+            AccountPage::Assistants => "assistants",
+            AccountPage::Account => "account",
+        }
+    }
 }
 
 struct IdentityRow {
@@ -39,12 +63,13 @@ pub struct AccountSettingsView {
     confirm_remove: bool,
     mcp_access: Access,
     config_copied: bool,
+    page: AccountPage,
 }
 
 impl EventEmitter<SettingsEvent> for AccountSettingsView {}
 
 impl AccountSettingsView {
-    pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(account: Account, page: AccountPage, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = SharedString::from(account.email.to_string());
         let new_email = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let mcp_access = cx.global::<AppState>().core.mcp_access(account.id).unwrap_or_default();
@@ -57,6 +82,7 @@ impl AccountSettingsView {
             confirm_remove: false,
             mcp_access,
             config_copied: false,
+            page,
         };
         this.load(window, cx);
         this
@@ -64,6 +90,16 @@ impl AccountSettingsView {
 
     pub fn account(&self) -> &Account {
         &self.account
+    }
+
+    pub fn page(&self) -> AccountPage {
+        self.page
+    }
+
+    pub fn set_page(&mut self, page: AccountPage, cx: &mut Context<Self>) {
+        self.page = page;
+        self.confirm_remove = false;
+        cx.notify();
     }
 
     pub fn identities(&self) -> Vec<&Identity> {
@@ -132,20 +168,10 @@ impl AccountSettingsView {
                         .children(copied),
                 )
         });
-        div()
-            .id("mcp-settings")
-            .role(Role::Group)
-            .test_support()
-            .aria_label(t(cx, "mcp-title"))
+        let content = div()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(border)
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(t(cx, "mcp-title")))
-            .child(div().text_sm().text_color(muted).child(t(cx, "mcp-intro")))
+            .gap_3()
             .child(div().flex().gap_2().children(options))
             .child(
                 div()
@@ -155,8 +181,8 @@ impl AccountSettingsView {
                     .text_sm()
                     .child(description),
             )
-            .children(setup)
-            .into_any_element()
+            .children(setup.map(|setup| div().pt_4().border_t_1().border_color(border).child(setup)));
+        settings_card("mcp-settings", t(cx, "mcp-card"), Some(t(cx, "mcp-intro")), content, cx).into_any_element()
     }
 
     pub fn is_busy(&self) -> bool {
@@ -310,7 +336,7 @@ impl AccountSettingsView {
 
     fn render_row(&self, index: usize, row: &IdentityRow, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
-        let (border, muted) = (theme.border, theme.muted_foreground);
+        let (muted, row_bg, theme_radius) = (theme.muted_foreground, theme.sidebar, theme.radius_lg);
         let name_label = t(cx, "settings-name");
         let saved = row.saved.then(|| div().text_sm().text_color(muted).child(t(cx, "settings-saved")));
         let delete = row.identity.may_delete.then(|| {
@@ -327,11 +353,10 @@ impl AccountSettingsView {
             .aria_label(SharedString::from(row.identity.email.clone()))
             .flex()
             .flex_col()
-            .gap_2()
-            .p_3()
-            .rounded_lg()
-            .border_1()
-            .border_color(border)
+            .gap_3()
+            .p_4()
+            .rounded(theme_radius)
+            .bg(row_bg)
             .child(div().font_weight(FontWeight::SEMIBOLD).child(row.identity.email.clone()))
             .child(
                 div()
@@ -374,12 +399,208 @@ impl AccountSettingsView {
     }
 }
 
+/// A titled card on a settings page: a heading, a short explanation and
+/// the controls, separated from the next card by space and a border.
+pub fn settings_card(
+    id: &'static str,
+    title: SharedString,
+    description: Option<SharedString>,
+    content: impl IntoElement,
+    cx: &App,
+) -> impl IntoElement {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .role(Role::Group)
+        .test_support()
+        .aria_label(title.clone())
+        .flex()
+        .flex_col()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.background)
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_5()
+                .py_4()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
+                .children(description.map(|d| div().text_sm().text_color(theme.muted_foreground).child(d))),
+        )
+        .child(div().flex().flex_col().gap_4().p_5().child(content))
+}
+
+/// The frame of a settings page: a large title, a subtitle and the cards.
+pub fn settings_page(
+    id: &'static str,
+    label: SharedString,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    cards: Vec<AnyElement>,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .role(Role::Group)
+        .test_support()
+        .aria_label(label)
+        .size_full()
+        .overflow_y_scroll()
+        .bg(theme.sidebar)
+        .child(
+            div()
+                .w_full()
+                .max_w(px(760.))
+                .flex()
+                .flex_col()
+                .gap_6()
+                .px_10()
+                .py_8()
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(div().text_2xl().font_weight(FontWeight::BOLD).child(title))
+                        .children(subtitle.map(|s| div().text_color(theme.muted_foreground).child(s))),
+                )
+                .children(cards),
+        )
+        .into_any_element()
+}
+
+impl AccountSettingsView {
+    fn render_identities(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rows: Vec<AnyElement> = (0..self.rows.len()).map(|i| self.render_row(i, &self.rows[i], cx)).collect();
+        let loading = (self.loading && self.rows.is_empty())
+            .then(|| div().text_sm().text_color(theme.muted_foreground).child(t(cx, "compose-loading")));
+        let add =
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .pt_4()
+                .border_t_1()
+                .border_color(theme.border)
+                .child(div().flex_1().child(
+                    Input::new(&self.new_email).id("new-identity-email").aria_label(t(cx, "settings-new-identity")),
+                ))
+                .child(
+                    Button::new("add-identity")
+                        .icon(Icon::new(IconName::Plus))
+                        .label(t(cx, "settings-add-identity"))
+                        .disabled(self.loading)
+                        .on_click(cx.listener(|this, _, window, cx| this.add_identity(window, cx))),
+                );
+        settings_card(
+            "identities",
+            t(cx, "settings-identities-card"),
+            Some(t(cx, "settings-identities-hint")),
+            div().flex().flex_col().gap_4().children(loading).children(rows).child(add),
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn render_account_details(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let row = |label: SharedString, value: String| {
+            div()
+                .flex()
+                .gap_4()
+                .text_sm()
+                .child(div().w(px(140.)).flex_none().text_color(theme.muted_foreground).child(label))
+                .child(div().flex_1().min_w_0().truncate().child(value))
+        };
+        let sign_in = match &self.account.auth {
+            AuthMethod::Password { .. } => t(cx, "settings-auth-password"),
+            _ => t(cx, "settings-auth-oauth"),
+        };
+        let details = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(row(t(cx, "settings-name"), self.account.display_name.clone()))
+            .child(row(t(cx, "settings-address"), self.account.email.to_string()))
+            .child(row(t(cx, "settings-server"), self.account.session_url.host_str().unwrap_or_default().to_owned()))
+            .child(row(t(cx, "settings-sign-in"), sign_in.to_string()));
+        let remove = if self.confirm_remove {
+            div()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(div().text_sm().child(t(cx, "settings-remove-confirm-text")))
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new("remove-account-confirm")
+                                .danger()
+                                .label(t(cx, "settings-remove-confirm"))
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.emit(SettingsEvent::RemoveAccount(this.account.id))
+                                    }),
+                                ),
+                        )
+                        .child(
+                            Button::new("remove-account-cancel").ghost().label(t(cx, "add-account-cancel")).on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.confirm_remove = false;
+                                    cx.notify();
+                                }),
+                            ),
+                        ),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_4()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(t(cx, "settings-remove-hint")),
+                )
+                .child(
+                    Button::new("remove-account")
+                        .outline()
+                        .icon(Icon::new(IconName::Trash))
+                        .label(t(cx, "settings-remove-account"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_remove = true;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .child(settings_card("account-details", t(cx, "settings-details"), None, details, cx))
+            .child(settings_card("account-remove", t(cx, "settings-remove-title"), None, remove, cx))
+            .into_any_element()
+    }
+}
+
 impl Render for AccountSettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (danger, muted) = (theme.danger, theme.muted_foreground);
-        let title = t_args(cx, "settings-title", &[("account", &self.account.email.to_string())]);
-        let rows: Vec<AnyElement> = (0..self.rows.len()).map(|i| self.render_row(i, &self.rows[i], cx)).collect();
+        let danger = cx.theme().danger;
+        let label = t_args(cx, "settings-title", &[("account", &self.account.email.to_string())]);
         let error = self.error.clone().map(|text| {
             div()
                 .id("settings-error")
@@ -389,82 +610,15 @@ impl Render for AccountSettingsView {
                 .text_sm()
                 .text_color(danger)
                 .child(text)
+                .into_any_element()
         });
-        let loading =
-            (self.loading && self.rows.is_empty()).then(|| div().text_color(muted).child(t(cx, "compose-loading")));
-        let remove = if self.confirm_remove {
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(div().text_sm().child(t(cx, "settings-remove-confirm-text")))
-                .child(Button::new("remove-account-confirm").danger().label(t(cx, "settings-remove-confirm")).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        cx.emit(SettingsEvent::RemoveAccount(this.account.id));
-                    }),
-                ))
-                .child(Button::new("remove-account-cancel").ghost().label(t(cx, "add-account-cancel")).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.confirm_remove = false;
-                        cx.notify();
-                    }),
-                ))
-                .into_any_element()
-        } else {
-            Button::new("remove-account")
-                .ghost()
-                .label(t(cx, "settings-remove-account"))
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.confirm_remove = true;
-                    cx.notify();
-                }))
-                .into_any_element()
+        let (title, card) = match self.page {
+            AccountPage::Identities => (t(cx, "settings-identities"), self.render_identities(cx)),
+            AccountPage::Assistants => (t(cx, "mcp-title"), self.render_mcp(cx)),
+            AccountPage::Account => (t(cx, "settings-account"), self.render_account_details(cx)),
         };
-        div()
-            .id("account-settings")
-            .role(Role::Group)
-            .test_support()
-            .aria_label(title.clone())
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_4()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
-                    .child(
-                        Button::new("settings-close")
-                            .label(t(cx, "compose-close"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(SettingsEvent::Closed))),
-                    ),
-            )
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(t(cx, "settings-identities")))
-            .child(div().text_sm().text_color(muted).child(t(cx, "settings-identities-hint")))
-            .children(loading)
-            .children(rows)
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(div().flex_1().child(
-                        Input::new(&self.new_email).id("new-identity-email").aria_label(t(cx, "settings-new-identity")),
-                    ))
-                    .child(
-                        Button::new("add-identity")
-                            .label(t(cx, "settings-add-identity"))
-                            .disabled(self.loading)
-                            .on_click(cx.listener(|this, _, window, cx| this.add_identity(window, cx))),
-                    ),
-            )
-            .children(error)
-            .child(div().pt_4().child(self.render_mcp(cx)))
-            .child(div().pt_4().child(remove))
+        let cards = error.into_iter().chain(Some(card)).collect();
+        settings_page("account-settings", label, title, Some(self.account.email.to_string().into()), cards, cx)
     }
 }
 
