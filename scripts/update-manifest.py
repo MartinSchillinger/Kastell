@@ -5,14 +5,18 @@
 
 Reads the update-<platform>.json files that collect-release-files.sh left in
 <dist dir>. The format is cargo-packager-updater's static manifest.
+
+Every platform in REQUIRED_PLATFORMS (comma-separated, default: all six)
+must have a signed update package, or the script fails.
 """
 
 import datetime
 import json
+import os
 import pathlib
 import sys
 
-EXPECTED = [
+ALL_PLATFORMS = [
     "linux-x86_64",
     "linux-aarch64",
     "macos-x86_64",
@@ -31,7 +35,8 @@ def manifest(dist: pathlib.Path, version: str, base_url: str) -> dict:
             "signature": data["signature"],
             "format": data["format"],
         }
-    missing = [p for p in EXPECTED if p not in platforms]
+    required = os.environ.get("REQUIRED_PLATFORMS") or ",".join(ALL_PLATFORMS)
+    missing = [p for p in required.split(",") if p and p not in platforms]
     if missing:
         sys.exit(f"no signed update package for: {', '.join(missing)}")
     return {
