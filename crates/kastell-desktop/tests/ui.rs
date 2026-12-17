@@ -845,3 +845,65 @@ fn offers_a_newer_version(cx: &mut TestAppContext) {
     .unwrap();
     drop(server);
 }
+
+/// Light or dark can be pinned in the sidebar; "system" follows the OS again.
+#[gpui_kit::test]
+fn appearance_can_be_pinned(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme;
+    use kastell_desktop::theme::{self, Appearance};
+    let (window, _) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("appearance").label(), Some("Darstellung"));
+        window.click("appearance-dark", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(theme::appearance(cx), Appearance::Dark);
+        assert!(cx.theme().mode.is_dark());
+        let (_, dark) = theme::themes();
+        assert_eq!(dark.colors.primary.as_deref(), Some("#8fb0ec"));
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("appearance-light", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(theme::appearance(cx), Appearance::Light);
+        assert!(!cx.theme().mode.is_dark());
+    });
+    cx.update_window(window.into(), |_, window, cx| window.click("appearance-system", cx)).unwrap();
+    cx.update(|cx| assert_eq!(theme::appearance(cx), Appearance::System));
+}
+
+/// The account switcher at the top lists the accounts and opens one; the
+/// navigation bar holds mail and the settings.
+#[gpui_kit::test]
+fn switches_accounts_from_the_sidebar(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("navigation").role(), Some(Role::Navigation));
+        assert!(window.find(gpui_kit::SharedString::from(format!("account-settings-{}", account.id))).visible());
+        assert!(window.try_find("account-menu").is_none());
+        window.click("account-switcher", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("account-menu").role(), Some(Role::Menu));
+        assert!(window.find("menu-add-account").visible());
+        window.click(gpui_kit::SharedString::from(format!("switch-account-{}", account.id)), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("account-menu").is_none(), "choosing an account closes the menu");
+        assert_eq!(
+            window.find(gpui_kit::SharedString::from(format!("account-{}", account.id))).label(),
+            Some(account.email.to_string().as_str())
+        );
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert!(!main.read(cx).is_account_menu_open());
+        assert!(main.read(cx).mail_view().is_some(), "the inbox of the account opens");
+    });
+}

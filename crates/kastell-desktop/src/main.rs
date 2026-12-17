@@ -11,7 +11,7 @@ fn main() {
             std::process::exit(1);
         }
     };
-    gpui_kit::application().run(move |cx| {
+    gpui_kit::application().with_assets(kastell_desktop::assets::KastellAssets).run(move |cx| {
         kastell_desktop::init(cx, state);
         kastell_desktop::open_main_window(cx);
     });

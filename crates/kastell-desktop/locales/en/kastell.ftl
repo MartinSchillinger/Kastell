@@ -1,6 +1,5 @@
 app-title = Kastell
 
-sidebar-accounts = Accounts
 sidebar-add-account = Add account
 sidebar-unread = { $count } unread
 
@@ -137,3 +136,15 @@ update-later = Later
 update-installing = Downloading and installing Kastell { $version } …
 update-failed = The update did not work: { $details }
 update-retry = Try again
+
+sidebar-folders = Folders
+sidebar-switch-account = Switch account
+appearance-label = Appearance
+appearance-system = Match the system
+appearance-light = Light
+appearance-dark = Dark
+reader-toolbar = Conversation actions
+search-results = Search results
+sidebar-accounts = Accounts
+nav-label = Sections
+nav-mail = Mail
