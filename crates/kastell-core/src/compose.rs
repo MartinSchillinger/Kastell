@@ -29,12 +29,15 @@ pub struct Draft {
     pub attachments: Vec<Attachment>,
     /// The server id of the saved draft, once it has been saved.
     pub saved_as: Option<String>,
-    /// Sign the message with the account's OpenPGP key.
+    /// Sign the message with the account's OpenPGP key (or S/MIME certificate).
     #[serde(default)]
     pub sign: bool,
     /// Encrypt the message to every recipient (and the sender).
     #[serde(default)]
     pub encrypt: bool,
+    /// Sign and encrypt with S/MIME instead of OpenPGP.
+    #[serde(default)]
+    pub smime: bool,
     /// The raw Autocrypt header value to send along, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autocrypt: Option<String>,

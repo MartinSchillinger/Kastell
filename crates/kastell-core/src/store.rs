@@ -111,6 +111,23 @@ const MIGRATIONS: &[&str] = &[
         updated     INTEGER NOT NULL
     );
 ",
+    "
+    CREATE TABLE smime_identities (
+        fingerprint  TEXT PRIMARY KEY,
+        account_id   TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        certificates TEXT NOT NULL,
+        locked_key   TEXT NOT NULL,
+        created      INTEGER NOT NULL
+    );
+    CREATE TABLE smime_certificates (
+        fingerprint TEXT PRIMARY KEY,
+        pem         TEXT NOT NULL,
+        emails      TEXT NOT NULL,
+        source      TEXT NOT NULL,
+        trusted     INTEGER NOT NULL,
+        updated     INTEGER NOT NULL
+    );
+",
 ];
 
 pub struct Store {
@@ -656,6 +673,28 @@ pub struct StoredSecretKey {
     pub armored: String,
 }
 
+/// An S/MIME certificate of the user with its key, locked like OpenPGP keys.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSmimeIdentity {
+    pub fingerprint: String,
+    pub account: AccountId,
+    /// PEM: the user's certificate first, then the chain.
+    pub certificates: String,
+    /// The private key as encrypted PKCS #8 (PEM).
+    pub locked_key: String,
+}
+
+/// An S/MIME certificate of a correspondent, or a CA the user trusts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSmimeCertificate {
+    pub fingerprint: String,
+    pub pem: String,
+    pub emails: Vec<String>,
+    pub source: String,
+    /// A CA the user chose to trust.
+    pub trusted: bool,
+}
+
 /// A certificate (public key) of a correspondent or of the user.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StoredCertificate {
@@ -757,6 +796,92 @@ impl Store {
 
     pub fn delete_certificate(&self, fingerprint: &str) -> Result<()> {
         self.conn.execute("DELETE FROM openpgp_certificates WHERE fingerprint = ?1", [fingerprint])?;
+        Ok(())
+    }
+    /// Adds an S/MIME identity (certificate and locked key) of an account.
+    pub fn save_smime_identity(&self, identity: &StoredSmimeIdentity) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO smime_identities (fingerprint, account_id, certificates, locked_key, created)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(fingerprint) DO UPDATE SET account_id = excluded.account_id,
+                 certificates = excluded.certificates, locked_key = excluded.locked_key, created = excluded.created",
+            params![
+                identity.fingerprint,
+                identity.account.to_string(),
+                identity.certificates,
+                identity.locked_key,
+                now_secs()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// The S/MIME identities of an account, newest first.
+    pub fn smime_identities(&self, account: AccountId) -> Result<Vec<StoredSmimeIdentity>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT fingerprint, certificates, locked_key FROM smime_identities WHERE account_id = ?1
+             ORDER BY created DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([account.to_string()], |row| {
+            Ok(StoredSmimeIdentity {
+                fingerprint: row.get(0)?,
+                account,
+                certificates: row.get(1)?,
+                locked_key: row.get(2)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn delete_smime_identity(&self, fingerprint: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM smime_identities WHERE fingerprint = ?1", [fingerprint])?;
+        Ok(())
+    }
+
+    /// Adds or replaces an S/MIME certificate of a correspondent or a CA.
+    pub fn save_smime_certificate(&self, certificate: &StoredSmimeCertificate) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO smime_certificates (fingerprint, pem, emails, source, trusted, updated)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(fingerprint) DO UPDATE SET pem = excluded.pem, emails = excluded.emails,
+                 source = excluded.source, trusted = excluded.trusted, updated = excluded.updated",
+            params![
+                certificate.fingerprint,
+                certificate.pem,
+                serde_json::to_string(&certificate.emails)?,
+                certificate.source,
+                certificate.trusted,
+                now_secs()
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Every stored S/MIME certificate, most recently updated first.
+    pub fn smime_certificates(&self) -> Result<Vec<StoredSmimeCertificate>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT fingerprint, pem, emails, source, trusted FROM smime_certificates
+             ORDER BY updated DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get(3)?, row.get(4)?))
+        })?;
+        let mut certificates = Vec::new();
+        for row in rows {
+            let (fingerprint, pem, emails, source, trusted) = row?;
+            certificates.push(StoredSmimeCertificate {
+                fingerprint,
+                pem,
+                emails: serde_json::from_str(&emails)?,
+                source,
+                trusted,
+            });
+        }
+        Ok(certificates)
+    }
+
+    pub fn delete_smime_certificate(&self, fingerprint: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM smime_certificates WHERE fingerprint = ?1", [fingerprint])?;
         Ok(())
     }
 }

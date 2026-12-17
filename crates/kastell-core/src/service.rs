@@ -9,6 +9,7 @@ use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
 use crate::compose::{Attachment, Draft};
 use crate::crypto::keys::{Keyring, Source as KeySource, UnlockedKey};
 use crate::crypto::openpgp::Certificate;
+use crate::crypto::smime::SmimeCertificate;
 use crate::crypto::pgp_mime::{
     self, Attachment as MimeAttachment, Content, Envelope, Mailbox as MimeMailbox, Opened, Protection,
 };
@@ -1047,9 +1048,43 @@ impl Kastell {
         self.keyring(|keyring| keyring.remove_certificate(fingerprint))
     }
 
-    /// The recipients of a draft that have no public key to encrypt to.
+    /// The recipients of a draft that have no public key (or, for S/MIME,
+    /// certificate) to encrypt to.
     pub fn missing_certificates(&self, draft: &Draft) -> Result<Vec<String>> {
-        self.keyring(|keyring| keyring.missing_certificates(draft.recipients().map(|a| a.email.as_str())))
+        let emails = draft.recipients().map(|a| a.email.as_str());
+        if draft.smime {
+            return self.keyring(|keyring| keyring.missing_smime_certificates(emails));
+        }
+        self.keyring(|keyring| keyring.missing_certificates(emails))
+    }
+
+    /// The certificate of the account's S/MIME identity in use, if it has one.
+    pub fn smime_identity(&self, account: AccountId) -> Result<Option<SmimeCertificate>> {
+        self.keyring(|keyring| Ok(keyring.smime_identity_certificates(account)?.into_iter().next()))
+    }
+
+    /// Imports the account's S/MIME certificate and key from a PKCS #12 file.
+    pub fn import_smime_identity(&self, account: AccountId, data: &[u8], password: &str) -> Result<SmimeCertificate> {
+        self.keyring(|keyring| keyring.import_smime_identity(account, data, password))
+    }
+
+    pub fn remove_smime_identity(&self, fingerprint: &str) -> Result<()> {
+        self.keyring(|keyring| keyring.remove_smime_identity(fingerprint))
+    }
+
+    /// Every known S/MIME certificate of others, with its source and
+    /// whether it is a CA the user trusts.
+    pub fn smime_certificates(&self) -> Result<Vec<(SmimeCertificate, KeySource, bool)>> {
+        self.keyring(|keyring| keyring.smime_certificates())
+    }
+
+    /// Imports certificates of correspondents, or CAs to trust.
+    pub fn import_smime_certificates(&self, data: &[u8]) -> Result<Vec<SmimeCertificate>> {
+        self.keyring(|keyring| keyring.import_smime_certificates(data))
+    }
+
+    pub fn remove_smime_certificate(&self, fingerprint: &str) -> Result<()> {
+        self.keyring(|keyring| keyring.remove_smime_certificate(fingerprint))
     }
 
     /// The Autocrypt header for a message from the account's key, if it has
@@ -1086,6 +1121,9 @@ impl Kastell {
             autocrypt: draft.autocrypt.clone(),
         };
         let content = Content { text: draft.body.clone(), html: None, attachments };
+        if draft.smime {
+            return self.keyring(|keyring| smime_message(keyring, account, draft, from, &envelope, &content));
+        }
         self.keyring(|keyring| {
             let signer = keyring.signing_key(account.id)?;
             if draft.encrypt {
@@ -1130,10 +1168,22 @@ impl Kastell {
         let raw = self.connect(account).await?.download(&email.blob_id, "message/rfc822", "message.eml").await?;
         self.keyring(|keyring| {
             let keys = keyring.secret_keys(account.id)?;
-            let keys: Vec<_> = keys.iter().map(UnlockedKey::as_pair).collect();
+            let pgp: Vec<_> = keys.iter().map(UnlockedKey::as_pair).collect();
             let known = keyring.certificates()?;
             let known: Vec<_> = known.iter().collect();
-            pgp_mime::open(&raw, &keys, &known)
+            let identities = keyring.smime_identities(account.id)?;
+            let smime: Vec<_> = identities.iter().collect();
+            let trusted = keyring.trusted_cas()?;
+            let trusted: Vec<_> = trusted.iter().collect();
+            let keys = pgp_mime::Keys { pgp: &pgp, known: &known, smime: &smime, trusted: &trusted };
+            let opened = pgp_mime::open_with(&raw, &keys)?;
+            // A signed S/MIME message brings the sender's certificate.
+            if let Some(opened) = &opened
+                && let Err(error) = keyring.learn_smime(&opened.certificates)
+            {
+                tracing::warn!(%error, "could not store S/MIME certificates");
+            }
+            Ok(opened)
         })
     }
 
@@ -1143,6 +1193,43 @@ impl Kastell {
         self.store().delete_account(id)?;
         self.secrets.delete_all(id)
     }
+}
+
+/// Builds an S/MIME signed or encrypted message. Encrypted mail also goes
+/// to the sender's own certificate, so it stays readable in Sent.
+fn smime_message(
+    keyring: &Keyring<'_>,
+    account: &Account,
+    draft: &Draft,
+    from: &Address,
+    envelope: &Envelope,
+    content: &Content,
+) -> Result<Vec<u8>> {
+    let identity = keyring.smime_identities(account.id)?.into_iter().next();
+    if !draft.encrypt {
+        let identity = identity.ok_or_else(|| Error::Crypto("no S/MIME certificate to sign with".into()))?;
+        return pgp_mime::build(envelope, content, Protection::SmimeSign { identity: &identity });
+    }
+    let mut recipients = Vec::new();
+    let mut missing = Vec::new();
+    for address in draft.recipients() {
+        match keyring.smime_certificate_for(&address.email)? {
+            Some(certificate) => recipients.push(certificate),
+            None => missing.push(address.email.clone()),
+        }
+    }
+    if !missing.is_empty() {
+        return Err(Error::Crypto(format!("no S/MIME certificate for {}", missing.join(", "))));
+    }
+    match &identity {
+        Some(identity) => recipients.push(identity.certificate.clone()),
+        None => recipients.extend(keyring.smime_certificate_for(&from.email)?),
+    }
+    let mut seen = std::collections::HashSet::new();
+    recipients.retain(|certificate| seen.insert(certificate.fingerprint()));
+    let recipients: Vec<&SmimeCertificate> = recipients.iter().collect();
+    let signer = identity.as_ref().filter(|_| draft.sign);
+    pgp_mime::build(envelope, content, Protection::SmimeEncrypt { recipients: &recipients, signer })
 }
 
 /// `Email/set` patches that move the emails that are in `from` to `to`.
