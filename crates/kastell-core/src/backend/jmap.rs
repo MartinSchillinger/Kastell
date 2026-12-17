@@ -1,0 +1,252 @@
+//! JMAP as a [`MailBackend`]: mostly a thin layer over [`JmapClient`].
+
+use futures_util::FutureExt;
+use futures_util::future::BoxFuture;
+use serde_json::json;
+
+use super::{Capabilities, MailBackend};
+use crate::compose::Draft;
+use crate::jmap::{
+    Email, EmailChanges, EmailPage, Identity, JmapClient, Mailbox, SentMessage, UploadedBlob, capability, keyword,
+};
+use crate::list_view::ListOptions;
+use crate::service::{junk_patches, move_patches};
+use crate::{Error, Result};
+
+impl MailBackend for JmapClient {
+    fn capabilities(&self) -> Capabilities {
+        let session = self.session();
+        Capabilities {
+            push: true,
+            server_undo_send: session.has_capability(capability::SUBMISSION),
+            identities: session.has_capability(capability::SUBMISSION),
+            filters: session.has_capability(capability::SIEVE),
+            vacation: session.has_capability(capability::VACATION),
+            calendars: session.has_capability(capability::CALENDARS),
+            contacts: session.has_capability(capability::CONTACTS),
+        }
+    }
+
+    fn mailboxes(&self) -> BoxFuture<'_, Result<Vec<Mailbox>>> {
+        JmapClient::mailboxes(self).boxed()
+    }
+
+    fn create_mailbox<'a>(&'a self, name: &'a str, parent_id: Option<&'a str>) -> BoxFuture<'a, Result<String>> {
+        JmapClient::create_mailbox(self, name, parent_id).boxed()
+    }
+
+    fn rename_mailbox<'a>(&'a self, id: &'a str, name: &'a str) -> BoxFuture<'a, Result<()>> {
+        JmapClient::rename_mailbox(self, id, name).boxed()
+    }
+
+    fn delete_mailbox<'a>(&'a self, id: &'a str, trash: &'a str) -> BoxFuture<'a, Result<()>> {
+        async move {
+            let ids = self.email_ids(json!({"inMailbox": id})).await?;
+            let patches: serde_json::Map<String, serde_json::Value> = ids
+                .iter()
+                .map(|email| {
+                    (email.clone(), json!({format!("mailboxIds/{id}"): null, format!("mailboxIds/{trash}"): true}))
+                })
+                .collect();
+            self.update_emails(patches).await?;
+            self.destroy_mailbox(id).await
+        }
+        .boxed()
+    }
+
+    fn mark_mailbox_read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Vec<String>>> {
+        async move {
+            let ids = self.email_ids(json!({"inMailbox": id, "notKeyword": keyword::SEEN})).await?;
+            if !ids.is_empty() {
+                JmapClient::set_keyword(self, &ids, keyword::SEEN, true).await?;
+            }
+            Ok(ids)
+        }
+        .boxed()
+    }
+
+    fn list<'a>(
+        &'a self,
+        mailbox_id: &'a str,
+        options: &'a ListOptions,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<EmailPage>> {
+        self.query_page_with(options.query_filter(mailbox_id), 0, limit as u64, options.grouped).boxed()
+    }
+
+    fn search<'a>(&'a self, text: &'a str, limit: usize) -> BoxFuture<'a, Result<EmailPage>> {
+        self.search_page(text, None, limit as u64).boxed()
+    }
+
+    fn thread<'a>(&'a self, thread_id: &'a str) -> BoxFuture<'a, Result<Vec<Email>>> {
+        self.thread_emails(thread_id).boxed()
+    }
+
+    fn emails_with_bodies<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Email>>> {
+        JmapClient::emails_with_bodies(self, ids).boxed()
+    }
+
+    fn thread_members<'a>(&'a self, thread_ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Email>>> {
+        JmapClient::thread_members(self, thread_ids).boxed()
+    }
+
+    fn set_keyword<'a>(&'a self, ids: &'a [String], keyword: &'a str, value: bool) -> BoxFuture<'a, Result<()>> {
+        JmapClient::set_keyword(self, ids, keyword, value).boxed()
+    }
+
+    fn move_emails<'a>(&'a self, emails: &'a [Email], from: &'a str, to: &'a str) -> BoxFuture<'a, Result<()>> {
+        self.update_emails(move_patches(emails, from, to)).boxed()
+    }
+
+    fn mark_junk<'a>(
+        &'a self,
+        emails: &'a [Email],
+        from: &'a str,
+        to: &'a str,
+        junk: bool,
+    ) -> BoxFuture<'a, Result<()>> {
+        self.update_emails(junk_patches(emails, from, to, junk)).boxed()
+    }
+
+    fn destroy_emails<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<()>> {
+        JmapClient::destroy_emails(self, ids).boxed()
+    }
+
+    fn mail_state(&self) -> BoxFuture<'_, Result<String>> {
+        self.email_state().boxed()
+    }
+
+    fn mail_changes<'a>(&'a self, state: &'a str, max: u64) -> BoxFuture<'a, Result<Option<EmailChanges>>> {
+        async move {
+            match self.email_changes(state, max).await {
+                Err(Error::Jmap { kind, .. }) if kind == "cannotCalculateChanges" => Ok(None),
+                other => other.map(Some),
+            }
+        }
+        .boxed()
+    }
+
+    fn upload<'a>(&'a self, data: Vec<u8>, media_type: &'a str) -> BoxFuture<'a, Result<UploadedBlob>> {
+        JmapClient::upload(self, data, media_type).boxed()
+    }
+
+    fn download<'a>(&'a self, blob_id: &'a str, media_type: &'a str, name: &'a str) -> BoxFuture<'a, Result<Vec<u8>>> {
+        JmapClient::download(self, blob_id, media_type, name).boxed()
+    }
+
+    fn identities(&self) -> BoxFuture<'_, Result<Vec<Identity>>> {
+        JmapClient::identities(self).boxed()
+    }
+
+    fn save_identity<'a>(&'a self, identity: &'a Identity) -> BoxFuture<'a, Result<Identity>> {
+        JmapClient::save_identity(self, identity).boxed()
+    }
+
+    fn delete_identity<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<()>> {
+        JmapClient::delete_identity(self, id).boxed()
+    }
+
+    fn save_draft<'a>(&'a self, draft: &'a Draft, drafts: &'a str) -> BoxFuture<'a, Result<String>> {
+        JmapClient::save_draft(self, draft, drafts).boxed()
+    }
+
+    fn send<'a>(
+        &'a self,
+        draft: &'a Draft,
+        drafts: &'a str,
+        sent: &'a str,
+        hold_secs: u32,
+    ) -> BoxFuture<'a, Result<SentMessage>> {
+        JmapClient::send(self, draft, drafts, sent, hold_secs).boxed()
+    }
+
+    fn send_raw<'a>(
+        &'a self,
+        raw: Vec<u8>,
+        draft: &'a Draft,
+        drafts: &'a str,
+        sent: &'a str,
+        hold_secs: u32,
+    ) -> BoxFuture<'a, Result<SentMessage>> {
+        JmapClient::send_raw(self, raw, draft, drafts, sent, hold_secs).boxed()
+    }
+
+    fn cancel_send<'a>(
+        &'a self,
+        sent: &'a SentMessage,
+        drafts: &'a str,
+        sent_mailbox: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        JmapClient::cancel_send(self, sent, drafts, sent_mailbox).boxed()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    use super::*;
+    use crate::jmap::Credentials;
+
+    async fn server(capabilities: serde_json::Value) -> (MockServer, JmapClient) {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/jmap/session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "capabilities": capabilities,
+                "accounts": {"b": {"name": "martin@example.org", "isPersonal": true}},
+                "primaryAccounts": {"urn:ietf:params:jmap:mail": "b"},
+                "username": "martin@example.org",
+                "apiUrl": "/jmap/",
+                "state": "1"
+            })))
+            .mount(&server)
+            .await;
+        let url = url::Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
+        let credentials = Credentials::Basic { username: "martin".into(), password: "secret".into() };
+        let client = JmapClient::connect(reqwest::Client::new(), &url, credentials).await.unwrap();
+        (server, client)
+    }
+
+    #[tokio::test]
+    async fn capabilities_follow_the_session() {
+        let (_server, client) = server(json!({
+            "urn:ietf:params:jmap:core": {},
+            "urn:ietf:params:jmap:mail": {},
+            "urn:ietf:params:jmap:submission": {},
+            "urn:ietf:params:jmap:sieve": {},
+            "urn:ietf:params:jmap:calendars": {}
+        }))
+        .await;
+        let backend: &dyn MailBackend = &client;
+        assert_eq!(
+            backend.capabilities(),
+            Capabilities {
+                push: true,
+                server_undo_send: true,
+                identities: true,
+                filters: true,
+                vacation: false,
+                calendars: true,
+                contacts: false,
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn changes_the_server_cannot_calculate_mean_start_over() {
+        let (server, client) = server(json!({"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}})).await;
+        Mock::given(method("POST"))
+            .and(path("/jmap/"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "methodResponses": [["error", {"type": "cannotCalculateChanges"}, "c"]],
+                "sessionState": "1"
+            })))
+            .mount(&server)
+            .await;
+        let backend: &dyn MailBackend = &client;
+        assert_eq!(backend.mail_changes("old", 500).await.unwrap(), None);
+    }
+}
