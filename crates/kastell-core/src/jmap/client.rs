@@ -69,6 +69,8 @@ pub struct EmailChanges {
     pub has_more: bool,
     /// Created and updated emails, as summaries.
     pub changed: Vec<Email>,
+    /// The ids of the created ones among them.
+    pub created: Vec<String>,
     pub destroyed: Vec<String>,
 }
 
@@ -317,7 +319,9 @@ impl JmapClient {
         let changes = response_args(&responses, "c")?;
         let created: GetResponse<Email> = serde_json::from_value(response_args(&responses, "n")?.clone())?;
         let updated: GetResponse<Email> = serde_json::from_value(response_args(&responses, "u")?.clone())?;
+        let created_ids = created.list.iter().map(|e| e.id.clone()).collect();
         Ok(EmailChanges {
+            created: created_ids,
             new_state: changes["newState"].as_str().unwrap_or_default().to_owned(),
             has_more: changes["hasMoreChanges"].as_bool().unwrap_or(false),
             changed: created.list.into_iter().chain(updated.list).collect(),

@@ -7,12 +7,14 @@ use std::time::Duration;
 
 use gpui_kit::component::Disableable;
 use gpui_kit::{
-    AnyElement, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, IntoElement, ParentElement, Pixels,
-    Render, Role, SharedString, Styled, Subscription, Task, TestSupportExt, Window, deferred, div, img, prelude::*, px,
+    AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Entity, FontWeight, IntoElement,
+    ParentElement, Pixels, Render, Role, SharedString, Styled, Subscription, Task, TestSupportExt, Window, deferred,
+    div, img, prelude::*, px,
 };
 use kastell_core::account::{Account, AccountId};
 use kastell_core::compose::Draft;
 use kastell_core::jmap::{Mailbox, MailboxRole, SentMessage};
+use kastell_core::mailto::MailtoLink;
 use kastell_core::mcp::{Action, Request};
 
 use crate::account_settings::{AccountPage, AccountSettingsView, SettingsEvent, settings_card, settings_page};
@@ -21,7 +23,9 @@ use crate::calendar_view::CalendarView;
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::i18n::{t, t_args};
+use crate::instance;
 use crate::mail_view::{MailView, MailViewEvent};
+use crate::notifications;
 use crate::state::AppState;
 use crate::theme;
 use crate::update::{self, Available, InstallKind};
@@ -89,6 +93,10 @@ pub struct MainWindow {
     push: tokio::sync::mpsc::UnboundedSender<AccountId>,
     _push_listener: Task<()>,
     _appearance: Subscription,
+    /// The window this view fills, to tell whether it is in front.
+    window: AnyWindowHandle,
+    /// Later starts of Kastell, for example from `mailto:` links.
+    _requests: Option<Task<()>>,
 }
 
 impl MainWindow {
@@ -154,7 +162,32 @@ impl MainWindow {
                 }
             })
         });
+        let requests = cx.try_global::<instance::PendingRequests>().is_some().then(|| {
+            let receiver = cx.global_mut::<instance::PendingRequests>().0.take();
+            receiver.map(|mut receiver| {
+                cx.spawn_in(window, async move |this, cx| {
+                    while let Some(args) = receiver.recv().await {
+                        if this.update_in(cx, |this, window, cx| this.handle_launch(&args, window, cx)).is_err() {
+                            return;
+                        }
+                    }
+                })
+            })
+        });
+        let handle = window.window_handle();
+        let weak = cx.entity().downgrade();
+        cx.on_system_notification_response(move |response, cx| {
+            let weak = weak.clone();
+            handle
+                .update(cx, |_, window, cx| {
+                    window.activate_window();
+                    weak.update(cx, |this, cx| this.open_notification(&response.tag, window, cx)).ok();
+                })
+                .ok();
+        });
         let mut this = Self {
+            window: window.window_handle(),
+            _requests: requests.flatten(),
             accounts: Vec::new(),
             selected: None,
             account_menu_open: false,
@@ -211,10 +244,15 @@ impl MainWindow {
         self.sync_contacts(account.clone(), cx);
         self.sync_calendars(account.clone(), cx);
         cx.spawn(async move |this, cx| {
-            if let Err(error) = sync.await {
-                tracing::warn!(%error, "delta sync failed");
-            }
+            let created = match sync.await {
+                Ok(outcome) => outcome.created,
+                Err(error) => {
+                    tracing::warn!(%error, "delta sync failed");
+                    Vec::new()
+                }
+            };
             this.update(cx, |this, cx| {
+                this.announce(&account, &created, cx);
                 this.sync_account(account, cx);
                 if this.selected.as_ref().is_some_and(|(selected, _)| *selected == id) {
                     this.refresh_mail_view(cx);
@@ -223,6 +261,57 @@ impl MainWindow {
             .ok();
         })
         .detach();
+    }
+
+    /// Shows system notifications for new unread mail in the inbox, unless
+    /// Kastell is in front.
+    fn announce(&self, account: &Account, created: &[kastell_core::jmap::Email], cx: &mut Context<Self>) {
+        if created.is_empty() || cx.active_window() == Some(self.window) {
+            return;
+        }
+        let Some(inbox) = self
+            .accounts
+            .iter()
+            .find(|e| e.account.id == account.id)
+            .and_then(|e| e.mailboxes.iter().find(|m| m.role == Some(MailboxRole::Inbox)))
+        else {
+            return;
+        };
+        let arrivals = notifications::arrivals(created, &inbox.id);
+        for notification in notifications::notifications(account, &arrivals, cx) {
+            cx.show_system_notification(notification);
+        }
+    }
+
+    /// A click on a notification: show the account's inbox and the
+    /// conversation it announced.
+    pub fn open_notification(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((account, thread)) = notifications::parse_tag(tag) else { return };
+        let Some(entry) = self.accounts.iter().find(|e| e.account.id.to_string() == account) else { return };
+        let id = entry.account.id;
+        let Some(inbox) = entry.mailboxes.iter().find(|m| m.role == Some(MailboxRole::Inbox)).map(|m| m.id.clone())
+        else {
+            return;
+        };
+        self.settings = None;
+        self.settings_page = None;
+        self.compose = None;
+        self.select_mailbox(id, inbox, window, cx);
+        if !thread.is_empty()
+            && let Some((view, _)) = &self.mail_view
+        {
+            let thread = thread.to_owned();
+            view.update(cx, |view, cx| view.select_thread(thread, cx));
+        }
+    }
+
+    /// Another start of Kastell: come to the front, and write the message a
+    /// `mailto:` link asks for.
+    pub fn handle_launch(&mut self, args: &[String], window: &mut Window, cx: &mut Context<Self>) {
+        window.activate_window();
+        if let Some(link) = MailtoLink::from_args(args.iter().cloned()) {
+            self.compose(ComposeMode::Mailto(link), window, cx);
+        }
     }
 
     pub fn accounts(&self) -> &[AccountEntry] {
@@ -652,7 +741,23 @@ impl MainWindow {
             self.sync_account(entry.account.clone(), cx);
             self.sync_contacts(entry.account.clone(), cx);
             self.sync_calendars(entry.account.clone(), cx);
+            self.catch_up(entry.account.clone(), cx);
         }
+    }
+
+    /// Brings the email cache up to the server's state without announcing
+    /// anything, so that the next push reports only what is new from now.
+    fn catch_up(&self, account: Account, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let id = account.id;
+        let task = state.run(async move { core.sync_changes(&account).await });
+        cx.spawn(async move |_, _| {
+            if let Err(error) = task.await {
+                tracing::warn!(%error, account = %id, "catching up failed");
+            }
+        })
+        .detach();
     }
 
     /// Brings the calendar cache of an account up to date.
