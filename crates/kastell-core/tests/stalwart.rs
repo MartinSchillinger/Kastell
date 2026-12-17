@@ -1569,7 +1569,6 @@ mod dav {
         assert!(kastell.sync_calendars(&account).await.unwrap(), "the first sync loads everything");
         let calendars = kastell.cached_calendars(account.id).unwrap();
         assert!(!calendars.is_empty());
-        assert!(calendars.iter().all(|c| !c.may_write()), "read-only for now");
         let title = |e: &kastell_core::jmap::Event| e.title() == draft.title;
         let found =
             kastell.cached_events(account.id).unwrap().into_iter().find(title).expect("the event came over CalDAV");
@@ -1595,5 +1594,81 @@ mod dav {
         assert!(!kastell.cached_events(account.id).unwrap().iter().any(title));
         assert!(kastell.sync_contacts(&account).await.unwrap());
         assert!(!has_card(&kastell));
+    }
+
+    #[tokio::test]
+    async fn imap_accounts_write_events_and_contacts_over_dav() {
+        let Some(server) = server() else { return };
+        let Some(mail_server) = imap_server() else { return };
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+            .accepting_invalid_certs(true);
+        let account = kastell
+            .add_imap_account(email.clone(), mail_server, server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        kastell.sync_calendars(&account).await.unwrap();
+        kastell.sync_contacts(&account).await.unwrap();
+        assert!(kastell.cached_calendars(account.id).unwrap().iter().any(|c| c.may_write()));
+
+        let tag =
+            format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let draft = EventDraft {
+            title: format!("DAV-Neu {tag}"),
+            calendar_id: String::new(),
+            all_day: false,
+            start: "2026-12-22T14:00:00".parse().unwrap(),
+            end: "2026-12-22T15:00:00".parse().unwrap(),
+            time_zone: Some("Europe/Berlin".into()),
+            location: String::new(),
+            description: String::new(),
+            repeat: Repeat::Never,
+        };
+        let created = kastell.save_event(&account, None, &draft).await.unwrap();
+        let renamed = EventDraft { title: format!("DAV-Geändert {tag}"), ..draft.clone() };
+        let updated = kastell.save_event(&account, Some(&created), &renamed).await.unwrap();
+        assert_eq!(updated.id, created.id);
+
+        // The JMAP view of the same account sees the change.
+        let jmap = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let jmap_account = jmap
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        jmap.sync_calendars(&jmap_account).await.unwrap();
+        let titles = |kastell: &Kastell, account| {
+            kastell.cached_events(account).unwrap().iter().map(|e| e.title()).collect::<Vec<_>>()
+        };
+        assert!(titles(&jmap, jmap_account.id).contains(&renamed.title));
+        assert!(!titles(&jmap, jmap_account.id).contains(&draft.title));
+
+        // A sync over DAV keeps the one event.
+        kastell.sync_calendars(&account).await.unwrap();
+        assert_eq!(titles(&kastell, account.id).iter().filter(|t| t.contains(&tag)).count(), 1);
+
+        kastell.delete_event(&account, &updated.id).await.unwrap();
+        jmap.sync_calendars(&jmap_account).await.unwrap();
+        assert!(!titles(&jmap, jmap_account.id).contains(&renamed.title));
+
+        let card = ContactDraft {
+            given: "Grace".into(),
+            surname: format!("Hopper {tag}"),
+            emails: vec![ContactEmail { address: format!("grace-{tag}@kastell.test"), label: Label::Work }],
+            ..Default::default()
+        };
+        let contact = kastell.save_contact(&account, None, &card).await.unwrap();
+        jmap.sync_contacts(&jmap_account).await.unwrap();
+        let surnames = |kastell: &Kastell, account| {
+            kastell
+                .cached_contacts(account)
+                .unwrap()
+                .iter()
+                .map(|c| ContactDraft::from_contact(c).surname)
+                .collect::<Vec<_>>()
+        };
+        assert!(surnames(&jmap, jmap_account.id).contains(&card.surname));
+        kastell.delete_contact(&account, &contact.id).await.unwrap();
+        jmap.sync_contacts(&jmap_account).await.unwrap();
+        assert!(!surnames(&jmap, jmap_account.id).contains(&card.surname));
     }
 }

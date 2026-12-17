@@ -778,6 +778,9 @@ impl Kastell {
         id: Option<&str>,
         draft: &ContactDraft,
     ) -> Result<Contact> {
+        if !account.is_jmap() {
+            return self.save_dav_contact(account, id, draft).await;
+        }
         let client = self.connect(account).await?.owned_by(owner);
         let id = match id {
             Some(id) => {
@@ -817,6 +820,9 @@ impl Kastell {
 
     /// Like [`Self::delete_contact`], in the address books of `owner`.
     pub async fn delete_contact_in(&self, account: &Account, owner: &str, id: &str) -> Result<()> {
+        if !account.is_jmap() {
+            return self.delete_dav_contact(account, id).await;
+        }
         self.connect(account).await?.owned_by(owner).destroy_contact(id).await?;
         self.store().delete_contacts(account.id, owner, &[id.to_owned()])
     }
@@ -998,6 +1004,9 @@ impl Kastell {
         existing: Option<&Event>,
         draft: &EventDraft,
     ) -> Result<Event> {
+        if !account.is_jmap() {
+            return self.save_dav_event(account, existing, draft).await;
+        }
         let client = self.connect(account).await?.owned_by(owner);
         let id = match existing {
             Some(event) => {
@@ -1227,6 +1236,9 @@ impl Kastell {
 
     /// Like [`Self::delete_event`], in the calendars of `owner`.
     pub async fn delete_event_in(&self, account: &Account, owner: &str, id: &str) -> Result<()> {
+        if !account.is_jmap() {
+            return self.delete_dav_event(account, id).await;
+        }
         self.connect(account).await?.owned_by(owner).destroy_event(id).await?;
         self.store().delete_events(account.id, owner, &[id.to_owned()])
     }

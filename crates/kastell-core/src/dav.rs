@@ -384,6 +384,35 @@ impl DavClient {
         })
     }
 
+    /// Writes a resource. `create` makes sure no other resource is
+    /// overwritten at that URL.
+    pub async fn put(&self, url: &Url, kind: Kind, data: String, create: bool) -> Result<()> {
+        let content_type = match kind {
+            Kind::Calendars => "text/calendar; charset=utf-8",
+            Kind::Contacts => "text/vcard; charset=utf-8",
+        };
+        let mut request = self.http.put(url.clone()).header("Content-Type", content_type).body(data);
+        if create {
+            request = request.header("If-None-Match", "*");
+        }
+        let status = self.credentials.apply(request).send().await?.status();
+        match status {
+            StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
+            s if s.is_success() => Ok(()),
+            s => Err(Error::HttpStatus { status: s.as_u16(), url: url.to_string() }),
+        }
+    }
+
+    /// Deletes a resource; one that is already gone is no error.
+    pub async fn delete(&self, url: &Url) -> Result<()> {
+        let status = self.credentials.apply(self.http.delete(url.clone())).send().await?.status();
+        match status {
+            StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
+            s if s.is_success() || s == StatusCode::NOT_FOUND => Ok(()),
+            s => Err(Error::HttpStatus { status: s.as_u16(), url: url.to_string() }),
+        }
+    }
+
     /// The content of resources, fetched in batches with a multiget report.
     async fn fetch(&self, collection: &Url, kind: Kind, urls: &[Url]) -> Result<Vec<Resource>> {
         let (ns, prefix) = (kind.namespace(), kind.prefix());
@@ -495,6 +524,46 @@ pub fn contact_from_vcard(resource: &Resource, collection: &Url) -> Option<crate
     })
 }
 
+/// The iCalendar text of an event, as one resource.
+pub fn event_to_ical(event: &crate::jmap::Event) -> Result<String> {
+    let mut data = event.data.clone();
+    for key in ["id", "calendarIds", "kastellOwner", "iCalendar"] {
+        data.remove(key);
+    }
+    data.insert("@type".into(), "Event".into());
+    // calcard reads the JSCalendar 2.0 form with a single rule.
+    if let Some(serde_json::Value::Array(rules)) = data.remove("recurrenceRules")
+        && let Some(rule) = rules.into_iter().next()
+    {
+        data.insert("recurrenceRule".into(), rule);
+    }
+    data.insert("updated".into(), jiff::Timestamp::now().strftime("%Y-%m-%dT%H:%M:%SZ").to_string().into());
+    let group = serde_json::json!({"@type": "Group", "prodId": PRODID, "entries": [data]}).to_string();
+    let calendar = calcard::jscalendar::JSCalendar::<String, String>::parse(&group)
+        .map_err(Error::Dav)?
+        .into_icalendar()
+        .ok_or_else(|| Error::Dav("event cannot be written as iCalendar".into()))?;
+    Ok(calendar.to_string())
+}
+
+/// The vCard text of a contact card.
+pub fn contact_to_vcard(contact: &crate::jmap::Contact) -> Result<String> {
+    let mut data = contact.card.clone();
+    for key in ["id", "addressBookIds", "kastellOwner", "vCard"] {
+        data.remove(key);
+    }
+    data.insert("@type".into(), "Card".into());
+    data.entry("version").or_insert_with(|| "1.0".into());
+    let json = serde_json::Value::Object(data.into_iter().collect()).to_string();
+    let card = calcard::jscontact::JSContact::<String, String>::parse(&json)
+        .map_err(Error::Dav)?
+        .into_vcard()
+        .ok_or_else(|| Error::Dav("contact cannot be written as vCard".into()))?;
+    Ok(card.to_string())
+}
+
+const PRODID: &str = "-//Kastell//Kastell//EN";
+
 #[cfg(test)]
 mod convert_tests {
     use super::*;
@@ -543,6 +612,54 @@ EMAIL;TYPE=work:erika@example.com\r\nTEL:+49 1\r\nEND:VCARD\r\n";
         assert_eq!(contact.card["name"]["full"], "Erika Muster");
         assert_eq!(contact.card["emails"]["k1"]["address"], "erika@example.com");
         assert!(contact.address_book_ids.contains_key("https://dav.test/card/home/"));
+    }
+
+    #[test]
+    fn writes_events_and_cards_back() {
+        use crate::jmap::{ContactDraft, ContactEmail, EventDraft, Label, Repeat};
+        let collection = Url::parse("https://dav.test/cal/home/").unwrap();
+        let draft = EventDraft {
+            title: "Planung".into(),
+            calendar_id: collection.to_string(),
+            all_day: false,
+            start: "2026-12-21T10:00:00".parse().unwrap(),
+            end: "2026-12-21T11:30:00".parse().unwrap(),
+            time_zone: Some("Europe/Berlin".into()),
+            location: "Raum 5".into(),
+            description: "Alles".into(),
+            repeat: Repeat::Monthly,
+        };
+        let mut data: serde_json::Map<String, serde_json::Value> =
+            draft.properties().into_iter().filter(|(_, v)| !v.is_null()).collect();
+        data.insert("uid".into(), "u-1".into());
+        let event = crate::jmap::Event {
+            id: "https://dav.test/cal/home/a.ics".into(),
+            calendar_ids: [(collection.to_string(), true)].into(),
+            owner: String::new(),
+            data,
+        };
+        let ics = event_to_ical(&event).unwrap();
+        assert!(ics.contains("PRODID:") && ics.contains("DTSTAMP:") && ics.contains("RRULE:FREQ=MONTHLY"), "{ics}");
+        let back = events_from_ical(&resource(&ics), &collection);
+        let berlin = jiff::tz::TimeZone::get("Europe/Berlin").unwrap();
+        assert_eq!(EventDraft::from_event(&back[0], &berlin), draft);
+
+        let card = ContactDraft {
+            given: "Ada".into(),
+            surname: "Lovelace".into(),
+            emails: vec![ContactEmail { address: "ada@example.com".into(), label: Label::Work }],
+            note: "Notiz".into(),
+            ..Default::default()
+        };
+        let contact = crate::jmap::Contact {
+            id: "https://dav.test/card/home/a.vcf".into(),
+            address_book_ids: Default::default(),
+            owner: String::new(),
+            card: card.properties().into_iter().filter(|(_, v)| !v.is_null()).collect(),
+        };
+        let vcf = contact_to_vcard(&contact).unwrap();
+        let back = contact_from_vcard(&resource(&vcf), &collection).unwrap();
+        assert_eq!(ContactDraft::from_contact(&back), card, "{vcf}");
     }
 
     #[tokio::test]
