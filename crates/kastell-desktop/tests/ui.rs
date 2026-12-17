@@ -1482,6 +1482,140 @@ fn manages_calendars_in_the_sidebar(cx: &mut TestAppContext) {
     assert!(events.iter().all(|e| e.id != event.id), "the calendar's events are gone");
 }
 
+/// Calendar sharing: a calendar of one account is shared to view with the
+/// other; there it shows under "Shared by", and its events open read-only.
+#[gpui_kit::test]
+fn shares_a_calendar_with_another_user(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+    let core = state.core.clone();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let name = format!("Team {tag}");
+    let url = url::Url::parse(&std::env::var("KASTELL_TEST_JMAP_URL").unwrap()).unwrap();
+    let password = std::env::var("KASTELL_TEST_PASSWORD").unwrap();
+    let peer = futures_block_on(state.run({
+        let (core, peer_email) = (core.clone(), peer_email.clone());
+        async move {
+            let address = kastell_core::account::EmailAddress::parse(&peer_email).unwrap();
+            core.add_password_account(address, url, peer_email, password).await.unwrap()
+        }
+    }));
+    let calendar_id = futures_block_on(state.run({
+        let (core, account, name) = (core.clone(), account.clone(), name.clone());
+        async move { core.create_calendar(&account, &name, Some("#0f9d8f"), false).await.unwrap() }
+    }));
+    let draft = kastell_core::jmap::EventDraft {
+        title: format!("Planung {tag}"),
+        calendar_id: calendar_id.clone(),
+        all_day: false,
+        start: "2027-06-09T10:00:00".parse().unwrap(),
+        end: "2027-06-09T11:00:00".parse().unwrap(),
+        time_zone: None,
+        location: String::new(),
+        description: String::new(),
+        repeat: kastell_core::jmap::Repeat::Never,
+    };
+    let event = futures_block_on(state.run({
+        let (core, account) = (core.clone(), account.clone());
+        async move { core.save_event(&account, None, &draft).await.unwrap() }
+    }));
+
+    let (window, main) = open_main_window_with(cx, state.clone());
+    let view = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).calendar_view().cloned().unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-calendar", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| !v.read(cx).is_loading())));
+
+    let manage = gpui_kit::SharedString::from(format!("calendar-manage-{}-{calendar_id}", account.id));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(manage, cx);
+        window.render_frame(cx);
+        window.click("calendar-share-email", cx);
+        window.input(&peer_email, cx);
+        window.click("calendar-share-add-read", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = view(&main, cx);
+            let view = view.read(cx);
+            !view.is_busy() && view.shares().len() == 1
+        })
+    });
+    cx.update(|cx| assert_eq!(view(&main, cx).read(cx).error(), None));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-share-rights-0").label(), Some("Darf ansehen"));
+        let remove = window.find("calendar-share-remove-0");
+        assert!(remove.label().is_some_and(|l| l.contains("bea")), "the share shows the person's name or address");
+    })
+    .unwrap();
+
+    // The other account sees the calendar under "Shared by".
+    cx.update(|cx| view(&main, cx).update(cx, |view, cx| view.refresh_account(peer.id, cx)));
+    let shared = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let view = view(&main, cx);
+            let view = view.read(cx);
+            let source = view.sources().iter().find(|s| s.account.id == peer.id).unwrap();
+            source.calendars.iter().find(|c| c.name == name && !c.owner.is_empty()).cloned()
+        })
+    };
+    wait_until(cx, |cx| shared(cx).is_some() && !cx.update(|cx| view(&main, cx).read(cx).is_loading()));
+    let theirs = shared(cx).unwrap();
+    assert!(!theirs.may_write(), "shared to view only");
+    let heading = gpui_kit::SharedString::from(format!("calendar-shared-{}-{}", peer.id, theirs.owner));
+    let key = kastell_desktop::calendar_view::owned_key(&theirs.owner, &event.id);
+    let element = gpui_kit::SharedString::from(format!("calendar-event-{}-{key}-2027-06-09", peer.id));
+    // A calendar shared with the user starts switched off (JMAP:
+    // isSubscribed defaults to false); the user switches it on here, while
+    // its name and sharing stay with the owner.
+    let manage = gpui_kit::SharedString::from(format!(
+        "calendar-manage-{}-{}",
+        peer.id,
+        kastell_desktop::calendar_view::calendar_key(&theirs)
+    ));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find(heading).label().is_some_and(|l| l.starts_with("Geteilt von")));
+        window.click(manage, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("calendar-rename").is_none(), "the owner names the calendar");
+        assert!(window.try_find("calendar-share-email").is_none(), "the owner shares the calendar");
+        assert!(window.try_find("calendar-delete-calendar").is_none());
+        if !theirs.is_subscribed {
+            window.click("calendar-toggle-active", cx);
+        }
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        shared(cx).is_some_and(|c| c.is_subscribed) && !cx.update(|cx| view(&main, cx).read(cx).is_busy())
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("calendar-jump", cx);
+        window.input("09.06.2027", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(element, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("calendar-read-only").is_some());
+        assert!(window.try_find("calendar-save").is_none(), "nothing to save in a calendar shared to view");
+        assert!(window.try_find("calendar-delete").is_none());
+    })
+    .unwrap();
+    futures_block_on(state.run(async move { core.delete_calendar(&account, &calendar_id).await.unwrap() }));
+}
+
 /// The gear opens the settings: their menu replaces the sidebar, so no
 /// mail shows next to them, and the mail button closes them again.
 #[gpui_kit::test]

@@ -128,6 +128,10 @@ const MIGRATIONS: &[&str] = &[
         updated     INTEGER NOT NULL
     );
 ",
+    "
+    ALTER TABLE calendars ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+    ALTER TABLE events ADD COLUMN owner TEXT NOT NULL DEFAULT '';
+",
 ];
 
 pub struct Store {
@@ -597,22 +601,46 @@ impl Store {
 
 /// The calendar cache.
 impl Store {
-    pub fn replace_calendars(&self, account: AccountId, calendars: &[Calendar]) -> Result<()> {
+    /// Replaces the cached calendars of one owner: the user's own (`owner`
+    /// empty) or those another user shares.
+    pub fn replace_calendars(&self, account: AccountId, owner: &str, calendars: &[Calendar]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM calendars WHERE account_id = ?1", [account.to_string()])?;
+        tx.execute("DELETE FROM calendars WHERE account_id = ?1 AND owner = ?2", params![account.to_string(), owner])?;
         {
-            let mut insert = tx.prepare("INSERT INTO calendars (account_id, id, data) VALUES (?1, ?2, ?3)")?;
+            let mut insert =
+                tx.prepare("INSERT INTO calendars (account_id, id, owner, data) VALUES (?1, ?2, ?3, ?4)")?;
             for calendar in calendars {
-                insert.execute(params![account.to_string(), calendar.id, serde_json::to_string(calendar)?])?;
+                let key = owned_key(owner, &calendar.id);
+                insert.execute(params![account.to_string(), key, owner, serde_json::to_string(calendar)?])?;
             }
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// Cached calendars, in the order the server gave them.
+    /// Forgets the calendars and events of owners who no longer share any.
+    pub fn keep_calendar_owners(&self, account: AccountId, owners: &[String]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for table in ["calendars", "events"] {
+            let mut stmt = tx.prepare(&format!("SELECT DISTINCT owner FROM {table} WHERE account_id = ?1"))?;
+            let stored: Vec<String> =
+                stmt.query_map([account.to_string()], |row| row.get(0))?.collect::<std::result::Result<_, _>>()?;
+            for owner in stored.iter().filter(|o| !o.is_empty() && !owners.contains(o)) {
+                tx.execute(
+                    &format!("DELETE FROM {table} WHERE account_id = ?1 AND owner = ?2"),
+                    params![account.to_string(), owner],
+                )?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Cached calendars of every owner, the user's own first, each in the
+    /// order the server gave them.
     pub fn calendars(&self, account: AccountId) -> Result<Vec<Calendar>> {
-        let mut stmt = self.conn.prepare("SELECT data FROM calendars WHERE account_id = ?1 ORDER BY rowid")?;
+        let mut stmt =
+            self.conn.prepare("SELECT data FROM calendars WHERE account_id = ?1 ORDER BY owner != '', owner, rowid")?;
         let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
         let mut list = Vec::new();
         for data in rows {
@@ -621,32 +649,37 @@ impl Store {
         Ok(list)
     }
 
-    pub fn replace_events(&self, account: AccountId, events: &[Event]) -> Result<()> {
+    pub fn replace_events(&self, account: AccountId, owner: &str, events: &[Event]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
-        tx.execute("DELETE FROM events WHERE account_id = ?1", [account.to_string()])?;
+        tx.execute("DELETE FROM events WHERE account_id = ?1 AND owner = ?2", params![account.to_string(), owner])?;
         tx.commit()?;
         self.save_events(account, events)
     }
 
+    /// Adds or updates events; each one's owner comes with it.
     pub fn save_events(&self, account: AccountId, events: &[Event]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         {
             let mut upsert = tx.prepare(
-                "INSERT INTO events (account_id, id, data) VALUES (?1, ?2, ?3)
+                "INSERT INTO events (account_id, id, owner, data) VALUES (?1, ?2, ?3, ?4)
                  ON CONFLICT(account_id, id) DO UPDATE SET data = excluded.data",
             )?;
             for event in events {
-                upsert.execute(params![account.to_string(), event.id, serde_json::to_string(event)?])?;
+                let key = owned_key(&event.owner, &event.id);
+                upsert.execute(params![account.to_string(), key, event.owner, serde_json::to_string(event)?])?;
             }
         }
         tx.commit()?;
         Ok(())
     }
 
-    pub fn delete_events(&self, account: AccountId, ids: &[String]) -> Result<()> {
+    pub fn delete_events(&self, account: AccountId, owner: &str, ids: &[String]) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for id in ids {
-            tx.execute("DELETE FROM events WHERE account_id = ?1 AND id = ?2", params![account.to_string(), id])?;
+            tx.execute(
+                "DELETE FROM events WHERE account_id = ?1 AND id = ?2",
+                params![account.to_string(), owned_key(owner, id)],
+            )?;
         }
         tx.commit()?;
         Ok(())
@@ -663,6 +696,12 @@ impl Store {
         }
         Ok(list)
     }
+}
+
+/// The key a calendar or event is cached under: its id, after the owner's
+/// account for shared ones, since ids repeat between accounts.
+fn owned_key(owner: &str, id: &str) -> String {
+    if owner.is_empty() { id.to_owned() } else { format!("{owner}/{id}") }
 }
 
 /// A secret OpenPGP key as stored: armored and locked with its passphrase.
@@ -1108,14 +1147,29 @@ mod tests {
         let a = account("a@example.org");
         store.save_account(&a).unwrap();
         let calendar: Calendar = serde_json::from_value(serde_json::json!({"id": "c1", "name": "Privat"})).unwrap();
-        store.replace_calendars(a.id, std::slice::from_ref(&calendar)).unwrap();
-        assert_eq!(store.calendars(a.id).unwrap(), [calendar]);
+        store.replace_calendars(a.id, "", std::slice::from_ref(&calendar)).unwrap();
+        assert_eq!(store.calendars(a.id).unwrap(), [calendar.clone()]);
         let event = |id: &str, title: &str| -> Event {
             serde_json::from_value(serde_json::json!({"id": id, "title": title})).unwrap()
         };
-        store.replace_events(a.id, &[event("1", "A"), event("2", "B")]).unwrap();
+        store.replace_events(a.id, "", &[event("1", "A"), event("2", "B")]).unwrap();
         store.save_events(a.id, &[event("2", "B2")]).unwrap();
-        store.delete_events(a.id, &["1".into()]).unwrap();
+        store.delete_events(a.id, "", &["1".into()]).unwrap();
+        let titles: Vec<String> = store.events(a.id).unwrap().iter().map(Event::title).collect();
+        assert_eq!(titles, ["B2"]);
+
+        // Another user's shared calendar and event may reuse the same ids.
+        let shared = Calendar { owner: "u2".into(), owner_name: "bea@example.org".into(), ..calendar.clone() };
+        store.replace_calendars(a.id, "u2", std::slice::from_ref(&shared)).unwrap();
+        let theirs = Event { owner: "u2".into(), ..event("2", "Bea") };
+        store.save_events(a.id, std::slice::from_ref(&theirs)).unwrap();
+        assert_eq!(store.calendars(a.id).unwrap(), [calendar.clone(), shared]);
+        let titles: Vec<String> = store.events(a.id).unwrap().iter().map(Event::title).collect();
+        assert_eq!(titles, ["B2", "Bea"]);
+        assert_eq!(store.events(a.id).unwrap()[1].owner, "u2");
+        // Unshared: their data goes, the user's own stays.
+        store.keep_calendar_owners(a.id, &[]).unwrap();
+        assert_eq!(store.calendars(a.id).unwrap(), [calendar]);
         let titles: Vec<String> = store.events(a.id).unwrap().iter().map(Event::title).collect();
         assert_eq!(titles, ["B2"]);
         store.delete_account(a.id).unwrap();

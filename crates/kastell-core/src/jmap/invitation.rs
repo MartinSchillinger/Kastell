@@ -181,7 +181,7 @@ impl JmapClient {
             .filter_map(|identity| identity["calendarAddress"].as_str().map(str::to_owned))
             .collect();
         addresses.push(format!("mailto:{fallback_address}"));
-        let event = Event { id: String::new(), calendar_ids: Default::default(), data };
+        let event = Event { id: String::new(), calendar_ids: Default::default(), owner: String::new(), data };
         let mut invitation = Invitation { method, event, existing: None, addresses };
         let uid = invitation.uid().to_owned();
         if !uid.is_empty() {
@@ -272,6 +272,7 @@ mod tests {
             event: Event {
                 id: String::new(),
                 calendar_ids: Default::default(),
+                owner: String::new(),
                 data: event.as_object().unwrap().clone(),
             },
             existing: existing.map(|e| serde_json::from_value(e).unwrap()),

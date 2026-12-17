@@ -15,6 +15,7 @@ use kastell_core::service::Kastell;
 use kastell_core::store::Store;
 use url::Url;
 
+#[derive(Clone)]
 struct Server {
     session_url: Url,
     email: String,
@@ -992,7 +993,7 @@ mod calendars {
             is_subscribed: Some(false),
             sort_order: Some(7),
         };
-        kastell.update_calendar(&account, &id, &change).await.unwrap();
+        kastell.update_calendar(&account, "", &id, &change).await.unwrap();
         let calendar = cached(&kastell).unwrap();
         assert_eq!(calendar.name, format!("Sportverein {tag}"));
         assert_eq!(calendar.color.as_deref(), Some("#aa3300"));
@@ -1014,6 +1015,79 @@ mod calendars {
         kastell.delete_calendar(&account, &id).await.unwrap();
         assert!(cached(&kastell).is_none());
         assert!(find(&kastell.cached_events(account.id).unwrap(), &event.id).is_none(), "its events are gone too");
+    }
+
+    /// A calendar shared with another user shows up in their Kastell, they
+    /// can add events to it, and it goes again when sharing ends.
+    #[tokio::test]
+    async fn shares_calendars_with_another_user() {
+        use kastell_core::jmap::ShareRights;
+        let Some(server) = server() else { return };
+        let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+        let peer_server = Server { email: peer_email.clone(), ..server.clone() };
+        let (kastell, account) = signed_in(&server).await;
+        kastell.sync_calendars(&account).await.unwrap();
+        let tag =
+            format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let name = format!("Familie {tag}");
+        let id = kastell.create_calendar(&account, &name, None, false).await.unwrap();
+        kastell.share_calendar(&account, &id, &peer_email, Some(ShareRights::Write)).await.unwrap();
+        let mine = kastell.cached_calendars(account.id).unwrap().into_iter().find(|c| c.id == id).unwrap();
+        let shares = mine.share_with.clone().unwrap_or_default();
+        assert_eq!(shares.len(), 1, "shared with one user");
+        let names = kastell.principal_names(&account, &shares.keys().cloned().collect::<Vec<_>>()).await.unwrap();
+        assert_eq!(names.values().next().map(String::as_str), Some(peer_email.as_str()));
+        assert_eq!(ShareRights::from_json(shares.values().next().unwrap()), ShareRights::Write);
+
+        // The other user sees it, owned by the first, and adds an event.
+        let (peer, peer_account) = signed_in(&peer_server).await;
+        peer.sync_calendars(&peer_account).await.unwrap();
+        let shared = peer
+            .cached_calendars(peer_account.id)
+            .unwrap()
+            .into_iter()
+            .find(|c| c.name == name)
+            .expect("the shared calendar shows up");
+        assert!(!shared.owner.is_empty());
+        assert_eq!(shared.owner_name, server.email);
+        assert!(shared.may_write());
+        let draft = EventDraft {
+            title: format!("Elternabend {tag}"),
+            calendar_id: shared.id.clone(),
+            all_day: false,
+            start: "2027-02-03T19:00:00".parse().unwrap(),
+            end: "2027-02-03T20:00:00".parse().unwrap(),
+            time_zone: Some("Europe/Berlin".into()),
+            location: String::new(),
+            description: String::new(),
+            repeat: Repeat::Never,
+        };
+        let event = peer.save_event_in(&peer_account, &shared.owner, None, &draft).await.unwrap();
+        assert_eq!(event.owner, shared.owner);
+        kastell.sync_calendars(&account).await.unwrap();
+        let seen = kastell.cached_events(account.id).unwrap().into_iter().find(|e| e.title() == draft.title);
+        assert!(seen.is_some_and(|e| e.owner.is_empty() && e.calendar_id() == id), "the owner sees it");
+
+        // Sharing ends: a fresh session of the other user no longer has it.
+        kastell.share_calendar(&account, &id, &peer_email, None).await.unwrap();
+        let (peer, peer_account) = signed_in(&peer_server).await;
+        peer.sync_calendars(&peer_account).await.unwrap();
+        assert!(peer.cached_calendars(peer_account.id).unwrap().iter().all(|c| c.name != name));
+        kastell.delete_calendar(&account, &id).await.unwrap();
+    }
+
+    /// Looking up an unknown user fails clearly.
+    #[tokio::test]
+    async fn sharing_with_an_unknown_user_fails() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        kastell.sync_calendars(&account).await.unwrap();
+        let calendar = kastell.cached_calendars(account.id).unwrap()[0].id.clone();
+        let error = kastell
+            .share_calendar(&account, &calendar, "nobody@kastell.test", Some(kastell_core::jmap::ShareRights::Read))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, kastell_core::Error::Jmap { ref kind, .. } if kind == "notFound"), "{error}");
     }
 }
 

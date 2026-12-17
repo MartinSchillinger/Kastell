@@ -16,8 +16,8 @@ mod session;
 mod submission;
 
 pub use calendar::{
-    Calendar, CalendarChange, CalendarRights, Event, EventChanges, EventDraft, Occurrence, Repeat, default_calendar,
-    parse_local,
+    Calendar, CalendarChange, CalendarRights, Event, EventChanges, EventDraft, Occurrence, Repeat, ShareRights,
+    default_calendar, parse_local,
 };
 pub use client::{Credentials, EmailChanges, JmapClient, MethodCall, MethodResponse};
 pub use contact::{
@@ -40,6 +40,7 @@ pub mod capability {
     pub const CALENDARS: &str = "urn:ietf:params:jmap:calendars";
     pub const CALENDARS_PARSE: &str = "urn:ietf:params:jmap:calendars:parse";
     pub const CONTACTS: &str = "urn:ietf:params:jmap:contacts";
+    pub const PRINCIPALS: &str = "urn:ietf:params:jmap:principals";
     pub const SIEVE: &str = "urn:ietf:params:jmap:sieve";
     pub const WEBSOCKET: &str = "urn:ietf:params:jmap:websocket";
     pub const VACATION: &str = "urn:ietf:params:jmap:vacationresponse";

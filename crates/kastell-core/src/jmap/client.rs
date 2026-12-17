@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use url::Url;
 
 use std::collections::BTreeMap;
@@ -53,6 +55,8 @@ struct Request<'a> {
 #[serde(rename_all = "camelCase")]
 struct Response {
     method_responses: Vec<MethodResponse>,
+    #[serde(default)]
+    session_state: String,
 }
 
 #[derive(Deserialize)]
@@ -81,6 +85,12 @@ pub struct JmapClient {
     credentials: Credentials,
     session: Session,
     api_url: Url,
+    /// The JMAP account calendar calls go to instead of the primary one,
+    /// for calendars other users share (see [`JmapClient::owned_by`]).
+    pub(crate) calendar_owner: Option<String>,
+    /// Set once a response reports a newer session, for example after
+    /// someone shared a calendar with the user; shared by every clone.
+    stale: Arc<AtomicBool>,
 }
 
 impl JmapClient {
@@ -91,7 +101,13 @@ impl JmapClient {
             return Err(Error::Unauthorized);
         }
         let api_url = resolve_server_url(session_url, &session.api_url)?;
-        Ok(Self { http, credentials, session, api_url })
+        Ok(Self { http, credentials, session, api_url, calendar_owner: None, stale: Arc::default() })
+    }
+
+    /// Whether the server's session changed since this client fetched it
+    /// (new accounts shared with the user, for example): connect again.
+    pub fn session_is_stale(&self) -> bool {
+        self.stale.load(Ordering::Relaxed)
     }
 
     pub fn session(&self) -> &Session {
@@ -155,6 +171,12 @@ impl JmapClient {
             };
         }
         let response: Response = response.json().await?;
+        if !response.session_state.is_empty()
+            && !self.session.state.is_empty()
+            && response.session_state != self.session.state
+        {
+            self.stale.store(true, Ordering::Relaxed);
+        }
         for MethodResponse(name, args, _) in &response.method_responses {
             if name == "error" {
                 return Err(Error::Jmap {

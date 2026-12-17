@@ -23,7 +23,9 @@ use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use kastell_core::account::{Account, AccountId};
-use kastell_core::jmap::{Calendar, CalendarChange, Event, EventDraft, Occurrence, Repeat, default_calendar};
+use kastell_core::jmap::{
+    Calendar, CalendarChange, Event, EventDraft, Occurrence, Repeat, ShareRights, default_calendar,
+};
 
 use crate::a11y::Pressable;
 pub use crate::calendar_period::{CalendarMode, week_start};
@@ -68,6 +70,17 @@ pub fn repeat_key(repeat: Repeat) -> &'static str {
         Repeat::Yearly => "calendar-repeat-yearly",
         Repeat::Custom => "calendar-repeat-custom",
     }
+}
+
+/// How the view tells calendars and events apart: their id, after the
+/// owner's for those someone shares with the user (ids repeat across owners).
+pub fn owned_key(owner: &str, id: &str) -> String {
+    if owner.is_empty() { id.to_owned() } else { format!("{owner}/{id}") }
+}
+
+/// The owner (empty for the user's own) and the id in a key.
+pub fn split_key(key: &str) -> (&str, &str) {
+    key.split_once('/').unwrap_or(("", key))
 }
 
 /// The element id of an event on a day, unique across accounts.
@@ -121,6 +134,8 @@ pub struct Editor {
     pub event: Option<Event>,
     /// The account the event belongs to, or goes to.
     pub account: AccountId,
+    /// Who shares the calendar the event is in; empty for the user's own.
+    pub owner: String,
     pub title: Entity<InputState>,
     pub start_date: Entity<InputState>,
     pub start_time: Entity<InputState>,
@@ -193,22 +208,50 @@ pub struct Source {
 }
 
 impl Source {
-    fn calendar(&self, id: &str) -> Option<&Calendar> {
-        self.calendars.iter().find(|c| c.id == id)
+    /// The calendar with a key from [`owned_key`].
+    pub fn calendar(&self, key: &str) -> Option<&Calendar> {
+        let (owner, id) = split_key(key);
+        self.calendars.iter().find(|c| c.owner == owner && c.id == id)
     }
 
-    /// Calendars in the order the user gave them.
+    /// Calendars in the order the user gave them: the user's own first,
+    /// then those of each person sharing some.
     pub fn ordered(&self) -> Vec<&Calendar> {
         let mut list: Vec<&Calendar> = self.calendars.iter().collect();
-        list.sort_by(|a, b| a.sort_order.cmp(&b.sort_order).then_with(|| a.name.cmp(&b.name)));
+        list.sort_by(|a, b| {
+            (!a.owner.is_empty(), &a.owner, a.sort_order, &a.name).cmp(&(
+                !b.owner.is_empty(),
+                &b.owner,
+                b.sort_order,
+                &b.name,
+            ))
+        });
         list
     }
+
+    /// The people who share calendars with the user: owner id and name.
+    pub fn owners(&self) -> Vec<(String, String)> {
+        let mut owners: Vec<(String, String)> = Vec::new();
+        for calendar in self.ordered() {
+            if !calendar.owner.is_empty() && !owners.iter().any(|(id, _)| *id == calendar.owner) {
+                owners.push((calendar.owner.clone(), calendar.owner_name.clone()));
+            }
+        }
+        owners
+    }
+}
+
+/// The key of a calendar.
+pub fn calendar_key(calendar: &Calendar) -> String {
+    owned_key(&calendar.owner, &calendar.id)
 }
 
 /// An occurrence on screen, with its account and the colour of its calendar.
 #[derive(Debug, Clone)]
 pub struct Shown {
     pub account: AccountId,
+    /// The key of the event, see [`owned_key`].
+    pub key: String,
     pub occurrence: Occurrence,
     pub color: Option<Hsla>,
 }
@@ -251,9 +294,14 @@ pub fn parse_color(text: &str) -> Option<Hsla> {
 /// The calendar whose management panel is open.
 struct Managing {
     account: AccountId,
+    /// The calendar's key, see [`owned_key`].
     calendar: String,
     name: Entity<InputState>,
     confirm_delete: bool,
+    /// The address to share the calendar with.
+    share: Entity<InputState>,
+    /// Names of the people it is shared with, by principal id.
+    names: HashMap<String, String>,
 }
 
 pub struct CalendarView {
@@ -401,13 +449,15 @@ impl CalendarView {
         let mut list = Vec::new();
         for source in &self.sources {
             for event in &source.events {
-                let calendar = source.calendar(&event.calendar_id());
+                let calendar = source.calendar(&owned_key(&event.owner, &event.calendar_id()));
                 if calendar.is_some_and(|c| !c.shows_events()) {
                     continue;
                 }
                 let color = calendar.and_then(|c| c.color.as_deref()).and_then(parse_color);
+                let key = owned_key(&event.owner, &event.id);
                 list.extend(event.occurrences(from, to, &self.zone).into_iter().map(|occurrence| Shown {
                     account: source.account.id,
+                    key: key.clone(),
                     occurrence,
                     color,
                 }));
@@ -430,12 +480,14 @@ impl CalendarView {
 
     /// The calendars an event can go to: for a new event every writable,
     /// switched-on calendar of every account; for an existing one those of
-    /// its own account (events cannot move between accounts).
-    pub fn writable_calendars(&self, only: Option<AccountId>) -> Vec<(AccountId, &Calendar)> {
+    /// its own account and owner (events cannot move between accounts, nor
+    /// between people's calendars).
+    pub fn writable_calendars(&self, only: Option<(AccountId, &str)>) -> Vec<(AccountId, &Calendar)> {
         self.sources
             .iter()
-            .filter(|s| only.is_none_or(|id| id == s.account.id))
+            .filter(|s| only.is_none_or(|(id, _)| id == s.account.id))
             .flat_map(|s| s.ordered().into_iter().map(move |c| (s.account.id, c)))
+            .filter(|(_, c)| only.is_none_or(|(_, owner)| owner == c.owner))
             .filter(|(_, c)| c.may_write() && c.is_subscribed)
             .collect()
     }
@@ -534,8 +586,11 @@ impl CalendarView {
         cx: &mut Context<Self>,
     ) {
         let Some(source) = self.source_mut(account) else { return };
-        for (id, change) in &changes {
-            let Some(calendar) = source.calendars.iter_mut().find(|c| c.id == *id) else { continue };
+        for (key, change) in &changes {
+            let (owner, id) = split_key(key);
+            let Some(calendar) = source.calendars.iter_mut().find(|c| c.owner == owner && c.id == id) else {
+                continue;
+            };
             if let Some(name) = &change.name {
                 calendar.name = name.clone();
             }
@@ -555,7 +610,24 @@ impl CalendarView {
         let user = source.account.clone();
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task = state.run(async move { core.update_calendars(&user, &changes).await });
+        let mut by_owner: Vec<(String, Vec<(String, CalendarChange)>)> = Vec::new();
+        for (key, change) in changes {
+            let (owner, id) = split_key(&key);
+            let entry = match by_owner.iter().position(|(o, _)| o == owner) {
+                Some(index) => index,
+                None => {
+                    by_owner.push((owner.to_owned(), Vec::new()));
+                    by_owner.len() - 1
+                }
+            };
+            by_owner[entry].1.push((id.to_owned(), change));
+        }
+        let task = state.run(async move {
+            for (owner, changes) in by_owner {
+                core.update_calendars(&user, &owner, &changes).await?;
+            }
+            Ok(())
+        });
         self.calendar_task(account, task, cx);
     }
 
@@ -578,7 +650,7 @@ impl CalendarView {
             .calendars
             .iter()
             .filter(|c| c.is_subscribed && c.is_visible != show)
-            .map(|c| (c.id.clone(), CalendarChange { is_visible: Some(show), ..Default::default() }))
+            .map(|c| (calendar_key(c), CalendarChange { is_visible: Some(show), ..Default::default() }))
             .collect();
         self.change_calendars(account, changes, cx);
     }
@@ -598,7 +670,9 @@ impl CalendarView {
     /// Moves a calendar up (-1) or down (1) in its account's list.
     pub fn move_calendar(&mut self, account: AccountId, id: &str, delta: i32, cx: &mut Context<Self>) {
         let Some(source) = self.source(account) else { return };
-        let mut ids: Vec<String> = source.ordered().into_iter().map(|c| c.id.clone()).collect();
+        let owner = split_key(id).0;
+        let mut ids: Vec<String> =
+            source.ordered().into_iter().filter(|c| c.owner == owner).map(calendar_key).collect();
         let Some(from) = ids.iter().position(|c| c == id) else { return };
         let to = (from as i64 + i64::from(delta)).clamp(0, ids.len() as i64 - 1) as usize;
         if from == to {
@@ -618,7 +692,7 @@ impl CalendarView {
     /// Makes a calendar the one new events of its account go to.
     pub fn set_default(&mut self, account: AccountId, id: &str, cx: &mut Context<Self>) {
         let Some(source) = self.source_mut(account) else { return };
-        for calendar in &mut source.calendars {
+        for calendar in source.calendars.iter_mut().filter(|c| c.owner.is_empty()) {
             calendar.is_default = calendar.id == id;
         }
         let user = source.account.clone();
@@ -634,9 +708,22 @@ impl CalendarView {
         if self.managing.as_ref().is_some_and(|m| m.account == account && m.calendar == id) {
             self.managing = None;
         } else {
-            let name = self.source(account).and_then(|s| s.calendar(id)).map(|c| c.name.clone()).unwrap_or_default();
+            let calendar = self.source(account).and_then(|s| s.calendar(id));
+            let name = calendar.map(|c| c.name.clone()).unwrap_or_default();
+            let shared_with: Vec<String> =
+                calendar.and_then(|c| c.share_with.as_ref()).map(|m| m.keys().cloned().collect()).unwrap_or_default();
             let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-            self.managing = Some(Managing { account, calendar: id.to_owned(), name: input, confirm_delete: false });
+            let placeholder = t(cx, "calendar-share-placeholder");
+            let share = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            self.managing = Some(Managing {
+                account,
+                calendar: id.to_owned(),
+                name: input,
+                confirm_delete: false,
+                share,
+                names: HashMap::new(),
+            });
+            self.load_share_names(account, shared_with, cx);
         }
         cx.notify();
     }
@@ -665,13 +752,120 @@ impl CalendarView {
     pub fn delete_managed(&mut self, cx: &mut Context<Self>) {
         let Some(managing) = self.managing.take() else { return };
         let Some(source) = self.source_mut(managing.account) else { return };
-        source.calendars.retain(|c| c.id != managing.calendar);
+        source.calendars.retain(|c| calendar_key(c) != managing.calendar);
         let user = source.account.clone();
         let id = managing.calendar;
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let task = state.run(async move { core.delete_calendar(&user, &id).await });
         self.calendar_task(managing.account, task, cx);
+    }
+
+    /// Looks up the names of the people a calendar is shared with, for the
+    /// open settings.
+    fn load_share_names(&mut self, account: AccountId, ids: Vec<String>, cx: &mut Context<Self>) {
+        let Some(user) = self.source(account).map(|s| s.account.clone()) else { return };
+        if ids.is_empty() {
+            return;
+        }
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run(async move { core.principal_names(&user, &ids).await });
+        cx.spawn(async move |this, cx| {
+            // Without names the list shows the ids; nothing else to report.
+            let Ok(names) = task.await else { return };
+            this.update(cx, |this, cx| {
+                if let Some(managing) = this.managing.as_mut().filter(|m| m.account == account) {
+                    managing.names.extend(names);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The people the calendar whose settings are open is shared with, and
+    /// what they may do.
+    pub fn shares(&self) -> Vec<(String, ShareRights)> {
+        let Some(managing) = &self.managing else { return Vec::new() };
+        self.source(managing.account)
+            .and_then(|s| s.calendar(&managing.calendar))
+            .and_then(|c| c.share_with.as_ref())
+            .map(|map| map.iter().map(|(id, rights)| (id.clone(), ShareRights::from_json(rights))).collect())
+            .unwrap_or_default()
+    }
+
+    /// Shares the calendar whose settings are open with the address typed.
+    pub fn share_managed(&mut self, rights: ShareRights, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(managing) = &self.managing else { return };
+        let email = managing.share.read(cx).value().trim().to_owned();
+        if !email.contains('@') {
+            self.error = Some(t(cx, "calendar-error-share-address"));
+            cx.notify();
+            return;
+        }
+        managing.share.update(cx, |input, cx| input.set_value("", window, cx));
+        let (account, key) = (managing.account, managing.calendar.clone());
+        let Some(user) = self.source(account).map(|s| s.account.clone()) else { return };
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let id = split_key(&key).1.to_owned();
+        let task = state.run(async move { core.share_calendar(&user, &id, &email, Some(rights)).await });
+        self.share_task(account, task, cx);
+    }
+
+    /// Changes what someone may do with the calendar whose settings are
+    /// open, or stops sharing it with them (`None`).
+    pub fn change_share(&mut self, principal: &str, rights: Option<ShareRights>, cx: &mut Context<Self>) {
+        let Some(managing) = &self.managing else { return };
+        let (account, key) = (managing.account, managing.calendar.clone());
+        let Some(user) = self.source(account).map(|s| s.account.clone()) else { return };
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let id = split_key(&key).1.to_owned();
+        let principal = principal.to_owned();
+        let task = state.run(async move { core.set_calendar_share(&user, &id, &principal, rights).await });
+        self.share_task(account, task, cx);
+    }
+
+    /// Runs a change to sharing; errors get words of their own, since the
+    /// server's directory may be closed or the address unknown.
+    fn share_task(
+        &mut self,
+        account: AccountId,
+        task: impl Future<Output = kastell_core::Result<()>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = true;
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if let Err(error) = result {
+                    this.error = Some(match &error {
+                        kastell_core::Error::Jmap { kind, .. } if kind == "notFound" => {
+                            t(cx, "calendar-error-share-unknown")
+                        }
+                        kastell_core::Error::Jmap { kind, .. } if kind == "forbidden" => {
+                            t(cx, "calendar-error-share-forbidden")
+                        }
+                        _ => t_args(cx, "calendar-error-manage", &[("details", &error.to_string())]),
+                    });
+                }
+                this.reload_account(account, cx);
+                let ids: Vec<String> = this.shares().into_iter().map(|(id, _)| id).collect();
+                let unknown: Vec<String> = ids
+                    .into_iter()
+                    .filter(|id| this.managing.as_ref().is_some_and(|m| !m.names.contains_key(id)))
+                    .collect();
+                this.load_share_names(account, unknown, cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
     }
 
     /// Shows the field for a new calendar's name under an account.
@@ -757,6 +951,7 @@ impl CalendarView {
     fn open_editor(
         &mut self,
         account: AccountId,
+        owner: String,
         draft: EventDraft,
         event: Option<Event>,
         window: &mut Window,
@@ -779,6 +974,7 @@ impl CalendarView {
         self.editor = Some(Editor {
             event,
             account,
+            owner,
             title,
             start_date,
             start_time,
@@ -815,7 +1011,8 @@ impl CalendarView {
     /// calendar.
     pub fn new_event_at(&mut self, start: DateTime, window: &mut Window, cx: &mut Context<Self>) {
         let usable = |source: &Source| {
-            let calendars: Vec<Calendar> = source.calendars.iter().filter(|c| c.is_subscribed).cloned().collect();
+            let calendars: Vec<Calendar> =
+                source.calendars.iter().filter(|c| c.is_subscribed && c.owner.is_empty()).cloned().collect();
             default_calendar(&calendars).map(|c| (source.account.id, c.id.clone()))
         };
         let (account, calendar_id) = self
@@ -834,16 +1031,20 @@ impl CalendarView {
             description: String::new(),
             repeat: Repeat::Never,
         };
-        self.open_editor(account, draft, None, window, cx);
+        self.open_editor(account, String::new(), draft, None, window, cx);
     }
 
-    /// Opens the form for an event (for a recurring one, the whole series).
-    pub fn edit(&mut self, account: AccountId, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(event) = self.source(account).and_then(|s| s.events.iter().find(|e| e.id == id)).cloned() else {
+    /// Opens the form for an event (for a recurring one, the whole series),
+    /// by its key (see [`owned_key`]).
+    pub fn edit(&mut self, account: AccountId, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (owner, id) = split_key(key);
+        let Some(event) =
+            self.source(account).and_then(|s| s.events.iter().find(|e| e.owner == owner && e.id == id)).cloned()
+        else {
             return;
         };
         let draft = EventDraft::from_event(&event, &self.zone);
-        self.open_editor(account, draft, Some(event), window, cx);
+        self.open_editor(account, event.owner.clone(), draft, Some(event), window, cx);
     }
 
     pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
@@ -872,17 +1073,22 @@ impl CalendarView {
     /// Moves the event to the next writable calendar.
     pub fn cycle_calendar(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
-        let only = editor.event.is_some().then_some(editor.account);
-        let ids: Vec<(AccountId, String)> =
-            self.writable_calendars(only).into_iter().map(|(account, c)| (account, c.id.clone())).collect();
+        let only = editor.event.is_some().then_some((editor.account, editor.owner.as_str()));
+        let ids: Vec<(AccountId, String, String)> = self
+            .writable_calendars(only)
+            .into_iter()
+            .map(|(account, c)| (account, c.owner.clone(), c.id.clone()))
+            .collect();
         if let Some(editor) = &mut self.editor
             && !ids.is_empty()
         {
             let next = ids
                 .iter()
-                .position(|(account, id)| *account == editor.account && *id == editor.calendar_id)
+                .position(|(account, owner, id)| {
+                    *account == editor.account && *owner == editor.owner && *id == editor.calendar_id
+                })
                 .map_or(0, |i| (i + 1) % ids.len());
-            (editor.account, editor.calendar_id) = ids[next].clone();
+            (editor.account, editor.owner, editor.calendar_id) = ids[next].clone();
             cx.notify();
         }
     }
@@ -902,13 +1108,14 @@ impl CalendarView {
             }
         };
         let existing = editor.event.clone();
+        let owner = editor.owner.clone();
         let Some(account) = self.source(editor.account).map(|s| s.account.clone()) else { return };
         self.busy = true;
         self.error = None;
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account_id = account.id;
-        let task = state.run(async move { core.save_event(&account, existing.as_ref(), &draft).await });
+        let task = state.run(async move { core.save_event_in(&account, &owner, existing.as_ref(), &draft).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -941,6 +1148,7 @@ impl CalendarView {
     pub fn delete_edited(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
         let Some(id) = editor.event.as_ref().map(|e| e.id.clone()) else { return };
+        let owner = editor.owner.clone();
         let Some(account) = self.source(editor.account).map(|s| s.account.clone()) else { return };
         if self.busy {
             return;
@@ -951,8 +1159,8 @@ impl CalendarView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let task = state.run({
-            let id = id.clone();
-            async move { core.delete_event(&account, &id).await }
+            let (id, owner) = (id.clone(), owner.clone());
+            async move { core.delete_event_in(&account, &owner, &id).await }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -961,7 +1169,7 @@ impl CalendarView {
                 match result {
                     Ok(()) => {
                         if let Some(source) = this.source_mut(account_id) {
-                            source.events.retain(|e| e.id != id);
+                            source.events.retain(|e| e.owner != owner || e.id != id);
                         }
                         this.editor = None;
                     }
@@ -1139,13 +1347,13 @@ impl CalendarView {
     /// view and a short list.
     fn render_chip(&self, occurrence: &Shown, date: Date, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let id = occurrence.event_id.clone();
+        let id = occurrence.key.clone();
         let account = occurrence.account;
         let time = self.time_label(occurrence, date, cx);
         let title = Self::title_of(occurrence, cx);
         let color = occurrence.color.unwrap_or(theme.primary);
         div()
-            .id(event_element_id(occurrence.account, &occurrence.event_id, date))
+            .id(event_element_id(occurrence.account, &occurrence.key, date))
             .pressable(cx)
             .role(Role::ListItem)
             .test_support()
@@ -1179,7 +1387,7 @@ impl CalendarView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let id = occurrence.event_id.clone();
+        let id = occurrence.key.clone();
         let account = occurrence.account;
         let (top, bottom) = self.minutes_on_day(occurrence, date);
         let height = ((bottom - top).max(20) as f32) * HOUR_HEIGHT / 60.;
@@ -1188,7 +1396,7 @@ impl CalendarView {
         let width = 1. / columns as f32;
         let color = occurrence.color.unwrap_or(theme.primary);
         div()
-            .id(event_element_id(occurrence.account, &occurrence.event_id, date))
+            .id(event_element_id(occurrence.account, &occurrence.key, date))
             .pressable(cx)
             .role(Role::ListItem)
             .test_support()
@@ -1698,12 +1906,31 @@ impl CalendarView {
                         ),
                 );
             }
+            let mut last_owner = String::new();
             for calendar in source.ordered() {
-                let id = calendar.id.clone();
+                if calendar.owner != last_owner {
+                    last_owner = calendar.owner.clone();
+                    let who = if calendar.owner_name.is_empty() { &calendar.owner } else { &calendar.owner_name };
+                    let label = t_args(cx, "calendar-shared-by", &[("name", who)]);
+                    group = group.child(
+                        div()
+                            .id(SharedString::from(format!("calendar-shared-{account}-{}", calendar.owner)))
+                            .role(Role::Heading)
+                            .test_support()
+                            .aria_label(label.clone())
+                            .pt_1()
+                            .px_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .truncate()
+                            .child(label),
+                    );
+                }
+                let id = calendar_key(calendar);
                 let key = format!("{account}-{id}");
                 let color = calendar.color.as_deref().and_then(parse_color).unwrap_or(theme.primary);
-                let managed = self.managing.as_ref().filter(|m| m.account == account && m.calendar == calendar.id);
-                let name = if calendar.is_default {
+                let managed = self.managing.as_ref().filter(|m| m.account == account && m.calendar == id);
+                let name = if calendar.is_default && calendar.owner.is_empty() {
                     format!("{} ({})", calendar.name, t(cx, "calendar-default"))
                 } else {
                     calendar.name.clone()
@@ -1758,7 +1985,10 @@ impl CalendarView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
-        let id = calendar.id.clone();
+        let id = calendar_key(calendar);
+        // Someone else's calendar: the user picks its colour, order and
+        // whether it shows; its name, sharing and life stay with the owner.
+        let own = calendar.owner.is_empty();
         let mut swatches = div().flex().flex_wrap().gap_1();
         for (index, (color, key)) in CALENDAR_COLORS.iter().enumerate() {
             let fill = parse_color(color).unwrap_or(theme.primary);
@@ -1780,7 +2010,7 @@ impl CalendarView {
             );
         }
         let small = |id: &'static str, key: &str, cx: &App| Button::new(id).outline().xsmall().label(t(cx, key));
-        let delete = calendar.may_delete().then(|| {
+        let delete = (own && calendar.may_delete()).then(|| {
             if managing.confirm_delete {
                 div()
                     .flex()
@@ -1832,26 +2062,27 @@ impl CalendarView {
             .gap_2()
             .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-color")))
             .child(swatches)
-            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-name")))
-            .child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(div().flex_1().min_w_0().child(
-                        Input::new(&managing.name).id("calendar-rename").small().aria_label(t(cx, "calendar-name")),
-                    ))
-                    .child(
-                        small("calendar-rename-save", "settings-save", cx)
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.rename_managed(cx))),
-                    ),
-            )
+            .when(own, |el| {
+                el.child(div().text_xs().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-name"))).child(
+                    div()
+                        .flex()
+                        .gap_1()
+                        .child(div().flex_1().min_w_0().child(
+                            Input::new(&managing.name).id("calendar-rename").small().aria_label(t(cx, "calendar-name")),
+                        ))
+                        .child(
+                            small("calendar-rename-save", "settings-save", cx)
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.rename_managed(cx))),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_1()
-                    .when(!calendar.is_default && calendar.may_write() && calendar.is_subscribed, |el| {
+                    .when(own && !calendar.is_default && calendar.may_write() && calendar.is_subscribed, |el| {
                         let id = id.clone();
                         el.child(
                             small("calendar-set-default", "calendar-set-default", cx)
@@ -1886,7 +2117,84 @@ impl CalendarView {
                             .on_click(cx.listener(move |this, _, _, cx| this.move_calendar(account, &id, 1, cx)))
                     }),
             )
+            .when(own, |el| el.child(self.render_sharing(managing, cx)))
             .children(delete)
+            .into_any_element()
+    }
+
+    /// Whom a calendar of the user's own is shared with, and a field to
+    /// share it with someone else on the server.
+    fn render_sharing(&self, managing: &Managing, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let mut list = div().flex().flex_col().gap_1();
+        for (index, (principal, rights)) in self.shares().into_iter().enumerate() {
+            let name = managing.names.get(&principal).cloned().unwrap_or_else(|| principal.clone());
+            let (rights_key, other) = match rights {
+                ShareRights::Read => ("calendar-share-read", ShareRights::Write),
+                ShareRights::Write => ("calendar-share-write", ShareRights::Read),
+            };
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().text_xs().truncate().child(name.clone()))
+                    .child({
+                        let principal = principal.clone();
+                        Button::new(SharedString::from(format!("calendar-share-rights-{index}")))
+                            .ghost()
+                            .xsmall()
+                            .label(t(cx, rights_key))
+                            .tooltip(t_args(cx, "calendar-share-change", &[("name", &name)]))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.change_share(&principal, Some(other), cx)))
+                    })
+                    .child(
+                        Button::new(SharedString::from(format!("calendar-share-remove-{index}")))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Close))
+                            .tooltip(t_args(cx, "calendar-share-remove", &[("name", &name)]))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.change_share(&principal, None, cx))),
+                    ),
+            );
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt_1()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-share")))
+            .child(list)
+            .child(Input::new(&managing.share).id("calendar-share-email").small().aria_label(t(cx, "calendar-share")))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        Button::new("calendar-share-add-read")
+                            .outline()
+                            .xsmall()
+                            .label(t(cx, "calendar-share-add-read"))
+                            .disabled(self.busy)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.share_managed(ShareRights::Read, window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("calendar-share-add-write")
+                            .outline()
+                            .xsmall()
+                            .label(t(cx, "calendar-share-add-write"))
+                            .disabled(self.busy)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.share_managed(ShareRights::Write, window, cx)),
+                            ),
+                    ),
+            )
             .into_any_element()
     }
 
@@ -1944,16 +2252,25 @@ impl CalendarView {
                 el.child(div().w(px(110.)).child(field(time_id, "calendar-time", time, cx)))
             })
         };
-        let calendars = self.writable_calendars(editor.event.is_some().then_some(editor.account));
+        let calendars = self.writable_calendars(editor.event.is_some().then_some((editor.account, &editor.owner)));
         let several_accounts = self.sources.len() > 1;
+        let label = |account: AccountId, c: &Calendar| {
+            let name = if c.owner.is_empty() { c.name.clone() } else { format!("{} ({})", c.name, c.owner_name) };
+            match self.source(account) {
+                Some(source) if several_accounts => format!("{name} · {}", source.account.email),
+                _ => name,
+            }
+        };
         let calendar_name = calendars
             .iter()
-            .find(|(account, c)| *account == editor.account && c.id == editor.calendar_id)
-            .map(|(account, c)| match self.source(*account) {
-                Some(source) if several_accounts => format!("{} · {}", c.name, source.account.email),
-                _ => c.name.clone(),
-            })
+            .find(|(account, c)| *account == editor.account && c.owner == editor.owner && c.id == editor.calendar_id)
+            .map(|(account, c)| label(*account, c))
             .unwrap_or_default();
+        // Events in a calendar someone shares only for reading stay as they are.
+        let read_only = self
+            .source(editor.account)
+            .and_then(|s| s.calendar(&owned_key(&editor.owner, &editor.calendar_id)))
+            .is_some_and(|c| !c.may_write());
         let calendar_choice = (calendars.len() > 1).then(|| {
             div()
                 .flex()
@@ -1969,7 +2286,7 @@ impl CalendarView {
                         .on_click(cx.listener(|this, _, _, cx| this.cycle_calendar(cx))),
                 )
         });
-        let delete = editor.event.is_some().then(|| {
+        let delete = (editor.event.is_some() && !read_only).then(|| {
             let control = if self.confirm_delete {
                 div()
                     .flex()
@@ -2077,17 +2394,31 @@ impl CalendarView {
                             ),
                     )
                     .children(self.render_error(cx))
+                    .when(read_only, |el| {
+                        el.child(
+                            div()
+                                .id("calendar-read-only")
+                                .role(Role::Status)
+                                .test_support()
+                                .aria_label(t(cx, "calendar-read-only"))
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(t(cx, "calendar-read-only")),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
                             .gap_2()
-                            .child(
-                                Button::new("calendar-save")
-                                    .primary()
-                                    .label(t(cx, if self.busy { "contacts-saving" } else { "settings-save" }))
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                            )
+                            .when(!read_only, |el| {
+                                el.child(
+                                    Button::new("calendar-save")
+                                        .primary()
+                                        .label(t(cx, if self.busy { "contacts-saving" } else { "settings-save" }))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                                )
+                            })
                             .child(
                                 Button::new("calendar-cancel")
                                     .ghost()

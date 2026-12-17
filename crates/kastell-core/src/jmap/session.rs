@@ -44,6 +44,21 @@ impl Session {
         self.capabilities.contains_key(capability)
     }
 
+    /// Accounts of other users that share data of a capability with this
+    /// user (for example their calendars): id and name, by id.
+    pub fn shared_accounts(&self, capability: &str) -> Vec<(String, String)> {
+        let primary = self.primary_account(capability);
+        self.accounts
+            .iter()
+            .filter(|(id, account)| {
+                Some(id.as_str()) != primary
+                    && !account.is_personal
+                    && account.account_capabilities.contains_key(capability)
+            })
+            .map(|(id, account)| (id.clone(), account.name.clone()))
+            .collect()
+    }
+
     /// The id of the primary account for a capability, for example mail.
     pub fn primary_account(&self, capability: &str) -> Option<&str> {
         self.primary_accounts.get(capability).map(String::as_str)

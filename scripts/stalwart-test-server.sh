@@ -61,6 +61,13 @@ for name in "$USER_NAME" "$PEER_NAME"; do
     "domainId":"'"$domain_id"'","credentials":{"0":{"@type":"Password","secret":"'"$USER_PW"'"}}}}},"c1"]]}' >/dev/null
 done
 
+# Let users find each other by address, so calendars can be shared from
+# Kastell. Stalwart forbids this by default and applies it after a restart.
+jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
+  "methodCalls":[["x:Sharing/set",{"update":{"singleton":{"allowDirectoryQueries":true}}},"c1"]]}' >/dev/null
+docker restart "$NAME" >/dev/null
+wait_for https://localhost/jmap/session
+
 cat <<VARS
 KASTELL_TEST_JMAP_URL=https://localhost/.well-known/jmap
 KASTELL_TEST_EMAIL=$USER_NAME@$DOMAIN
