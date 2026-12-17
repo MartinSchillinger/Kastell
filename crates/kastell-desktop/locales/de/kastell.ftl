@@ -129,3 +129,11 @@ mcp-request-delete = Ein KI-Assistent möchte „{ $subject }“ löschen ({ $ac
 mcp-request-more = und { $count } weitere
 mcp-approve = Erlauben
 mcp-deny = Ablehnen
+
+update-available = Kastell { $version } ist verfügbar.
+update-install = Jetzt aktualisieren
+update-download = Zur Download-Seite
+update-later = Später
+update-installing = Kastell { $version } wird geladen und installiert …
+update-failed = Das Update hat nicht geklappt: { $details }
+update-retry = Erneut versuchen

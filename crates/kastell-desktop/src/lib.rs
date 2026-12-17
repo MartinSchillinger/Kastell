@@ -15,6 +15,7 @@ pub mod main_window;
 pub mod reader;
 pub mod state;
 pub mod theme;
+pub mod update;
 
 use gpui_kit::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, px, size};
 

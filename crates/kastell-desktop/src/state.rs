@@ -12,6 +12,8 @@ use kastell_core::store::Store;
 #[derive(Clone)]
 pub struct AppState {
     pub core: Arc<Kastell>,
+    /// Where to look for new versions; `None` turns update checks off.
+    pub updates: Option<crate::update::UpdateSource>,
     runtime: Arc<tokio::runtime::Runtime>,
 }
 
@@ -21,7 +23,12 @@ impl AppState {
     /// Opens the database in the user's data directory and uses the system keychain.
     pub fn load() -> kastell_core::Result<Self> {
         let store = Store::open(&kastell_core::store::default_path())?;
-        Self::with(store, Arc::new(KeychainStore::new()), &HttpOptions::default())
+        let mut state = Self::with(store, Arc::new(KeychainStore::new()), &HttpOptions::default())?;
+        // Developer builds and KASTELL_NO_UPDATES=1 never look for updates.
+        if !cfg!(debug_assertions) && std::env::var_os("KASTELL_NO_UPDATES").is_none() {
+            state.updates = Some(crate::update::UpdateSource::official());
+        }
+        Ok(state)
     }
 
     /// An in-memory state for tests.
@@ -43,7 +50,7 @@ impl AppState {
             .enable_all()
             .build()?;
         let core = Kastell::new(http::client(http)?, store, secrets);
-        Ok(Self { core: Arc::new(core), runtime: Arc::new(runtime) })
+        Ok(Self { core: Arc::new(core), updates: None, runtime: Arc::new(runtime) })
     }
 
     /// Runs a core future on the Tokio runtime. The returned future can be

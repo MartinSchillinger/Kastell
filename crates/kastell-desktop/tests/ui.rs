@@ -792,3 +792,52 @@ fn futures_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
 }
+
+/// A newer version shows a bar at the top; "Later" hides it.
+#[gpui_kit::test]
+fn offers_a_newer_version(cx: &mut TestAppContext) {
+    use kastell_desktop::update::{FIRST_CHECK_DELAY, UpdateSource};
+    let mut state = AppState::in_memory();
+    let server = futures_block_on(state.run(async {
+        let server = wiremock::MockServer::start().await;
+        let package = format!("{}/kastell-package", server.uri());
+        let signature = include_str!("fixtures/update-package.bin.sig").trim();
+        let platforms: serde_json::Map<String, serde_json::Value> =
+            ["linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64", "windows-x86_64", "windows-aarch64"]
+                .into_iter()
+                .map(|p| {
+                    (p.to_owned(), serde_json::json!({ "url": package, "signature": signature, "format": "nsis" }))
+                })
+                .collect();
+        wiremock::Mock::given(wiremock::matchers::path("/latest.json"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "version": "99.0.0", "platforms": platforms })),
+            )
+            .mount(&server)
+            .await;
+        server
+    }));
+    state.updates = Some(UpdateSource {
+        manifest: format!("{}/latest.json", server.uri()).parse().unwrap(),
+        public_key: include_str!("fixtures/update-test-key.pub").trim().to_owned(),
+        current_version: "0.1.0".parse().unwrap(),
+    });
+    let (window, main) = open_main_window_with(cx, state);
+    cx.executor().advance_clock(FIRST_CHECK_DELAY);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).update_status().is_some()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let banner = window.find("update-banner");
+        assert_eq!(banner.role(), Some(Role::Status));
+        assert_eq!(banner.label(), Some("Kastell 99.0.0 ist verfügbar."));
+        // The test program is not an installed copy, so it links to the download page.
+        assert_eq!(window.find("update-install").label(), Some("Zur Download-Seite"));
+        window.click("update-later", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("update-banner").is_none());
+    })
+    .unwrap();
+    drop(server);
+}

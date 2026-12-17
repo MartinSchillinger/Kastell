@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# Checks collect-release-files.sh and update-manifest.py with fake packages.
+set -euo pipefail
+here=$(cd "$(dirname "$0")" && pwd)
+work=$(mktemp -d)
+trap 'rm -rf "$work"' EXIT
+
+fake() { # <dir> <file> [signed]
+  mkdir -p "$1"; echo "package" > "$1/$2"
+  if [ "${3:-}" = signed ]; then printf 'c2lnbmF0dXJl\n' > "$1/$2.sig"; fi
+}
+
+for arch in x86_64 aarch64; do
+  fake "$work/linux-$arch" "kastell_0.2.0_$arch.AppImage" signed
+  fake "$work/linux-$arch" "kastell_0.2.0_$arch.deb"
+  fake "$work/macos-$arch" "Kastell.app.tar.gz" signed
+  fake "$work/macos-$arch" "Kastell_0.2.0_$arch.dmg"
+  fake "$work/windows-$arch" "Kastell_0.2.0_$arch-setup.exe" signed
+done
+"$here/collect-release-files.sh" "$work/linux-x86_64" "$work/dist" linux-x86_64 x86_64-unknown-linux-gnu > /dev/null
+"$here/collect-release-files.sh" "$work/linux-aarch64" "$work/dist" linux-aarch64 aarch64-unknown-linux-gnu > /dev/null
+"$here/collect-release-files.sh" "$work/macos-x86_64" "$work/dist" macos-x86_64 x86_64-apple-darwin > /dev/null
+"$here/collect-release-files.sh" "$work/macos-aarch64" "$work/dist" macos-aarch64 aarch64-apple-darwin > /dev/null
+"$here/collect-release-files.sh" "$work/windows-x86_64" "$work/dist" windows-x86_64 x86_64-pc-windows-msvc > /dev/null
+"$here/collect-release-files.sh" "$work/windows-aarch64" "$work/dist" windows-aarch64 aarch64-pc-windows-msvc > /dev/null
+
+# Both macOS bundles survive under their own names.
+test -f "$work/dist/Kastell_x86_64-apple-darwin.app.tar.gz"
+test -f "$work/dist/Kastell_aarch64-apple-darwin.app.tar.gz.sig"
+
+python3 "$here/update-manifest.py" "$work/dist" 0.2.0 https://example.com/v0.2.0 > "$work/latest.json"
+python3 - "$work/latest.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+assert m["version"] == "0.2.0", m
+assert len(m["platforms"]) == 6, m
+w = m["platforms"]["windows-aarch64"]
+assert w == {"url": "https://example.com/v0.2.0/Kastell_0.2.0_aarch64-setup.exe", "signature": "c2lnbmF0dXJl", "format": "nsis"}, w
+assert m["platforms"]["macos-aarch64"]["url"].endswith("/Kastell_aarch64-apple-darwin.app.tar.gz")
+assert m["platforms"]["linux-x86_64"]["format"] == "appimage"
+PY
+
+# A missing platform fails the release.
+rm "$work/dist/update-windows-aarch64.json"
+if python3 "$here/update-manifest.py" "$work/dist" 0.2.0 https://example.com 2> /dev/null; then
+  echo "a manifest without windows-aarch64 must fail" >&2; exit 1
+fi
+echo "release scripts ok"

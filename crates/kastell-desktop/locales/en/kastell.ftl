@@ -129,3 +129,11 @@ mcp-request-delete = An AI assistant wants to delete “{ $subject }” ({ $acco
 mcp-request-more = and { $count } more
 mcp-approve = Allow
 mcp-deny = Decline
+
+update-available = Kastell { $version } is available.
+update-install = Update now
+update-download = Go to download page
+update-later = Later
+update-installing = Downloading and installing Kastell { $version } …
+update-failed = The update did not work: { $details }
+update-retry = Try again
