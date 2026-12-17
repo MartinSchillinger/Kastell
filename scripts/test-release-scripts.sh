@@ -45,4 +45,14 @@ rm "$work/dist/update-windows-aarch64.json"
 if python3 "$here/update-manifest.py" "$work/dist" 0.2.0 https://example.com 2> /dev/null; then
   echo "a manifest without windows-aarch64 must fail" >&2; exit 1
 fi
+
+# Without macOS builds, only the platforms that were built are required.
+rm "$work/dist"/update-macos-*.json
+REQUIRED_PLATFORMS=linux-x86_64,linux-aarch64,windows-x86_64 \
+  python3 "$here/update-manifest.py" "$work/dist" 0.2.0 https://example.com > "$work/latest.json"
+python3 -c 'import json, sys; assert len(json.load(open(sys.argv[1]))["platforms"]) == 3' "$work/latest.json"
+if REQUIRED_PLATFORMS=linux-x86_64,windows-aarch64 \
+  python3 "$here/update-manifest.py" "$work/dist" 0.2.0 https://example.com 2> /dev/null; then
+  echo "a required platform without a package must fail" >&2; exit 1
+fi
 echo "release scripts ok"
