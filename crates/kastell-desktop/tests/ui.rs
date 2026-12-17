@@ -825,22 +825,40 @@ fn stalwart_account() -> Option<(AppState, kastell_core::account::Account)> {
     let state = AppState::in_memory_with(kastell_core::http::HttpOptions { accept_invalid_certs: true });
     let core = state.core.clone();
     let session_url = url::Url::parse(&url).unwrap();
+    // The result is unwrapped here, not inside the core task: a panic
+    // there never reaches the test (see `futures_block_on`).
     let account = futures_block_on(state.run(async move {
         let address = kastell_core::account::EmailAddress::parse(&email).unwrap();
-        core.add_password_account(address, session_url, email, password).await.unwrap()
-    }));
+        core.add_password_account(address, session_url, email, password).await
+    }))
+    .expect("signing in to the Stalwart test server");
     Some((state, account))
 }
 
+/// Waits for a core task. A task that panics never reports back (the app
+/// does not wake GPUI from a dying task), so give up after two minutes
+/// instead of hanging the whole test run.
+#[track_caller]
 fn futures_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
+    let caller = std::panic::Location::caller();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
     let mut future = std::pin::pin!(future);
     let mut context = std::task::Context::from_waker(std::task::Waker::noop());
     loop {
         if let std::task::Poll::Ready(value) = future.as_mut().poll(&mut context) {
             return value;
         }
+        assert!(std::time::Instant::now() < deadline, "a core task never finished (from {caller}); did it panic?");
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
+}
+
+/// Tests that change whom something is shared with run one at a time:
+/// the server updates the other user's access for each change.
+static SHARING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn sharing_lock() -> std::sync::MutexGuard<'static, ()> {
+    SHARING.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A newer version shows a bar at the top; "Later" hides it.
@@ -1487,6 +1505,7 @@ fn manages_calendars_in_the_sidebar(cx: &mut TestAppContext) {
 /// other; there it shows under "Shared by", and its events open read-only.
 #[gpui_kit::test]
 fn shares_a_calendar_with_another_user(cx: &mut TestAppContext) {
+    let _sharing = sharing_lock();
     let Some((state, account)) = stalwart_account() else { return };
     let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
     let core = state.core.clone();
@@ -1625,6 +1644,7 @@ fn shares_a_calendar_with_another_user(cx: &mut TestAppContext) {
 /// switched to editing and shared no more.
 #[gpui_kit::test]
 fn shares_an_address_book_from_the_contacts(cx: &mut TestAppContext) {
+    let _sharing = sharing_lock();
     let Some((state, _account)) = stalwart_account() else { return };
     let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
     let (window, main) = open_main_window_with(cx, state);
