@@ -408,6 +408,58 @@ impl JmapClient {
         Ok(order_by_ids(emails.list, ids))
     }
 
+    /// The ids of all emails matching a filter, in pages.
+    pub async fn email_ids(&self, filter: Value) -> Result<Vec<String>> {
+        const PAGE: u64 = 500;
+        let account = self.mail_account_id()?;
+        let mut ids = Vec::new();
+        loop {
+            let call = MethodCall(
+                "Email/query".into(),
+                json!({"accountId": account, "filter": filter, "position": ids.len(), "limit": PAGE}),
+                "q".into(),
+            );
+            let responses = self.call(&[capability::CORE, capability::MAIL], &[call]).await?;
+            let page: Vec<String> = serde_json::from_value(response_args(&responses, "q")?["ids"].clone())?;
+            let done = (page.len() as u64) < PAGE;
+            ids.extend(page);
+            if done {
+                return Ok(ids);
+            }
+        }
+    }
+
+    /// Creates a mailbox, at the top or inside another one, and returns its id.
+    pub async fn create_mailbox(&self, name: &str, parent_id: Option<&str>) -> Result<String> {
+        let account = self.mail_account_id()?;
+        let create = json!({"accountId": account, "create": {"m": {"name": name, "parentId": parent_id}}});
+        let responses = self
+            .call(&[capability::CORE, capability::MAIL], &[MethodCall("Mailbox/set".into(), create, "m".into())])
+            .await?;
+        let result = response_args(&responses, "m")?;
+        check_set_errors(result, "notCreated")?;
+        super::submission::created_id(result, "m")
+    }
+
+    pub async fn rename_mailbox(&self, id: &str, name: &str) -> Result<()> {
+        let account = self.mail_account_id()?;
+        let update = json!({"accountId": account, "update": {id: {"name": name}}});
+        let responses = self
+            .call(&[capability::CORE, capability::MAIL], &[MethodCall("Mailbox/set".into(), update, "m".into())])
+            .await?;
+        check_set_errors(response_args(&responses, "m")?, "notUpdated")
+    }
+
+    /// Deletes an empty mailbox; the server refuses one with emails or children.
+    pub async fn destroy_mailbox(&self, id: &str) -> Result<()> {
+        let account = self.mail_account_id()?;
+        let destroy = json!({"accountId": account, "destroy": [id], "onDestroyRemoveEmails": false});
+        let responses = self
+            .call(&[capability::CORE, capability::MAIL], &[MethodCall("Mailbox/set".into(), destroy, "m".into())])
+            .await?;
+        check_set_errors(response_args(&responses, "m")?, "notDestroyed")
+    }
+
     /// Sets or clears a keyword such as `$seen` on several emails.
     pub async fn set_keyword(&self, email_ids: &[String], keyword: &str, value: bool) -> Result<()> {
         let account = self.mail_account_id()?;

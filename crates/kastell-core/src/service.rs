@@ -231,6 +231,75 @@ impl Kastell {
         store.listing(account.id, mailbox_id, limit)
     }
 
+    /// Creates a folder, at the top or inside another one, and returns the
+    /// updated folders with the id of the new one.
+    pub async fn create_mailbox(
+        &self,
+        account: &Account,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<(String, Vec<Mailbox>)> {
+        let id = self.connect(account).await?.create_mailbox(name.trim(), parent_id).await?;
+        Ok((id, self.sync_mailboxes(account).await?))
+    }
+
+    /// Renames a folder. Folders with a role (inbox, trash, …) keep their name.
+    pub async fn rename_mailbox(&self, account: &Account, id: &str, name: &str) -> Result<Vec<Mailbox>> {
+        self.check_user_mailbox(account, id)?;
+        self.connect(account).await?.rename_mailbox(id, name.trim()).await?;
+        self.sync_mailboxes(account).await
+    }
+
+    /// Deletes a folder without subfolders. Its messages go to the trash
+    /// first, like messages deleted one by one.
+    pub async fn delete_mailbox(&self, account: &Account, id: &str) -> Result<Vec<Mailbox>> {
+        let mailboxes = self.check_user_mailbox(account, id)?;
+        if mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(id)) {
+            return Err(Error::Jmap { kind: "mailboxHasChild".into(), description: String::new() });
+        }
+        let trash = self.mailbox_with_role(account, MailboxRole::Trash).await?;
+        let client = self.connect(account).await?;
+        let ids = client.email_ids(serde_json::json!({"inMailbox": id})).await?;
+        let patches: serde_json::Map<String, serde_json::Value> = ids
+            .iter()
+            .map(|email| {
+                (
+                    email.clone(),
+                    serde_json::json!({format!("mailboxIds/{id}"): null, format!("mailboxIds/{trash}"): true}),
+                )
+            })
+            .collect();
+        client.update_emails(patches).await?;
+        client.destroy_mailbox(id).await?;
+        self.sync_mailboxes(account).await
+    }
+
+    /// Marks every unread message of a folder as read; returns how many.
+    pub async fn mark_mailbox_read(&self, account: &Account, id: &str) -> Result<usize> {
+        let client = self.connect(account).await?;
+        let ids = client.email_ids(serde_json::json!({"inMailbox": id, "notKeyword": keyword::SEEN})).await?;
+        if !ids.is_empty() {
+            client.set_keyword(&ids, keyword::SEEN, true).await?;
+            let store = self.store();
+            for email in &ids {
+                store.update_email(account.id, email, |e| {
+                    e.keywords.insert(keyword::SEEN.into(), true);
+                })?;
+            }
+        }
+        Ok(ids.len())
+    }
+
+    /// The cached folders, if `id` is one the user made (no role).
+    fn check_user_mailbox(&self, account: &Account, id: &str) -> Result<Vec<Mailbox>> {
+        let mailboxes = self.cached_mailboxes(account.id)?;
+        match mailboxes.iter().find(|m| m.id == id) {
+            Some(m) if m.role.is_none() => Ok(mailboxes),
+            Some(_) => Err(Error::Jmap { kind: "forbidden".into(), description: "system folder".into() }),
+            None => Err(Error::MissingMailbox(id.to_owned())),
+        }
+    }
+
     /// The content of an attachment.
     pub async fn download_attachment(
         &self,

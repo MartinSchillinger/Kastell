@@ -3,6 +3,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
@@ -58,6 +59,112 @@ fn cached_listing(
     let mut listing = core.cached_listing(account.id, mailbox_id, PAGE_SIZE).unwrap_or_default();
     listing.retain(|e| options.matches(&e.email));
     listing
+}
+
+/// What the reply items of the context menu write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReplyKind {
+    Reply,
+    ReplyAll,
+    Forward,
+}
+
+/// What a context menu item does to the mail view.
+type MenuAction = Box<dyn Fn(&mut MailView, &mut Context<MailView>)>;
+
+/// The context menu of a row of the list (right click, or Shift+F10 and
+/// the menu key on a focused row).
+fn list_menu(
+    menu: PopupMenu,
+    view: &gpui_kit::WeakEntity<MailView>,
+    thread_id: &str,
+    window: &mut Window,
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let Some(entity) = view.upgrade() else { return menu };
+    let this = entity.read(cx);
+    let targets = this.menu_targets(thread_id);
+    let entries: Vec<&ListingEntry> = this.listing.iter().filter(|e| targets.contains(&e.email.thread_id)).collect();
+    let any_unread = entries.iter().any(|e| e.email.is_unread());
+    let all_flagged = !entries.is_empty() && entries.iter().all(|e| e.email.is_flagged());
+    let source = if this.searching.is_none() { Some(this.mailbox_id.clone()) } else { None };
+    let archive =
+        this.mailbox_with_role(MailboxRole::Archive).filter(|m| Some(&m.id) != source.as_ref()).map(|m| m.id.clone());
+    let folders: Vec<(String, String, Option<MailboxRole>)> = this
+        .mailboxes
+        .iter()
+        .filter(|m| Some(&m.id) != source.as_ref())
+        .map(|m| (m.id.clone(), m.name.clone(), m.role))
+        .collect();
+    let item = |key: &str, icon: IconName, cx: &App| PopupMenuItem::new(t(cx, key)).icon(Icon::new(icon));
+    let act = {
+        let view = view.clone();
+        move |f: MenuAction| {
+            let view = view.clone();
+            move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {
+                view.update(cx, |this, cx| f(this, cx)).ok();
+            }
+        }
+    };
+    let mut menu = menu.accessibility_label(t(cx, "list-menu"));
+    if targets.len() == 1 {
+        for (key, icon, kind) in [
+            ("reader-reply", IconName::Reply, ReplyKind::Reply),
+            ("reader-reply-all", IconName::ReplyAll, ReplyKind::ReplyAll),
+            ("reader-forward", IconName::Forward, ReplyKind::Forward),
+        ] {
+            let id = thread_id.to_owned();
+            menu = menu.item(
+                item(key, icon, cx).on_click(act(Box::new(move |this, cx| this.answer_thread(id.clone(), kind, cx)))),
+            );
+        }
+        menu = menu.separator();
+    }
+    let (read_key, read_value) = if any_unread { ("selection-read", true) } else { ("action-unread", false) };
+    let ids = targets.clone();
+    menu =
+        menu.item(item(read_key, IconName::MailOpen, cx).on_click(act(Box::new(move |this, cx| {
+            this.set_threads_keyword(ids.clone(), keyword::SEEN, read_value, cx)
+        }))));
+    let (flag_key, flag_value) = if all_flagged { ("action-unflag", false) } else { ("action-flag", true) };
+    let ids = targets.clone();
+    menu = menu.item(item(flag_key, IconName::Star, cx).on_click(act(Box::new(move |this, cx| {
+        this.set_threads_keyword(ids.clone(), keyword::FLAGGED, flag_value, cx)
+    }))));
+    menu = menu.separator();
+    let move_ids = targets.clone();
+    let move_act = act.clone();
+    menu = menu.submenu_with_icon(
+        Some(Icon::new(IconName::FolderInput)),
+        t(cx, "selection-move"),
+        window,
+        cx,
+        move |mut submenu, _, cx| {
+            for (id, name, role) in &folders {
+                let (to, ids) = (id.clone(), move_ids.clone());
+                submenu = submenu.item(
+                    PopupMenuItem::new(name.clone())
+                        .icon(Icon::new(crate::main_window::mailbox_icon(*role)))
+                        .on_click(move_act(Box::new(move |this, cx| this.move_threads(ids.clone(), to.clone(), cx)))),
+                );
+            }
+            let _ = cx;
+            submenu
+        },
+    );
+    if let Some(to) = archive {
+        let ids = targets.clone();
+        menu = menu.item(
+            item("action-archive", IconName::Archive, cx)
+                .on_click(act(Box::new(move |this, cx| this.move_threads(ids.clone(), to.clone(), cx)))),
+        );
+    }
+    let ids = targets;
+    menu.item(
+        item("action-delete", IconName::Trash, cx)
+            .danger()
+            .on_click(act(Box::new(move |this, cx| this.delete_threads(ids.clone(), cx)))),
+    )
 }
 
 /// Conversations dragged from the list onto a folder.
@@ -185,6 +292,9 @@ pub struct MailView {
     checked: Vec<String>,
     /// Where a Shift range starts.
     anchor: Option<String>,
+    /// An answer asked for from the context menu, written once the
+    /// conversation is loaded.
+    pending_reply: Option<(String, ReplyKind)>,
     _search_subscription: Subscription,
 }
 
@@ -223,6 +333,7 @@ impl MailView {
             last_attachment: None,
             checked: Vec::new(),
             anchor: None,
+            pending_reply: None,
             _search_subscription: subscription,
         };
         this.refresh(cx);
@@ -934,7 +1045,11 @@ impl MailView {
                         for entry in this.listing.iter_mut().filter(|e| unread.contains(&e.email.id)) {
                             entry.email.keywords.insert(kastell_core::jmap::keyword::SEEN.into(), true);
                         }
+                        let pending = this.pending_reply.take_if(|(id, _)| *id == thread_id).map(|(_, kind)| kind);
                         this.thread = Some(OpenThread { thread_id, emails, remote_images: RemoteImages::Block });
+                        if let Some(kind) = pending {
+                            this.answer(kind, cx);
+                        }
                         this.error = None;
                     }
                     Err(error) => this.error = Some(error.to_string()),
@@ -950,6 +1065,34 @@ impl MailView {
     /// which always groups).
     fn single_messages(&self) -> bool {
         !self.options.grouped && self.searching.is_none()
+    }
+
+    /// Replies to or forwards the open conversation.
+    pub fn answer(&mut self, kind: ReplyKind, cx: &mut Context<Self>) {
+        match kind {
+            ReplyKind::Reply => self.reply(false, cx),
+            ReplyKind::ReplyAll => self.reply(true, cx),
+            ReplyKind::Forward => self.forward(cx),
+        }
+    }
+
+    /// Replies to or forwards a conversation of the list, opening it first
+    /// if it is not open yet.
+    pub fn answer_thread(&mut self, thread_id: String, kind: ReplyKind, cx: &mut Context<Self>) {
+        if self.thread.as_ref().is_some_and(|t| t.thread_id == thread_id) {
+            self.answer(kind, cx);
+            return;
+        }
+        self.checked.clear();
+        self.anchor = Some(thread_id.clone());
+        self.pending_reply = Some((thread_id.clone(), kind));
+        self.select_thread(thread_id, cx);
+    }
+
+    /// What an action from the context menu of a row works on: the whole
+    /// selection if the row is part of it, else that row's conversation.
+    pub fn menu_targets(&self, thread_id: &str) -> Vec<String> {
+        if self.checked.iter().any(|id| id == thread_id) { self.checked.clone() } else { vec![thread_id.to_owned()] }
     }
 
     /// The conversations chosen for an action on several at once.
@@ -1236,9 +1379,11 @@ impl MailView {
         let single = self.single_messages();
         let density = self.density;
         let compact = density == Density::Compact;
+        let view = cx.entity().downgrade();
         for entry in &self.listing {
             let email = &entry.email;
             let thread_id = email.thread_id.clone();
+            let menu_thread = thread_id.clone();
             let email_id = email.id.clone();
             let thread_open = self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id);
             let selected = if self.checked.is_empty() {
@@ -1429,7 +1574,11 @@ impl MailView {
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
                         let modifiers = event.modifiers();
                         this.click_row(thread_id.clone(), email_id.clone(), modifiers, cx)
-                    })),
+                    }))
+                    .context_menu({
+                        let (view, thread) = (view.clone(), menu_thread);
+                        move |menu, window, cx| list_menu(menu, &view, &thread, window, cx)
+                    }),
             );
         }
         list

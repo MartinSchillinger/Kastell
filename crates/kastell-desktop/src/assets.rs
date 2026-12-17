@@ -15,6 +15,8 @@ icon_assets!(
         Download,
         ExternalLink,
         FolderInput,
+        FolderPlus,
+        FolderTree,
         Forward,
         Funnel,
         Mail,
@@ -107,6 +109,8 @@ mod tests {
             IconName::Plus,
             IconName::SlidersHorizontal,
             IconName::Check,
+            IconName::FolderPlus,
+            IconName::FolderTree,
             IconName::Download,
             IconName::ExternalLink,
         ] {

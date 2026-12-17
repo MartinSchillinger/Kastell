@@ -2077,3 +2077,135 @@ fn selects_several_conversations_and_drags_them_to_folders(cx: &mut TestAppConte
         client.call(&using, &[call]).await.unwrap();
     }));
 }
+
+/// Context menus: a row offers the mail actions (answering opens the
+/// conversation first), a folder offers creating, renaming and deleting.
+#[gpui_kit::test]
+fn context_menus_for_mail_and_folders(cx: &mut TestAppContext) {
+    use kastell_desktop::mail_view::ReplyKind;
+    use kastell_desktop::main_window::FolderAction;
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let (account, tag) = (account.clone(), tag.clone());
+        async move {
+            let inbox = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.clone(): true},
+                "from": [{"name": "Ada", "email": "ada@kastell.test"}],
+                "subject": format!("Menü {tag}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/plain", "partId": "1"},
+                "bodyValues": {"1": {"value": "Hallo"}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            inbox
+        }
+    }));
+    let (window, main) = open_main_window_with(cx, state);
+    let subject = format!("Menü {tag}");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    let thread = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            let found = view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject.as_str()));
+            if let Some(entry) = found {
+                *thread.borrow_mut() = entry.email.thread_id.clone();
+            }
+            found.is_some()
+        })
+    });
+    let thread = thread.into_inner();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(gpui_kit::SharedString::from(format!("thread-{thread}")), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("popup-menu").label(), Some("Aktionen für die Unterhaltung"));
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(mail_view(&main, cx).read(cx).menu_targets(&thread), std::slice::from_ref(&thread)));
+
+    // "Reply" on a conversation that is not open yet opens it, then answers.
+    cx.update(|cx| {
+        mail_view(&main, cx).update(cx, |view, cx| view.answer_thread(thread.clone(), ReplyKind::Reply, cx))
+    });
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).compose_view().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("compose").label(), Some(format!("Re: {subject}").as_str()));
+        window.click("compose-discard", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+
+    // Folders: the menu, then create, rename and delete through the dialog.
+    let folder = format!("Ordner {tag}");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("popup-menu").label(), Some("Ordner-Aktionen"));
+        window.press("escape", cx);
+        main.update(cx, |main, cx| {
+            main.open_folder_dialog(account.id, FolderAction::Create { parent: Some(inbox.clone()) }, window, cx)
+        });
+        window.render_frame(cx);
+        assert_eq!(window.find("folder-dialog").label(), Some("Neuer Unterordner"));
+        window.click("folder-confirm", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("folder-error").label(), Some("Bitte gib einen Namen ein."));
+        window.click("folder-name", cx);
+        window.input(&folder, cx);
+        window.click("folder-confirm", cx);
+    })
+    .unwrap();
+    let find = |main: &Entity<MainWindow>, cx: &gpui_kit::App, name: &str| {
+        main.read(cx).accounts()[0].mailboxes.iter().find(|m| m.name == name).cloned()
+    };
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).folder_dialog().is_none() && find(&main, cx, &folder).is_some()));
+    let created = cx.update(|cx| find(&main, cx, &folder).unwrap());
+    assert_eq!(created.parent_id.as_deref(), Some(inbox.as_str()));
+
+    let renamed = format!("Umbenannt {tag}");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let action = FolderAction::Rename { id: created.id.clone(), name: folder.clone() };
+        main.update(cx, |main, cx| main.open_folder_dialog(account.id, action, window, cx));
+        window.render_frame(cx);
+        assert_eq!(window.find("folder-name").value(), Some(folder.as_str()));
+        window.click("folder-name", cx);
+        window.press("ctrl-a", cx);
+        window.input(&renamed, cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| find(&main, cx, &renamed).is_some()));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let action = FolderAction::Delete { id: created.id.clone(), name: renamed.clone() };
+        main.update(cx, |main, cx| main.open_folder_dialog(account.id, action, window, cx));
+        window.render_frame(cx);
+        assert!(window.try_find("folder-name").is_none());
+        window.click("folder-confirm", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| find(&main, cx, &renamed).is_none() && main.read(cx).folder_dialog().is_none()));
+}

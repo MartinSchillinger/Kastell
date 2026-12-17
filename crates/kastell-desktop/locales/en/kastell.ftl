@@ -321,3 +321,17 @@ selection-count = { $count ->
 selection-read = Mark as read
 selection-move = Move to
 selection-clear = Clear selection
+
+list-menu = Conversation actions
+folder-menu = Folder actions
+folder-new = New folder
+folder-new-sub = New subfolder
+folder-create = Create
+folder-name = Folder name
+folder-name-missing = Please enter a name.
+folder-rename = Rename
+folder-rename-confirm = Rename
+folder-mark-read = Mark all as read
+folder-delete = Delete folder
+folder-delete-hint = The folder “{ $name }” will be deleted. Its messages go to the trash.
+dialog-cancel = Cancel

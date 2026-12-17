@@ -3,6 +3,8 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::command::{Command, CommandState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use std::time::Duration;
 
@@ -80,6 +82,7 @@ pub struct MainWindow {
     account_menu_open: bool,
     mail_view: Option<(Entity<MailView>, Subscription)>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
+    folder_dialog: Option<FolderDialog>,
     compose: Option<(Entity<ComposeView>, Subscription)>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     settings_page: Option<SettingsPage>,
@@ -217,6 +220,7 @@ impl MainWindow {
             account_menu_open: false,
             mail_view: None,
             add_account: None,
+            folder_dialog: None,
             compose: None,
             settings: None,
             settings_page: None,
@@ -1209,8 +1213,11 @@ impl MainWindow {
             .flex()
             .flex_col()
             .gap_0p5();
-        for mailbox in &entry.mailboxes {
+        let weak = cx.entity().downgrade();
+        for (mailbox, depth) in kastell_core::jmap::mailbox_tree(&entry.mailboxes) {
             let selected = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
+            let has_children = entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(mailbox.id.as_str()));
+            let menu_mailbox = (mailbox.id.clone(), mailbox.name.clone(), mailbox.role, has_children);
             let mailbox_id = mailbox.id.clone();
             let unread = (mailbox.unread_emails > 0).then(|| {
                 let count = mailbox.unread_emails.to_string();
@@ -1264,10 +1271,241 @@ impl MainWindow {
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
-                    })),
+                    }))
+                    .pl(px(12. + 16. * depth as f32))
+                    .context_menu({
+                        let weak = weak.clone();
+                        move |menu, _, cx| folder_menu(menu, &weak, account_id, &menu_mailbox, cx)
+                    }),
             );
         }
         list
+    }
+
+    pub fn folder_dialog(&self) -> Option<&FolderDialog> {
+        self.folder_dialog.as_ref()
+    }
+
+    /// Opens the dialog to create, rename or delete a folder.
+    pub fn open_folder_dialog(
+        &mut self,
+        account: AccountId,
+        action: FolderAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let current = match &action {
+            FolderAction::Rename { name, .. } => Some(name.clone()),
+            FolderAction::Create { .. } => Some(String::new()),
+            FolderAction::Delete { .. } => None,
+        };
+        let name = current.map(|value| {
+            let placeholder = t(cx, "folder-name");
+            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value));
+            window.focus(&input.focus_handle(cx), cx);
+            input
+        });
+        let subscription = name.as_ref().map(|input| {
+            cx.subscribe_in(input, window, |this, _, event: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = event {
+                    this.confirm_folder_dialog(cx);
+                }
+            })
+        });
+        self.folder_dialog =
+            Some(FolderDialog { account, action, name, error: None, busy: false, _subscription: subscription });
+        cx.notify();
+    }
+
+    pub fn close_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        self.folder_dialog = None;
+        cx.notify();
+    }
+
+    /// Runs what the folder dialog asks for on the server.
+    pub fn confirm_folder_dialog(&mut self, cx: &mut Context<Self>) {
+        let Some(dialog) = &mut self.folder_dialog else { return };
+        if dialog.busy {
+            return;
+        }
+        let name = dialog.name.as_ref().map(|input| input.read(cx).value().trim().to_owned()).unwrap_or_default();
+        if dialog.name.is_some() && name.is_empty() {
+            dialog.error = Some(t(cx, "folder-name-missing"));
+            cx.notify();
+            return;
+        }
+        let Some(account) = self.accounts.iter().find(|e| e.account.id == dialog.account).map(|e| e.account.clone())
+        else {
+            return;
+        };
+        dialog.busy = true;
+        dialog.error = None;
+        let action = dialog.action.clone();
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run({
+            let (account, action) = (account.clone(), action.clone());
+            async move {
+                match &action {
+                    FolderAction::Create { parent } => {
+                        core.create_mailbox(&account, &name, parent.as_deref()).await.map(|(_, list)| list)
+                    }
+                    FolderAction::Rename { id, .. } => core.rename_mailbox(&account, id, &name).await,
+                    FolderAction::Delete { id, .. } => core.delete_mailbox(&account, id).await,
+                }
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(mailboxes) => {
+                        this.folder_dialog = None;
+                        this.mailboxes_changed(account.id, mailboxes, cx);
+                        if let FolderAction::Delete { id, .. } = &action
+                            && this.selected.as_ref().is_some_and(|(a, m)| *a == account.id && m == id)
+                        {
+                            // The open folder is gone: the mail view opens the inbox.
+                            this.mail_view = None;
+                            this.selected = Some((account.id, String::new()));
+                        }
+                    }
+                    Err(error) => {
+                        if let Some(dialog) = &mut this.folder_dialog {
+                            dialog.busy = false;
+                            dialog.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())]));
+                        }
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// New folder data for an account, from a folder change.
+    fn mailboxes_changed(&mut self, account: AccountId, mailboxes: Vec<Mailbox>, cx: &mut Context<Self>) {
+        if let Some((view, _)) = &self.mail_view
+            && view.read(cx).account().id == account
+        {
+            let mailboxes = mailboxes.clone();
+            view.update(cx, |view, cx| view.set_mailboxes(mailboxes, cx));
+        }
+        if let Some(entry) = self.accounts.iter_mut().find(|e| e.account.id == account) {
+            entry.mailboxes = mailboxes;
+        }
+        cx.notify();
+    }
+
+    /// Marks every message of a folder as read.
+    pub fn mark_folder_read(&mut self, account: AccountId, mailbox: String, cx: &mut Context<Self>) {
+        let Some(account) = self.accounts.iter().find(|e| e.account.id == account).map(|e| e.account.clone()) else {
+            return;
+        };
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run({
+            let account = account.clone();
+            async move { core.mark_mailbox_read(&account, &mailbox).await }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                if let Err(error) = result {
+                    tracing::warn!(%error, "could not mark the folder as read");
+                }
+                this.sync_account(account.clone(), cx);
+                if this.selected.as_ref().is_some_and(|(selected, _)| *selected == account.id) {
+                    this.refresh_mail_view(cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_folder_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dialog = self.folder_dialog.as_ref()?;
+        let theme = cx.theme().clone();
+        let (title, confirm, text) = match &dialog.action {
+            FolderAction::Create { parent: None } => (t(cx, "folder-new"), t(cx, "folder-create"), None),
+            FolderAction::Create { parent: Some(_) } => (t(cx, "folder-new-sub"), t(cx, "folder-create"), None),
+            FolderAction::Rename { .. } => (t(cx, "folder-rename"), t(cx, "folder-rename-confirm"), None),
+            FolderAction::Delete { name, .. } => (
+                t(cx, "folder-delete"),
+                t(cx, "action-delete"),
+                Some(t_args(cx, "folder-delete-hint", &[("name", name)])),
+            ),
+        };
+        let danger = matches!(dialog.action, FolderAction::Delete { .. });
+        let error = dialog.error.clone().map(|error| {
+            div()
+                .id("folder-error")
+                .role(Role::Alert)
+                .test_support()
+                .aria_label(error.clone())
+                .text_sm()
+                .text_color(theme.danger)
+                .child(error)
+        });
+        Some(
+            div()
+                .absolute()
+                .inset_0()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(theme.overlay)
+                .child(
+                    div()
+                        .id("folder-dialog")
+                        .role(Role::Dialog)
+                        .test_support()
+                        .aria_label(title.clone())
+                        .w(px(400.))
+                        .flex()
+                        .flex_col()
+                        .gap_4()
+                        .p_6()
+                        .rounded(theme.radius_lg)
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .shadow_lg()
+                        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .children(text.map(|text| div().text_sm().text_color(theme.muted_foreground).child(text)))
+                        .children(
+                            dialog
+                                .name
+                                .as_ref()
+                                .map(|input| Input::new(input).id("folder-name").aria_label(t(cx, "folder-name"))),
+                        )
+                        .children(error)
+                        .child(
+                            div()
+                                .flex()
+                                .justify_end()
+                                .gap_2()
+                                .child(
+                                    Button::new("folder-cancel")
+                                        .ghost()
+                                        .label(t(cx, "dialog-cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| this.close_folder_dialog(cx))),
+                                )
+                                .child(
+                                    Button::new("folder-confirm")
+                                        .when(danger, |b| b.danger())
+                                        .when(!danger, |b| b.primary())
+                                        .label(confirm)
+                                        .loading(dialog.busy)
+                                        .on_click(cx.listener(|this, _, _, cx| this.confirm_folder_dialog(cx))),
+                                ),
+                        ),
+                )
+                .into_any_element(),
+        )
     }
 
     /// Conversations dropped on a folder move there.
@@ -1754,6 +1992,7 @@ impl Render for MainWindow {
         let content = self.render_content(cx);
         let mcp_request = self.render_mcp_request(cx);
         let update_banner = self.render_update(cx);
+        let folder_dialog = self.render_folder_dialog(cx);
         let dialog = self.add_account.as_ref().map(|(view, _)| {
             div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
         });
@@ -1814,8 +2053,89 @@ impl Render for MainWindow {
             )
             .children(toast)
             .children(dialog)
+            .children(folder_dialog)
             .children(palette)
     }
+}
+
+/// What the folder dialog does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FolderAction {
+    /// A new folder, at the top or inside `parent`.
+    Create {
+        parent: Option<String>,
+    },
+    Rename {
+        id: String,
+        name: String,
+    },
+    Delete {
+        id: String,
+        name: String,
+    },
+}
+
+/// The dialog for a folder change, opened from the folder's context menu.
+pub struct FolderDialog {
+    pub account: AccountId,
+    pub action: FolderAction,
+    /// The name field, for creating and renaming.
+    pub name: Option<Entity<InputState>>,
+    pub error: Option<SharedString>,
+    pub busy: bool,
+    _subscription: Option<Subscription>,
+}
+
+/// The context menu of a folder in the sidebar. Folders with a role
+/// (inbox, trash, …) cannot be renamed or deleted; a folder with
+/// subfolders cannot be deleted.
+fn folder_menu(
+    menu: PopupMenu,
+    view: &gpui_kit::WeakEntity<MainWindow>,
+    account: AccountId,
+    (id, name, role, has_children): &(String, String, Option<MailboxRole>, bool),
+    cx: &mut Context<PopupMenu>,
+) -> PopupMenu {
+    let open = |action: FolderAction| {
+        let view = view.clone();
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| this.open_folder_dialog(account, action.clone(), window, cx)).ok();
+        }
+    };
+    let system = role.is_some();
+    let read = {
+        let (view, id) = (view.clone(), id.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| this.mark_folder_read(account, id.clone(), cx)).ok();
+        }
+    };
+    menu.accessibility_label(t(cx, "folder-menu"))
+        .item(
+            PopupMenuItem::new(t(cx, "folder-new"))
+                .icon(Icon::new(IconName::FolderPlus))
+                .on_click(open(FolderAction::Create { parent: None })),
+        )
+        .item(
+            PopupMenuItem::new(t(cx, "folder-new-sub"))
+                .icon(Icon::new(IconName::FolderTree))
+                .on_click(open(FolderAction::Create { parent: Some(id.clone()) })),
+        )
+        .item(
+            PopupMenuItem::new(t(cx, "folder-rename"))
+                .icon(Icon::new(IconName::Pencil))
+                .disabled(system)
+                .on_click(open(FolderAction::Rename { id: id.clone(), name: name.clone() })),
+        )
+        .separator()
+        .item(PopupMenuItem::new(t(cx, "folder-mark-read")).icon(Icon::new(IconName::MailOpen)).on_click(read))
+        .separator()
+        .item(
+            PopupMenuItem::new(t(cx, "folder-delete"))
+                .icon(Icon::new(IconName::Trash))
+                .danger()
+                .disabled(system || *has_children)
+                .on_click(open(FolderAction::Delete { id: id.clone(), name: name.clone() })),
+        )
 }
 
 /// The icon for a folder, by its role.

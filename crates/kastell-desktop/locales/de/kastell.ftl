@@ -321,3 +321,17 @@ selection-count = { $count ->
 selection-read = Als gelesen markieren
 selection-move = Verschieben nach
 selection-clear = Auswahl aufheben
+
+list-menu = Aktionen für die Unterhaltung
+folder-menu = Ordner-Aktionen
+folder-new = Neuer Ordner
+folder-new-sub = Neuer Unterordner
+folder-create = Anlegen
+folder-name = Name des Ordners
+folder-name-missing = Bitte gib einen Namen ein.
+folder-rename = Umbenennen
+folder-rename-confirm = Umbenennen
+folder-mark-read = Alle als gelesen markieren
+folder-delete = Ordner löschen
+folder-delete-hint = Der Ordner „{ $name }“ wird gelöscht. Nachrichten darin kommen in den Papierkorb.
+dialog-cancel = Abbrechen
