@@ -15,6 +15,7 @@ use kastell_core::html::RemoteImages;
 use kastell_core::jmap::{Email, Mailbox, MailboxRole, keyword};
 use kastell_core::store::ListingEntry;
 
+use crate::a11y::Pressable;
 use crate::compose_view::ComposeMode;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
@@ -596,6 +597,7 @@ impl MailView {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("thread-{}", email.thread_id)))
+                    .pressable(cx)
                     .role(Role::ListItem)
                     .test_support()
                     .aria_label(subject.clone())

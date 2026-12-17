@@ -187,6 +187,7 @@ impl AccountSettingsView {
                     div()
                         .id("mcp-config")
                         .test_support()
+                        .role(Role::Code)
                         .aria_label(SharedString::from(config.clone()))
                         .p_2()
                         .rounded_md()
@@ -219,6 +220,7 @@ impl AccountSettingsView {
                 div()
                     .id("mcp-access-description")
                     .test_support()
+                    .role(Role::Paragraph)
                     .aria_label(description.clone())
                     .text_sm()
                     .child(description),
@@ -423,6 +425,7 @@ impl AccountSettingsView {
                         div()
                             .id(SharedString::from(format!("identity-signature-{index}")))
                             .test_support()
+                            .role(Role::Group)
                             .flex_1()
                             .h(px(96.))
                             .child(Textarea::new(&row.signature).aria_label(t(cx, "settings-signature")).h_full()),
