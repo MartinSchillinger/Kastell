@@ -24,6 +24,7 @@ pub mod html;
 pub mod http;
 pub mod jmap;
 pub mod list_view;
+pub mod mail_settings;
 pub mod mailto;
 pub mod mcp;
 pub mod oauth;

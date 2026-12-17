@@ -187,6 +187,60 @@ fn adds_a_stalwart_account_through_the_dialog(cx: &mut TestAppContext) {
     });
 }
 
+/// Adds an IMAP account with the servers typed in by hand, as for a
+/// provider that Kastell cannot find on its own.
+#[gpui_kit::test]
+fn adds_an_imap_account_by_hand(cx: &mut TestAppContext) {
+    let (Ok(imap), Ok(smtp), Ok(email), Ok(password)) = (
+        std::env::var("KASTELL_TEST_IMAP"),
+        std::env::var("KASTELL_TEST_SMTP"),
+        std::env::var("KASTELL_TEST_EMAIL"),
+        std::env::var("KASTELL_TEST_PASSWORD"),
+    ) else {
+        eprintln!("KASTELL_TEST_IMAP not set, skipping");
+        return;
+    };
+    let state = AppState::in_memory_with(kastell_core::http::HttpOptions { accept_invalid_certs: true });
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-first-account", cx);
+        window.click("email", cx);
+        window.input(&email, cx);
+        window.click("continue", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("enter-imap").is_some()
+        })
+        .unwrap()
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("enter-imap", cx);
+        window.render_frame(cx);
+        window.click("imap", cx);
+        window.input(&imap, cx);
+        window.click("smtp", cx);
+        window.input(&smtp, cx);
+        window.click("use-imap", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("username").value(), Some(email.as_str()), "username is pre-filled");
+        window.click("password", cx);
+        window.input(&password, cx);
+        window.click("sign-in", cx);
+    })
+    .unwrap();
+
+    wait_until(cx, |cx| cx.update(|cx| !main.read(cx).accounts().is_empty()));
+    cx.update(|cx| {
+        let entry = &main.read(cx).accounts()[0];
+        assert!(!entry.account.is_jmap(), "an IMAP account");
+        assert!(entry.mailboxes.iter().any(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)));
+    });
+}
+
 /// Reads a conversation with a tracking pixel: the list shows it, the reader
 /// blocks the remote image until the user allows it, and it gets marked read.
 #[gpui_kit::test]

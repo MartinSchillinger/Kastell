@@ -2,7 +2,8 @@
 //! so every transition can be unit-tested.
 
 use kastell_core::account::{Account, EmailAddress};
-use kastell_core::discovery::{Discovery, SignIn, parse_server_input};
+use kastell_core::discovery::{Discovery, Found, SignIn, parse_server_input};
+use kastell_core::mail_settings::{self, ImapSettings};
 use kastell_core::oauth::ServerMetadata;
 use url::Url;
 
@@ -46,14 +47,16 @@ pub enum Step {
     Discovering { email: EmailAddress },
     /// Automatic discovery failed: asking for the server address.
     Manual { email: EmailAddress, error: Option<FlowError> },
+    /// Asking for the IMAP and SMTP servers instead.
+    ManualImap { email: EmailAddress, error: Option<FlowError> },
     /// The server offers OAuth: the browser sign-in is the main action.
     ChooseSignIn { email: EmailAddress, discovery: Discovery, metadata: ServerMetadata },
     /// Asking for username and password.
-    Password { email: EmailAddress, discovery: Discovery, error: Option<FlowError> },
+    Password { email: EmailAddress, server: Found, error: Option<FlowError> },
     /// The browser is open; waiting for the redirect.
     WaitingForBrowser { email: EmailAddress, discovery: Discovery },
     /// Checking the password with the server.
-    SigningIn { email: EmailAddress, discovery: Discovery },
+    SigningIn { email: EmailAddress, server: Found },
     /// The account was added.
     Done { account: Account },
 }
@@ -110,22 +113,45 @@ impl AddAccountFlow {
     }
 
     /// Discovery (automatic or manual) finished.
-    pub fn discovery_finished(&mut self, result: Result<Discovery, kastell_core::Error>) {
+    pub fn discovery_finished(&mut self, result: Result<Found, kastell_core::Error>) {
         let Step::Discovering { email } = &self.step else { return };
         let email = email.clone();
         self.step = match result {
-            Ok(discovery) => match discovery.sign_in_options().into_iter().next() {
+            Ok(Found::Jmap(discovery)) => match discovery.sign_in_options().into_iter().next() {
                 Some(SignIn::OAuth(metadata)) => Step::ChooseSignIn { email, discovery, metadata: *metadata },
-                _ => Step::Password { email, discovery, error: None },
+                _ => Step::Password { email, server: Found::Jmap(discovery), error: None },
             },
+            Ok(server @ Found::Imap(_)) => Step::Password { email, server, error: None },
             Err(error) => Step::Manual { error: Some(FlowError::from_core(&error, &email)), email },
+        };
+    }
+
+    /// The user wants to enter IMAP and SMTP servers instead of a JMAP
+    /// server.
+    pub fn enter_imap(&mut self) {
+        if let Step::Manual { email, .. } = &self.step {
+            self.step = Step::ManualImap { email: email.clone(), error: None };
+        }
+    }
+
+    /// The user entered IMAP and SMTP servers. Whether they work shows at
+    /// sign-in.
+    pub fn submit_imap(&mut self, imap: &str, smtp: &str) {
+        let Step::ManualImap { email, .. } = &self.step else { return };
+        let email = email.clone();
+        self.step = match mail_settings::from_input(imap, smtp) {
+            Some(server) => {
+                let settings = ImapSettings { server, username: email.to_string(), hint: None };
+                Step::Password { email, server: Found::Imap(settings), error: None }
+            }
+            None => Step::ManualImap { email, error: Some(FlowError::InvalidServer) },
         };
     }
 
     /// The user prefers a password over OAuth.
     pub fn use_password(&mut self) {
         if let Step::ChooseSignIn { email, discovery, .. } = &self.step {
-            self.step = Step::Password { email: email.clone(), discovery: discovery.clone(), error: None };
+            self.step = Step::Password { email: email.clone(), server: Found::Jmap(discovery.clone()), error: None };
         }
     }
 
@@ -138,26 +164,25 @@ impl AddAccountFlow {
     }
 
     /// The user submits username and password.
-    pub fn start_password_sign_in(&mut self) -> Option<(EmailAddress, Discovery)> {
-        let Step::Password { email, discovery, .. } = &self.step else { return None };
-        let started = (email.clone(), discovery.clone());
-        self.step = Step::SigningIn { email: email.clone(), discovery: discovery.clone() };
+    pub fn start_password_sign_in(&mut self) -> Option<(EmailAddress, Found)> {
+        let Step::Password { email, server, .. } = &self.step else { return None };
+        let started = (email.clone(), server.clone());
+        self.step = Step::SigningIn { email: email.clone(), server: server.clone() };
         Some(started)
     }
 
     /// Password or OAuth sign-in finished.
     pub fn sign_in_finished(&mut self, result: Result<Account, kastell_core::Error>) {
-        let (email, discovery) = match &self.step {
-            Step::SigningIn { email, discovery } | Step::WaitingForBrowser { email, discovery } => {
-                (email.clone(), discovery.clone())
-            }
+        let (email, server) = match &self.step {
+            Step::SigningIn { email, server } => (email.clone(), server.clone()),
+            Step::WaitingForBrowser { email, discovery } => (email.clone(), Found::Jmap(discovery.clone())),
             _ => return,
         };
         self.step = match result {
             Ok(account) => Step::Done { account },
             // After any failure the password form is the safe way forward;
             // OAuth can be retried with "Back".
-            Err(error) => Step::Password { error: Some(FlowError::from_core(&error, &email)), email, discovery },
+            Err(error) => Step::Password { error: Some(FlowError::from_core(&error, &email)), email, server },
         };
     }
 
@@ -165,12 +190,16 @@ impl AddAccountFlow {
     pub fn back(&mut self) {
         self.step = match &self.step {
             Step::Manual { .. } | Step::ChooseSignIn { .. } => Step::Email { error: None },
-            Step::Password { email, discovery, .. } => match discovery.sign_in_options().into_iter().next() {
-                Some(SignIn::OAuth(metadata)) => {
-                    Step::ChooseSignIn { email: email.clone(), discovery: discovery.clone(), metadata: *metadata }
+            Step::ManualImap { email, .. } => Step::Manual { email: email.clone(), error: None },
+            Step::Password { email, server: Found::Jmap(discovery), .. } => {
+                match discovery.sign_in_options().into_iter().next() {
+                    Some(SignIn::OAuth(metadata)) => {
+                        Step::ChooseSignIn { email: email.clone(), discovery: discovery.clone(), metadata: *metadata }
+                    }
+                    _ => Step::Email { error: None },
                 }
-                _ => Step::Email { error: None },
-            },
+            }
+            Step::Password { .. } => Step::Email { error: None },
             other => other.clone(),
         };
     }
@@ -218,7 +247,7 @@ mod tests {
         let mut flow = AddAccountFlow::default();
         let email = flow.submit_email("martin@example.org").unwrap();
         assert!(flow.is_busy());
-        flow.discovery_finished(Ok(discovery(true)));
+        flow.discovery_finished(Ok(Found::Jmap(discovery(true))));
         assert!(matches!(flow.step(), Step::ChooseSignIn { .. }));
 
         let (started_email, _, metadata) = flow.start_oauth().unwrap();
@@ -235,7 +264,7 @@ mod tests {
     fn password_is_used_without_oauth() {
         let mut flow = AddAccountFlow::default();
         flow.submit_email("martin@example.org");
-        flow.discovery_finished(Ok(discovery(false)));
+        flow.discovery_finished(Ok(Found::Jmap(discovery(false))));
         assert!(matches!(flow.step(), Step::Password { error: None, .. }));
         assert!(flow.start_oauth().is_none(), "OAuth cannot start without metadata");
         assert!(flow.start_password_sign_in().is_some());
@@ -247,7 +276,7 @@ mod tests {
     fn user_can_choose_password_and_go_back_to_oauth() {
         let mut flow = AddAccountFlow::default();
         flow.submit_email("martin@example.org");
-        flow.discovery_finished(Ok(discovery(true)));
+        flow.discovery_finished(Ok(Found::Jmap(discovery(true))));
         flow.use_password();
         assert!(matches!(flow.step(), Step::Password { .. }));
         flow.back();
@@ -271,14 +300,45 @@ mod tests {
 
         let url = flow.submit_server("mail.example.org").unwrap();
         assert_eq!(url.as_str(), "https://mail.example.org/");
-        flow.discovery_finished(Ok(discovery(false)));
+        flow.discovery_finished(Ok(Found::Jmap(discovery(false))));
         assert!(matches!(flow.step(), Step::Password { .. }));
+    }
+
+    #[test]
+    fn imap_servers_go_straight_to_the_password() {
+        let mut flow = AddAccountFlow::default();
+        let email = flow.submit_email("ada@gmail.com").unwrap();
+        let settings = mail_settings::known_provider(&email).unwrap();
+        flow.discovery_finished(Ok(Found::Imap(settings.clone())));
+        assert_eq!(flow.step(), &Step::Password { email: email.clone(), server: Found::Imap(settings), error: None });
+        let (_, server) = flow.start_password_sign_in().unwrap();
+        assert!(matches!(server, Found::Imap(_)));
+        flow.sign_in_finished(Err(kastell_core::Error::Unauthorized));
+        assert!(matches!(flow.step(), Step::Password { server: Found::Imap(_), error: Some(_), .. }));
+        flow.back();
+        assert_eq!(flow.step(), &Step::Email { error: None });
+    }
+
+    #[test]
+    fn imap_servers_can_be_typed_in() {
+        let mut flow = AddAccountFlow::default();
+        flow.submit_email("ada@example.org");
+        flow.discovery_finished(Err(kastell_core::Error::ServerNotFound("ada@example.org".into())));
+        flow.enter_imap();
+        flow.submit_imap("", "smtp.example.org");
+        assert!(matches!(flow.step(), Step::ManualImap { error: Some(FlowError::InvalidServer), .. }));
+        flow.submit_imap("imap.example.org", "smtp.example.org:587");
+        let Step::Password { server: Found::Imap(settings), .. } = flow.step() else { panic!("{:?}", flow.step()) };
+        assert_eq!(settings.host(), "imap.example.org");
+        assert_eq!(settings.username, "ada@example.org");
+        flow.back();
+        assert_eq!(flow.step(), &Step::Email { error: None });
     }
 
     #[test]
     fn stray_events_are_ignored() {
         let mut flow = AddAccountFlow::default();
-        flow.discovery_finished(Ok(discovery(true)));
+        flow.discovery_finished(Ok(Found::Jmap(discovery(true))));
         flow.sign_in_finished(Ok(account()));
         flow.use_password();
         assert_eq!(flow.submit_server("x.org"), None);

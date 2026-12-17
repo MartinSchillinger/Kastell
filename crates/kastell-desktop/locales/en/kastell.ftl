@@ -23,14 +23,23 @@ add-account-username-label = Username
 add-account-password-label = Password or app password
 add-account-sign-in = Sign in
 add-account-signing-in = Signing in …
-add-account-manual-hint = The server could not be found automatically. Enter the address of your server.
+add-account-manual-hint = The server could not be found automatically. Enter the address of your JMAP server, or enter IMAP servers instead.
 add-account-server-label = Server address
 add-account-server-placeholder = mail.example.com
 add-account-check-server = Check server
+add-account-imap-button = Enter IMAP servers
+add-account-imap-hint = Enter the servers for receiving (IMAP) and sending (SMTP), each as name or name:port. Without a port, Kastell uses 993 and 465.
+add-account-imap-label = IMAP server
+add-account-smtp-label = SMTP server
+add-account-imap-placeholder = imap.example.com
+add-account-smtp-placeholder = smtp.example.com
+add-account-hint-app-password = This provider doesn't accept your normal password. Create an app password in your account's security settings and enter it here.
+add-account-hint-enable-imap = Turn on IMAP in your provider's web mail first (settings, POP3/IMAP).
+add-account-hint-oauth-only = Microsoft accounts can only be connected by signing in with Microsoft. That comes with one of the next updates.
 
 error-invalid-email = That is not a valid email address.
 error-invalid-server = That is not a valid server address.
-error-server-not-found = No JMAP server was found for { $domain }.
+error-server-not-found = No mail server was found for { $domain }.
 error-unauthorized = Sign-in failed. Please check username and password.
 error-generic = Something went wrong: { $details }
 
