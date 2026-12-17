@@ -13,7 +13,7 @@ use gpui_kit::{
 };
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan, Zoned};
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use kastell_core::Error;
 use kastell_core::account::Account;
 use kastell_core::jmap::{Mailbox, Rule, RuleField, RuleMailbox, Vacation};
@@ -60,12 +60,12 @@ fn local_date(value: Option<&str>, zone: &TimeZone, end: bool) -> Option<Date> {
     let timestamp: Timestamp = value?.parse().ok()?;
     // The end is stored as the start of the next day.
     let timestamp = if end { timestamp.checked_sub(1.second()).ok()? } else { timestamp };
-    Some(timestamp.to_zoned(zone.clone()).date())
+    Some(timestamp.to_zoned_datetime(zone.clone()).date())
 }
 
 /// The start of a local day as a UTC date-time for the server.
 fn day_start(date: Date, zone: &TimeZone) -> Option<String> {
-    Some(date.to_datetime(Time::midnight()).to_zoned(zone.clone()).ok()?.timestamp().to_string())
+    Some(date.to_datetime(Time::midnight()).to_zoned_datetime(zone.clone()).ok()?.timestamp().to_string())
 }
 
 pub struct VacationView {
@@ -164,7 +164,7 @@ impl VacationView {
     /// The vacation as the form describes it, or the key of what is wrong.
     pub fn vacation(&self, cx: &App) -> Result<Vacation, &'static str> {
         let zone = TimeZone::system();
-        let year = Zoned::now().with_time_zone(zone.clone()).year();
+        let year = ZonedDateTime::now().with_time_zone(zone.clone()).year();
         let date = |input: &Entity<InputState>| -> Result<Option<Date>, &'static str> {
             let text = input.read(cx).value().trim().to_owned();
             if text.is_empty() {
