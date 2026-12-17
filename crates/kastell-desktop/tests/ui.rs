@@ -34,6 +34,10 @@ fn first_start_shows_welcome_and_add_account(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.find("empty-state").visible());
+        let logo = window.find("welcome-logo");
+        assert!(logo.visible());
+        assert_eq!(logo.role(), Some(Role::Image));
+        assert_eq!(logo.label(), Some("Kastell"));
         window.click("add-first-account", cx);
         let dialog = window.find("add-account");
         assert_eq!(dialog.role(), Some(Role::Dialog));

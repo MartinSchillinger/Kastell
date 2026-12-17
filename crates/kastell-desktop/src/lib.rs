@@ -19,6 +19,9 @@ pub mod update;
 
 use gpui_kit::{App, AppContext, Bounds, TaskExt, WindowBounds, WindowOptions, px, size};
 
+/// Window class on Linux, the name of the desktop file the packages install.
+pub const APP_ID: &str = "kastell";
+
 /// Registers globals and opens the main window. Shared by `main` and tests.
 pub fn init(cx: &mut App, state: state::AppState) {
     gpui_kit::init(cx);
@@ -31,6 +34,9 @@ pub fn open_main_window(cx: &mut App) {
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         titlebar: Some(gpui_kit::TitlebarOptions { title: Some(i18n::t(cx, "app-title")), ..Default::default() }),
+        // Matches the installed `kastell.desktop`, so Linux desktops show the
+        // Kastell icon for the window.
+        app_id: Some(APP_ID.into()),
         ..Default::default()
     };
     gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| main_window::MainWindow::new(window, cx)))
