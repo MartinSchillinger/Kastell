@@ -93,9 +93,12 @@ the key built into the program, installs it and restarts. Set
 ### Publishing a release
 
 1. Raise `version` in the workspace `Cargo.toml` and merge that.
-2. Tag the merge commit, e.g. `git tag v0.2.0 && git push origin v0.2.0`.
+2. Tag the merge commit, e.g. `git tag v0.2.1 && git push origin v0.2.1`.
+   Without a computer: in GitHub (also the mobile app) open Actions, Release,
+   *Run workflow* on `main` and tick *publish*. The workflow then creates the
+   tag itself.
 
-The release workflow then builds the installers on all six targets and signs
+The release workflow then builds the installers and signs
 the update packages. It publishes them as a pre-release and points the
 `updates` release at the new `latest.json`. The signing key lives only in the
 repository secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and
