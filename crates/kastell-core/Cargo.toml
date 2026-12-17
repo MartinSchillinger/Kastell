@@ -33,6 +33,7 @@ const-oid.workspace = true
 rustls-pki-types.workspace = true
 futures-util.workspace = true
 async-imap.workspace = true
+mail-send.workspace = true
 tokio-rustls.workspace = true
 rustls.workspace = true
 rustls-platform-verifier.workspace = true

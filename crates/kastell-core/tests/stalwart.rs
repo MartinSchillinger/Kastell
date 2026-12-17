@@ -35,6 +35,21 @@ fn server() -> Option<Server> {
     })
 }
 
+/// The IMAP and SMTP servers of the same test server, if the script
+/// printed them.
+fn imap_server() -> Option<kastell_core::account::MailServer> {
+    use kastell_core::account::{Endpoint, MailServer, Security};
+    let endpoint = |name| {
+        let Ok(value) = std::env::var(name) else {
+            eprintln!("{name} not set, skipping the IMAP test");
+            return None;
+        };
+        let (host, port) = value.rsplit_once(':').expect("host:port");
+        Some(Endpoint { host: host.to_owned(), port: port.parse().unwrap(), security: Security::Tls })
+    };
+    Some(MailServer::Imap { imap: endpoint("KASTELL_TEST_IMAP")?, smtp: endpoint("KASTELL_TEST_SMTP")? })
+}
+
 fn http_client() -> reqwest::Client {
     // The test server uses a self-signed certificate.
     http::client(&HttpOptions { accept_invalid_certs: true }).unwrap()
@@ -471,16 +486,9 @@ mod mail {
     /// changes, with the messages created over JMAP.
     #[tokio::test]
     async fn reads_mail_over_imap() {
-        use kastell_core::account::{Endpoint, MailServer, Security};
         use kastell_core::list_view::{ListOptions, QuickFilter};
         let Some(server) = server() else { return };
-        let Ok(imap) = std::env::var("KASTELL_TEST_IMAP") else {
-            eprintln!("KASTELL_TEST_IMAP not set, skipping the IMAP test");
-            return;
-        };
-        let (host, port) = imap.rsplit_once(':').expect("KASTELL_TEST_IMAP is host:port");
-        let endpoint = |port| Endpoint { host: host.to_owned(), port, security: Security::Tls };
-        let mail_server = MailServer::Imap { imap: endpoint(port.parse().unwrap()), smtp: endpoint(465) };
+        let Some(mail_server) = imap_server() else { return };
 
         let client = client(&server).await;
         let tag = uuid_like();
@@ -621,6 +629,64 @@ mod sending {
     async fn in_mailbox(kastell: &Kastell, account: &Account, role: MailboxRole, email_id: &str) -> bool {
         let mailbox = kastell.mailbox_with_role(account, role).await.unwrap();
         kastell.sync_listing(account, &mailbox, 200).await.unwrap().iter().any(|e| e.email.id == email_id)
+    }
+
+    /// Sending from an IMAP account: SMTP, drafts and the sent copy over
+    /// IMAP, undo send held back in Kastell.
+    #[tokio::test]
+    async fn sends_over_smtp_and_takes_back_held_mail() {
+        let Some(server) = server() else { return };
+        let Some(mail_server) = imap_server() else { return };
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+            .accepting_invalid_certs(true);
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account =
+            kastell.add_imap_account(email, mail_server, server.email.clone(), server.password.clone()).await.unwrap();
+        kastell.sync_mailboxes(&account).await.unwrap();
+
+        let subject = format!("SMTP {}", tag());
+        let mut draft = draft_to_self(&kastell, &account, &server, &subject).await;
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("notiz.txt");
+        std::fs::write(&file, "Anhang-Inhalt").unwrap();
+        draft.attachments.push(kastell.attach_file(&account, &file).await.unwrap());
+        let first_save = kastell.save_draft(&account, &draft).await.unwrap();
+        draft.saved_as = Some(first_save.clone());
+        draft.saved_as = Some(kastell.save_draft(&account, &draft).await.unwrap());
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, &first_save).await, "saving replaces");
+        assert!(in_mailbox(&kastell, &account, MailboxRole::Drafts, draft.saved_as.as_deref().unwrap()).await);
+
+        let sent = kastell.send(&account, &draft, 0).await.unwrap();
+        assert!(in_mailbox(&kastell, &account, MailboxRole::Sent, &sent.email_id).await, "{sent:?}");
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, draft.saved_as.as_deref().unwrap()).await);
+        let received = wait_for(&kastell, &account, MailboxRole::Inbox, &subject).await;
+        let thread = kastell.open_thread(&account, &received.thread_id).await.unwrap();
+        let original = thread.iter().find(|e| e.id == received.id).unwrap();
+        assert_eq!(original.attachments.len(), 1);
+        assert_eq!(original.attachments[0].name.as_deref(), Some("notiz.txt"));
+        assert!(original.text().unwrap().starts_with("Hallo!"));
+
+        // Held back and taken back: it stays in drafts and never arrives.
+        let held = format!("Zurück {}", tag());
+        let draft = draft_to_self(&kastell, &account, &server, &held).await;
+        let sent = kastell.send(&account, &draft, 30).await.unwrap();
+        assert!(sent.send_at.is_some());
+        assert!(in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await);
+        kastell.cancel_send(&account, &sent).await.unwrap();
+        assert!(kastell.cancel_send(&account, &sent).await.is_err(), "only once");
+        tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+        let inbox = kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+        let listing = kastell.sync_listing(&account, &inbox, 100).await.unwrap();
+        assert!(listing.iter().all(|e| e.email.subject.as_deref() != Some(held.as_str())), "not sent");
+        assert!(in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await);
+        kastell.discard_draft(&account, &sent.email_id).await.unwrap();
+
+        // Held back briefly: sent once the time is up.
+        let later = format!("Später {}", tag());
+        let draft = draft_to_self(&kastell, &account, &server, &later).await;
+        let sent = kastell.send(&account, &draft, 1).await.unwrap();
+        wait_for(&kastell, &account, MailboxRole::Inbox, &later).await;
+        assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await, "the copy is gone");
     }
 
     fn tag() -> String {

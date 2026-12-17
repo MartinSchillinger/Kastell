@@ -4,12 +4,17 @@
 //! One connection per account, used for one command at a time. Ids are
 //! made from folder, UIDVALIDITY and UID ([`convert::MessageRef`]);
 //! conversations are grouped by the first message id in `References`.
-//! Sending (SMTP) and IDLE push follow in later steps.
+//! Sending goes over SMTP ([`smtp`]); the copy for the sent folder is
+//! stored with APPEND. Undo send holds the message back in Kastell (see
+//! [`ImapBackend::send`]). IDLE push follows in a later step.
 
 mod connection;
 pub mod convert;
+mod smtp;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -21,6 +26,7 @@ use convert::{MessageRef, email_from_raw, parse_blob_id, part_content, quote, ui
 
 use super::{Capabilities, MailBackend};
 use crate::compose::Draft;
+use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
 use crate::jmap::{Address, Email, EmailChanges, EmailPage, Identity, Mailbox, MailboxRole, SentMessage, UploadedBlob};
 use crate::list_view::{ListOptions, QuickFilter};
 use crate::{Error, Result};
@@ -40,13 +46,38 @@ const TRACKED_ROLES: [MailboxRole; 5] =
 /// An IMAP account.
 pub struct ImapBackend {
     config: ImapConfig,
-    /// The connection, opened on first use and again after errors.
-    connection: tokio::sync::Mutex<Option<Connection>>,
+    /// The connection, opened on first use and again after errors. Shared
+    /// with sends that are held back.
+    connection: Arc<tokio::sync::Mutex<Option<Connection>>>,
+    /// Attachments uploaded for drafts, until the draft is saved or sent:
+    /// IMAP has no place for loose files. Kept for this session only.
+    uploads: std::sync::Mutex<HashMap<String, Vec<u8>>>,
+    /// Messages held back for undo send, by submission id.
+    pending: Arc<std::sync::Mutex<HashMap<String, Arc<PendingSend>>>>,
 }
+
+/// A message waiting out its undo time.
+#[derive(Default)]
+struct PendingSend {
+    state: AtomicU8,
+    wake: tokio::sync::Notify,
+}
+
+const WAITING: u8 = 0;
+const SENDING: u8 = 1;
+const CANCELLED: u8 = 2;
+
+/// The prefix of blob ids of uploaded attachments.
+const UPLOAD: &str = "upload:";
 
 impl ImapBackend {
     pub fn new(config: ImapConfig) -> Self {
-        Self { config, connection: tokio::sync::Mutex::new(None) }
+        Self {
+            config,
+            connection: Arc::new(tokio::sync::Mutex::new(None)),
+            uploads: std::sync::Mutex::new(HashMap::new()),
+            pending: Arc::default(),
+        }
     }
 
     /// Signs in once, to check the settings before an account is saved.
@@ -55,20 +86,164 @@ impl ImapBackend {
         Ok(())
     }
 
-    /// The connection, opened if there is none or the old one stopped
-    /// answering (servers close idle connections after a while).
     async fn connection(&self) -> Result<tokio::sync::MutexGuard<'_, Option<Connection>>> {
-        let mut guard = self.connection.lock().await;
-        if let Some(connection) = guard.as_mut()
-            && connection.idle_for() > IDLE_CHECK
-            && connection.run("NOOP").await.is_err()
+        lock_connection(&self.connection, &self.config).await
+    }
+
+    /// The files of a draft's attachments.
+    async fn attachment_data(&self, draft: &Draft) -> Result<Vec<MimeAttachment>> {
+        let mut attachments = Vec::new();
+        for attachment in &draft.attachments {
+            let data = self.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
+            attachments.push(MimeAttachment {
+                name: attachment.name.clone(),
+                media_type: attachment.media_type.clone(),
+                data,
+            });
+        }
+        Ok(attachments)
+    }
+
+    /// The draft as a whole message: to send (without Bcc) and to keep in
+    /// the drafts folder (with Bcc), with the same message id.
+    async fn build(&self, draft: &Draft) -> Result<(Vec<u8>, Vec<u8>)> {
+        let envelope = draft.mime_envelope();
+        let content = Content { text: draft.body.clone(), html: None, attachments: self.attachment_data(draft).await? };
+        let bcc: Vec<_> = draft.bcc.iter().map(|a| MimeMailbox::new(a.name.as_deref(), &a.email)).collect();
+        Ok((pgp_mime::build_plain(&envelope, &content, &[])?, pgp_mime::build_plain(&envelope, &content, &bcc)?))
+    }
+
+    /// Sends `raw` now, or after `hold_secs` with a copy (`draft_raw`) in
+    /// the drafts folder meanwhile, so that nothing is lost if Kastell
+    /// quits during the wait. Undo send cancels the wait; the copy stays
+    /// in drafts.
+    async fn dispatch(
+        &self,
+        raw: Vec<u8>,
+        draft_raw: Vec<u8>,
+        draft: &Draft,
+        drafts: &str,
+        sent: &str,
+        hold_secs: u32,
+    ) -> Result<SentMessage> {
+        let from = draft.from.as_ref().ok_or_else(|| Error::Smtp("a message needs a sender".into()))?.email.clone();
+        let recipients: Vec<String> = draft.recipients().map(|a| a.email.clone()).collect();
+        let message_id = convert::message_id_of(&raw).unwrap_or_default();
+        let delivery = Delivery {
+            config: self.config.clone(),
+            connection: self.connection.clone(),
+            from,
+            recipients,
+            raw,
+            message_id,
+            sent: sent.to_owned(),
+            draft_copy: draft.saved_as.clone(),
+        };
+        let submission_id = format!("smtp:{}", uuid::Uuid::new_v4());
+        if hold_secs == 0 {
+            let email_id = delivery.run().await?;
+            return Ok(SentMessage { email_id, submission_id, send_at: None });
+        }
+        let copy = {
+            let mut guard = self.connection().await?;
+            let c = guard.as_mut().expect("connected");
+            let copy = c.append_message(drafts, "(\\Seen \\Draft)", &draft_raw, &delivery.message_id).await;
+            let copy = match copy {
+                Ok(copy) => {
+                    if let Some(old) = &draft.saved_as {
+                        c.destroy(std::slice::from_ref(old)).await?;
+                    }
+                    Ok(copy)
+                }
+                Err(error) => Err(error),
+            };
+            if c.is_broken() {
+                *guard = None;
+            }
+            copy?
+        };
+        let delivery = Delivery { draft_copy: Some(copy.clone()), ..delivery };
+        let pending = Arc::new(PendingSend::default());
+        self.pending.lock().expect("pending sends").insert(submission_id.clone(), pending.clone());
+        let all_pending = self.pending.clone();
+        let id = submission_id.clone();
+        let hold = std::time::Duration::from_secs(hold_secs.into());
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = tokio::time::sleep(hold) => {}
+                _ = pending.wake.notified() => {}
+            }
+            let go = pending.state.compare_exchange(WAITING, SENDING, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+            if go && let Err(error) = delivery.run().await {
+                // The message is still in drafts, where the user finds it.
+                tracing::warn!("sending a held-back message failed: {error}");
+            }
+            all_pending.lock().expect("pending sends").remove(&id);
+        });
+        let send_at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(hold_secs.into());
+        Ok(SentMessage { email_id: copy, submission_id, send_at: Some(send_at.to_string()) })
+    }
+}
+
+/// The connection of `slot`, opened if there is none or the old one
+/// stopped answering (servers close idle connections after a while).
+async fn lock_connection<'a>(
+    slot: &'a tokio::sync::Mutex<Option<Connection>>,
+    config: &ImapConfig,
+) -> Result<tokio::sync::MutexGuard<'a, Option<Connection>>> {
+    let mut guard = slot.lock().await;
+    if let Some(connection) = guard.as_mut()
+        && connection.idle_for() > IDLE_CHECK
+        && connection.run("NOOP").await.is_err()
+    {
+        *guard = None;
+    }
+    if guard.is_none() {
+        *guard = Some(Connection::open(config).await?);
+    }
+    Ok(guard)
+}
+
+/// Everything needed to send a message, also after the caller is gone.
+struct Delivery {
+    config: ImapConfig,
+    connection: Arc<tokio::sync::Mutex<Option<Connection>>>,
+    from: String,
+    recipients: Vec<String>,
+    raw: Vec<u8>,
+    message_id: String,
+    sent: String,
+    /// The draft this message replaces, deleted once it is sent.
+    draft_copy: Option<String>,
+}
+
+impl Delivery {
+    /// Sends the message, keeps a copy in the sent folder and deletes the
+    /// draft. Returns the id of the sent copy ("" if it can't be found).
+    /// Once the server took the message, later steps don't fail it.
+    async fn run(self) -> Result<String> {
+        smtp::submit(&self.config, &self.from, &self.recipients, &self.raw).await?;
+        let mut guard = match lock_connection(&self.connection, &self.config).await {
+            Ok(guard) => guard,
+            Err(error) => {
+                tracing::warn!("sent, but no IMAP connection for the sent copy: {error}");
+                return Ok(String::new());
+            }
+        };
+        let c = guard.as_mut().expect("connected");
+        let copy = c.append_message(&self.sent, "(\\Seen)", &self.raw, &self.message_id).await;
+        if let Some(draft) = &self.draft_copy
+            && let Err(error) = c.destroy(std::slice::from_ref(draft)).await
         {
+            tracing::warn!("sent, but the draft stayed: {error}");
+        }
+        if c.is_broken() {
             *guard = None;
         }
-        if guard.is_none() {
-            *guard = Some(Connection::open(&self.config).await?);
-        }
-        Ok(guard)
+        Ok(copy.unwrap_or_else(|error| {
+            tracing::warn!("sent, but storing the sent copy failed: {error}");
+            String::new()
+        }))
     }
 }
 
@@ -159,6 +334,35 @@ impl Connection {
                 email_from_raw(&message, &f.raw, &f.meta(), bodies)
             })
             .collect())
+    }
+
+    /// Stores a message in a folder and returns its id. The new UID is
+    /// found by the message id among the messages from the old UIDNEXT on,
+    /// since APPEND itself doesn't tell it without UIDPLUS.
+    async fn append_message(&mut self, mailbox: &str, flags: &str, raw: &[u8], message_id: &str) -> Result<String> {
+        let before = self.status(mailbox).await?;
+        self.append(mailbox, flags, raw).await?;
+        let selected = self.select(mailbox).await?;
+        let from = before.uid_next.max(1);
+        let headers = self.thread_headers(&format!("{from}:*")).await?;
+        let uid = headers
+            .into_iter()
+            .filter(|(uid, _)| *uid >= from)
+            .filter(|(_, raw)| convert::message_id_of(raw).as_deref() == Some(message_id))
+            .map(|(uid, _)| uid)
+            .max()
+            .ok_or_else(|| Error::Imap(format!("the stored message is not in {mailbox}")))?;
+        Ok(MessageRef { mailbox: mailbox.to_owned(), uid_validity: selected.uid_validity, uid }.id())
+    }
+
+    /// Deletes messages for good.
+    async fn destroy(&mut self, ids: &[String]) -> Result<()> {
+        for (mailbox, uids) in by_folder(ids) {
+            self.select(&mailbox).await?;
+            self.store(&uids, "+FLAGS.SILENT (\\Deleted)").await?;
+            self.expunge(&uids).await?;
+        }
+        Ok(())
     }
 
     /// The messages of a conversation in every folder.
@@ -543,14 +747,7 @@ impl MailBackend for ImapBackend {
     }
 
     fn destroy_emails<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<()>> {
-        on_connection!(self, c => async {
-                for (mailbox, uids) in by_folder(ids) {
-                    c.select(&mailbox).await?;
-                    c.store(&uids, "+FLAGS.SILENT (\\Deleted)").await?;
-                    c.expunge(&uids).await?;
-                }
-                Ok(())
-        })
+        on_connection!(self, c => c.destroy(ids))
     }
 
     fn mail_state(&self) -> BoxFuture<'_, Result<String>> {
@@ -564,8 +761,12 @@ impl MailBackend for ImapBackend {
         })
     }
 
-    fn upload<'a>(&'a self, _data: Vec<u8>, _media_type: &'a str) -> BoxFuture<'a, Result<UploadedBlob>> {
-        async { Err(not_yet("attachments")) }.boxed()
+    fn upload<'a>(&'a self, data: Vec<u8>, media_type: &'a str) -> BoxFuture<'a, Result<UploadedBlob>> {
+        let blob_id = format!("{UPLOAD}{}", uuid::Uuid::new_v4());
+        let blob =
+            UploadedBlob { blob_id: blob_id.clone(), media_type: media_type.to_owned(), size: data.len() as u64 };
+        self.uploads.lock().expect("uploads").insert(blob_id, data);
+        async move { Ok(blob) }.boxed()
     }
 
     fn download<'a>(
@@ -574,6 +775,10 @@ impl MailBackend for ImapBackend {
         _media_type: &'a str,
         _name: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>>> {
+        if blob_id.starts_with(UPLOAD) {
+            let data = self.uploads.lock().expect("uploads").get(blob_id).cloned();
+            return async move { data.ok_or_else(|| Error::Imap(format!("the attachment {blob_id} is gone"))) }.boxed();
+        }
         on_connection!(self, c => async {
                 let (email_id, part) = parse_blob_id(blob_id);
                 let message = MessageRef::parse(email_id).ok_or_else(|| Error::Imap(format!("no message {email_id}")))?;
@@ -610,38 +815,74 @@ impl MailBackend for ImapBackend {
         async { Err(not_yet("sender identities")) }.boxed()
     }
 
-    fn save_draft<'a>(&'a self, _draft: &'a Draft, _drafts: &'a str) -> BoxFuture<'a, Result<String>> {
-        async { Err(not_yet("drafts")) }.boxed()
+    fn save_draft<'a>(&'a self, draft: &'a Draft, drafts: &'a str) -> BoxFuture<'a, Result<String>> {
+        async move {
+            let (_, raw) = self.build(draft).await?;
+            let message_id = convert::message_id_of(&raw).unwrap_or_default();
+            let mut guard = self.connection().await?;
+            let c = guard.as_mut().expect("connected");
+            let saved = async {
+                let id = c.append_message(drafts, "(\\Seen \\Draft)", &raw, &message_id).await?;
+                if let Some(old) = &draft.saved_as {
+                    c.destroy(std::slice::from_ref(old)).await?;
+                }
+                Ok(id)
+            }
+            .await;
+            if c.is_broken() {
+                *guard = None;
+            }
+            saved
+        }
+        .boxed()
     }
 
+    /// Sends over SMTP. With `hold_secs`, the message waits in Kastell
+    /// (and as a copy in drafts) and can be taken back until then.
     fn send<'a>(
         &'a self,
-        _draft: &'a Draft,
-        _drafts: &'a str,
-        _sent: &'a str,
-        _hold_secs: u32,
+        draft: &'a Draft,
+        drafts: &'a str,
+        sent: &'a str,
+        hold_secs: u32,
     ) -> BoxFuture<'a, Result<SentMessage>> {
-        async { Err(not_yet("sending")) }.boxed()
+        async move {
+            let (raw, draft_raw) = self.build(draft).await?;
+            self.dispatch(raw, draft_raw, draft, drafts, sent, hold_secs).await
+        }
+        .boxed()
     }
 
     fn send_raw<'a>(
         &'a self,
-        _raw: Vec<u8>,
-        _draft: &'a Draft,
-        _drafts: &'a str,
-        _sent: &'a str,
-        _hold_secs: u32,
+        raw: Vec<u8>,
+        draft: &'a Draft,
+        drafts: &'a str,
+        sent: &'a str,
+        hold_secs: u32,
     ) -> BoxFuture<'a, Result<SentMessage>> {
-        async { Err(not_yet("sending")) }.boxed()
+        async move {
+            let draft_raw = raw.clone();
+            self.dispatch(raw, draft_raw, draft, drafts, sent, hold_secs).await
+        }
+        .boxed()
     }
 
     fn cancel_send<'a>(
         &'a self,
-        _sent: &'a SentMessage,
+        sent: &'a SentMessage,
         _drafts: &'a str,
         _sent_mailbox: &'a str,
     ) -> BoxFuture<'a, Result<()>> {
-        async { Err(not_yet("undo send")) }.boxed()
+        let pending = self.pending.lock().expect("pending sends").get(&sent.submission_id).cloned();
+        let cancelled = pending.is_some_and(|pending| {
+            let stopped =
+                pending.state.compare_exchange(WAITING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst).is_ok();
+            pending.wake.notify_one();
+            stopped
+        });
+        async move { if cancelled { Ok(()) } else { Err(Error::Smtp("the message has already been sent".into())) } }
+            .boxed()
     }
 }
 
