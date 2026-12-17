@@ -126,6 +126,7 @@ mod tests {
         ("account", "a@b.c"),
         ("subject", "s"),
         ("recipients", "r"),
+        ("version", "1.2.3"),
     ];
 
     #[test]

@@ -1,7 +1,14 @@
 name: Release
 
-# Push a tag such as v0.1.0 to build Kastell for every platform and
-# publish the archives as a GitHub release.
+# Push a tag such as v0.2.0 to build installers for every platform and
+# publish them as a GitHub pre-release. The tag must match the version in
+# Cargo.toml. Started by hand, the workflow only builds and keeps the
+# packages as workflow artifacts.
+#
+# Update packages are signed with the key in the secrets
+# CARGO_PACKAGER_SIGN_PRIVATE_KEY and CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD.
+# Kastell only installs updates signed with that key
+# (crates/kastell-desktop/update-key.pub holds the public half).
 on:
   push:
     tags: ["v*"]
@@ -13,6 +20,7 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: "13.0"
+  PACKAGER_VERSION: "0.11.8"
 
 jobs:
   build:
@@ -21,15 +29,24 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04 }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm }
-          - { target: x86_64-apple-darwin, os: macos-latest }
-          - { target: aarch64-apple-darwin, os: macos-latest }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest }
-          - { target: aarch64-pc-windows-msvc, os: windows-11-arm }
+          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, platform: linux-x86_64, formats: "deb,appimage" }
+          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, platform: linux-aarch64, formats: "deb,appimage" }
+          - { target: x86_64-apple-darwin, os: macos-latest, platform: macos-x86_64, formats: "app,dmg" }
+          - { target: aarch64-apple-darwin, os: macos-latest, platform: macos-aarch64, formats: "app,dmg" }
+          - { target: x86_64-pc-windows-msvc, os: windows-latest, platform: windows-x86_64, formats: nsis }
+          - { target: aarch64-pc-windows-msvc, os: windows-11-arm, platform: windows-aarch64, formats: nsis }
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
+      - name: Check that the tag matches the version
+        if: startsWith(github.ref, 'refs/tags/')
+        shell: bash
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match version $version in Cargo.toml"
+            exit 1
+          fi
       - name: Install Linux build dependencies
         if: runner.os == 'Linux'
         run: scripts/install-linux-deps.sh
@@ -37,43 +54,70 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.target }}
+      - name: Install cargo-packager
+        shell: bash
+        run: cargo packager --version 2>/dev/null | grep -q "$PACKAGER_VERSION" || cargo install cargo-packager --version "$PACKAGER_VERSION" --locked
       - name: Build
         run: cargo build --release --locked -p kastell-desktop -p kastell-mcp --target ${{ matrix.target }}
-      - name: Package (Linux, macOS)
-        if: runner.os != 'Windows'
+      # cargo-packager downloads AppRun with mode 0764, which appimagetool
+      # now rejects. Fetched beforehand with 0755, it is used as it is.
+      - name: Prepare AppImage tools
+        if: runner.os == 'Linux'
+        run: |
+          tools="$HOME/.cache/.cargo-packager/AppImage"
+          arch=$(uname -m)
+          mkdir -p "$tools"
+          curl -fsSL -o "$tools/AppRun-$arch" \
+            "https://github.com/tauri-apps/binary-releases/releases/download/apprun-old/AppRun-$arch"
+          chmod 755 "$tools/AppRun-$arch"
+      - name: Build installers
         shell: bash
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
         run: |
-          name="kastell-${GITHUB_REF_NAME}-${{ matrix.target }}"
-          mkdir "$name"
-          cp "target/${{ matrix.target }}/release/kastell" "target/${{ matrix.target }}/release/kastell-mcp" LICENSE README.md "$name/"
-          tar czf "$name.tar.gz" "$name"
-          echo "ASSET=$name.tar.gz" >> "$GITHUB_ENV"
-      - name: Package (Windows)
-        if: runner.os == 'Windows'
-        shell: pwsh
-        run: |
-          $name = "kastell-$env:GITHUB_REF_NAME-${{ matrix.target }}"
-          New-Item -ItemType Directory $name | Out-Null
-          Copy-Item "target/${{ matrix.target }}/release/kastell.exe", "target/${{ matrix.target }}/release/kastell-mcp.exe", LICENSE, README.md $name
-          Compress-Archive -Path $name -DestinationPath "$name.zip"
-          "ASSET=$name.zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          if [ -z "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
+            echo "::warning::No update signing key; packages are built without update signatures"
+            unset CARGO_PACKAGER_SIGN_PRIVATE_KEY CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD
+          fi
+          # The output directory is relative to crates/kastell-desktop.
+          cargo packager -p kastell-desktop --release --target ${{ matrix.target }} \
+            --formats ${{ matrix.formats }} --out-dir ../../packages
+      - name: Collect files
+        shell: bash
+        run: scripts/collect-release-files.sh packages dist ${{ matrix.platform }} ${{ matrix.target }}
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.target }}
-          path: ${{ env.ASSET }}
+          path: dist/*
 
   publish:
-    name: Publish release
+    name: Publish pre-release
     needs: build
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
     steps:
+      - uses: actions/checkout@v6
       - uses: actions/download-artifact@v5
         with:
           path: dist
           merge-multiple: true
-      - uses: softprops/action-gh-release@v2
-        with:
-          files: dist/*
-          generate_release_notes: true
-          prerelease: ${{ contains(github.ref_name, '-') }}
+      - name: Write the update manifest
+        run: |
+          python3 scripts/update-manifest.py dist "${GITHUB_REF_NAME#v}" \
+            "https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}" > latest.json
+          cat latest.json
+      - name: Create the release
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* latest.json \
+            --title "Kastell ${GITHUB_REF_NAME#v}" --generate-notes --prerelease --verify-tag
+      # Installed copies look for updates at releases/download/updates/latest.json.
+      - name: Point the update channel to this release
+        run: |
+          if ! gh release view updates > /dev/null 2>&1; then
+            gh release create updates --target "$GITHUB_SHA" --prerelease --title "Update channel" \
+              --notes "Kastell reads latest.json from here to find new versions. Do not delete."
+          fi
+          gh release upload updates latest.json --clobber

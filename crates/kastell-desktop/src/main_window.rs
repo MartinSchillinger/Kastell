@@ -21,9 +21,18 @@ use crate::i18n::{t, t_args};
 use crate::mail_view::{MailView, MailViewEvent};
 use crate::state::AppState;
 use crate::theme;
+use crate::update::{self, Available, InstallKind};
 
 /// How often the window looks for requests from AI assistants.
 pub const MCP_POLL: Duration = Duration::from_secs(2);
+
+/// A newer version of Kastell, as the bar at the top shows it.
+#[derive(Debug, Clone)]
+pub enum UpdateStatus {
+    Available { update: Available, kind: InstallKind },
+    Installing { version: String },
+    Failed { update: Available, kind: InstallKind, error: SharedString },
+}
 
 /// An account with its mailboxes as shown in the sidebar.
 #[derive(Debug, Clone)]
@@ -49,6 +58,10 @@ pub struct MainWindow {
     toast: Option<Toast>,
     mcp_requests: Vec<Request>,
     _mcp_poll: Task<()>,
+    update: Option<UpdateStatus>,
+    /// The version the user put off with "Later"; not shown again.
+    update_dismissed: Option<String>,
+    _update_checks: Option<Task<()>>,
     push: tokio::sync::mpsc::UnboundedSender<AccountId>,
     _push_listener: Task<()>,
     _appearance: Subscription,
@@ -87,6 +100,36 @@ impl MainWindow {
                 cx.background_executor().timer(MCP_POLL).await;
             }
         });
+        let update_checks = cx.global::<AppState>().updates.clone().map(|source| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(update::FIRST_CHECK_DELAY).await;
+                loop {
+                    let Ok(state) = this.update(cx, |_, cx| cx.global::<AppState>().clone()) else { return };
+                    let source = source.clone();
+                    let found = state
+                        .run(async move {
+                            tokio::task::spawn_blocking(move || update::check(&source))
+                                .await
+                                .unwrap_or_else(|e| Err(e.to_string()))
+                        })
+                        .await;
+                    let alive = match found {
+                        Ok(Some(found)) => {
+                            this.update(cx, |this, cx| this.update_found(found, InstallKind::detect(), cx))
+                        }
+                        Ok(None) => Ok(()),
+                        Err(error) => {
+                            tracing::info!(%error, "update check failed");
+                            Ok(())
+                        }
+                    };
+                    if alive.is_err() {
+                        return;
+                    }
+                    cx.background_executor().timer(update::CHECK_INTERVAL).await;
+                }
+            })
+        });
         let mut this = Self {
             accounts: Vec::new(),
             selected: None,
@@ -97,6 +140,9 @@ impl MainWindow {
             toast: None,
             mcp_requests: Vec::new(),
             _mcp_poll: mcp_poll,
+            update: None,
+            update_dismissed: None,
+            _update_checks: update_checks,
             push,
             _push_listener: push_listener,
             _appearance: appearance,
@@ -188,6 +234,126 @@ impl MainWindow {
         }
         self.load_cached(cx);
         cx.notify();
+    }
+
+    pub fn update_status(&self) -> Option<&UpdateStatus> {
+        self.update.as_ref()
+    }
+
+    /// A check found a newer version.
+    pub fn update_found(&mut self, found: Available, kind: InstallKind, cx: &mut Context<Self>) {
+        if self.update_dismissed.as_deref() == Some(found.version.as_str())
+            || matches!(self.update, Some(UpdateStatus::Installing { .. }))
+        {
+            return;
+        }
+        self.update = Some(UpdateStatus::Available { update: found, kind });
+        cx.notify();
+    }
+
+    /// Hides the bar until a newer version comes out.
+    pub fn dismiss_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(UpdateStatus::Available { update, .. } | UpdateStatus::Failed { update, .. }) = self.update.take() {
+            self.update_dismissed = Some(update.version);
+        }
+        cx.notify();
+    }
+
+    /// Downloads, verifies and installs the update, then restarts Kastell.
+    /// Copies that cannot update themselves open the download page instead.
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        let (found, kind) = match &self.update {
+            Some(UpdateStatus::Available { update, kind } | UpdateStatus::Failed { update, kind, .. }) => {
+                (update.clone(), *kind)
+            }
+            _ => return,
+        };
+        if kind == InstallKind::Manual {
+            if let Err(error) = open::that_detached(update::RELEASES_URL) {
+                tracing::warn!(%error, "could not open the download page");
+            }
+            return;
+        }
+        self.update = Some(UpdateStatus::Installing { version: found.version.clone() });
+        let state = cx.global::<AppState>().clone();
+        let task = state.run({
+            let found = found.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let package = update::download(&found)?;
+                    update::install(&found, package)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                // On Windows the setup has already taken over.
+                Ok(()) => cx.restart(),
+                Err(error) => {
+                    tracing::warn!(%error, "update failed");
+                    this.update = Some(UpdateStatus::Failed { update: found, kind, error: error.into() });
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_update(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let status = self.update.as_ref()?;
+        let (message, actions) = match status {
+            UpdateStatus::Installing { version } => (t_args(cx, "update-installing", &[("version", version)]), false),
+            UpdateStatus::Available { update, .. } => {
+                (t_args(cx, "update-available", &[("version", &update.version)]), true)
+            }
+            UpdateStatus::Failed { error, .. } => (t_args(cx, "update-failed", &[("details", error)]), true),
+        };
+        let install_label = match status {
+            UpdateStatus::Available { kind: InstallKind::Manual, .. }
+            | UpdateStatus::Failed { kind: InstallKind::Manual, .. } => t(cx, "update-download"),
+            UpdateStatus::Failed { .. } => t(cx, "update-retry"),
+            _ => t(cx, "update-install"),
+        };
+        let theme = cx.theme();
+        let buttons = actions.then(|| {
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("update-later")
+                        .ghost()
+                        .label(t(cx, "update-later"))
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_update(cx))),
+                )
+                .child(
+                    Button::new("update-install")
+                        .primary()
+                        .label(install_label)
+                        .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
+                )
+        });
+        Some(
+            div()
+                .id("update-banner")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(message.clone())
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .bg(theme.info)
+                .text_color(theme.info_foreground)
+                .child(div().flex_1().min_w_0().child(message))
+                .children(buttons)
+                .into_any_element(),
+        )
     }
 
     /// Requests from AI assistants that wait for the user, oldest first.
@@ -611,6 +777,7 @@ impl Render for MainWindow {
         let (background, foreground, overlay) = (theme.background, theme.foreground, theme.overlay);
         let content = self.render_content(cx);
         let mcp_request = self.render_mcp_request(cx);
+        let update_banner = self.render_update(cx);
         let dialog = self.add_account.as_ref().map(|(view, _)| {
             div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
         });
@@ -655,6 +822,7 @@ impl Render for MainWindow {
                     .min_w_0()
                     .flex()
                     .flex_col()
+                    .children(update_banner)
                     .children(mcp_request)
                     .child(div().flex_1().min_h_0().child(content)),
             )

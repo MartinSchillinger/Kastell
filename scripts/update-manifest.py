@@ -1,0 +1,48 @@
+#!/usr/bin/env python3
+"""Writes latest.json, the manifest installed copies of Kastell read to find updates.
+
+    scripts/update-manifest.py <dist dir> <version> <download base URL>
+
+Reads the update-<platform>.json files that collect-release-files.sh left in
+<dist dir>. The format is cargo-packager-updater's static manifest.
+"""
+
+import datetime
+import json
+import pathlib
+import sys
+
+EXPECTED = [
+    "linux-x86_64",
+    "linux-aarch64",
+    "macos-x86_64",
+    "macos-aarch64",
+    "windows-x86_64",
+    "windows-aarch64",
+]
+
+
+def manifest(dist: pathlib.Path, version: str, base_url: str) -> dict:
+    platforms = {}
+    for entry in sorted(dist.glob("update-*.json")):
+        data = json.loads(entry.read_text())
+        platforms[data["platform"]] = {
+            "url": f"{base_url.rstrip('/')}/{data['file']}",
+            "signature": data["signature"],
+            "format": data["format"],
+        }
+    missing = [p for p in EXPECTED if p not in platforms]
+    if missing:
+        sys.exit(f"no signed update package for: {', '.join(missing)}")
+    return {
+        "version": version,
+        "pub_date": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "platforms": platforms,
+    }
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 4:
+        sys.exit(__doc__)
+    dist, version, base_url = sys.argv[1:]
+    print(json.dumps(manifest(pathlib.Path(dist), version, base_url), indent=2))

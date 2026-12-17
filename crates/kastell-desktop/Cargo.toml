@@ -24,10 +24,52 @@ tokio.workspace = true
 tracing.workspace = true
 unic-langid.workspace = true
 url.workspace = true
+cargo-packager-updater = "0.2.3"
 
 [dev-dependencies]
+base64.workspace = true
+tempfile.workspace = true
+wiremock.workspace = true
 fluent-syntax = "0.12"
 gpui-kit = { workspace = true, features = ["test-support"] }
 
 [lints]
 workspace = true
+
+# Installers, built by the release workflow with cargo-packager.
+[package.metadata.packager]
+product-name = "Kastell"
+identifier = "io.github.martinschillinger.kastell"
+description = "Mail client for Stalwart and other JMAP servers"
+homepage = "https://github.com/MartinSchillinger/Kastell"
+publisher = "Martin Schillinger"
+authors = ["Martin Schillinger"]
+license-file = "../../LICENSE"
+category = "Productivity"
+icons = ["icons/32x32.png", "icons/128x128.png", "icons/256x256.png", "icons/512x512.png", "icons/512x512@2x.png"]
+binaries = [{ path = "kastell", main = true }, { path = "kastell-mcp" }]
+deep-link-protocols = [{ schemes = ["mailto"], role = "viewer" }]
+
+[package.metadata.packager.nsis]
+installer-mode = "currentUser"
+languages = ["German", "English"]
+display-language-selector = false
+
+[package.metadata.packager.macos]
+minimum-system-version = "13.0"
+
+[package.metadata.packager.deb]
+section = "mail"
+depends = [
+    "libxkbcommon0",
+    "libxkbcommon-x11-0",
+    "libvulkan1",
+    "libfontconfig1",
+    "libfreetype6",
+    "libwayland-client0",
+    "libx11-xcb1",
+    "libxcb1",
+    "libzstd1",
+    "libasound2t64 | libasound2",
+    "libdbus-1-3",
+]

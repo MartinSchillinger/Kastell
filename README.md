@@ -4,8 +4,7 @@ Kastell is an open source desktop mail client written in Rust. It is built for
 [Stalwart](https://stalw.art) and speaks [JMAP](https://jmap.io), so mail,
 calendars and contacts sync over one protocol without extra setup.
 
-> Status: early development. Adding accounts and listing mailboxes works.
-> See the project plan for what comes next.
+> Status: early development. Releases are published as pre-releases.
 
 ## Features so far
 
@@ -19,6 +18,7 @@ calendars and contacts sync over one protocol without extra setup.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.
 - AI assistants such as Claude can use your mail through MCP (see below).
+- Installers for Windows, macOS and Linux, and automatic updates (see below).
 
 ## Layout
 
@@ -70,6 +70,39 @@ cargo run -p kastell-desktop --release
 Supported platforms: Windows 10 and 11, macOS 13 or newer, current Linux
 distributions; each on x86_64 and ARM64.
 
+## Install and update
+
+Each release on GitHub has installers:
+
+| System | File | Updates |
+| --- | --- | --- |
+| Windows | `Kastell_<version>_<arch>-setup.exe` | automatic |
+| macOS | `Kastell_<version>_<arch>.dmg` | automatic |
+| Linux | `kastell_<version>_<arch>.AppImage` | automatic |
+| Debian, Ubuntu | `kastell_<version>_<arch>.deb` | download the new package |
+
+The installers are not code-signed yet, so Windows SmartScreen and macOS
+Gatekeeper warn on first start. On macOS, open Kastell with right-click, *Open*.
+
+Kastell looks for a new version 10 seconds after start and then every six
+hours. It reads `latest.json` from the `updates` release. A bar at the top
+offers the new version; Kastell downloads it, checks its signature against
+the key built into the program, installs it and restarts. Set
+`KASTELL_NO_UPDATES=1` to turn the checks off; developer builds never check.
+
+### Publishing a release
+
+1. Raise `version` in the workspace `Cargo.toml` and merge that.
+2. Tag the merge commit, e.g. `git tag v0.2.0 && git push origin v0.2.0`.
+
+The release workflow then builds the installers on all six targets and signs
+the update packages. It publishes them as a pre-release and points the
+`updates` release at the new `latest.json`. The signing key lives only in the
+repository secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and
+`CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`. Its public half is
+`crates/kastell-desktop/update-key.pub`. Installed copies accept no update
+signed with another key, so keep a backup of the private key.
+
 ## AI assistants (MCP)
 
 `kastell-mcp` is a [Model Context Protocol](https://modelcontextprotocol.io)
@@ -105,8 +138,8 @@ path to `kastell-mcp` next to the Kastell program:
 }
 ```
 
-Build it with `cargo build -p kastell-mcp --release`; release packages
-contain it next to `kastell`.
+Build it with `cargo build -p kastell-mcp --release`; the installers put it
+next to `kastell`.
 
 ## Tests
 
@@ -126,7 +159,7 @@ scripts/stalwart-test-server.sh stop
 
 GitHub Actions runs formatting, Clippy and all tests on Linux, macOS and
 Windows for every push. Pushing a tag such as `v0.1.0` builds Kastell for all
-six platform targets and publishes them as a GitHub release.
+six platform targets and publishes them as a GitHub pre-release (see above).
 
 ## License
 
