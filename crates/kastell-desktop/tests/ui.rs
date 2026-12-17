@@ -191,6 +191,7 @@ fn adds_a_stalwart_account_through_the_dialog(cx: &mut TestAppContext) {
 /// provider that Kastell cannot find on its own.
 #[gpui_kit::test]
 fn adds_an_imap_account_by_hand(cx: &mut TestAppContext) {
+    kastell_desktop::flow::enable_imap();
     let (Ok(imap), Ok(smtp), Ok(email), Ok(password)) = (
         std::env::var("KASTELL_TEST_IMAP"),
         std::env::var("KASTELL_TEST_SMTP"),
@@ -1273,7 +1274,13 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
         assert_eq!(window.find(day.clone()).label(), Some(format!("Ganztägig {title}").as_str()));
         window.click(day, cx);
         window.render_frame(cx);
+        // Delete sits at the end of the dialog, which may need scrolling.
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
+        window.scroll("calendar-editor", down, cx);
+        window.render_frame(cx);
         window.click("calendar-delete", cx);
+        window.render_frame(cx);
+        window.scroll("calendar-editor", down, cx);
         window.render_frame(cx);
         window.click("calendar-delete-confirm", cx);
     })
@@ -3623,7 +3630,20 @@ fn encrypts_stored_mail_with_the_own_key(cx: &mut TestAppContext) {
         window.click("storage-confirm", cx);
     })
     .unwrap();
-    wait_until(cx, |cx| matches!(storage(cx), Some(StorageEncryption::Enabled { .. })));
+    wait_until(cx, |cx| {
+        let failed = cx.update(|cx| {
+            matches!(
+                encryption(&main, cx).read(cx).notice(),
+                Some(kastell_desktop::encryption_settings::Notice::Failed(_))
+            )
+        });
+        failed || matches!(storage(cx), Some(StorageEncryption::Enabled { .. }))
+    });
+    cx.update(|cx| {
+        let view = encryption(&main, cx);
+        let notice = view.read(cx).notice().cloned();
+        assert!(!matches!(notice, Some(kastell_desktop::encryption_settings::Notice::Failed(_))), "{notice:?}");
+    });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         let status = window.find("storage-status").label().unwrap().replace(' ', "");
