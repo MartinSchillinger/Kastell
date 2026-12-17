@@ -1,4 +1,5 @@
-//! Local SQLite database: configured accounts and the mail cache.
+//! Local SQLite database: configured accounts, the mail cache and the
+//! contacts cache.
 
 use std::path::Path;
 
@@ -6,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 
 use crate::Result;
 use crate::account::{Account, AccountId};
-use crate::jmap::{Email, EmailPage, Mailbox, sort_for_display};
+use crate::jmap::{AddressBook, Contact, Email, EmailPage, Mailbox, sort_for_display};
 use crate::mcp::{Access, Request, RequestStatus};
 
 /// Schema migrations. Index `i` upgrades the database to version `i + 1`.
@@ -64,6 +65,22 @@ const MIGRATIONS: &[&str] = &[
         status     TEXT NOT NULL,
         data       TEXT NOT NULL
     );
+",
+    "
+    CREATE TABLE address_books (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        id         TEXT NOT NULL,
+        data       TEXT NOT NULL,
+        PRIMARY KEY (account_id, id)
+    );
+    CREATE TABLE contacts (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        id         TEXT NOT NULL,
+        sort_key   TEXT NOT NULL,
+        data       TEXT NOT NULL,
+        PRIMARY KEY (account_id, id)
+    );
+    CREATE INDEX contacts_by_name ON contacts (account_id, sort_key);
 ",
 ];
 
@@ -445,6 +462,93 @@ impl Store {
     }
 }
 
+/// The contacts cache.
+impl Store {
+    pub fn replace_address_books(&self, account: AccountId, books: &[AddressBook]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM address_books WHERE account_id = ?1", [account.to_string()])?;
+        {
+            let mut insert = tx.prepare("INSERT INTO address_books (account_id, id, data) VALUES (?1, ?2, ?3)")?;
+            for book in books {
+                insert.execute(params![account.to_string(), book.id, serde_json::to_string(book)?])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Cached address books, in the order the server gave them.
+    pub fn address_books(&self, account: AccountId) -> Result<Vec<AddressBook>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM address_books WHERE account_id = ?1 ORDER BY rowid")?;
+        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
+        let mut list = Vec::new();
+        for data in rows {
+            list.push(serde_json::from_str(&data?)?);
+        }
+        Ok(list)
+    }
+
+    /// Replaces every cached contact of an account.
+    pub fn replace_contacts(&self, account: AccountId, contacts: &[Contact]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM contacts WHERE account_id = ?1", [account.to_string()])?;
+        tx.commit()?;
+        self.save_contacts(account, contacts)
+    }
+
+    /// Adds or updates cached contacts.
+    pub fn save_contacts(&self, account: AccountId, contacts: &[Contact]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        {
+            let mut upsert = tx.prepare(
+                "INSERT INTO contacts (account_id, id, sort_key, data) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(account_id, id) DO UPDATE SET sort_key = excluded.sort_key, data = excluded.data",
+            )?;
+            for contact in contacts {
+                upsert.execute(params![
+                    account.to_string(),
+                    contact.id,
+                    contact.sort_key(),
+                    serde_json::to_string(contact)?
+                ])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn delete_contacts(&self, account: AccountId, ids: &[String]) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        for id in ids {
+            tx.execute("DELETE FROM contacts WHERE account_id = ?1 AND id = ?2", params![account.to_string(), id])?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Cached contacts of an account, by surname and given name.
+    pub fn contacts(&self, account: AccountId) -> Result<Vec<Contact>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM contacts WHERE account_id = ?1 ORDER BY sort_key, id")?;
+        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
+        let mut list = Vec::new();
+        for data in rows {
+            list.push(serde_json::from_str(&data?)?);
+        }
+        Ok(list)
+    }
+
+    /// Cached contacts of every account.
+    pub fn all_contacts(&self) -> Result<Vec<Contact>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM contacts ORDER BY sort_key, id")?;
+        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut list = Vec::new();
+        for data in rows {
+            list.push(serde_json::from_str(&data?)?);
+        }
+        Ok(list)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -621,6 +725,44 @@ mod tests {
 
         store.update_email(acc.id, "e2", |e| e.subject = Some("neu".into())).unwrap();
         assert_eq!(store.thread(acc.id, "t").unwrap()[1].subject.as_deref(), Some("neu"));
+    }
+
+    fn contact(id: &str, given: &str, surname: &str) -> Contact {
+        serde_json::from_value(serde_json::json!({
+            "id": id,
+            "name": {"components": [{"kind": "given", "value": given}, {"kind": "surname", "value": surname}]}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn caches_contacts_sorted_by_surname() {
+        let store = Store::open_in_memory().unwrap();
+        let (a, b) = (account("a@example.org"), account("b@example.org"));
+        store.save_account(&a).unwrap();
+        store.save_account(&b).unwrap();
+        let book: AddressBook = serde_json::from_value(serde_json::json!({"id": "b1", "name": "Privat"})).unwrap();
+        store.replace_address_books(a.id, std::slice::from_ref(&book)).unwrap();
+        assert_eq!(store.address_books(a.id).unwrap(), [book]);
+
+        store.replace_contacts(a.id, &[contact("1", "Zoe", "Adler"), contact("2", "Anna", "Zander")]).unwrap();
+        store.save_contacts(b.id, &[contact("1", "Bob", "Meier")]).unwrap();
+        let names = |list: Vec<Contact>| list.iter().map(Contact::display_name).collect::<Vec<_>>();
+        assert_eq!(names(store.contacts(a.id).unwrap()), ["Zoe Adler", "Anna Zander"]);
+        assert_eq!(names(store.all_contacts().unwrap()), ["Zoe Adler", "Bob Meier", "Anna Zander"]);
+
+        // Updates replace the card, deletes remove it, replacing starts over.
+        store.save_contacts(a.id, &[contact("2", "Anna", "Bauer")]).unwrap();
+        assert_eq!(names(store.contacts(a.id).unwrap()), ["Zoe Adler", "Anna Bauer"]);
+        store.delete_contacts(a.id, &["1".into()]).unwrap();
+        assert_eq!(names(store.contacts(a.id).unwrap()), ["Anna Bauer"]);
+        store.replace_contacts(a.id, &[contact("3", "Carl", "Clausen")]).unwrap();
+        assert_eq!(names(store.contacts(a.id).unwrap()), ["Carl Clausen"]);
+
+        store.delete_account(a.id).unwrap();
+        assert!(store.contacts(a.id).unwrap().is_empty());
+        assert!(store.address_books(a.id).unwrap().is_empty());
+        assert_eq!(names(store.all_contacts().unwrap()), ["Bob Meier"]);
     }
 
     #[test]

@@ -458,3 +458,99 @@ mod sending {
         assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await);
     }
 }
+
+mod contacts {
+    use super::*;
+    use kastell_core::jmap::{Contact, ContactDraft, ContactEmail, ContactPhone, Credentials, JmapClient, Label};
+
+    fn tag() -> String {
+        format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
+    }
+
+    async fn signed_in(server: &Server) -> (Kastell, kastell_core::account::Account) {
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        (kastell, account)
+    }
+
+    fn find<'a>(list: &'a [Contact], id: &str) -> Option<&'a Contact> {
+        list.iter().find(|c| c.id == id)
+    }
+
+    #[tokio::test]
+    async fn creates_edits_and_deletes_a_contact() {
+        let Some(server) = server() else { return };
+        let (kastell, account) = signed_in(&server).await;
+        assert!(kastell.sync_contacts(&account).await.unwrap(), "the first sync loads everything");
+        assert!(!kastell.cached_address_books(account.id).unwrap().is_empty());
+
+        let tag = tag();
+        let draft = ContactDraft {
+            given: "Grace".into(),
+            surname: format!("Hopper {tag}"),
+            organization: "Navy".into(),
+            emails: vec![ContactEmail { address: format!("grace-{tag}@kastell.test"), label: Label::Work }],
+            phones: vec![ContactPhone { number: "+1 555 0100".into(), label: Label::Mobile }],
+            note: "Erfand den Compiler".into(),
+        };
+        let created = kastell.save_contact(&account, None, &draft).await.unwrap();
+        assert_eq!(ContactDraft::from_contact(&created), draft);
+        assert!(find(&kastell.cached_contacts(account.id).unwrap(), &created.id).is_some());
+
+        // Fields Kastell does not edit survive an update.
+        let credentials = Credentials::Basic { username: server.email.clone(), password: server.password.clone() };
+        let client = JmapClient::connect(http_client(), &server.session_url, credentials).await.unwrap();
+        let call = kastell_core::jmap::MethodCall(
+            "ContactCard/set".into(),
+            serde_json::json!({
+                "accountId": client.contacts_account_id().unwrap(),
+                "update": {created.id.clone(): {"nicknames": {"k": {"name": "Amazing Grace"}}}}
+            }),
+            "s".into(),
+        );
+        client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:contacts"], &[call]).await.unwrap();
+
+        let edited = ContactDraft { organization: String::new(), note: "Admiral".into(), ..draft.clone() };
+        let saved = kastell.save_contact(&account, Some(&created.id), &edited).await.unwrap();
+        assert_eq!(saved.organization(), None);
+        assert_eq!(saved.note(), "Admiral");
+        assert!(saved.card.contains_key("nicknames"), "{saved:?}");
+
+        kastell.delete_contact(&account, &created.id).await.unwrap();
+        assert!(find(&kastell.cached_contacts(account.id).unwrap(), &created.id).is_none());
+    }
+
+    #[tokio::test]
+    async fn sync_picks_up_changes_made_elsewhere() {
+        let Some(server) = server() else { return };
+        let (mine, account) = signed_in(&server).await;
+        let (other, other_account) = signed_in(&server).await;
+        mine.sync_contacts(&account).await.unwrap();
+
+        let tag = tag();
+        let draft = ContactDraft {
+            given: "Ada".into(),
+            surname: format!("Lovelace {tag}"),
+            emails: vec![ContactEmail { address: format!("ada-{tag}@kastell.test"), label: Label::Home }],
+            ..Default::default()
+        };
+        let created = other.save_contact(&other_account, None, &draft).await.unwrap();
+        assert!(mine.sync_contacts(&account).await.unwrap());
+        let cached = mine.cached_contacts(account.id).unwrap();
+        assert_eq!(find(&cached, &created.id).unwrap().display_name(), format!("Ada Lovelace {tag}"));
+
+        // Completion finds the new address by name and by address.
+        let by_name = mine.suggest_recipients(&format!("lovelace {tag}"), 5).unwrap();
+        assert_eq!(by_name.first().map(|a| a.email.as_str()), Some(format!("ada-{tag}@kastell.test").as_str()));
+        assert_eq!(by_name[0].name.as_deref(), Some(format!("Ada Lovelace {tag}").as_str()));
+        assert_eq!(mine.suggest_recipients(&format!("ada-{tag}"), 5).unwrap().len(), 1);
+
+        other.delete_contact(&other_account, &created.id).await.unwrap();
+        assert!(mine.sync_contacts(&account).await.unwrap());
+        assert!(find(&mine.cached_contacts(account.id).unwrap(), &created.id).is_none());
+    }
+}

@@ -8,7 +8,10 @@ use url::Url;
 use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
 use crate::compose::{Attachment, Draft};
 use crate::discovery::Discovery;
-use crate::jmap::{Credentials, Email, Identity, JmapClient, Mailbox, MailboxRole, SentMessage, keyword};
+use crate::jmap::{
+    Address, AddressBook, Contact, ContactDraft, Credentials, Email, Identity, JmapClient, Mailbox, MailboxRole,
+    SentMessage, default_address_book, keyword,
+};
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
 use crate::store::{ListingEntry, Store};
@@ -26,6 +29,9 @@ pub struct SyncOutcome {
     /// The cache could not be updated incrementally; reload listings.
     pub reset: bool,
 }
+
+/// The sync state key of the contacts cache.
+const CONTACT_STATE: &str = "ContactCard";
 
 /// How long Kastell waits for the browser sign-in to finish.
 const OAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
@@ -417,8 +423,121 @@ impl Kastell {
         }
     }
 
+    /// The cached contacts of an account, sorted by name.
+    pub fn cached_contacts(&self, account: AccountId) -> Result<Vec<Contact>> {
+        self.store().contacts(account)
+    }
+
+    pub fn cached_address_books(&self, account: AccountId) -> Result<Vec<AddressBook>> {
+        self.store().address_books(account)
+    }
+
+    /// Brings the contacts cache up to date. The first sync loads every
+    /// card; later ones fetch only what changed. Returns whether anything
+    /// changed. Servers without contacts have none, which is no error.
+    pub async fn sync_contacts(&self, account: &Account) -> Result<bool> {
+        let client = self.connect(account).await?;
+        if client.contacts_account_id().is_err() {
+            return Ok(false);
+        }
+        let books = client.address_books().await?;
+        let books_changed = self.store().address_books(account.id)? != books;
+        if books_changed {
+            self.store().replace_address_books(account.id, &books)?;
+        }
+        let Some(mut state) = self.store().sync_state(account.id, CONTACT_STATE)? else {
+            let (state, contacts) = client.all_contacts().await?;
+            let store = self.store();
+            store.replace_contacts(account.id, &contacts)?;
+            store.set_sync_state(account.id, CONTACT_STATE, Some(&state))?;
+            return Ok(true);
+        };
+        let mut changed = books_changed;
+        loop {
+            let changes = match client.contact_changes(&state, 500).await {
+                Err(Error::Jmap { kind, .. }) if kind == "cannotCalculateChanges" => {
+                    self.store().set_sync_state(account.id, CONTACT_STATE, None)?;
+                    return Box::pin(self.sync_contacts(account)).await;
+                }
+                other => other?,
+            };
+            let store = self.store();
+            store.save_contacts(account.id, &changes.changed)?;
+            store.delete_contacts(account.id, &changes.destroyed)?;
+            store.set_sync_state(account.id, CONTACT_STATE, Some(&changes.new_state))?;
+            changed |= !changes.changed.is_empty() || !changes.destroyed.is_empty();
+            state = changes.new_state;
+            if !changes.has_more {
+                return Ok(changed);
+            }
+        }
+    }
+
+    /// Creates a contact (`id` is `None`) or updates one, and caches the
+    /// card as the server now has it.
+    pub async fn save_contact(&self, account: &Account, id: Option<&str>, draft: &ContactDraft) -> Result<Contact> {
+        let client = self.connect(account).await?;
+        let id = match id {
+            Some(id) => {
+                client.update_contact(id, draft).await?;
+                id.to_owned()
+            }
+            None => {
+                let mut books = self.store().address_books(account.id)?;
+                if books.is_empty() {
+                    books = client.address_books().await?;
+                    self.store().replace_address_books(account.id, &books)?;
+                }
+                let book = default_address_book(&books).ok_or_else(|| Error::Jmap {
+                    kind: "forbidden".into(),
+                    description: "no address book that may be written".into(),
+                })?;
+                client.create_contact(&book.id, draft).await?
+            }
+        };
+        let contact = client.contacts(std::slice::from_ref(&id)).await?.into_iter().next().ok_or_else(|| {
+            Error::Jmap { kind: "notFound".into(), description: format!("contact {id} is gone") }
+        })?;
+        self.store().save_contacts(account.id, std::slice::from_ref(&contact))?;
+        Ok(contact)
+    }
+
+    pub async fn delete_contact(&self, account: &Account, id: &str) -> Result<()> {
+        self.connect(account).await?.destroy_contact(id).await?;
+        self.store().delete_contacts(account.id, &[id.to_owned()])
+    }
+
+    /// Addresses from the contacts of all accounts whose name or address
+    /// contains the text, for completing recipients. Each address once.
+    pub fn suggest_recipients(&self, text: &str, limit: usize) -> Result<Vec<Address>> {
+        let text = text.trim().to_lowercase();
+        if text.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut starts = Vec::new();
+        let mut contains = Vec::new();
+        for contact in self.store().all_contacts()? {
+            let name = contact.display_name();
+            let name_lower = name.to_lowercase();
+            for email in contact.emails() {
+                let address = email.address.to_lowercase();
+                if !(name_lower.contains(&text) || address.contains(&text)) || !seen.insert(address.clone()) {
+                    continue;
+                }
+                let starts_with = address.starts_with(&text)
+                    || name_lower.split_whitespace().any(|word| word.starts_with(&text));
+                let suggestion = Address { name: (name != email.address).then(|| name.clone()), email: email.address };
+                if starts_with { starts.push(suggestion) } else { contains.push(suggestion) }
+            }
+        }
+        starts.extend(contains);
+        starts.truncate(limit);
+        Ok(starts)
+    }
+
     /// Listens for push notifications of an account and reports the
-    /// account on `notify` whenever mail or mailboxes change. Reconnects
+    /// account on `notify` whenever mail, mailboxes or contacts change. Reconnects
     /// with growing pauses after errors. Ends when `notify` is closed or
     /// the account was removed.
     pub async fn watch(&self, account: Account, notify: tokio::sync::mpsc::UnboundedSender<AccountId>) {
@@ -431,9 +550,12 @@ impl Kastell {
             let result = match self.connect(&account).await {
                 Ok(client) => {
                     let mail_account = client.mail_account_id().unwrap_or_default();
+                    let contacts_account = client.contacts_account_id().unwrap_or_default();
                     client
                         .listen(|change| {
-                            if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"]) {
+                            if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"])
+                                || change.touches(&contacts_account, &["ContactCard", "AddressBook"])
+                            {
                                 let _ = notify.send(account.id);
                             }
                         })
