@@ -25,6 +25,10 @@ thiserror.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 percent-encoding.workspace = true
+pgp.workspace = true
+mail-builder.workspace = true
+mail-parser.workspace = true
+rand08.workspace = true
 url.workspace = true
 uuid.workspace = true
 

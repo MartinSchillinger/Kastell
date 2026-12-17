@@ -45,6 +45,9 @@ pub enum Error {
     #[error("keychain error: {0}")]
     Secrets(String),
 
+    #[error("encryption error: {0}")]
+    Crypto(String),
+
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 }

@@ -1,0 +1,472 @@
+//! PGP/MIME (RFC 3156): building signed or encrypted messages and opening
+//! them again.
+//!
+//! Encrypted messages carry their real subject and recipients inside the
+//! encrypted part ("protected headers", as Thunderbird writes them); the
+//! outer subject only says `...`.
+
+use mail_builder::MessageBuilder;
+use mail_builder::headers::address::Address as BuilderAddress;
+use mail_builder::headers::content_type::ContentType;
+use mail_builder::headers::message_id::MessageId;
+use mail_builder::headers::text::Text;
+use mail_builder::mime::MimePart;
+use mail_parser::{MessageParser, MessagePart};
+
+use super::SignatureStatus;
+use super::openpgp::{self, Certificate, SecretKey};
+use crate::{Error, Result};
+
+/// The subject that replaces the real one outside the encryption.
+pub const HIDDEN_SUBJECT: &str = "...";
+
+/// A mailbox in a header, such as `Jane Doe <jane@example.org>`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Mailbox {
+    pub name: Option<String>,
+    pub email: String,
+}
+
+impl Mailbox {
+    pub fn new(name: Option<&str>, email: &str) -> Self {
+        Self { name: name.filter(|name| !name.trim().is_empty()).map(str::to_owned), email: email.to_owned() }
+    }
+
+    fn builder(&self) -> BuilderAddress<'_> {
+        BuilderAddress::new_address(self.name.as_deref(), self.email.as_str())
+    }
+}
+
+fn address_list(mailboxes: &[Mailbox]) -> BuilderAddress<'_> {
+    BuilderAddress::new_list(mailboxes.iter().map(Mailbox::builder).collect())
+}
+
+/// The headers of an outgoing message. Bcc recipients are not written into
+/// the message; the submission envelope carries them.
+#[derive(Debug, Clone, Default)]
+pub struct Envelope {
+    pub from: Option<Mailbox>,
+    pub to: Vec<Mailbox>,
+    pub cc: Vec<Mailbox>,
+    pub subject: String,
+    /// Without angle brackets, such as `uuid@example.org`.
+    pub message_id: String,
+    pub in_reply_to: Vec<String>,
+    pub references: Vec<String>,
+}
+
+/// A file attached to an outgoing message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Attachment {
+    pub name: String,
+    pub media_type: String,
+    pub data: Vec<u8>,
+}
+
+/// The content of an outgoing message.
+#[derive(Debug, Clone, Default)]
+pub struct Content {
+    pub text: String,
+    pub html: Option<String>,
+    pub attachments: Vec<Attachment>,
+}
+
+/// How a message is protected.
+pub enum Protection<'a> {
+    /// Signed in clear text (multipart/signed).
+    Sign { key: &'a SecretKey, passphrase: &'a str },
+    /// Encrypted to the recipients (and the sender), and signed when a
+    /// signer is given (multipart/encrypted).
+    Encrypt { recipients: &'a [&'a Certificate], signer: Option<(&'a SecretKey, &'a str)> },
+}
+
+/// The MIME entity with the content, before signing or encryption.
+fn content_entity(envelope: &Envelope, content: &Content, protected_headers: bool) -> Vec<u8> {
+    // Only the outermost part carries the protected-headers marker.
+    let top = |media_type: &'static str, text: bool| {
+        let mut ct = ContentType::new(media_type);
+        if text {
+            ct = ct.attribute("charset", "utf-8");
+        }
+        if protected_headers { ct.attribute("protected-headers", "v1") } else { ct }
+    };
+    let has_attachments = !content.attachments.is_empty();
+    let body = match &content.html {
+        Some(html) => MimePart::new(
+            if has_attachments {
+                ContentType::new("multipart/alternative")
+            } else {
+                top("multipart/alternative", false)
+            },
+            vec![MimePart::new("text/plain", content.text.as_str()), MimePart::new("text/html", html.as_str())],
+        ),
+        None if has_attachments => MimePart::new("text/plain", content.text.as_str()),
+        None => MimePart::new(top("text/plain", true), content.text.as_str()),
+    };
+    let mut entity = if has_attachments {
+        let mut parts = vec![body];
+        parts.extend(content.attachments.iter().map(|attachment| {
+            MimePart::new(attachment.media_type.as_str(), attachment.data.as_slice())
+                .attachment(attachment.name.as_str())
+        }));
+        MimePart::new(top("multipart/mixed", false), parts)
+    } else {
+        body
+    };
+    if protected_headers {
+        entity = protect(entity, envelope);
+    }
+    let mut out = Vec::new();
+    entity.write_part(&mut out);
+    out
+}
+
+/// Copies the real headers into the entity (draft-autocrypt-lamps-protected-headers).
+fn protect<'a>(entity: MimePart<'a>, envelope: &'a Envelope) -> MimePart<'a> {
+    let mut entity = entity.header("Subject", Text::new(envelope.subject.as_str()));
+    if let Some(from) = &envelope.from {
+        entity = entity.header("From", from.builder());
+    }
+    if !envelope.to.is_empty() {
+        entity = entity.header("To", address_list(&envelope.to));
+    }
+    if !envelope.cc.is_empty() {
+        entity = entity.header("Cc", address_list(&envelope.cc));
+    }
+    entity.header("Message-ID", MessageId::new(envelope.message_id.as_str()))
+}
+
+/// Builds a complete RFC 5322 message, signed or encrypted with PGP/MIME.
+pub fn build(envelope: &Envelope, content: &Content, protection: Protection<'_>) -> Result<Vec<u8>> {
+    let encrypt = matches!(protection, Protection::Encrypt { .. });
+    let entity = content_entity(envelope, content, encrypt);
+    let body = match protection {
+        Protection::Sign { key, passphrase } => {
+            let signature = key.sign_detached(&entity, passphrase)?;
+            MimePart::new(
+                ContentType::new("multipart/signed")
+                    .attribute("micalg", "pgp-sha256")
+                    .attribute("protocol", "application/pgp-signature"),
+                vec![
+                    MimePart::raw(entity),
+                    MimePart::new(
+                        ContentType::new("application/pgp-signature").attribute("name", "signature.asc"),
+                        signature,
+                    )
+                    .header("Content-Description", Text::new("OpenPGP digital signature"))
+                    .attachment("signature.asc"),
+                ],
+            )
+        }
+        Protection::Encrypt { recipients, signer } => {
+            let encrypted = openpgp::encrypt(&entity, recipients, signer)?;
+            MimePart::new(
+                ContentType::new("multipart/encrypted").attribute("protocol", "application/pgp-encrypted"),
+                vec![
+                    MimePart::new("application/pgp-encrypted", "Version: 1\r\n")
+                        .header("Content-Description", Text::new("PGP/MIME version identification")),
+                    MimePart::new(
+                        ContentType::new("application/octet-stream").attribute("name", "encrypted.asc"),
+                        encrypted,
+                    )
+                    .header("Content-Description", Text::new("OpenPGP encrypted message"))
+                    .inline()
+                    .header("Content-Disposition", ContentType::new("inline").attribute("filename", "encrypted.asc")),
+                ],
+            )
+        }
+    };
+    let mut message = MessageBuilder::new()
+        .subject(if encrypt { HIDDEN_SUBJECT } else { envelope.subject.as_str() })
+        .message_id(envelope.message_id.as_str())
+        .body(body);
+    if let Some(from) = &envelope.from {
+        message = message.from(from.builder());
+    }
+    if !envelope.to.is_empty() {
+        message = message.to(address_list(&envelope.to));
+    }
+    if !envelope.cc.is_empty() {
+        message = message.cc(address_list(&envelope.cc));
+    }
+    if !envelope.in_reply_to.is_empty() {
+        message = message.in_reply_to(envelope.in_reply_to.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    if !envelope.references.is_empty() {
+        message = message.references(envelope.references.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    message.write_to_vec().map_err(Error::from)
+}
+
+/// A file found in an opened message.
+pub type OpenedAttachment = Attachment;
+
+/// The readable content of a signed or encrypted message.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Opened {
+    pub encrypted: bool,
+    pub signature: SignatureStatus,
+    /// The protected subject, when the sender hid the real one.
+    pub subject: Option<String>,
+    pub text: Option<String>,
+    pub html: Option<String>,
+    pub attachments: Vec<OpenedAttachment>,
+}
+
+/// Whether a raw message uses PGP/MIME or carries an inline PGP message.
+pub fn is_protected(raw: &[u8]) -> bool {
+    let Some(message) = MessageParser::default().parse(raw) else { return false };
+    let root = message.root_part();
+    signed_parts(&root).is_some()
+        || encrypted_part(&root).is_some()
+        || message.body_text(0).is_some_and(|text| text.contains(INLINE_START))
+}
+
+const INLINE_START: &str = "-----BEGIN PGP MESSAGE-----";
+
+fn is_type(part: &MessagePart<'_>, ctype: &str, subtype: &str) -> bool {
+    part.content_type().is_some_and(|ct| {
+        ct.ctype().eq_ignore_ascii_case(ctype) && ct.subtype().is_some_and(|sub| sub.eq_ignore_ascii_case(subtype))
+    })
+}
+
+fn protocol(part: &MessagePart<'_>) -> Option<String> {
+    part.content_type().and_then(|ct| ct.attribute("protocol")).map(str::to_ascii_lowercase)
+}
+
+/// The signed entity and the signature of a multipart/signed part.
+fn signed_parts<'m>(part: &MessagePart<'m>) -> Option<(MessagePart<'m>, MessagePart<'m>)> {
+    if !is_type(part, "multipart", "signed") || protocol(part).as_deref() != Some("application/pgp-signature") {
+        return None;
+    }
+    let mut children = part.children();
+    Some((children.next()?, children.next()?))
+}
+
+/// The encrypted payload of a multipart/encrypted part.
+fn encrypted_part<'m>(part: &MessagePart<'m>) -> Option<MessagePart<'m>> {
+    if !is_type(part, "multipart", "encrypted") || protocol(part).as_deref() != Some("application/pgp-encrypted") {
+        return None;
+    }
+    part.children().nth(1)
+}
+
+/// Opens a signed or encrypted message: decrypts it with the user's keys
+/// and checks the signature against the known certificates. Returns
+/// `None` for a message without PGP protection.
+pub fn open(raw: &[u8], keys: &[(&SecretKey, &str)], known: &[&Certificate]) -> Result<Option<Opened>> {
+    let Some(message) = MessageParser::default().parse(raw) else { return Ok(None) };
+    let root = message.root_part();
+    if let Some(payload) = encrypted_part(&root) {
+        let decrypted = openpgp::decrypt(&payload.decoded(), keys, known)?;
+        let mut opened = open_entity(&decrypted.data, known)?;
+        opened.encrypted = true;
+        // Sign-and-encrypt in one OpenPGP message, or a signed entity inside.
+        if decrypted.signature != SignatureStatus::Unsigned {
+            opened.signature = decrypted.signature;
+        }
+        return Ok(Some(opened));
+    }
+    if signed_parts(&root).is_some() {
+        return open_entity(raw, known).map(Some);
+    }
+    // Inline PGP, as older clients send it.
+    if let Some(text) = message.body_text(0)
+        && let Some(start) = text.find(INLINE_START)
+    {
+        let decrypted = openpgp::decrypt(text[start..].as_bytes(), keys, known)?;
+        return Ok(Some(Opened {
+            encrypted: true,
+            signature: decrypted.signature,
+            subject: None,
+            text: Some(String::from_utf8_lossy(&decrypted.data).into_owned()),
+            html: None,
+            attachments: Vec::new(),
+        }));
+    }
+    Ok(None)
+}
+
+/// Reads a (decrypted) entity, verifying it first if it is multipart/signed.
+fn open_entity(entity: &[u8], known: &[&Certificate]) -> Result<Opened> {
+    let message =
+        MessageParser::default().parse(entity).ok_or_else(|| Error::Crypto("the content cannot be read".into()))?;
+    let root = message.root_part();
+    let (content, signature) = match signed_parts(&root) {
+        Some((signed, signature)) => {
+            let status = openpgp::verify_detached(&canonical(signed.raw()), &signature.decoded(), known);
+            (signed, status)
+        }
+        None => (root, SignatureStatus::Unsigned),
+    };
+    let protected = content.content_type().and_then(|ct| ct.attribute("protected-headers")).is_some();
+    let content_bytes = content.raw().to_vec();
+    let inner = MessageParser::default()
+        .parse(&content_bytes)
+        .ok_or_else(|| Error::Crypto("the content cannot be read".into()))?;
+    let subject = if protected { inner.subject().map(str::to_owned) } else { None };
+    let attachments = inner
+        .attachments()
+        .map(|part| Attachment {
+            name: part.attachment_name().unwrap_or("attachment").to_owned(),
+            media_type: part
+                .content_type()
+                .map(|ct| match ct.subtype() {
+                    Some(sub) => format!("{}/{sub}", ct.ctype()),
+                    None => ct.ctype().to_owned(),
+                })
+                .unwrap_or_else(|| "application/octet-stream".into())
+                .to_ascii_lowercase(),
+            data: part.decoded().into_owned(),
+        })
+        .collect();
+    Ok(Opened {
+        encrypted: false,
+        signature,
+        subject,
+        text: inner.body_text(0).map(|text| text.replace("\r\n", "\n")),
+        html: inner.html_body().next().and_then(|_| inner.body_html(0)).map(|html| html.into_owned()),
+        attachments,
+    })
+}
+
+/// Line endings as RFC 3156 signs them: CRLF everywhere.
+fn canonical(data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len() + data.len() / 32);
+    let mut previous = 0u8;
+    for &byte in data {
+        if byte == b'\n' && previous != b'\r' {
+            out.push(b'\r');
+        }
+        out.push(byte);
+        previous = byte;
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn envelope() -> Envelope {
+        Envelope {
+            from: Some(Mailbox::new(Some("Alice"), "alice@example.org")),
+            to: vec![Mailbox::new(Some("Bob"), "bob@example.org")],
+            cc: vec![Mailbox::new(None, "carol@example.org")],
+            subject: "Geheimes Treffen über Ostern".into(),
+            message_id: "1234@example.org".into(),
+            in_reply_to: vec!["earlier@example.org".into()],
+            references: vec!["first@example.org".into(), "earlier@example.org".into()],
+        }
+    }
+
+    fn content() -> Content {
+        Content {
+            text: "Hallo Bob,\nwir treffen uns um 10 Uhr. Grüße\n".into(),
+            html: Some("<p>Hallo Bob,</p><p>wir treffen uns um <b>10 Uhr</b>.</p>".into()),
+            attachments: vec![Attachment {
+                name: "plan.pdf".into(),
+                media_type: "application/pdf".into(),
+                data: vec![0, 1, 2, 3, 255],
+            }],
+        }
+    }
+
+    fn keys() -> (SecretKey, SecretKey) {
+        (
+            SecretKey::generate("Alice", "alice@example.org", "pw-a").unwrap(),
+            SecretKey::generate("Bob", "bob@example.org", "pw-b").unwrap(),
+        )
+    }
+
+    #[test]
+    fn builds_and_opens_encrypted_messages() {
+        let (alice, bob) = keys();
+        let (alice_cert, bob_cert) = (alice.certificate(), bob.certificate());
+        let raw = build(
+            &envelope(),
+            &content(),
+            Protection::Encrypt { recipients: &[&bob_cert, &alice_cert], signer: Some((&alice, "pw-a")) },
+        )
+        .unwrap();
+        let text = String::from_utf8(raw.clone()).unwrap();
+        assert!(text.contains("multipart/encrypted"));
+        assert!(text.contains("application/pgp-encrypted"));
+        assert!(text.contains("Version: 1"));
+        assert!(text.contains("Subject: ..."));
+        assert!(text.contains("Message-ID: <1234@example.org>"));
+        assert!(text.contains("In-Reply-To: <earlier@example.org>"));
+        assert!(!text.contains("Ostern") && !text.contains("Treffen"));
+        assert!(!text.contains("plan.pdf"));
+        assert!(is_protected(&raw));
+
+        let opened = open(&raw, &[(&bob, "pw-b")], &[&alice_cert]).unwrap().unwrap();
+        assert!(opened.encrypted);
+        assert!(opened.signature.signed_by("alice@example.org"));
+        assert_eq!(opened.subject.as_deref(), Some("Geheimes Treffen über Ostern"));
+        assert_eq!(opened.text.as_deref().map(str::trim_end), Some("Hallo Bob,\nwir treffen uns um 10 Uhr. Grüße"));
+        assert!(opened.html.unwrap().contains("<b>10 Uhr</b>"));
+        assert_eq!(opened.attachments, content().attachments);
+
+        // The sender can read the copy in the sent folder.
+        assert!(open(&raw, &[(&alice, "pw-a")], &[]).unwrap().is_some());
+        // Someone else cannot.
+        let eve = SecretKey::generate("Eve", "eve@example.org", "pw-e").unwrap();
+        assert!(open(&raw, &[(&eve, "pw-e")], &[]).is_err());
+    }
+
+    #[test]
+    fn builds_and_verifies_signed_messages() {
+        let (alice, _) = keys();
+        let cert = alice.certificate();
+        let raw = build(&envelope(), &content(), Protection::Sign { key: &alice, passphrase: "pw-a" }).unwrap();
+        let text = String::from_utf8(raw.clone()).unwrap();
+        assert!(text.contains("multipart/signed"));
+        assert!(text.contains("micalg=\"pgp-sha256\"") || text.contains("micalg=pgp-sha256"));
+        assert!(text.contains("-----BEGIN PGP SIGNATURE-----"));
+        assert!(text.contains("Subject: =?utf-8?") || text.contains("Ostern"));
+        assert!(is_protected(&raw));
+
+        let opened = open(&raw, &[], &[&cert]).unwrap().unwrap();
+        assert!(!opened.encrypted);
+        assert_eq!(opened.signature, SignatureStatus::valid(&cert));
+        assert_eq!(opened.subject, None);
+        assert_eq!(opened.attachments.len(), 1);
+
+        // Unknown signer, then a tampered message.
+        let unknown = open(&raw, &[], &[]).unwrap().unwrap();
+        assert!(matches!(unknown.signature, SignatureStatus::UnknownKey { .. }));
+        let tampered = text.replacen("10 Uhr", "11 Uhr", 1);
+        assert_ne!(tampered, text);
+        let opened = open(tampered.as_bytes(), &[], &[&cert]).unwrap().unwrap();
+        assert_eq!(opened.signature, SignatureStatus::Bad);
+    }
+
+    #[test]
+    fn verifies_signatures_after_line_ending_changes() {
+        let (alice, _) = keys();
+        let cert = alice.certificate();
+        let raw = build(&envelope(), &content(), Protection::Sign { key: &alice, passphrase: "pw-a" }).unwrap();
+        let unix = String::from_utf8(raw).unwrap().replace("\r\n", "\n");
+        let opened = open(unix.as_bytes(), &[], &[&cert]).unwrap().unwrap();
+        assert_eq!(opened.signature, SignatureStatus::valid(&cert));
+    }
+
+    #[test]
+    fn opens_inline_pgp() {
+        let (alice, bob) = keys();
+        let armored = openpgp::encrypt(b"Inline hallo", &[&bob.certificate()], Some((&alice, "pw-a"))).unwrap();
+        let raw = format!("From: alice@example.org\r\nSubject: Alt\r\nContent-Type: text/plain\r\n\r\n{armored}");
+        let opened = open(raw.as_bytes(), &[(&bob, "pw-b")], &[&alice.certificate()]).unwrap().unwrap();
+        assert!(opened.encrypted);
+        assert_eq!(opened.text.as_deref(), Some("Inline hallo"));
+        assert!(opened.signature.signed_by("alice@example.org"));
+    }
+
+    #[test]
+    fn leaves_plain_messages_alone() {
+        let raw = b"From: a@example.org\r\nSubject: Hi\r\nContent-Type: text/plain\r\n\r\nHallo\r\n";
+        assert!(!is_protected(raw));
+        assert_eq!(open(raw, &[], &[]).unwrap(), None);
+    }
+}

@@ -96,6 +96,21 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account_id, id)
     );
 ",
+    "
+    CREATE TABLE openpgp_secret_keys (
+        fingerprint TEXT PRIMARY KEY,
+        account_id  TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        armored     TEXT NOT NULL,
+        created     INTEGER NOT NULL
+    );
+    CREATE TABLE openpgp_certificates (
+        fingerprint TEXT PRIMARY KEY,
+        armored     TEXT NOT NULL,
+        emails      TEXT NOT NULL,
+        source      TEXT NOT NULL,
+        updated     INTEGER NOT NULL
+    );
+",
 ];
 
 pub struct Store {
@@ -630,6 +645,119 @@ impl Store {
             list.push(serde_json::from_str(&data?)?);
         }
         Ok(list)
+    }
+}
+
+/// A secret OpenPGP key as stored: armored and locked with its passphrase.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSecretKey {
+    pub fingerprint: String,
+    pub account: AccountId,
+    pub armored: String,
+}
+
+/// A certificate (public key) of a correspondent or of the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredCertificate {
+    pub fingerprint: String,
+    pub armored: String,
+    /// Lower-cased addresses from the user ids.
+    pub emails: Vec<String>,
+    /// Where it came from, such as `own`, `import`, `contact`, `autocrypt` or `wkd`.
+    pub source: String,
+}
+
+fn now_secs() -> i64 {
+    jiff::Timestamp::now().as_second()
+}
+
+impl Store {
+    /// Adds a secret key of an account. The newest key signs and receives mail.
+    pub fn save_secret_key(&self, key: &StoredSecretKey) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO openpgp_secret_keys (fingerprint, account_id, armored, created) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(fingerprint) DO UPDATE SET account_id = excluded.account_id, armored = excluded.armored,
+                 created = excluded.created",
+            params![key.fingerprint, key.account.to_string(), key.armored, now_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// The secret keys of an account, newest first.
+    pub fn secret_keys(&self, account: AccountId) -> Result<Vec<StoredSecretKey>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT fingerprint, armored FROM openpgp_secret_keys WHERE account_id = ?1
+             ORDER BY created DESC, rowid DESC",
+        )?;
+        let rows = stmt.query_map([account.to_string()], |row| {
+            Ok(StoredSecretKey { fingerprint: row.get(0)?, account, armored: row.get(1)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    pub fn delete_secret_key(&self, fingerprint: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM openpgp_secret_keys WHERE fingerprint = ?1", [fingerprint])?;
+        Ok(())
+    }
+
+    /// Adds or replaces a certificate.
+    pub fn save_certificate(&self, certificate: &StoredCertificate) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO openpgp_certificates (fingerprint, armored, emails, source, updated)
+             VALUES (?1, ?2, ?3, ?4, ?5)
+             ON CONFLICT(fingerprint) DO UPDATE SET armored = excluded.armored, emails = excluded.emails,
+                 source = excluded.source, updated = excluded.updated",
+            params![
+                certificate.fingerprint,
+                certificate.armored,
+                serde_json::to_string(&certificate.emails)?,
+                certificate.source,
+                now_secs()
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn certificates_where(&self, condition: &str, param: &str) -> Result<Vec<StoredCertificate>> {
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT fingerprint, armored, emails, source FROM openpgp_certificates {condition}
+             ORDER BY updated DESC, rowid DESC"
+        ))?;
+        let map = |row: &rusqlite::Row<'_>| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get(3)?))
+        };
+        let rows = if condition.is_empty() { stmt.query_map([], map)? } else { stmt.query_map([param], map)? };
+        let mut certificates = Vec::new();
+        for row in rows {
+            let (fingerprint, armored, emails, source) = row?;
+            certificates.push(StoredCertificate {
+                fingerprint,
+                armored,
+                emails: serde_json::from_str(&emails)?,
+                source,
+            });
+        }
+        Ok(certificates)
+    }
+
+    /// Every stored certificate, most recently updated first.
+    pub fn certificates(&self) -> Result<Vec<StoredCertificate>> {
+        self.certificates_where("", "")
+    }
+
+    /// The certificates for an address, most recently updated first.
+    pub fn certificates_for(&self, email: &str) -> Result<Vec<StoredCertificate>> {
+        let quoted = serde_json::to_string(&email.to_lowercase())?;
+        self.certificates_where("WHERE instr(emails, ?1) > 0", &quoted)
+    }
+
+    pub fn certificate(&self, fingerprint: &str) -> Result<Option<StoredCertificate>> {
+        Ok(self.certificates_where("WHERE fingerprint = ?1", fingerprint)?.into_iter().next())
+    }
+
+    pub fn delete_certificate(&self, fingerprint: &str) -> Result<()> {
+        self.conn.execute("DELETE FROM openpgp_certificates WHERE fingerprint = ?1", [fingerprint])?;
+        Ok(())
     }
 }
 
