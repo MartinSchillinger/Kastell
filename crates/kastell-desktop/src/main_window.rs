@@ -561,7 +561,7 @@ impl MainWindow {
             self.contacts = None;
             self.section = Section::Mail;
         }
-        if self.calendar.as_ref().is_some_and(|view| view.read(cx).account().id == id) {
+        if self.calendar.as_ref().is_some_and(|view| view.read(cx).has_account(id)) {
             self.calendar = None;
             self.section = Section::Mail;
         }
@@ -985,9 +985,9 @@ impl MainWindow {
     /// Brings the calendar cache of an account up to date.
     fn sync_calendars(&self, account: Account, cx: &mut Context<Self>) {
         if let Some(view) = &self.calendar
-            && view.read(cx).account().id == account.id
+            && view.read(cx).has_account(account.id)
         {
-            view.update(cx, |view, cx| view.refresh(cx));
+            view.update(cx, |view, cx| view.refresh_account(account.id, cx));
             return;
         }
         let state = cx.global::<AppState>().clone();
@@ -1043,8 +1043,13 @@ impl MainWindow {
         self.settings_page = None;
         self.compose = None;
         self.account_menu_open = false;
-        if !self.calendar.as_ref().is_some_and(|view| view.read(cx).account().id == account.id) {
-            self.calendar = Some(cx.new(|cx| CalendarView::new(account, cx)));
+        let accounts: Vec<Account> = self.accounts.iter().map(|entry| entry.account.clone()).collect();
+        let ids: Vec<AccountId> = accounts.iter().map(|a| a.id).collect();
+        match &self.calendar {
+            Some(view) if view.read(cx).accounts() == ids => {
+                view.update(cx, |view, _| view.set_current(account.id));
+            }
+            _ => self.calendar = Some(cx.new(|cx| CalendarView::new(accounts, account.id, cx))),
         }
         cx.notify();
     }
