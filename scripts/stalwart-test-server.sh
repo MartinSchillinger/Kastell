@@ -65,6 +65,21 @@ done
 # Kastell. Stalwart forbids this by default and applies it after a restart.
 jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
   "methodCalls":[["x:Sharing/set",{"update":{"singleton":{"allowDirectoryQueries":true}}},"c1"]]}' >/dev/null
+
+# The tests run in parallel against two accounts. Stalwart's defaults (1000
+# requests a minute and 4 at once per account) are for real users and made
+# CI fail with "rate limited", so lift them on this throwaway server.
+jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
+  "methodCalls":[
+    ["x:Http/set",{"update":{"singleton":{"rateLimitAuthenticated":{"count":100000,"period":60000},
+      "rateLimitAnonymous":{"count":100000,"period":60000}}}},"h"],
+    ["x:Jmap/set",{"update":{"singleton":{"maxConcurrentRequests":64,"maxConcurrentUploads":64}}},"j"],
+    ["x:Security/set",{"update":{"singleton":{"authBanRate":{"count":100000,"period":86400000},
+      "abuseBanRate":{"count":100000,"period":86400000}}}},"s"]]}' |
+  python3 -c 'import json,sys
+for name, args, _ in json.load(sys.stdin)["methodResponses"]:
+    if name == "error" or args.get("notUpdated"):
+        sys.exit(f"Stalwart refused a test setting: {name} {args}")'
 docker restart "$NAME" >/dev/null
 wait_for https://localhost/jmap/session
 

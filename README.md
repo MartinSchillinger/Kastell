@@ -64,7 +64,7 @@ calendars and contacts sync over one protocol without extra setup.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.
-- AI assistants such as Claude can use your mail through MCP (see below).
+- AI assistants such as Claude can use your mail, calendars and contacts through MCP (see below).
 - Installers for Windows, macOS and Linux, and automatic updates (see below).
 
 ## Layout
@@ -163,7 +163,9 @@ It uses the same database and keychain as Kastell, so it sees the accounts
 you added there.
 
 Tools: `list_accounts`, `list_mailboxes`, `list_messages`, `search`,
-`read_thread`, `create_draft`, `send_draft` and `delete_thread`.
+`read_thread`, `create_draft`, `send_draft`, `delete_thread`,
+`list_calendars`, `list_events`, `create_event`, `delete_event` and
+`search_contacts`.
 
 Each account has its own setting in Kastell (account settings, "AI
 assistants"):
@@ -171,10 +173,10 @@ assistants"):
 | Setting | Assistants may |
 | --- | --- |
 | Off | not see the account |
-| Read only (default) | list mailboxes, read and search messages |
-| Drafts | also write drafts, and ask to send or delete |
+| Read only (default) | list mailboxes, read and search messages, list calendars and events, find contacts |
+| Drafts | also write drafts, and ask to send or delete messages and to add or delete events |
 
-Sending and deleting always need your confirmation: Kastell shows a bar at
+Sending, deleting and adding or deleting events always need your confirmation: Kastell shows a bar at
 the top of its window with *Allow* and *Decline*. Kastell must be running for
 that; a request nobody answers expires after five minutes.
 

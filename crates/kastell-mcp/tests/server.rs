@@ -39,7 +39,7 @@ fn core() -> (Arc<Kastell>, [Account; 3]) {
 }
 
 #[tokio::test]
-async fn offers_the_mail_tools() {
+async fn offers_the_mail_calendar_and_contact_tools() {
     let (core, _) = core();
     let session = Session::start(core, Duration::from_secs(1)).await;
     let info = session.client.peer_info().expect("server info");
@@ -53,12 +53,17 @@ async fn offers_the_mail_tools() {
         names,
         [
             "create_draft",
+            "create_event",
+            "delete_event",
             "delete_thread",
             "list_accounts",
+            "list_calendars",
+            "list_events",
             "list_mailboxes",
             "list_messages",
             "read_thread",
             "search",
+            "search_contacts",
             "send_draft"
         ]
     );
@@ -105,6 +110,8 @@ async fn read_only_accounts_refuse_every_change() {
         ("create_draft", json!({ "account": account, "to": "a@example.com", "body": "Hi" })),
         ("send_draft", json!({ "account": account, "draft_id": "x" })),
         ("delete_thread", json!({ "account": account, "thread_id": "x" })),
+        ("create_event", json!({ "account": account, "title": "T", "start": "2027-01-01" })),
+        ("delete_event", json!({ "account": account, "event_id": "x" })),
     ];
     for (tool, args) in calls {
         let error = session.call(tool, args).await.unwrap_err();

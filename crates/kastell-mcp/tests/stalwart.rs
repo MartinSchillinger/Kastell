@@ -170,3 +170,90 @@ async fn unanswered_requests_expire() {
     let drafts = session.call("list_messages", json!({ "account": email, "mailbox": "drafts", "limit": 50 })).await;
     assert!(subjects(&drafts.unwrap()).contains(&subject), "the draft is still there");
 }
+
+/// Calendar and contacts: an event is added and deleted only after the
+/// user agrees, shows in list_events, and contacts are found by name.
+#[tokio::test]
+async fn plans_events_and_finds_contacts() {
+    let Some((core, account)) = signed_in().await else { return };
+    core.set_mcp_access(account.id, Access::Draft).unwrap();
+    let session = Session::start(core.clone(), Duration::from_secs(20)).await;
+    let email = account.email.to_string();
+    let title = format!("MCP Termin {}", tag());
+
+    let calendars = session.call("list_calendars", json!({ "account": email })).await.unwrap();
+    let list = calendars["calendars"].as_array().unwrap();
+    assert!(list.iter().any(|c| c["default"] == true && c["writable"] == true), "{calendars}");
+
+    let error = session
+        .call(
+            "create_event",
+            json!({ "account": email, "title": title, "start": "2027-08-10T10:00", "end": "2027-08-10T09:00" }),
+        )
+        .await
+        .unwrap_err();
+    assert!(error.contains("ends before"), "{error}");
+
+    // The user says no: nothing is added.
+    let user = answer_next(&core, false);
+    let args = json!({ "account": email, "title": title, "start": "2027-08-10T10:00", "location": "Büro",
+        "time_zone": "Europe/Berlin" });
+    let error = session.call("create_event", args.clone()).await.unwrap_err();
+    assert!(error.contains("declined"), "{error}");
+    let Action::CreateEvent { title: asked, when, .. } = user.await.unwrap() else { panic!("an event request") };
+    assert_eq!((asked.as_str(), when.as_str()), (title.as_str(), "2027-08-10 10:00"));
+
+    // The user agrees: the event is there for an hour.
+    let user = answer_next(&core, true);
+    let created = session.call("create_event", args).await.unwrap();
+    user.await.unwrap();
+    let event_id = created["event_id"].as_str().unwrap().to_owned();
+    let events = session
+        .call(
+            "list_events",
+            json!({ "account": email, "from": "2027-08-09", "to": "2027-08-11", "query": "mcp termin" }),
+        )
+        .await
+        .unwrap();
+    let found = events["events"].as_array().unwrap().iter().find(|e| e["id"] == event_id).cloned().expect("listed");
+    assert_eq!(found["title"], title.as_str());
+    // Times come in the computer's zone; the moment is what counts.
+    let at = |value: &Value| value.as_str().unwrap().parse::<jiff::Timestamp>().unwrap();
+    assert_eq!(at(&found["start"]), "2027-08-10T10:00:00+02:00".parse().unwrap());
+    assert_eq!(at(&found["end"]), "2027-08-10T11:00:00+02:00".parse().unwrap());
+    assert_eq!(found["location"], "Büro");
+    let error = session
+        .call("list_events", json!({ "account": email, "from": "2027-01-01", "to": "2029-01-01" }))
+        .await
+        .unwrap_err();
+    assert!(error.contains("a year"), "{error}");
+
+    let user = answer_next(&core, true);
+    session.call("delete_event", json!({ "account": email, "event_id": event_id })).await.unwrap();
+    let Action::DeleteEvent { title: asked, .. } = user.await.unwrap() else { panic!("a delete request") };
+    assert_eq!(asked, title);
+    let events = session
+        .call("list_events", json!({ "account": email, "from": "2027-08-10", "query": "mcp termin" }))
+        .await
+        .unwrap();
+    assert!(events["events"].as_array().unwrap().iter().all(|e| e["id"] != event_id));
+
+    // Contacts.
+    let surname = format!("Hopper{}", tag());
+    let draft = kastell_core::jmap::ContactDraft {
+        given: "Grace".into(),
+        surname: surname.clone(),
+        emails: vec![kastell_core::jmap::ContactEmail {
+            address: "grace@example.org".into(),
+            label: kastell_core::jmap::Label::Work,
+        }],
+        ..Default::default()
+    };
+    let contact = core.save_contact(&account, None, &draft).await.unwrap();
+    let found = session.call("search_contacts", json!({ "account": email, "query": surname })).await.unwrap();
+    let contacts = found["contacts"].as_array().unwrap();
+    assert_eq!(contacts.len(), 1, "{found}");
+    assert_eq!(contacts[0]["name"], format!("Grace {surname}"));
+    assert_eq!(contacts[0]["emails"], json!(["grace@example.org"]));
+    core.delete_contact(&account, &contact.id).await.unwrap();
+}

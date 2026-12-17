@@ -5627,6 +5627,7 @@ dependencies = [
 name = "kastell-mcp"
 version = "0.4.0"
 dependencies = [
+ "jiff 1.1.1",
  "kastell-core",
  "rmcp",
  "schemars",

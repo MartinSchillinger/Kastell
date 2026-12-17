@@ -776,6 +776,14 @@ impl MainWindow {
             Action::Delete { subject, .. } => {
                 t_args(cx, "mcp-request-delete", &[("subject", subject), ("account", &account)])
             }
+            Action::CreateEvent { calendar, title, when } => t_args(
+                cx,
+                "mcp-request-create-event",
+                &[("subject", title), ("date", when), ("name", calendar), ("account", &account)],
+            ),
+            Action::DeleteEvent { title, when, .. } => {
+                t_args(cx, "mcp-request-delete-event", &[("subject", title), ("date", when), ("account", &account)])
+            }
         };
         let more = (self.mcp_requests.len() > 1).then(|| {
             let count = (self.mcp_requests.len() - 1).to_string();
