@@ -1273,6 +1273,11 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
         assert_eq!(window.find(day.clone()).label(), Some(format!("Ganztägig {title}").as_str()));
         window.click(day, cx);
         window.render_frame(cx);
+        // The delete button sits at the end of the form, which scrolls when
+        // the account has several calendars (other tests may add some).
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
+        window.scroll("calendar-editor", down, cx);
+        window.render_frame(cx);
         window.click("calendar-delete", cx);
         window.render_frame(cx);
         window.click("calendar-delete-confirm", cx);
