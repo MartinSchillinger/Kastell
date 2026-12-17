@@ -16,7 +16,7 @@ use gpui_kit::{
 };
 use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
-use jiff::{Timestamp, ToSpan, Zoned};
+use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use kastell_core::account::Account;
 use kastell_core::jmap::{Calendar, Event, EventDraft, Occurrence, Repeat, default_calendar};
 
@@ -170,7 +170,7 @@ impl CalendarView {
         let events = core.cached_events(account.id).unwrap_or_default();
         let calendars = core.cached_calendars(account.id).unwrap_or_default();
         let zone = TimeZone::system();
-        let week = week_start(Zoned::now().with_time_zone(zone.clone()).date());
+        let week = week_start(ZonedDateTime::now().with_time_zone(zone.clone()).date());
         let mut this = Self {
             account,
             loading: calendars.is_empty(),
@@ -217,7 +217,7 @@ impl CalendarView {
     }
 
     fn day_start(&self, date: Date) -> Timestamp {
-        date.to_zoned(self.zone.clone()).map_or_else(|_| Timestamp::UNIX_EPOCH, |z| z.timestamp())
+        date.to_zoned_datetime(self.zone.clone()).map_or_else(|_| Timestamp::UNIX_EPOCH, |z| z.timestamp())
     }
 
     /// Every occurrence of the week on screen, ordered by start.
@@ -277,7 +277,7 @@ impl CalendarView {
     /// Moves the week on screen by `weeks`, or back to today with 0.
     pub fn go(&mut self, weeks: i64, cx: &mut Context<Self>) {
         self.week = if weeks == 0 {
-            week_start(Zoned::now().with_time_zone(self.zone.clone()).date())
+            week_start(ZonedDateTime::now().with_time_zone(self.zone.clone()).date())
         } else {
             self.week.checked_add((weeks * 7).days()).unwrap_or(self.week)
         };
@@ -321,7 +321,7 @@ impl CalendarView {
     /// A new one-hour event: at the next full hour today, or at nine on the
     /// Monday of another week.
     pub fn new_event(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = Zoned::now().with_time_zone(self.zone.clone());
+        let now = ZonedDateTime::now().with_time_zone(self.zone.clone());
         let start = if week_start(now.date()) == self.week {
             let next = now.datetime().checked_add(1.hour()).unwrap_or(now.datetime());
             next.with().minute(0).second(0).subsec_nanosecond(0).build().unwrap_or(next)
@@ -390,7 +390,7 @@ impl CalendarView {
         if self.busy {
             return;
         }
-        let this_year = Zoned::now().with_time_zone(self.zone.clone()).year();
+        let this_year = ZonedDateTime::now().with_time_zone(self.zone.clone()).year();
         let draft = match editor.draft(this_year, cx) {
             Ok(draft) => draft,
             Err(error) => {
@@ -556,7 +556,7 @@ impl CalendarView {
 
     fn render_week(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let today = Zoned::now().with_time_zone(self.zone.clone()).date();
+        let today = ZonedDateTime::now().with_time_zone(self.zone.clone()).date();
         let occurrences = self.week_occurrences();
         let mut grid = div()
             .id("calendar-week")
@@ -611,7 +611,7 @@ impl CalendarView {
                 } else if occurrence.start < from {
                     t(cx, "calendar-continues").to_string()
                 } else {
-                    occurrence.start.to_zoned(self.zone.clone()).strftime("%H:%M").to_string()
+                    occurrence.start.to_zoned_datetime(self.zone.clone()).strftime("%H:%M").to_string()
                 };
                 let title = if occurrence.title.is_empty() {
                     t(cx, "calendar-no-title").to_string()

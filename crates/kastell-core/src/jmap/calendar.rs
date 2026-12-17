@@ -209,7 +209,7 @@ impl Event {
         let duration = self.duration();
         let overrides = self.data.get("recurrenceOverrides").and_then(Value::as_object);
         let rules = self.data.get("recurrenceRules").and_then(Value::as_array).filter(|r| !r.is_empty());
-        let to_local = to.to_zoned(tz.clone()).datetime();
+        let to_local = to.to_zoned_datetime(tz.clone()).datetime();
 
         let mut starts: Vec<DateTime> = match rules {
             None => vec![start],
@@ -245,7 +245,7 @@ impl Event {
             let get = |key: &str| patch.and_then(|p| p.get(key));
             let local = get("start").and_then(Value::as_str).and_then(parse_local).unwrap_or(original);
             let span = get("duration").and_then(Value::as_str).and_then(|d| d.parse::<Span>().ok()).unwrap_or(duration);
-            let Ok(zoned) = local.to_zoned(tz.clone()) else { continue };
+            let Ok(zoned) = local.to_zoned_datetime(tz.clone()) else { continue };
             let Ok(end) = zoned.checked_add(span) else { continue };
             let (start_ts, end_ts) = (zoned.timestamp(), end.timestamp().max(zoned.timestamp()));
             // Zero-length events still show at their start.
@@ -654,7 +654,7 @@ mod tests {
     }
 
     fn starts(list: &[Occurrence]) -> Vec<String> {
-        list.iter().map(|o| o.start.to_zoned(berlin()).datetime().to_string()).collect()
+        list.iter().map(|o| o.start.to_zoned_datetime(berlin()).datetime().to_string()).collect()
     }
 
     #[test]

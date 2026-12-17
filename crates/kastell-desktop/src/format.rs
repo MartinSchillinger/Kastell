@@ -6,8 +6,8 @@ use kastell_core::jmap::Address;
 /// A short date for the message list: the time for today, else the date.
 pub fn short_date(received_at: &str, language: &str, now: Timestamp, tz: &TimeZone) -> String {
     let Ok(timestamp) = received_at.parse::<Timestamp>() else { return String::new() };
-    let local = timestamp.to_zoned(tz.clone());
-    let today = now.to_zoned(tz.clone());
+    let local = timestamp.to_zoned_datetime(tz.clone());
+    let today = now.to_zoned_datetime(tz.clone());
     if local.date() == today.date() {
         local.strftime("%H:%M").to_string()
     } else if language == "de" {
@@ -20,7 +20,7 @@ pub fn short_date(received_at: &str, language: &str, now: Timestamp, tz: &TimeZo
 /// A full date and time for the reader.
 pub fn long_date(received_at: &str, language: &str, tz: &TimeZone) -> String {
     let Ok(timestamp) = received_at.parse::<Timestamp>() else { return String::new() };
-    let local = timestamp.to_zoned(tz.clone());
+    let local = timestamp.to_zoned_datetime(tz.clone());
     if language == "de" {
         local.strftime("%d.%m.%Y, %H:%M").to_string()
     } else {
