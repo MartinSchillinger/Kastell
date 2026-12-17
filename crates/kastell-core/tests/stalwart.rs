@@ -499,9 +499,10 @@ mod mail {
         let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
             .accepting_invalid_certs(true);
         let email = EmailAddress::parse(&server.email).unwrap();
+        let wrong_password = format!("{}-falsch", server.password);
         let wrong =
-            kastell.add_imap_account(email.clone(), mail_server.clone(), server.email.clone(), "falsch".into()).await;
-        assert!(matches!(wrong, Err(Error::Unauthorized)), "{wrong:?}");
+            kastell.add_imap_account(email.clone(), mail_server.clone(), server.email.clone(), wrong_password).await;
+        assert!(matches!(wrong, Err(Error::Unauthorized)), "a wrong password is refused");
         let account =
             kastell.add_imap_account(email, mail_server, server.email.clone(), server.password.clone()).await.unwrap();
         assert!(!account.is_jmap());
