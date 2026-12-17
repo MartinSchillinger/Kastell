@@ -158,7 +158,7 @@ scripts/stalwart-test-server.sh stop
 ```
 
 GitHub Actions runs formatting, Clippy and all tests on Linux, macOS and
-Windows for every push. Pushing a tag such as `v0.2.0` builds Kastell for all
+Windows for every push. Pushing a tag such as `v0.2.1` builds Kastell for all
 six platform targets and publishes them as a GitHub pre-release (see above).
 
 ## License
