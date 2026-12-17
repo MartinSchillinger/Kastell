@@ -590,12 +590,18 @@ impl Kastell {
         if client.session_is_stale() {
             client = self.connect(account).await?;
         }
-        let shared = client.session().shared_accounts(capability::CONTACTS);
-        let owners: Vec<String> = shared.iter().map(|(id, _)| id.clone()).collect();
-        self.store().keep_contact_owners(account.id, &owners)?;
-        for (owner, name) in &shared {
-            changed |= self.sync_contacts_of(account, &client.owned_by(owner), owner, name).await?;
+        let mut owners = Vec::new();
+        for (owner, name) in client.session().shared_accounts(capability::CONTACTS) {
+            match self.sync_contacts_of(account, &client.owned_by(&owner), &owner, &name).await {
+                Ok(owner_changed) => {
+                    changed |= owner_changed;
+                    owners.push(owner);
+                }
+                Err(error) if shares_nothing(&error) => {}
+                Err(error) => return Err(error),
+            }
         }
+        self.store().keep_contact_owners(account.id, &owners)?;
         Ok(changed)
     }
 
@@ -794,12 +800,18 @@ impl Kastell {
         if client.session_is_stale() {
             client = self.connect(account).await?;
         }
-        let shared = client.session().shared_accounts(capability::CALENDARS);
-        let owners: Vec<String> = shared.iter().map(|(id, _)| id.clone()).collect();
-        self.store().keep_calendar_owners(account.id, &owners)?;
-        for (owner, name) in &shared {
-            changed |= self.sync_calendars_of(account, &client.owned_by(owner), owner, name).await?;
+        let mut owners = Vec::new();
+        for (owner, name) in client.session().shared_accounts(capability::CALENDARS) {
+            match self.sync_calendars_of(account, &client.owned_by(&owner), &owner, &name).await {
+                Ok(owner_changed) => {
+                    changed |= owner_changed;
+                    owners.push(owner);
+                }
+                Err(error) if shares_nothing(&error) => {}
+                Err(error) => return Err(error),
+            }
         }
+        self.store().keep_calendar_owners(account.id, &owners)?;
         Ok(changed)
     }
 
@@ -1524,6 +1536,15 @@ pub fn media_type_for(name: &str) -> &'static str {
         "odt" => "application/vnd.oasis.opendocument.text",
         _ => "application/octet-stream",
     }
+}
+
+/// Whether an error from another user's account means they share nothing
+/// of that kind (any more): the session lists a shared account with every
+/// capability, even when only, say, an address book is shared, and stays
+/// cached after sharing ends.
+fn shares_nothing(error: &Error) -> bool {
+    matches!(error, Error::Jmap { kind, .. }
+        if matches!(kind.as_str(), "accountNotSupportedByMethod" | "accountNotFound" | "forbidden"))
 }
 
 #[cfg(test)]
