@@ -9,9 +9,9 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
     PathPromptOptions, Render, Role, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*,
@@ -115,6 +115,8 @@ pub struct ComposeView {
     has_key: bool,
     /// Recipients without a public key, while encryption is on.
     missing_keys: Vec<String>,
+    /// Whether keys are being looked up on the web right now.
+    finding_keys: bool,
     to: Entity<InputState>,
     cc: Entity<InputState>,
     bcc: Entity<InputState>,
@@ -158,6 +160,7 @@ impl ComposeView {
             autosave: None,
             has_key: false,
             missing_keys: Vec::new(),
+            finding_keys: false,
             to,
             cc,
             bcc,
@@ -501,6 +504,42 @@ impl ComposeView {
         self.changed(cx);
     }
 
+    pub fn is_finding_keys(&self) -> bool {
+        self.finding_keys
+    }
+
+    /// Looks for the missing keys in the recipients' Web Key Directories.
+    pub fn find_keys(&mut self, cx: &mut Context<Self>) {
+        if self.finding_keys || self.missing_keys.is_empty() {
+            return;
+        }
+        self.finding_keys = true;
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let missing = self.missing_keys.clone();
+        let task = state.run(async move { core.lookup_keys(&missing).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.finding_keys = false;
+                if let Err(error) = result {
+                    tracing::warn!(%error, "key lookup failed");
+                }
+                this.check_keys(cx);
+                if !this.missing_keys.is_empty() {
+                    this.error =
+                        Some(t_args(cx, "crypto-keys-not-found", &[("addresses", &this.missing_keys.join(", "))]));
+                } else {
+                    this.error = None;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
     /// Looks up which recipients have no public key yet.
     fn check_keys(&mut self, cx: &mut Context<Self>) {
         self.missing_keys = if self.draft.encrypt {
@@ -813,13 +852,30 @@ impl Render for ComposeView {
         let missing_keys = (!self.missing_keys.is_empty()).then(|| {
             let text = t_args(cx, "crypto-missing-keys", &[("addresses", &self.missing_keys.join(", "))]);
             div()
-                .id("compose-missing-keys")
-                .role(Role::Status)
-                .test_support()
-                .aria_label(text.clone())
-                .text_sm()
-                .text_color(cx.theme().warning)
-                .child(text)
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(
+                    div()
+                        .id("compose-missing-keys")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(text.clone())
+                        .flex_1()
+                        .min_w_0()
+                        .text_sm()
+                        .text_color(cx.theme().warning)
+                        .child(text),
+                )
+                .child(
+                    Button::new("compose-find-keys")
+                        .small()
+                        .label(t(cx, "compose-find-keys"))
+                        .tooltip(t(cx, "compose-find-keys-hint"))
+                        .loading(self.finding_keys)
+                        .disabled(self.finding_keys)
+                        .on_click(cx.listener(|this, _, _, cx| this.find_keys(cx))),
+                )
         });
         let cc_toggle = (!self.show_cc).then(|| {
             Button::new("compose-show-cc").ghost().label(t(cx, "compose-show-cc")).on_click(cx.listener(

@@ -41,7 +41,9 @@ calendars and contacts sync over one protocol without extra setup.
   (PGP/MIME with protected subject), and read encrypted and signed mail,
   including inline PGP from older clients. Secret keys never leave the
   device; they are locked with a password from the system keychain.
-  Tested against GnuPG in both directions.
+  Tested against GnuPG in both directions. Keys of others are found
+  automatically: from Autocrypt headers (Kastell sends its own along), from
+  contact cards, and on request from the recipients' Web Key Directory.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.

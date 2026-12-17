@@ -2,15 +2,18 @@
 //!
 //! * [`openpgp`] holds OpenPGP keys and messages.
 //! * [`pgp_mime`] wraps and unwraps PGP/MIME messages (RFC 3156).
+//! * [`autocrypt`] and [`wkd`] find the keys of correspondents.
 //! * [`keys`] keeps the user's secret keys and the certificates of
 //!   correspondents in the local database.
 //!
 //! Secret keys never leave the device. They stay locked with a passphrase
 //! that only lives in the operating system keychain.
 
+pub mod autocrypt;
 pub mod keys;
 pub mod openpgp;
 pub mod pgp_mime;
+pub mod wkd;
 
 /// What a signature says about a message.
 #[derive(Debug, Clone, PartialEq, Eq)]

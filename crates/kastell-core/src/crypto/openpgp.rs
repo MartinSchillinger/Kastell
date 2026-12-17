@@ -126,6 +126,11 @@ impl Certificate {
         self.0.to_armored_string(ArmorOptions::default()).map_err(crypto_error)
     }
 
+    /// The certificate in binary form, as Autocrypt and WKD carry it.
+    pub fn to_bytes(&self) -> Result<Vec<u8>> {
+        pgp::ser::Serialize::to_bytes(&self.0).map_err(crypto_error)
+    }
+
     fn verifying_keys(&self) -> Vec<&dyn pgp::types::VerifyingKey> {
         let mut keys: Vec<&dyn pgp::types::VerifyingKey> = vec![&self.0.primary_key];
         keys.extend(self.0.public_subkeys.iter().map(|sub| &sub.key as &dyn pgp::types::VerifyingKey));

@@ -127,6 +127,9 @@ pub struct Email {
     pub attachments: Vec<BodyPart>,
     #[serde(default)]
     pub body_values: BTreeMap<String, BodyValue>,
+    /// The Autocrypt header, fetched with the bodies.
+    #[serde(default, rename = "header:Autocrypt:asText", skip_serializing_if = "Option::is_none")]
+    pub autocrypt: Option<String>,
 }
 
 impl Email {
@@ -215,7 +218,8 @@ pub const SUMMARY_PROPERTIES: &[&str] = &[
 ];
 
 /// Additional properties fetched when a message is opened.
-pub const BODY_PROPERTIES: &[&str] = &["bcc", "textBody", "htmlBody", "attachments", "bodyValues"];
+pub const BODY_PROPERTIES: &[&str] =
+    &["bcc", "textBody", "htmlBody", "attachments", "bodyValues", "header:Autocrypt:asText"];
 
 #[cfg(test)]
 mod tests {

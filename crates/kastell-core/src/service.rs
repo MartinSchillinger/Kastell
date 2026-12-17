@@ -353,6 +353,7 @@ impl Kastell {
         match fetched {
             Ok(emails) => {
                 self.store().save_emails(account.id, &emails, true)?;
+                self.learn_autocrypt(&emails);
                 Ok(emails)
             }
             Err(error) => {
@@ -427,6 +428,9 @@ impl Kastell {
     pub async fn send(&self, account: &Account, draft: &Draft, undo_secs: u32) -> Result<SentMessage> {
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
         let sent = self.mailbox_with_role(account, MailboxRole::Sent).await?;
+        let mut draft = draft.clone();
+        draft.autocrypt = self.autocrypt_header(account, &draft);
+        let draft = &draft;
         if draft.sign || draft.encrypt {
             let raw = self.protected_message(account, draft).await?;
             return self.connect(account).await?.send_raw(raw, draft, &drafts, &sent, undo_secs).await;
@@ -569,9 +573,12 @@ impl Kastell {
         }
         let Some(mut state) = self.store().sync_state(account.id, CONTACT_STATE)? else {
             let (state, contacts) = client.all_contacts().await?;
-            let store = self.store();
-            store.replace_contacts(account.id, &contacts)?;
-            store.set_sync_state(account.id, CONTACT_STATE, Some(&state))?;
+            {
+                let store = self.store();
+                store.replace_contacts(account.id, &contacts)?;
+                store.set_sync_state(account.id, CONTACT_STATE, Some(&state))?;
+            }
+            self.learn_contact_keys(&contacts);
             return Ok(true);
         };
         let mut changed = books_changed;
@@ -583,10 +590,13 @@ impl Kastell {
                 }
                 other => other?,
             };
-            let store = self.store();
-            store.save_contacts(account.id, &changes.changed)?;
-            store.delete_contacts(account.id, &changes.destroyed)?;
-            store.set_sync_state(account.id, CONTACT_STATE, Some(&changes.new_state))?;
+            {
+                let store = self.store();
+                store.save_contacts(account.id, &changes.changed)?;
+                store.delete_contacts(account.id, &changes.destroyed)?;
+                store.set_sync_state(account.id, CONTACT_STATE, Some(&changes.new_state))?;
+            }
+            self.learn_contact_keys(&changes.changed);
             changed |= !changes.changed.is_empty() || !changes.destroyed.is_empty();
             state = changes.new_state;
             if !changes.has_more {
@@ -821,7 +831,43 @@ impl Kastell {
     /// One email with its body, or `None` if it does not exist.
     pub async fn email(&self, account: &Account, email_id: &str) -> Result<Option<Email>> {
         let mut emails = self.connect(account).await?.emails_with_bodies(&[email_id.to_owned()]).await?;
+        self.learn_autocrypt(&emails);
         Ok(emails.pop())
+    }
+
+    /// Remembers the keys senders announce in their Autocrypt headers.
+    /// Failures only mean a key is not learned.
+    fn learn_autocrypt(&self, emails: &[Email]) {
+        for certificate in emails.iter().filter_map(crate::crypto::autocrypt::announced) {
+            if let Err(error) = self.keyring(|keyring| keyring.learn(&certificate, KeySource::Autocrypt)) {
+                tracing::warn!(%error, "could not store an Autocrypt key");
+            }
+        }
+    }
+
+    /// Remembers the OpenPGP keys stored in contact cards.
+    fn learn_contact_keys(&self, contacts: &[Contact]) {
+        for data in contacts.iter().flat_map(Contact::crypto_keys) {
+            let Ok(certificates) = Certificate::parse_all(&data) else { continue };
+            for certificate in certificates {
+                if let Err(error) = self.keyring(|keyring| keyring.learn(&certificate, KeySource::Contact)) {
+                    tracing::warn!(%error, "could not store a contact's key");
+                }
+            }
+        }
+    }
+
+    /// Looks up keys for addresses in their domains' Web Key Directories
+    /// and returns the addresses a key was found for.
+    pub async fn lookup_keys(&self, emails: &[String]) -> Result<Vec<String>> {
+        let mut found = Vec::new();
+        for email in emails {
+            if let Some(certificate) = crate::crypto::wkd::lookup(&self.http, email).await? {
+                self.keyring(|keyring| keyring.learn(&certificate, KeySource::Wkd))?;
+                found.push(email.clone());
+            }
+        }
+        Ok(found)
     }
 
     /// How assistants may use an account through MCP.
@@ -935,6 +981,11 @@ impl Kastell {
         self.keyring(|keyring| keyring.certificates())
     }
 
+    /// Every known public key with where it came from.
+    pub fn certificates_with_source(&self) -> Result<Vec<(Certificate, KeySource)>> {
+        self.keyring(|keyring| keyring.certificates_with_source())
+    }
+
     pub fn remove_certificate(&self, fingerprint: &str) -> Result<()> {
         self.keyring(|keyring| keyring.remove_certificate(fingerprint))
     }
@@ -942,6 +993,14 @@ impl Kastell {
     /// The recipients of a draft that have no public key to encrypt to.
     pub fn missing_certificates(&self, draft: &Draft) -> Result<Vec<String>> {
         self.keyring(|keyring| keyring.missing_certificates(draft.recipients().map(|a| a.email.as_str())))
+    }
+
+    /// The Autocrypt header for a message from the account's key, if it has
+    /// one and the sender is the account's address.
+    fn autocrypt_header(&self, account: &Account, draft: &Draft) -> Option<String> {
+        let from = draft.from.as_ref()?;
+        let key = self.openpgp_key(account.id).ok()??;
+        key.has_email(&from.email).then(|| crate::crypto::autocrypt::header(&from.email, &key).ok()).flatten()
     }
 
     /// The signed or encrypted message as it goes out, built locally.
@@ -967,6 +1026,7 @@ impl Kastell {
             message_id: format!("{}@{domain}", uuid::Uuid::new_v4()),
             in_reply_to: draft.in_reply_to.clone(),
             references: draft.references.clone(),
+            autocrypt: draft.autocrypt.clone(),
         };
         let content = Content { text: draft.body.clone(), html: None, attachments };
         self.keyring(|keyring| {

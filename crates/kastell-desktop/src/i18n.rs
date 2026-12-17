@@ -131,6 +131,7 @@ mod tests {
         ("number", "1"),
         ("signer", "x@y.z"),
         ("path", "/tmp/k.asc"),
+        ("source", "wkd"),
     ];
 
     #[test]

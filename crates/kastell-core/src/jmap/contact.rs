@@ -165,6 +165,24 @@ impl Contact {
             .collect()
     }
 
+    /// OpenPGP keys stored in the card (JSContact `cryptoKeys`) as `data:`
+    /// URIs. Keys behind web links are not fetched.
+    pub fn crypto_keys(&self) -> Vec<Vec<u8>> {
+        use base64::Engine;
+        entries(&self.card, "cryptoKeys")
+            .into_iter()
+            .filter_map(|key| {
+                let uri = key.get("uri")?.as_str()?;
+                let (meta, data) = uri.strip_prefix("data:")?.split_once(',')?;
+                if meta.ends_with(";base64") {
+                    base64::engine::general_purpose::STANDARD.decode(data.trim()).ok()
+                } else {
+                    Some(percent_encoding::percent_decode_str(data).collect())
+                }
+            })
+            .collect()
+    }
+
     pub fn phones(&self) -> Vec<ContactPhone> {
         entries(&self.card, "phones")
             .into_iter()
@@ -457,6 +475,22 @@ fn set_error(error: &Value) -> Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_crypto_keys_from_data_uris() {
+        let contact: Contact = serde_json::from_value(serde_json::json!({
+            "id": "c",
+            "cryptoKeys": {
+                "k1": {"@type": "CryptoKey", "uri": "data:application/pgp-keys;base64,AAEC"},
+                "k2": {"@type": "CryptoKey", "uri": "https://example.org/key.asc"},
+                "k3": {"@type": "CryptoKey", "uri": "data:application/pgp-keys,%41B"}
+            }
+        }))
+        .unwrap();
+        let mut keys = contact.crypto_keys();
+        keys.sort();
+        assert_eq!(keys, [vec![0, 1, 2], b"AB".to_vec()]);
+    }
 
     fn card(json: Value) -> Contact {
         serde_json::from_value(json).unwrap()
