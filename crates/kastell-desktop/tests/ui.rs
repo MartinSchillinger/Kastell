@@ -1894,3 +1894,76 @@ fn list_view_options_filter_and_regroup(cx: &mut TestAppContext) {
         assert_eq!(settings.options, ListOptions { filter: QuickFilter::All, grouped: false });
     });
 }
+
+/// Attachments in the reader: open writes a temporary copy for the system
+/// app, save writes the chosen file; both are buttons with a label.
+#[gpui_kit::test]
+fn opens_and_saves_attachments(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let content = format!("Rechnung {tag}\n").into_bytes();
+    let core = state.core.clone();
+    let (inbox, email_id) = futures_block_on(state.run({
+        let (account, tag, content) = (account.clone(), tag.clone(), content.clone());
+        async move {
+            let inbox = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            let blob = client.upload(content, "text/plain").await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.clone(): true},
+                "from": [{"email": "buchhaltung@kastell.test"}],
+                "subject": format!("Anhang {tag}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "multipart/mixed", "subParts": [
+                    {"type": "text/plain", "partId": "1"},
+                    {"type": "text/plain", "blobId": blob.blob_id, "name": "../rechnung.txt", "disposition": "attachment"}
+                ]},
+                "bodyValues": {"1": {"value": "Siehe Anhang"}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            let responses =
+                client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            let id = responses[0].1["created"]["e"]["id"].as_str().unwrap_or_else(|| panic!("{:?}", responses[0].1));
+            (inbox, id.to_owned())
+        }
+    }));
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    let thread = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            let found = view.listing().iter().find(|e| e.email.id == email_id);
+            if let Some(entry) = found {
+                *thread.borrow_mut() = entry.email.thread_id.clone();
+            }
+            found.is_some()
+        })
+    });
+    let thread = thread.into_inner();
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread(thread, cx)));
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("attachment-0-0").label(), Some("../rechnung.txt"));
+        assert_eq!(window.find("attachment-save-0-0").label(), Some("Speichern unter …"));
+        window.click("attachment-open-0-0", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment().is_some()));
+    let opened = cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment().unwrap().to_owned());
+    assert!(opened.starts_with(std::env::temp_dir().join("kastell-attachments")), "{opened:?}");
+    assert_eq!(opened.file_name().unwrap(), "_rechnung.txt", "no way out of the folder");
+    assert_eq!(std::fs::read(&opened).unwrap(), content);
+
+    let target = std::env::temp_dir().join(format!("kastell-saved-{tag}.txt"));
+    let path = target.clone();
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.save_attachment_to(0, 0, path, cx)));
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment() == Some(target.as_path())));
+    assert_eq!(std::fs::read(&target).unwrap(), content);
+    std::fs::remove_file(&target).ok();
+}

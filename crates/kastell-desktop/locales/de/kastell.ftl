@@ -310,3 +310,6 @@ list-density-informative = Informativ
 list-conversations = Konversationen
 list-grouped = Gruppiert
 list-single = Einzeln
+
+attachment-open = Öffnen
+attachment-save = Speichern unter …

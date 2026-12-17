@@ -117,6 +117,20 @@ impl JmapClient {
         resolve_server_url(&self.api_url, &template)
     }
 
+    /// The download URL of the session for a blob (RFC 8620, section 6.2).
+    pub(super) fn download_url(&self, account_id: &str, blob_id: &str, media_type: &str, name: &str) -> Result<Url> {
+        let encode =
+            |value: &str| percent_encoding::utf8_percent_encode(value, percent_encoding::NON_ALPHANUMERIC).to_string();
+        let template = self
+            .session
+            .download_url
+            .replace("{accountId}", &encode(account_id))
+            .replace("{blobId}", &encode(blob_id))
+            .replace("{type}", &encode(media_type))
+            .replace("{name}", &encode(name));
+        resolve_server_url(&self.api_url, &template)
+    }
+
     /// Sends a batch of method calls and returns their responses in order.
     ///
     /// A method-level `error` response is turned into [`Error::Jmap`].

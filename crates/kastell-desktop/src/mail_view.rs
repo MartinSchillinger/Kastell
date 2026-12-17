@@ -60,6 +60,28 @@ fn cached_listing(
     listing
 }
 
+/// A file name for an attachment that cannot leave the folder it is saved
+/// in: no path separators, no control characters, never empty.
+pub fn safe_file_name(name: &str) -> String {
+    let cleaned: String =
+        name.chars()
+            .map(|c| {
+                if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
+                    '_'
+                } else {
+                    c
+                }
+            })
+            .collect();
+    let cleaned = cleaned.trim().trim_matches('.').trim();
+    if cleaned.is_empty() { "attachment".to_owned() } else { cleaned.to_owned() }
+}
+
+/// The name an attachment is saved under.
+fn attachment_file_name(part: &kastell_core::jmap::BodyPart) -> String {
+    safe_file_name(part.name.as_deref().unwrap_or_default())
+}
+
 /// The preview on one line: the server keeps the line breaks and blank
 /// lines of the body (greetings, signatures), which made list rows tall.
 pub fn one_line(text: &str) -> String {
@@ -124,6 +146,7 @@ pub struct MailView {
     view_menu_open: bool,
     /// The message chosen in the list when it shows every message on its own.
     selected_email: Option<String>,
+    last_attachment: Option<std::path::PathBuf>,
     _search_subscription: Subscription,
 }
 
@@ -159,6 +182,7 @@ impl MailView {
             density: settings.density,
             view_menu_open: false,
             selected_email: None,
+            last_attachment: None,
             _search_subscription: subscription,
         };
         this.refresh(cx);
@@ -826,6 +850,94 @@ impl MailView {
         !self.options.grouped && self.searching.is_none()
     }
 
+    /// An attachment of the open conversation: message, then attachment index.
+    fn attachment(&self, message: usize, index: usize) -> Option<kastell_core::jmap::BodyPart> {
+        self.thread.as_ref()?.emails.get(message)?.attachments.get(index).cloned()
+    }
+
+    /// Downloads an attachment and hands the bytes to `done` on the UI thread.
+    fn download_attachment(
+        &mut self,
+        message: usize,
+        index: usize,
+        cx: &mut Context<Self>,
+        done: impl FnOnce(&mut Self, String, Vec<u8>, &mut Context<Self>) + 'static,
+    ) {
+        let Some(part) = self.attachment(message, index) else { return };
+        let Some(blob) = part.blob_id.clone() else { return };
+        let name = attachment_file_name(&part);
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let (media_type, download_name) = (part.media_type.clone(), name.clone());
+        let task =
+            state.run(async move { core.download_attachment(&account, &blob, &media_type, &download_name).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(bytes) => done(this, name, bytes, cx),
+                Err(error) => {
+                    this.error = Some(error.to_string());
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens an attachment in the app the system uses for its type. The
+    /// file goes to a folder of its own in the temporary directory.
+    pub fn open_attachment(&mut self, message: usize, index: usize, cx: &mut Context<Self>) {
+        let blob = self.attachment(message, index).and_then(|p| p.blob_id).unwrap_or_default();
+        self.download_attachment(message, index, cx, move |this, name, bytes, cx| {
+            let dir = std::env::temp_dir().join("kastell-attachments").join(safe_file_name(&blob));
+            let path = dir.join(name);
+            match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
+                Ok(()) => {
+                    cx.open_with_system(&path);
+                    this.last_attachment = Some(path);
+                }
+                Err(error) => this.error = Some(error.to_string()),
+            }
+            cx.notify();
+        });
+    }
+
+    /// Asks where to save an attachment, then saves it there.
+    pub fn save_attachment(&mut self, message: usize, index: usize, cx: &mut Context<Self>) {
+        let Some(part) = self.attachment(message, index) else { return };
+        let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
+        let chosen = cx.prompt_for_new_path(&folder, Some(&attachment_file_name(&part)));
+        cx.spawn(async move |this, cx| {
+            let Ok(Ok(Some(path))) = chosen.await else { return };
+            this.update(cx, |this, cx| this.save_attachment_to(message, index, path, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// Saves an attachment to the given file.
+    pub fn save_attachment_to(
+        &mut self,
+        message: usize,
+        index: usize,
+        path: std::path::PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        self.download_attachment(message, index, cx, move |this, _, bytes, cx| {
+            match std::fs::write(&path, bytes) {
+                Ok(()) => this.last_attachment = Some(path),
+                Err(error) => this.error = Some(error.to_string()),
+            }
+            cx.notify();
+        });
+    }
+
+    /// Where the last opened or saved attachment was written.
+    pub fn last_attachment(&self) -> Option<&std::path::Path> {
+        self.last_attachment.as_deref()
+    }
+
     pub fn load_remote_images(&mut self, cx: &mut Context<Self>) {
         if let Some(thread) = &mut self.thread {
             thread.remote_images = RemoteImages::Allow;
@@ -1070,54 +1182,83 @@ impl MailView {
         .into_any_element()
     }
 
-    fn render_attachments(view: &MessageView, index: usize, cx: &App) -> Option<AnyElement> {
+    fn render_attachments(view: &MessageView, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
         if view.attachments.is_empty() {
             return None;
         }
         let theme = cx.theme().clone();
         let language = cx.global::<I18n>().language();
-        let cards = view.attachments.iter().enumerate().map(|(i, attachment)| {
-            let icon = if attachment.media_type.starts_with("text/") || attachment.media_type == "application/pdf" {
-                IconName::FileText
-            } else {
-                IconName::File
-            };
-            let size = (attachment.size > 0).then(|| format::file_size(attachment.size, language));
-            div()
-                .id(SharedString::from(format!("attachment-{index}-{i}")))
-                .role(Role::ListItem)
-                .test_support()
-                .aria_label(SharedString::from(attachment.name.clone()))
-                .flex()
-                .items_center()
-                .gap_3()
-                .w(px(260.))
-                .p_3()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .size(px(36.))
-                        .flex_none()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(theme.radius)
-                        .bg(theme.secondary)
-                        .child(Icon::new(icon).small().text_color(theme.muted_foreground)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .child(
-                            div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(attachment.name.clone()),
-                        )
-                        .children(size.map(|size| div().text_xs().text_color(theme.muted_foreground).child(size))),
-                )
-        });
+        let (open_label, save_label) = (t(cx, "attachment-open"), t(cx, "attachment-save"));
+        let cards: Vec<_> = view
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(i, attachment)| {
+                let icon = if attachment.media_type.starts_with("text/") || attachment.media_type == "application/pdf" {
+                    IconName::FileText
+                } else {
+                    IconName::File
+                };
+                let size = (attachment.size > 0).then(|| format::file_size(attachment.size, language));
+                div()
+                    .id(SharedString::from(format!("attachment-{index}-{i}")))
+                    .role(Role::ListItem)
+                    .test_support()
+                    .aria_label(SharedString::from(attachment.name.clone()))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .w(px(300.))
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .size(px(36.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(theme.radius)
+                            .bg(theme.secondary)
+                            .child(Icon::new(icon).small().text_color(theme.muted_foreground)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .truncate()
+                                    .child(attachment.name.clone()),
+                            )
+                            .flex_1()
+                            .children(size.map(|size| div().text_xs().text_color(theme.muted_foreground).child(size))),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("attachment-open-{index}-{i}")))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::ExternalLink))
+                            .accessibility_label(open_label.clone())
+                            .tooltip(open_label.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(index, i, cx))),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("attachment-save-{index}-{i}")))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Download))
+                            .accessibility_label(save_label.clone())
+                            .tooltip(save_label.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| this.save_attachment(index, i, cx))),
+                    )
+            })
+            .collect();
         Some(
             div()
                 .flex()
@@ -1400,6 +1541,15 @@ impl Render for MailView {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn attachment_names_stay_in_their_folder() {
+        assert_eq!(safe_file_name("rechnung.pdf"), "rechnung.pdf");
+        assert_eq!(safe_file_name("../../etc/passwd"), "_.._etc_passwd");
+        assert_eq!(safe_file_name("C:\\x\\y.txt"), "C__x_y.txt");
+        assert_eq!(safe_file_name(".."), "attachment");
+        assert_eq!(safe_file_name(""), "attachment");
+    }
 
     #[test]
     fn preview_fits_on_one_line() {
