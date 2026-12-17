@@ -1625,7 +1625,6 @@ fn accessibility_problems(window: &Window, view: &str) -> Vec<String> {
         Role::Link,
         Role::Tab,
         Role::TreeItem,
-        Role::ListItem,
         Role::ListBoxOption,
     ];
     window
@@ -1705,6 +1704,21 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     cx.update(|cx| main.update(cx, |main, cx| main.show_mail(cx)));
 
     audit(cx, "mail");
+    // List items are operable only where Kastell makes them so, like the
+    // conversations; an attachment card in the reader is not.
+    cx.update_window(window.into(), |_, window, cx| {
+        use gpui_kit::test::TestQueryExt;
+        let rows: Vec<_> = window
+            .find_all_by_role(Role::ListItem)
+            .into_iter()
+            .filter(|row| row.path().last().is_some_and(|id| format!("{id:?}").contains("\"thread-")))
+            .collect();
+        assert!(!rows.is_empty());
+        for row in rows {
+            assert!(!matches!(row.try_focused(), Ok(None)), "conversation not reachable: {:?}", row.path());
+        }
+    })
+    .unwrap();
     cx.update_window(window.into(), |_, window, cx| window.press("alt-down", cx)).unwrap();
     wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| v.read(cx).open_thread().is_some())));
     audit(cx, "reader");
