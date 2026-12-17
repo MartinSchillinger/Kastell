@@ -626,7 +626,9 @@ impl MainWindow {
         let core = state.core.clone();
         let id = account.id;
         let task = state.run(async move { core.sync_contacts(&account).await });
-        cx.background_spawn(async move {
+        // A foreground task, like the other syncs: the result arrives from
+        // the core's runtime thread.
+        cx.spawn(async move |_, _| {
             if let Err(error) = task.await {
                 tracing::warn!(%error, account = %id, "contact sync failed");
             }
