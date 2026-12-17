@@ -15,6 +15,7 @@ use gpui_kit::{
 use kastell_core::account::Account;
 use kastell_core::jmap::{Address, Contact, ContactDraft, ContactEmail, ContactPhone, Label};
 
+use crate::a11y::Pressable;
 use crate::i18n::{t, t_args};
 use crate::main_window::avatar;
 use crate::state::AppState;
@@ -431,6 +432,7 @@ impl ContactsView {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("contact-{}", contact.id)))
+                    .pressable(cx)
                     .role(Role::ListItem)
                     .test_support()
                     .aria_label(SharedString::from(name.clone()))

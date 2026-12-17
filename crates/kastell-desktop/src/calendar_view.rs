@@ -20,6 +20,7 @@ use jiff::{Timestamp, ToSpan, Zoned};
 use kastell_core::account::Account;
 use kastell_core::jmap::{Calendar, Event, EventDraft, Occurrence, Repeat, default_calendar};
 
+use crate::a11y::Pressable;
 use crate::i18n::{I18n, t, t_args};
 use crate::state::AppState;
 
@@ -621,6 +622,7 @@ impl CalendarView {
                 column = column.child(
                     div()
                         .id(SharedString::from(format!("calendar-event-{}-{date}", occurrence.event_id)))
+                        .pressable(cx)
                         .role(Role::ListItem)
                         .test_support()
                         .aria_label(SharedString::from(label))

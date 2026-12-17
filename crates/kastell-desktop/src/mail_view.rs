@@ -7,8 +7,8 @@ use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
+    Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
 use kastell_core::account::Account;
@@ -16,6 +16,7 @@ use kastell_core::html::RemoteImages;
 use kastell_core::jmap::{Address, Contact, Email, Mailbox, MailboxRole, keyword};
 use kastell_core::store::ListingEntry;
 
+use crate::a11y::Pressable;
 use crate::compose_view::ComposeMode;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
@@ -458,6 +459,64 @@ impl MailView {
         self.thread.as_ref()
     }
 
+    /// The newest message of the open conversation that is not a draft,
+    /// which replies and forwards refer to.
+    fn latest_message(&self) -> Option<Email> {
+        let thread = self.thread.as_ref()?;
+        thread.emails.iter().rev().find(|e| !e.has_keyword(keyword::DRAFT)).cloned()
+    }
+
+    /// Answers the open conversation (keyboard and command palette).
+    pub fn reply(&mut self, all: bool, cx: &mut Context<Self>) {
+        if let Some(email) = self.latest_message() {
+            cx.emit(MailViewEvent::Compose(ComposeMode::Reply { original: Box::new(email), all }));
+        }
+    }
+
+    pub fn forward(&mut self, cx: &mut Context<Self>) {
+        if let Some(email) = self.latest_message() {
+            cx.emit(MailViewEvent::Compose(ComposeMode::Forward(Box::new(email))));
+        }
+    }
+
+    /// Moves the open conversation to the archive, if there is one.
+    pub fn archive_open_thread(&mut self, cx: &mut Context<Self>) {
+        let Some(thread) = &self.thread else { return };
+        let source = self.source_mailbox(thread);
+        if let Some(archive) = self.mailbox_with_role(MailboxRole::Archive).filter(|m| m.id != source) {
+            let id = archive.id.clone();
+            self.move_open_thread(id, cx);
+        }
+    }
+
+    /// Stars the open conversation, or takes the star away.
+    pub fn toggle_flag(&mut self, cx: &mut Context<Self>) {
+        let Some(thread) = &self.thread else { return };
+        let flagged = thread.emails.iter().any(Email::is_flagged);
+        self.set_open_thread_keyword(keyword::FLAGGED, !flagged, cx);
+    }
+
+    /// Opens the next (`1`) or previous (`-1`) conversation of the list.
+    pub fn select_adjacent(&mut self, step: isize, cx: &mut Context<Self>) {
+        let open = self.thread.as_ref().map(|t| t.thread_id.as_str());
+        let position = open.and_then(|id| self.listing.iter().position(|e| e.email.thread_id == id));
+        let next = match position {
+            Some(index) => index.checked_add_signed(step),
+            None if step > 0 => Some(0),
+            None => self.listing.len().checked_sub(1),
+        };
+        if let Some(entry) = next.and_then(|index| self.listing.get(index)) {
+            let id = entry.email.thread_id.clone();
+            self.select_thread(id, cx);
+        }
+    }
+
+    /// Puts the cursor into the search field.
+    pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.search.focus_handle(cx);
+        window.focus(&handle, cx);
+    }
+
     /// Fetches the newest conversations from the server.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         self.contacts = cx.global::<AppState>().core.cached_contacts(self.account.id).unwrap_or_default();
@@ -590,6 +649,7 @@ impl MailView {
             list = list.child(
                 div()
                     .id(SharedString::from(format!("thread-{}", email.thread_id)))
+                    .pressable(cx)
                     .role(Role::ListItem)
                     .test_support()
                     .aria_label(subject.clone())
@@ -908,6 +968,7 @@ impl MailView {
                                             .id(SharedString::from(format!("sender-{index}")))
                                             .role(Role::Link)
                                             .test_support()
+                                            .pressable(cx)
                                             .aria_label(SharedString::from(sender.clone()))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .truncate()

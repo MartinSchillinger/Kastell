@@ -283,3 +283,15 @@ notify-many = { $count } new messages
 
 sender-open-contact = Click to open the contact
 sender-create-contact = Not in your contacts. Click to add them
+
+cmd-palette = Commands
+cmd-placeholder = Search commands …
+cmd-go = Go to
+cmd-create = Create
+cmd-new-message = New message
+cmd-toggle-flag = Star or unstar
+cmd-next = Next conversation
+cmd-previous = Previous conversation
+cmd-search = Search mail
+cmd-refresh = Get mail
+cmd-settings = Settings

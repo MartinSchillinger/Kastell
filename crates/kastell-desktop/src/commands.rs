@@ -1,0 +1,104 @@
+//! Keyboard shortcuts and the command palette.
+//!
+//! Every command is a GPUI action that the main window handles. The same
+//! actions fill the palette, which shows each one's shortcut. Shortcuts
+//! always use a modifier, so they never get in the way of typing.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::command::{CommandGroup, CommandItem};
+use gpui_kit::{Action, App, KeyBinding, actions};
+
+use crate::i18n::t;
+
+actions!(
+    kastell,
+    [
+        /// Opens the command palette.
+        CommandPalette,
+        NewMessage,
+        Reply,
+        ReplyAll,
+        Forward,
+        Archive,
+        Delete,
+        MarkUnread,
+        ToggleFlag,
+        NextConversation,
+        PreviousConversation,
+        Search,
+        Refresh,
+        ShowMail,
+        ShowContacts,
+        ShowCalendar,
+        OpenSettings,
+        NewContact,
+        NewEvent,
+    ]
+);
+
+/// The key context of the main window, where the shortcuts apply.
+pub const CONTEXT: &str = "MainWindow";
+
+/// "cmd" on macOS, "ctrl" elsewhere.
+const fn primary(mac: &'static str, other: &'static str) -> &'static str {
+    if cfg!(target_os = "macos") { mac } else { other }
+}
+
+/// Registers the shortcuts. Call once at start.
+pub fn bind_keys(cx: &mut App) {
+    let context = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new(primary("cmd-shift-p", "ctrl-shift-p"), CommandPalette, context),
+        KeyBinding::new(primary("cmd-k", "ctrl-k"), CommandPalette, context),
+        KeyBinding::new(primary("cmd-n", "ctrl-n"), NewMessage, context),
+        KeyBinding::new(primary("cmd-r", "ctrl-r"), Reply, context),
+        KeyBinding::new(primary("cmd-shift-r", "ctrl-shift-r"), ReplyAll, context),
+        KeyBinding::new(primary("cmd-l", "ctrl-l"), Forward, context),
+        KeyBinding::new(primary("cmd-e", "ctrl-e"), Archive, context),
+        KeyBinding::new(primary("cmd-backspace", "ctrl-delete"), Delete, context),
+        KeyBinding::new(primary("cmd-shift-u", "ctrl-shift-u"), MarkUnread, context),
+        KeyBinding::new(primary("cmd-shift-l", "ctrl-shift-l"), ToggleFlag, context),
+        KeyBinding::new("alt-down", NextConversation, context),
+        KeyBinding::new("alt-up", PreviousConversation, context),
+        KeyBinding::new(primary("cmd-f", "ctrl-f"), Search, context),
+        KeyBinding::new("f5", Refresh, context),
+        KeyBinding::new(primary("cmd-1", "ctrl-1"), ShowMail, context),
+        KeyBinding::new(primary("cmd-2", "ctrl-2"), ShowContacts, context),
+        KeyBinding::new(primary("cmd-3", "ctrl-3"), ShowCalendar, context),
+        KeyBinding::new(primary("cmd-,", "ctrl-,"), OpenSettings, context),
+    ]);
+}
+
+fn item(label_key: &str, icon: IconName, action: impl Action, keywords: &[&'static str], cx: &App) -> CommandItem {
+    CommandItem::new().label(t(cx, label_key)).icon(icon).action(Box::new(action)).keywords(keywords.iter().copied())
+}
+
+/// The palette's entries, grouped as the app is.
+pub fn palette_groups(cx: &App) -> Vec<CommandGroup> {
+    vec![
+        CommandGroup::new().label(t(cx, "nav-mail")).items([
+            item("cmd-new-message", IconName::SquarePen, NewMessage, &["compose", "write", "schreiben"], cx),
+            item("reader-reply", IconName::Reply, Reply, &["answer", "antworten"], cx),
+            item("reader-reply-all", IconName::ReplyAll, ReplyAll, &["answer", "antworten"], cx),
+            item("reader-forward", IconName::Forward, Forward, &["weiterleiten"], cx),
+            item("action-archive", IconName::Archive, Archive, &["archivieren"], cx),
+            item("action-delete", IconName::Trash, Delete, &["löschen", "papierkorb", "trash"], cx),
+            item("action-unread", IconName::MailOpen, MarkUnread, &["ungelesen", "unread"], cx),
+            item("cmd-toggle-flag", IconName::Star, ToggleFlag, &["stern", "star", "flag"], cx),
+            item("cmd-next", IconName::ArrowDown, NextConversation, &["weiter", "next"], cx),
+            item("cmd-previous", IconName::ArrowUp, PreviousConversation, &["zurück", "previous"], cx),
+            item("cmd-search", IconName::Search, Search, &["suchen", "find"], cx),
+            item("cmd-refresh", IconName::Mail, Refresh, &["abrufen", "sync", "aktualisieren"], cx),
+        ]),
+        CommandGroup::new().label(t(cx, "cmd-go")).items([
+            item("nav-mail", IconName::Mail, ShowMail, &["posteingang", "inbox"], cx),
+            item("nav-contacts", IconName::Users, ShowContacts, &["adressbuch", "address"], cx),
+            item("nav-calendar", IconName::Calendar, ShowCalendar, &["termine", "events"], cx),
+            item("cmd-settings", IconName::Settings, OpenSettings, &["einstellungen", "preferences"], cx),
+        ]),
+        CommandGroup::new().label(t(cx, "cmd-create")).items([
+            item("contacts-new-title", IconName::UserPlus, NewContact, &["kontakt", "contact"], cx),
+            item("calendar-new-title", IconName::Plus, NewEvent, &["termin", "event"], cx),
+        ]),
+    ]
+}

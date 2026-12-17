@@ -23,6 +23,7 @@ fn open_main_window_with(cx: &mut TestAppContext, state: AppState) -> (WindowHan
         gpui_kit::init(cx);
         cx.set_global(I18n::new("de"));
         cx.set_global(state);
+        kastell_desktop::commands::bind_keys(cx);
     });
     let mut content = None;
     let window = cx.open_window(size(px(1100.), px(720.)), |window: &mut Window, cx: &mut Context<Root>| {
@@ -1500,4 +1501,303 @@ fn new_mail_is_announced_and_opens_from_the_notification(cx: &mut TestAppContext
                 })
         })
     });
+}
+
+/// Shortcuts and the command palette reach the app's commands.
+#[gpui_kit::test]
+fn shortcuts_and_the_command_palette_run_commands(cx: &mut TestAppContext) {
+    use kastell_desktop::main_window::Section;
+    let Some((state, _account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| !v.read(cx).listing().is_empty())));
+    let primary = |key: &str| if cfg!(target_os = "macos") { format!("cmd-{key}") } else { format!("ctrl-{key}") };
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(&primary("3"), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(main.read(cx).section(), Section::Calendar));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press(&primary("2"), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(main.read(cx).section(), Section::Contacts));
+    // Other tests add mail at the same time, so the first conversation is
+    // taken right before the shortcut.
+    let mut first = String::new();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press(&primary("1"), cx);
+        window.render_frame(cx);
+        first = main.read(cx).mail_view().unwrap().read(cx).listing()[0].email.thread_id.clone();
+        window.press("alt-down", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(main.read(cx).section(), Section::Mail));
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| v.read(cx).open_thread().is_some())));
+    cx.update(|cx| {
+        let view = main.read(cx).mail_view().unwrap().read(cx);
+        assert_eq!(view.open_thread().unwrap().thread_id, first, "alt-down opens the first");
+    });
+
+    // The palette finds commands by name and runs them.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(&primary("k"), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("command-palette").label(), Some("Befehle"));
+        window.input("Neuer Kontakt", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("command-palette").is_none(), "running a command closes the palette");
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(main.read(cx).section(), Section::Contacts);
+        assert!(main.read(cx).contacts_view().unwrap().read(cx).editor().is_some());
+    });
+
+    // Escape closes the palette without running anything.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(&primary("shift-p"), cx);
+        window.render_frame(cx);
+        assert!(window.find("command-palette").visible());
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("command-palette").is_none());
+        // Shortcuts keep working afterwards.
+        window.press(&primary("1"), cx);
+        window.press(&primary("n"), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    cx.update(|cx| {
+        let view = main.read(cx).mail_view().unwrap().read(cx);
+        assert_eq!(view.open_thread().map(|t| t.thread_id.as_str()), Some(first.as_str()));
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-discard", cx);
+    })
+    .unwrap();
+}
+
+/// Problems a screen reader or keyboard user would meet in the current
+/// frame: controls without an accessible name or out of the keyboard's
+/// reach, and observed elements without a role.
+fn accessibility_problems(window: &Window, view: &str) -> Vec<String> {
+    use gpui_kit::test::TestQueryExt;
+    const NAMED: &[Role] = &[
+        Role::Button,
+        Role::CheckBox,
+        Role::RadioButton,
+        Role::Switch,
+        Role::TextInput,
+        Role::MultilineTextInput,
+        Role::SearchInput,
+        Role::ComboBox,
+        Role::MenuItem,
+        Role::MenuItemCheckBox,
+        Role::MenuItemRadio,
+        Role::Link,
+        Role::Tab,
+        Role::TreeItem,
+        Role::ListItem,
+        Role::ListBoxOption,
+        Role::Dialog,
+        Role::AlertDialog,
+        Role::Menu,
+        Role::Tree,
+        Role::List,
+        Role::RadioGroup,
+        Role::Navigation,
+        Role::Image,
+    ];
+    const OPERABLE: &[Role] = &[
+        Role::Button,
+        Role::CheckBox,
+        Role::RadioButton,
+        Role::Switch,
+        Role::TextInput,
+        Role::MultilineTextInput,
+        Role::SearchInput,
+        Role::ComboBox,
+        Role::MenuItem,
+        Role::MenuItemCheckBox,
+        Role::MenuItemRadio,
+        Role::Link,
+        Role::Tab,
+        Role::TreeItem,
+        Role::ListBoxOption,
+    ];
+    window
+        .elements()
+        .into_iter()
+        .filter(|element| element.visible())
+        // The command palette's list is gpui-component's own; the dialog
+        // around it is Kastell's and is checked.
+        .filter(|element| !element.path().contains(&"gpui_component::command::command::Command".into()))
+        // A text field's frame takes its semantics from the editor inside it;
+        // looking it up by ID resolves them.
+        .map(|element| match (element.role(), element.path().last()) {
+            (None, Some(id)) => {
+                window.find_all(id.clone()).into_iter().find(|found| found.path() == element.path()).unwrap_or(element)
+            }
+            _ => element,
+        })
+        .filter_map(|element| {
+            let unnamed = element.label().is_none_or(|label| label.trim().is_empty());
+            match element.role() {
+                None => Some(format!("{view}: no role: {:?}", element.path())),
+                Some(role) if NAMED.contains(&role) && unnamed => {
+                    Some(format!("{view}: {role:?} without a name: {:?}", element.path()))
+                }
+                // A focus binding Kastell does not track itself shows as an
+                // error here, which still means the keyboard reaches it.
+                Some(role)
+                    if OPERABLE.contains(&role)
+                        && element.disabled() != Some(true)
+                        && matches!(element.try_focused(), Ok(None)) =>
+                {
+                    Some(format!("{view}: {role:?} not reachable with the keyboard: {:?}", element.path()))
+                }
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Walks every view of the window and checks that each control can be found
+/// and named by assistive technology, and that the keyboard reaches them.
+#[gpui_kit::test]
+fn every_view_is_accessible(cx: &mut TestAppContext) {
+    let Some((state, _account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| !v.read(cx).listing().is_empty())));
+    let primary = |key: &str| if cfg!(target_os = "macos") { format!("cmd-{key}") } else { format!("ctrl-{key}") };
+    let mut problems = Vec::new();
+    let mut audit = |cx: &mut TestAppContext, view: &str| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            problems.extend(accessibility_problems(window, view));
+        })
+        .unwrap();
+    };
+
+    // Tab walks the rail from the top and Enter presses the focused entry.
+    let mut sections = Vec::new();
+    for presses in 1..=3 {
+        cx.update_window(window.into(), |_, window, cx| {
+            main.update(cx, |main, cx| main.show_mail(cx));
+            window.render_frame(cx);
+            let root = gpui_kit::Focusable::focus_handle(main.read(cx), cx);
+            window.focus(&root, cx);
+            window.render_frame(cx);
+            for _ in 0..presses {
+                window.press("tab", cx);
+            }
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        sections.push(cx.update(|cx| main.read(cx).section()));
+    }
+    use kastell_desktop::main_window::Section;
+    assert_eq!(sections, [Section::Mail, Section::Contacts, Section::Calendar]);
+    cx.update(|cx| main.update(cx, |main, cx| main.show_mail(cx)));
+
+    audit(cx, "mail");
+    // List items are operable only where Kastell makes them so, like the
+    // conversations; an attachment card in the reader is not.
+    cx.update_window(window.into(), |_, window, _cx| {
+        use gpui_kit::test::TestQueryExt;
+        let rows: Vec<_> = window
+            .find_all_by_role(Role::ListItem)
+            .into_iter()
+            .filter(|row| row.path().last().is_some_and(|id| format!("{id:?}").contains("\"thread-")))
+            .collect();
+        assert!(!rows.is_empty());
+        for row in rows {
+            assert!(!matches!(row.try_focused(), Ok(None)), "conversation not reachable: {:?}", row.path());
+        }
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| window.press("alt-down", cx)).unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| v.read(cx).open_thread().is_some())));
+    audit(cx, "reader");
+    cx.update_window(window.into(), |_, window, cx| window.press(&primary("n"), cx)).unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    audit(cx, "compose");
+    cx.update_window(window.into(), |_, window, cx| window.click("compose-discard", cx)).unwrap();
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(&primary("2"), cx)
+    })
+    .unwrap();
+    audit(cx, "contacts");
+    cx.update_window(window.into(), |_, window, cx| {
+        let contacts = main.read(cx).contacts_view().unwrap().clone();
+        contacts.update(cx, |view, cx| view.new_contact(window, cx));
+    })
+    .unwrap();
+    audit(cx, "contact editor");
+
+    cx.update_window(window.into(), |_, window, cx| window.press(&primary("3"), cx)).unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| !v.read(cx).is_loading())));
+    audit(cx, "calendar");
+    cx.update_window(window.into(), |_, window, cx| {
+        let calendar = main.read(cx).calendar_view().unwrap().clone();
+        calendar.update(cx, |view, cx| view.new_event(window, cx));
+    })
+    .unwrap();
+    audit(cx, "event editor");
+
+    cx.update_window(window.into(), |_, window, cx| window.press(&primary(","), cx)).unwrap();
+    for page in kastell_desktop::account_settings::AccountPage::ALL {
+        cx.update_window(window.into(), |_, window, cx| {
+            let settings = main.read(cx).settings_view().unwrap().clone();
+            settings.update(cx, |view, cx| view.set_page(page, window, cx));
+        })
+        .unwrap();
+        wait_until(cx, |cx| cx.update(|cx| !main.read(cx).settings_view().unwrap().read(cx).is_busy()));
+        cx.run_until_parked();
+        audit(cx, page.id());
+    }
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press(&primary("1"), cx);
+        window.render_frame(cx);
+        window.press(&primary("k"), cx);
+    })
+    .unwrap();
+    audit(cx, "palette");
+    cx.update_window(window.into(), |_, window, cx| window.press("escape", cx)).unwrap();
+
+    cx.update_window(window.into(), |_, window, cx| main.update(cx, |main, cx| main.open_add_account(window, cx)))
+        .unwrap();
+    audit(cx, "add account");
+
+    assert!(problems.is_empty(), "accessibility problems:\n{}", problems.join("\n"));
 }

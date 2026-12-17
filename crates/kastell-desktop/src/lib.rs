@@ -4,10 +4,12 @@
 //! work happens in `kastell-core`, on a Tokio runtime next to the GPUI
 //! event loop (see [`state`]).
 
+pub mod a11y;
 pub mod account_settings;
 pub mod add_account;
 pub mod assets;
 pub mod calendar_view;
+pub mod commands;
 pub mod compose_view;
 pub mod contacts_view;
 pub mod flow;
@@ -35,6 +37,7 @@ pub fn init(cx: &mut App, state: state::AppState) {
     cx.set_global(i18n::I18n::from_system());
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");
+    commands::bind_keys(cx);
 }
 
 /// The app's identity towards the system, as in the installers.

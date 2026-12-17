@@ -283,3 +283,15 @@ notify-many = { $count } neue Nachrichten
 
 sender-open-contact = Klicken, um den Kontakt zu öffnen
 sender-create-contact = Nicht in deinen Kontakten. Klicken, um ihn anzulegen
+
+cmd-palette = Befehle
+cmd-placeholder = Befehl suchen …
+cmd-go = Gehe zu
+cmd-create = Neu anlegen
+cmd-new-message = Neue Nachricht
+cmd-toggle-flag = Stern setzen oder entfernen
+cmd-next = Nächste Unterhaltung
+cmd-previous = Vorige Unterhaltung
+cmd-search = Mails durchsuchen
+cmd-refresh = Mails abrufen
+cmd-settings = Einstellungen
