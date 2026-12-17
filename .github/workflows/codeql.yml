@@ -30,7 +30,7 @@ jobs:
         # rust: the Kastell crates; actions: the workflows in .github/
         language: [rust, actions]
     steps:
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
       - uses: github/codeql-action/init@v4
         with:
           languages: ${{ matrix.language }}
