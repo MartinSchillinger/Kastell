@@ -34,6 +34,13 @@ actions!(
         OpenSettings,
         NewContact,
         NewEvent,
+        CalendarPrevious,
+        CalendarNext,
+        CalendarToday,
+        CalendarDayView,
+        CalendarWeekView,
+        CalendarMonthView,
+        CalendarYearView,
     ]
 );
 
@@ -67,6 +74,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(primary("cmd-2", "ctrl-2"), ShowContacts, context),
         KeyBinding::new(primary("cmd-3", "ctrl-3"), ShowCalendar, context),
         KeyBinding::new(primary("cmd-,", "ctrl-,"), OpenSettings, context),
+        // Paging keys type nothing, so the calendar can use them bare.
+        KeyBinding::new("pageup", CalendarPrevious, context),
+        KeyBinding::new("pagedown", CalendarNext, context),
+        KeyBinding::new(primary("cmd-t", "ctrl-t"), CalendarToday, context),
+        KeyBinding::new(primary("cmd-alt-1", "alt-1"), CalendarDayView, context),
+        KeyBinding::new(primary("cmd-alt-2", "alt-2"), CalendarWeekView, context),
+        KeyBinding::new(primary("cmd-alt-3", "alt-3"), CalendarMonthView, context),
+        KeyBinding::new(primary("cmd-alt-4", "alt-4"), CalendarYearView, context),
     ]);
 }
 
@@ -101,6 +116,15 @@ pub fn palette_groups(cx: &App) -> Vec<CommandGroup> {
         CommandGroup::new().label(t(cx, "cmd-create")).items([
             item("contacts-new-title", IconName::UserPlus, NewContact, &["kontakt", "contact"], cx),
             item("calendar-new-title", IconName::Plus, NewEvent, &["termin", "event"], cx),
+        ]),
+        CommandGroup::new().label(t(cx, "nav-calendar")).items([
+            item("cmd-calendar-day", IconName::Calendar, CalendarDayView, &["tag", "day"], cx),
+            item("cmd-calendar-week", IconName::Calendar, CalendarWeekView, &["woche", "week"], cx),
+            item("cmd-calendar-month", IconName::Calendar, CalendarMonthView, &["monat", "month"], cx),
+            item("cmd-calendar-year", IconName::Calendar, CalendarYearView, &["jahr", "year"], cx),
+            item("cmd-calendar-today", IconName::Calendar, CalendarToday, &["heute", "today"], cx),
+            item("cmd-calendar-prev", IconName::ChevronLeft, CalendarPrevious, &["zurück", "back"], cx),
+            item("cmd-calendar-next", IconName::ChevronRight, CalendarNext, &["vor", "forward"], cx),
         ]),
     ]
 }

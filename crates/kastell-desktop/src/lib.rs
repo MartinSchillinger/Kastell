@@ -9,6 +9,8 @@ pub mod account_settings;
 pub mod add_account;
 pub mod assets;
 pub mod background;
+pub mod calendar_period;
+pub mod calendar_settings;
 pub mod calendar_view;
 pub mod commands;
 pub mod compose_view;
@@ -46,6 +48,7 @@ pub fn init(cx: &mut App, state: state::AppState) {
     gpui_kit::init(cx);
     cx.set_global(theme::AppearanceSetting::load(theme::AppearanceSetting::default_path()));
     cx.set_global(list_settings::ListSettings::load(list_settings::ListSettings::default_path()));
+    cx.set_global(calendar_settings::CalendarSettings::load(calendar_settings::CalendarSettings::default_path()));
     cx.set_global(i18n::I18n::from_system());
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");

@@ -1178,6 +1178,96 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.update(|cx| calendar(&main, cx).read(cx).events().iter().all(|e| e.id != id)));
 }
 
+/// Calendar: switch between day, week, month and year, page through each
+/// and jump to a date; the chosen view is remembered.
+#[gpui_kit::test]
+fn switches_and_pages_the_calendar_views(cx: &mut TestAppContext) {
+    let Some((state, _account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-calendar", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| !v.read(cx).is_loading())));
+    let range = |window: &mut Window, cx: &mut gpui_kit::App| {
+        window.render_frame(cx);
+        window.find("calendar-range").label().map(str::to_owned).unwrap_or_default()
+    };
+    let click = |window: &mut Window, cx: &mut gpui_kit::App, id: &str| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(id.to_owned()), cx);
+    };
+    let alt = |digit: &str| if cfg!(target_os = "macos") { format!("cmd-alt-{digit}") } else { format!("alt-{digit}") };
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-mode-week").label(), Some("Woche"));
+        window.click("calendar-jump", cx);
+        window.input("24.12.2026", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        assert_eq!(range(window, cx), "21.12.2026 – 27.12.2026");
+        assert_eq!(window.find("calendar-week-number").label(), Some("KW 52"));
+        assert_eq!(window.find("calendar-week").role(), Some(Role::Grid));
+
+        click(window, cx, "calendar-mode-month");
+        assert_eq!(range(window, cx), "Dezember 2026");
+        assert_eq!(window.find("calendar-month").role(), Some(Role::Grid));
+        click(window, cx, "calendar-next");
+        assert_eq!(range(window, cx), "Januar 2027");
+        click(window, cx, "calendar-prev");
+        click(window, cx, "calendar-prev");
+        assert_eq!(range(window, cx), "November 2026");
+
+        click(window, cx, "calendar-mode-year");
+        assert_eq!(range(window, cx), "2026");
+        assert_eq!(window.find("calendar-year").role(), Some(Role::Grid));
+        click(window, cx, "calendar-next");
+        assert_eq!(range(window, cx), "2027");
+        click(window, cx, "calendar-open-month-2");
+        assert_eq!(range(window, cx), "Februar 2027");
+
+        click(window, cx, "calendar-open-day-2027-02-10");
+        assert_eq!(range(window, cx), "Mittwoch, 10.02.2027");
+        assert_eq!(window.find("calendar-day").role(), Some(Role::Grid));
+        click(window, cx, "calendar-next");
+        assert_eq!(range(window, cx), "Donnerstag, 11.02.2027");
+
+        // Page Down pages like the arrow, and the keys switch the view.
+        window.press("pagedown", cx);
+        assert_eq!(range(window, cx), "Freitag, 12.02.2027");
+        window.press(&alt("2"), cx);
+        assert_eq!(range(window, cx), "08.02.2027 – 14.02.2027");
+        window.press("pageup", cx);
+        assert_eq!(range(window, cx), "01.02.2027 – 07.02.2027");
+
+        // A date that does not exist is refused with a hint.
+        window.click("calendar-jump", cx);
+        window.press("ctrl-a", cx);
+        window.press("cmd-a", cx);
+        window.press("backspace", cx);
+        window.input("31.02.2027", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-error").label(), Some("Bitte gib ein Datum als TT.MM.JJJJ ein."));
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(
+            kastell_desktop::calendar_settings::calendar_settings(cx).mode,
+            kastell_desktop::calendar_view::CalendarMode::Week
+        );
+    });
+}
+
 /// The gear opens the settings: their menu replaces the sidebar, so no
 /// mail shows next to them, and the mail button closes them again.
 #[gpui_kit::test]
