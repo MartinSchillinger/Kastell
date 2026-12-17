@@ -12,6 +12,7 @@ use gpui_kit::{
     Role, SharedString, Styled, TestSupportExt, Window, div, prelude::*,
 };
 use kastell_core::account::Account;
+use kastell_core::crypto::keys::Source;
 use kastell_core::crypto::openpgp::Certificate;
 
 use crate::account_settings::settings_card;
@@ -29,7 +30,7 @@ pub enum Notice {
 pub struct EncryptionView {
     account: Account,
     key: Option<Certificate>,
-    certificates: Vec<Certificate>,
+    certificates: Vec<(Certificate, Source)>,
     busy: bool,
     confirm_remove: bool,
     notice: Option<Notice>,
@@ -62,10 +63,10 @@ impl EncryptionView {
         self.key = core.openpgp_key(self.account.id).unwrap_or_default();
         let own = self.key.as_ref().map(Certificate::fingerprint);
         self.certificates = core
-            .certificates()
+            .certificates_with_source()
             .unwrap_or_default()
             .into_iter()
-            .filter(|certificate| Some(certificate.fingerprint()) != own)
+            .filter(|(certificate, _)| Some(certificate.fingerprint()) != own)
             .collect();
         cx.notify();
     }
@@ -74,7 +75,7 @@ impl EncryptionView {
         self.key.as_ref()
     }
 
-    pub fn certificates(&self) -> &[Certificate] {
+    pub fn certificates(&self) -> &[(Certificate, Source)] {
         &self.certificates
     }
 
@@ -359,9 +360,11 @@ impl EncryptionView {
             .certificates
             .iter()
             .enumerate()
-            .map(|(i, certificate)| {
+            .map(|(i, (certificate, source))| {
                 let fingerprint = certificate.fingerprint();
                 let label = certificate.user_ids().join(", ");
+                let source =
+                    t_args(cx, "crypto-source", &[("source", &t(cx, &format!("crypto-source-{}", source.as_str())))]);
                 let remove_fingerprint = fingerprint.clone();
                 div()
                     .id(SharedString::from(format!("certificate-{i}")))
@@ -373,13 +376,19 @@ impl EncryptionView {
                     .justify_between()
                     .gap_3()
                     .child(
-                        div().flex().flex_col().min_w_0().child(div().truncate().child(label)).child(
-                            div()
-                                .font_family("monospace")
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(format_fingerprint(&fingerprint)),
-                        ),
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(div().truncate().child(label))
+                            .child(
+                                div()
+                                    .font_family("monospace")
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format_fingerprint(&fingerprint)),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(source)),
                     )
                     .child(
                         Button::new(SharedString::from(format!("certificate-remove-{i}")))

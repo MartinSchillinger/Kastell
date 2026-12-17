@@ -44,6 +44,19 @@ impl Source {
         }
     }
 
+    /// Which key wins when several are known for an address: the user's
+    /// own choices first, then the more trustworthy sources.
+    fn rank(self) -> u8 {
+        match self {
+            Self::Own => 0,
+            Self::Import => 1,
+            Self::Contact => 2,
+            Self::Wkd => 3,
+            Self::Autocrypt => 4,
+            Self::Message => 5,
+        }
+    }
+
     pub fn parse(value: &str) -> Option<Self> {
         [Self::Own, Self::Import, Self::Contact, Self::Autocrypt, Self::Wkd, Self::Message]
             .into_iter()
@@ -183,6 +196,20 @@ impl<'a> Keyring<'a> {
         stored.iter().filter_map(|stored| Certificate::parse(stored.armored.as_bytes()).ok()).collect()
     }
 
+    /// Every known certificate with where it came from, most recently
+    /// updated first.
+    pub fn certificates_with_source(&self) -> Result<Vec<(Certificate, Source)>> {
+        Ok(self
+            .store
+            .certificates()?
+            .iter()
+            .filter_map(|stored| {
+                let certificate = Certificate::parse(stored.armored.as_bytes()).ok()?;
+                Some((certificate, Source::parse(&stored.source).unwrap_or(Source::Import)))
+            })
+            .collect())
+    }
+
     /// Every known certificate, for checking signatures.
     pub fn certificates(&self) -> Result<Vec<Certificate>> {
         Ok(Self::parse_stored(self.store.certificates()?))
@@ -191,9 +218,20 @@ impl<'a> Keyring<'a> {
     /// The certificate to encrypt to for an address, if there is one that
     /// can encrypt.
     pub fn certificate_for(&self, email: &str) -> Result<Option<Certificate>> {
-        Ok(Self::parse_stored(self.store.certificates_for(email)?)
+        let mut stored = self.store.certificates_for(email)?;
+        // Stable: within a source, the most recently updated stays first.
+        stored.sort_by_key(|stored| Source::parse(&stored.source).map_or(u8::MAX, Source::rank));
+        Ok(Self::parse_stored(stored)
             .into_iter()
             .find(|certificate| certificate.has_email(email) && certificate.can_encrypt()))
+    }
+
+    /// Stores a certificate learned in passing (Autocrypt, WKD, a contact)
+    /// and tells whether it was new.
+    pub fn learn(&self, certificate: &Certificate, source: Source) -> Result<bool> {
+        let known = self.store.certificate(&certificate.fingerprint())?.is_some();
+        self.add_certificate(certificate, source)?;
+        Ok(!known)
     }
 
     /// The addresses that have no usable certificate.
@@ -313,7 +351,15 @@ mod tests {
         keyring.add_certificate(&bob, Source::Autocrypt).unwrap();
         assert_eq!(store.certificate(&bob.fingerprint()).unwrap().unwrap().source, "import");
 
+        // A key Bob announced himself does not push aside the imported one.
+        let announced = SecretKey::generate("Bob", "bob@example.org", "pw").unwrap().certificate();
+        assert!(keyring.learn(&announced, Source::Autocrypt).unwrap());
+        assert!(!keyring.learn(&announced, Source::Autocrypt).unwrap());
+        assert_eq!(keyring.certificate_for("bob@example.org").unwrap().unwrap().fingerprint(), bob.fingerprint());
+
         keyring.remove_certificate(&bob.fingerprint()).unwrap();
+        assert_eq!(keyring.certificate_for("bob@example.org").unwrap().unwrap().fingerprint(), announced.fingerprint());
+        keyring.remove_certificate(&announced.fingerprint()).unwrap();
         assert!(keyring.certificate_for("bob@example.org").unwrap().is_none());
         assert!(keyring.import_certificates(b"nonsense", Source::Import).is_err());
     }

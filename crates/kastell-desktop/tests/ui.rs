@@ -2421,6 +2421,7 @@ fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("certificate-0").label(), Some("Bea <bea@kastell.test>"));
+        assert!(window.find_all("certificate-0").len() == 1);
         assert_eq!(window.find("crypto-notice").label(), Some("Importierte Schlüssel: 1"));
         window.click("certificate-remove-0", cx);
         window.render_frame(cx);
@@ -2455,6 +2456,20 @@ fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
         assert_eq!(
             window.find("compose-missing-keys").label(),
             Some("Für diese Empfänger fehlt ein öffentlicher Schlüssel: bea@kastell.test")
+        );
+        window.click("compose-find-keys", cx);
+    })
+    .unwrap();
+    // The test domain publishes no keys, so the search finds nothing.
+    let compose = cx.update(|cx| main.read(cx).compose_view().cloned().unwrap());
+    wait_until(cx, |cx| cx.update(|cx| !compose.read(cx).is_finding_keys()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("compose-error").label(),
+            Some(
+                "Kein Schlüssel gefunden für: bea@kastell.test. Bitte den Schlüssel in den Einstellungen importieren."
+            )
         );
         window.click("compose-send", cx);
         window.render_frame(cx);

@@ -9,6 +9,7 @@ use mail_builder::MessageBuilder;
 use mail_builder::headers::address::Address as BuilderAddress;
 use mail_builder::headers::content_type::ContentType;
 use mail_builder::headers::message_id::MessageId;
+use mail_builder::headers::raw::Raw;
 use mail_builder::headers::text::Text;
 use mail_builder::mime::MimePart;
 use mail_parser::{MessageParser, MessagePart};
@@ -53,6 +54,8 @@ pub struct Envelope {
     pub message_id: String,
     pub in_reply_to: Vec<String>,
     pub references: Vec<String>,
+    /// The raw value of an Autocrypt header to add, already folded.
+    pub autocrypt: Option<String>,
 }
 
 /// A file attached to an outgoing message.
@@ -194,6 +197,9 @@ pub fn build(envelope: &Envelope, content: &Content, protection: Protection<'_>)
     }
     if !envelope.references.is_empty() {
         message = message.references(envelope.references.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    if let Some(autocrypt) = &envelope.autocrypt {
+        message = message.header("Autocrypt", Raw::new(autocrypt.as_str()));
     }
     message.write_to_vec().map_err(Error::from)
 }
@@ -357,6 +363,7 @@ mod tests {
             message_id: "1234@example.org".into(),
             in_reply_to: vec!["earlier@example.org".into()],
             references: vec!["first@example.org".into(), "earlier@example.org".into()],
+            autocrypt: None,
         }
     }
 
@@ -461,6 +468,21 @@ mod tests {
         assert!(opened.encrypted);
         assert_eq!(opened.text.as_deref(), Some("Inline hallo"));
         assert!(opened.signature.signed_by("alice@example.org"));
+    }
+
+    #[test]
+    fn adds_the_autocrypt_header() {
+        let (alice, _) = keys();
+        let cert = alice.certificate();
+        let mut envelope = envelope();
+        envelope.autocrypt = Some(crate::crypto::autocrypt::header("alice@example.org", &cert).unwrap());
+        let raw = build(&envelope, &content(), Protection::Sign { key: &alice, passphrase: "pw-a" }).unwrap();
+        let message = MessageParser::default().parse(&raw).unwrap();
+        let value = message.headers().get("Autocrypt").unwrap().raw_value().to_vec();
+        let unfolded = String::from_utf8(value).unwrap().replace("\r\n", "");
+        let (addr, keydata) = crate::crypto::autocrypt::parse(&unfolded).unwrap();
+        assert_eq!(addr, "alice@example.org");
+        assert_eq!(Certificate::parse(&keydata).unwrap().fingerprint(), cert.fingerprint());
     }
 
     #[test]

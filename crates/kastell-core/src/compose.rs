@@ -35,6 +35,9 @@ pub struct Draft {
     /// Encrypt the message to every recipient (and the sender).
     #[serde(default)]
     pub encrypt: bool,
+    /// The raw Autocrypt header value to send along, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub autocrypt: Option<String>,
 }
 
 /// Texts that depend on the user's language.
@@ -175,6 +178,9 @@ impl Draft {
         }
         if !self.references.is_empty() {
             email["references"] = json!(self.references);
+        }
+        if let Some(autocrypt) = &self.autocrypt {
+            email["header:Autocrypt:asRaw"] = json!(format!(" {autocrypt}"));
         }
         email
     }

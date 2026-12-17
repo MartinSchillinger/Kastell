@@ -578,6 +578,20 @@ mod sending {
         let received = wait_for(&kastell, &account, MailboxRole::Inbox, &plain).await;
         let received = kastell.email(&account, &received.id).await.unwrap().unwrap();
         assert!(kastell.open_protected(&account, &received).await.unwrap().is_none());
+
+        // Every message announces the key (Autocrypt), also plain ones; a
+        // second device without the key learns it from there.
+        let announced = kastell_core::crypto::autocrypt::announced(&received).expect("an Autocrypt header");
+        assert_eq!(announced.fingerprint(), own.fingerprint());
+        let (other, other_account) = signed_in(&server).await;
+        assert!(other.certificates().unwrap().is_empty());
+        other.email(&other_account, &received.id).await.unwrap();
+        let learned = other.certificates().unwrap();
+        assert_eq!(learned.len(), 1);
+        assert_eq!(learned[0].fingerprint(), own.fingerprint());
+        let mut to_me = draft_to_self(&other, &other_account, &server, "x").await;
+        to_me.encrypt = true;
+        assert!(other.missing_certificates(&to_me).unwrap().is_empty(), "the learned key can be used");
     }
 
     #[tokio::test]
