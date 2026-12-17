@@ -236,10 +236,25 @@ pub fn build(envelope: &Envelope, content: &Content, protection: Protection<'_>)
             .attachment("smime.p7m")
         }
     };
+    finish(envelope, body, encrypt, &[])
+}
+
+/// Builds a complete RFC 5322 message without protection, for servers that
+/// take whole messages (SMTP, IMAP APPEND). `bcc` is written into the
+/// message only for saved drafts; the SMTP envelope carries it otherwise.
+pub fn build_plain(envelope: &Envelope, content: &Content, bcc: &[Mailbox]) -> Result<Vec<u8>> {
+    finish(envelope, MimePart::raw(content_entity(envelope, content, false)), false, bcc)
+}
+
+/// The message around `body`, with the envelope's headers.
+fn finish(envelope: &Envelope, body: MimePart<'_>, hide_subject: bool, bcc: &[Mailbox]) -> Result<Vec<u8>> {
     let mut message = MessageBuilder::new()
-        .subject(if encrypt { HIDDEN_SUBJECT } else { envelope.subject.as_str() })
+        .subject(if hide_subject { HIDDEN_SUBJECT } else { envelope.subject.as_str() })
         .message_id(envelope.message_id.as_str())
         .body(body);
+    if !bcc.is_empty() {
+        message = message.bcc(address_list(bcc));
+    }
     if let Some(from) = &envelope.from {
         message = message.from(from.builder());
     }
@@ -513,6 +528,21 @@ mod tests {
             SecretKey::generate("Alice", "alice@example.org", "pw-a").unwrap(),
             SecretKey::generate("Bob", "bob@example.org", "pw-b").unwrap(),
         )
+    }
+
+    #[test]
+    fn builds_plain_messages_with_bcc_only_when_asked() {
+        let raw = build_plain(&envelope(), &content(), &[Mailbox::new(None, "dave@example.org")]).unwrap();
+        let parsed = MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(parsed.subject(), Some("Geheimes Treffen über Ostern"));
+        assert_eq!(parsed.message_id(), Some("1234@example.org"));
+        let references: Vec<_> = parsed.references().unwrap().iter().collect();
+        assert_eq!(references, ["first@example.org", "earlier@example.org"]);
+        assert_eq!(parsed.bcc().unwrap().first().unwrap().address(), Some("dave@example.org"));
+        assert!(parsed.body_text(0).unwrap().contains("10 Uhr"));
+        assert_eq!(&*parsed.attachments().next().unwrap().decoded(), [0, 1, 2, 3, 255]);
+        let without = build_plain(&envelope(), &content(), &[]).unwrap();
+        assert!(MessageParser::default().parse(&without).unwrap().bcc().is_none());
     }
 
     #[test]
