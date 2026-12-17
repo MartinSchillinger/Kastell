@@ -9,7 +9,8 @@ use gpui_kit::{
     SharedString, Styled, TestSupportExt, Window, div, prelude::*, px,
 };
 use kastell_core::account::Account;
-use kastell_core::discovery::{Discoverer, NoSrv, SystemResolver};
+use kastell_core::discovery::{Discoverer, Found, NoSrv, SystemResolver};
+use kastell_core::mail_settings::ProviderHint;
 
 use crate::flow::{AddAccountFlow, FlowError, Step};
 use crate::i18n::{t, t_args};
@@ -29,6 +30,8 @@ pub struct AddAccountView {
     server: Entity<InputState>,
     username: Entity<InputState>,
     password: Entity<InputState>,
+    imap: Entity<InputState>,
+    smtp: Entity<InputState>,
 }
 
 impl EventEmitter<AddAccountEvent> for AddAccountView {}
@@ -43,6 +46,8 @@ impl AddAccountView {
             server: cx.new(|cx| InputState::new(window, cx).placeholder(server_placeholder)),
             username: cx.new(|cx| InputState::new(window, cx)),
             password: cx.new(|cx| InputState::new(window, cx).masked(true)),
+            imap: cx.new(|cx| InputState::new(window, cx).placeholder(t(cx, "add-account-imap-placeholder"))),
+            smtp: cx.new(|cx| InputState::new(window, cx).placeholder(t(cx, "add-account-smtp-placeholder"))),
         }
     }
 
@@ -63,13 +68,18 @@ impl AddAccountView {
         let http = state.core.http().clone();
         let discovery = state.run(async move {
             match SystemResolver::new() {
-                Ok(resolver) => Discoverer::new(http, resolver).discover(&email).await,
-                Err(_) => Discoverer::new(http, NoSrv).discover(&email).await,
+                Ok(resolver) => Discoverer::new(http, resolver).find(&email).await,
+                Err(_) => Discoverer::new(http, NoSrv).find(&email).await,
             }
         });
         cx.spawn(async move |this, cx| {
             let result = discovery.await;
-            this.update(cx, |this, cx| {
+            this.update_in(cx, |this, window, cx| {
+                // Some providers sign in with the local part only.
+                if let Ok(Found::Imap(settings)) = &result {
+                    let username = SharedString::from(settings.username.clone());
+                    this.username.update(cx, |state, cx| state.set_value(username, window, cx));
+                }
                 this.flow.discovery_finished(result);
                 cx.notify();
             })
@@ -87,7 +97,7 @@ impl AddAccountView {
         };
         let state = cx.global::<AppState>().clone();
         let http = state.core.http().clone();
-        let probe = state.run(async move { Discoverer::new(http, NoSrv).probe(&url).await });
+        let probe = state.run(async move { Discoverer::new(http, NoSrv).probe(&url).await.map(Found::Jmap) });
         cx.spawn(async move |this, cx| {
             let result = probe.await;
             this.update(cx, |this, cx| {
@@ -103,11 +113,17 @@ impl AddAccountView {
     fn sign_in_with_password(&mut self, cx: &mut Context<Self>) {
         let username = self.username.read(cx).value().to_string();
         let password = self.password.read(cx).value().to_string();
-        let Some((email, discovery)) = self.flow.start_password_sign_in() else { return };
+        let Some((email, server)) = self.flow.start_password_sign_in() else { return };
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task =
-            state.run(async move { core.add_password_account(email, discovery.session_url, username, password).await });
+        let task = state.run(async move {
+            match server {
+                Found::Jmap(discovery) => {
+                    core.add_password_account(email, discovery.session_url, username, password).await
+                }
+                Found::Imap(settings) => core.add_imap_account(email, settings.server, username, password).await,
+            }
+        });
         self.await_sign_in(task, cx);
     }
 
@@ -169,6 +185,24 @@ impl AddAccountView {
         )
     }
 
+    fn submit_imap(&mut self, cx: &mut Context<Self>) {
+        let imap = self.imap.read(cx).value().to_string();
+        let smtp = self.smtp.read(cx).value().to_string();
+        self.flow.submit_imap(&imap, &smtp);
+        cx.notify();
+    }
+
+    /// What the provider needs beyond the password, if anything.
+    fn hint(server: &Found, cx: &App) -> Option<SharedString> {
+        let Found::Imap(settings) = server else { return None };
+        let key = match settings.hint? {
+            ProviderHint::AppPassword => "add-account-hint-app-password",
+            ProviderHint::EnableImap => "add-account-hint-enable-imap",
+            ProviderHint::OAuthOnly => "add-account-hint-oauth-only",
+        };
+        Some(t(cx, key))
+    }
+
     fn field(label: SharedString, input: &Entity<InputState>, id: &'static str) -> impl IntoElement {
         div()
             .flex()
@@ -214,6 +248,24 @@ impl AddAccountView {
                         .label(t(cx, "add-account-check-server"))
                         .on_click(cx.listener(|this, _, _, cx| this.submit_server(cx))),
                 )
+                .child(Button::new("enter-imap").ghost().label(t(cx, "add-account-imap-button")).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        this.flow.enter_imap();
+                        cx.notify();
+                    },
+                )))
+                .into_any_element(),
+            Step::ManualImap { error, .. } => body
+                .child(div().text_sm().child(t(cx, "add-account-imap-hint")))
+                .child(Self::field(t(cx, "add-account-imap-label"), &self.imap, "imap"))
+                .child(Self::field(t(cx, "add-account-smtp-label"), &self.smtp, "smtp"))
+                .children(Self::error_banner(error.as_ref(), cx))
+                .child(
+                    Button::new("use-imap")
+                        .primary()
+                        .label(t(cx, "add-account-continue"))
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_imap(cx))),
+                )
                 .into_any_element(),
             Step::ChooseSignIn { discovery, .. } => body
                 .child(Self::status(
@@ -234,7 +286,14 @@ impl AddAccountView {
                     }),
                 ))
                 .into_any_element(),
-            Step::Password { error, .. } => body
+            Step::Password { error, server, .. } => body
+                .children(match &server {
+                    Found::Imap(settings) => {
+                        Some(Self::status(t_args(cx, "add-account-found", &[("host", settings.host())]), cx))
+                    }
+                    Found::Jmap(_) => None,
+                })
+                .children(Self::hint(&server, cx).map(|hint| div().id("hint").text_sm().child(hint)))
                 .child(Self::field(t(cx, "add-account-username-label"), &self.username, "username"))
                 .child(Self::field(t(cx, "add-account-password-label"), &self.password, "password"))
                 .children(Self::error_banner(error.as_ref(), cx))
@@ -256,8 +315,10 @@ impl AddAccountView {
 
 impl Render for AddAccountView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_go_back =
-            matches!(self.flow.step(), Step::Manual { .. } | Step::ChooseSignIn { .. } | Step::Password { .. });
+        let can_go_back = matches!(
+            self.flow.step(),
+            Step::Manual { .. } | Step::ManualImap { .. } | Step::ChooseSignIn { .. } | Step::Password { .. }
+        );
         let step = self.render_step(cx);
         let theme = cx.theme();
         div()

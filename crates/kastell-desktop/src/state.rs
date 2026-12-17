@@ -49,7 +49,7 @@ impl AppState {
             .thread_name("kastell-core")
             .enable_all()
             .build()?;
-        let core = Kastell::new(http::client(http)?, store, secrets);
+        let core = Kastell::new(http::client(http)?, store, secrets).accepting_invalid_certs(http.accept_invalid_certs);
         Ok(Self { core: Arc::new(core), updates: None, runtime: Arc::new(runtime) })
     }
 

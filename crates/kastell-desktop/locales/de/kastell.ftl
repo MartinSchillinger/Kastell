@@ -23,14 +23,23 @@ add-account-username-label = Benutzername
 add-account-password-label = Passwort oder App-Passwort
 add-account-sign-in = Anmelden
 add-account-signing-in = Melde an …
-add-account-manual-hint = Der Server konnte nicht automatisch gefunden werden. Gib die Adresse deines Servers ein.
+add-account-manual-hint = Der Server konnte nicht automatisch gefunden werden. Gib die Adresse deines JMAP-Servers ein oder trage stattdessen IMAP-Server ein.
 add-account-server-label = Serveradresse
 add-account-server-placeholder = mail.beispiel.de
 add-account-check-server = Server prüfen
+add-account-imap-button = IMAP-Server eingeben
+add-account-imap-hint = Gib die Server für Empfang (IMAP) und Versand (SMTP) ein, jeweils als Name oder Name:Port. Ohne Port nimmt Kastell 993 und 465.
+add-account-imap-label = IMAP-Server
+add-account-smtp-label = SMTP-Server
+add-account-imap-placeholder = imap.beispiel.de
+add-account-smtp-placeholder = smtp.beispiel.de
+add-account-hint-app-password = Dieser Anbieter nimmt dein normales Passwort nicht an. Lege in den Sicherheitseinstellungen deines Kontos ein App-Passwort an und gib es hier ein.
+add-account-hint-enable-imap = Schalte IMAP zuerst im Webmail deines Anbieters ein (Einstellungen, POP3/IMAP).
+add-account-hint-oauth-only = Microsoft-Konten lassen sich nur über die Anmeldung bei Microsoft verbinden. Das kommt mit einem der nächsten Updates.
 
 error-invalid-email = Das ist keine gültige E-Mail-Adresse.
 error-invalid-server = Das ist keine gültige Serveradresse.
-error-server-not-found = Für { $domain } wurde kein JMAP-Server gefunden.
+error-server-not-found = Für { $domain } wurde kein Mailserver gefunden.
 error-unauthorized = Anmeldung fehlgeschlagen. Bitte prüfe Benutzername und Passwort.
 error-generic = Etwas ist schiefgelaufen: { $details }
 

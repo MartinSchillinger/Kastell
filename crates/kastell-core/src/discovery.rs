@@ -10,6 +10,11 @@
 //!
 //! The first candidate that answers like a JMAP server wins. Then the
 //! server's OAuth metadata (RFC 8414) decides whether OAuth is offered.
+//!
+//! Without JMAP, [`Discoverer::find`] looks for IMAP and SMTP instead
+//! (see [`crate::mail_settings`]): the table of large providers first
+//! (they have no JMAP), then the domain's autoconfig file, Thunderbird's
+//! provider database (which learns only the domain) and SRV records.
 
 use std::future::Future;
 
@@ -19,6 +24,7 @@ use url::Url;
 
 use crate::account::EmailAddress;
 use crate::jmap::{Session, capability};
+use crate::mail_settings::{self, ImapSettings};
 use crate::oauth::{self, ServerMetadata};
 use crate::{Error, Result};
 
@@ -115,6 +121,14 @@ impl Discovery {
     }
 }
 
+/// What [`Discoverer::find`] found for an address.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "one value per dialog")]
+pub enum Found {
+    Jmap(Discovery),
+    Imap(ImapSettings),
+}
+
 /// Orders SRV targets by priority, then by descending weight (a
 /// deterministic simplification of RFC 2782's weighted choice).
 fn sort_srv(mut targets: Vec<SrvTarget>) -> Vec<SrvTarget> {
@@ -178,6 +192,56 @@ impl<R: SrvResolver> Discoverer<R> {
             }
         }
         Err(Error::ServerNotFound(email.to_string()))
+    }
+
+    /// Finds the account's server: JMAP where there is one, IMAP and
+    /// SMTP otherwise.
+    pub async fn find(&self, email: &EmailAddress) -> Result<Found> {
+        if let Some(settings) = mail_settings::known_provider(email) {
+            return Ok(Found::Imap(settings));
+        }
+        match self.discover(email).await {
+            Ok(discovery) => Ok(Found::Jmap(discovery)),
+            Err(Error::ServerNotFound(_)) => {
+                self.imap_settings(email).await.map(Found::Imap).ok_or_else(|| Error::ServerNotFound(email.to_string()))
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    /// IMAP and SMTP settings from the domain's autoconfig file,
+    /// Thunderbird's provider database or SRV records, in that order.
+    pub async fn imap_settings(&self, email: &EmailAddress) -> Option<ImapSettings> {
+        let domain = email.domain();
+        let address = url::form_urlencoded::byte_serialize(email.to_string().as_bytes()).collect::<String>();
+        let sources = [
+            format!("https://autoconfig.{domain}/mail/config-v1.1.xml?emailaddress={address}"),
+            format!("https://{domain}/.well-known/autoconfig/mail/config-v1.1.xml"),
+            format!("https://autoconfig.thunderbird.net/v1.1/{domain}"),
+        ];
+        for url in sources {
+            if let Some(xml) = self.fetch_text(&url).await
+                && let Some(settings) = mail_settings::from_autoconfig(&xml, email)
+            {
+                return Some(settings);
+            }
+        }
+        let names = ["imaps", "imap", "submissions", "submission"].map(|service| format!("_{service}._tcp.{domain}"));
+        let (imaps, imap, submissions, submission) = futures_util::join!(
+            self.resolver.lookup_srv(&names[0]),
+            self.resolver.lookup_srv(&names[1]),
+            self.resolver.lookup_srv(&names[2]),
+            self.resolver.lookup_srv(&names[3])
+        );
+        mail_settings::from_srv(email, &imaps, &imap, &submissions, &submission)
+    }
+
+    async fn fetch_text(&self, url: &str) -> Option<String> {
+        let response = self.http.get(url).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        response.text().await.ok()
     }
 
     /// Checks a session URL entered by hand or found by [`Self::discover`].
