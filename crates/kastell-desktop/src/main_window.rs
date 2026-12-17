@@ -813,18 +813,39 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// The inbox of an account, else its first folder.
+    fn default_mailbox(&self, account_id: AccountId) -> Option<String> {
+        let entry = self.accounts.iter().find(|e| e.account.id == account_id)?;
+        entry
+            .mailboxes
+            .iter()
+            .find(|m| m.role == Some(MailboxRole::Inbox))
+            .or(entry.mailboxes.first())
+            .map(|m| m.id.clone())
+    }
+
+    /// The mail section always shows a folder: when none is open (at the
+    /// start before the first sync, after adding or removing an account),
+    /// the inbox of the current account is opened as soon as it is known.
+    fn ensure_mailbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.section != Section::Mail
+            || self.settings_page.is_some()
+            || self.compose.is_some()
+            || self.mail_view.is_some()
+        {
+            return;
+        }
+        let Some(account_id) = self.current_entry().map(|e| e.account.id) else { return };
+        if let Some(mailbox) = self.default_mailbox(account_id) {
+            self.select_mailbox(account_id, mailbox, window, cx);
+        }
+    }
+
     /// Shows the inbox (or first folder) of another account.
     pub fn switch_account(&mut self, account_id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
         self.account_menu_open = false;
         let section = self.section;
-        let first = self.accounts.iter().find(|e| e.account.id == account_id).and_then(|e| {
-            e.mailboxes
-                .iter()
-                .find(|m| m.role == Some(MailboxRole::Inbox))
-                .or(e.mailboxes.first())
-                .map(|m| m.id.clone())
-        });
-        match first {
+        match self.default_mailbox(account_id) {
             Some(mailbox) => self.select_mailbox(account_id, mailbox, window, cx),
             None => {
                 self.selected = Some((account_id, String::new()));
@@ -1045,16 +1066,7 @@ impl MainWindow {
                     .on_click(cx.listener(move |this, _, window, cx| this.switch_account(id, window, cx))),
             );
         }
-        menu.child(div().h(px(1.)).my_1().bg(theme.border)).child(
-            Button::new("menu-add-account")
-                .ghost()
-                .icon(Icon::new(IconName::UserPlus))
-                .label(t(cx, "sidebar-add-account"))
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.account_menu_open = false;
-                    this.open_add_account(window, cx);
-                })),
-        )
+        menu
     }
 
     /// The button at the top of the sidebar that shows the current account
@@ -1091,11 +1103,11 @@ impl MainWindow {
             .children(menu.map(|menu| deferred(div().absolute().top_full().left_0().right_0().mt_1().child(menu))))
     }
 
-    /// The accounts with their unread count, and a button to add one.
+    /// The accounts with their unread count. Accounts are added in the
+    /// settings (or on the welcome page).
     fn render_accounts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let current = self.current_entry().map(|e| e.account.id);
-        let label = t(cx, "sidebar-add-account");
         let mut list = div()
             .id("accounts")
             .role(Role::List)
@@ -1136,28 +1148,7 @@ impl MainWindow {
                     .on_click(cx.listener(move |this, _, window, cx| this.switch_account(id, window, cx))),
             );
         }
-        div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .pr_1()
-                    .child(section_label(t(cx, "sidebar-accounts"), cx))
-                    .child(
-                        Button::new("add-account-button")
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Plus))
-                            .accessibility_label(label.clone())
-                            .tooltip(label)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx))),
-                    ),
-            )
-            .child(list)
+        div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(list)
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1171,7 +1162,7 @@ impl MainWindow {
                 .child(section_label(t(cx, "sidebar-folders"), cx))
                 .child(self.render_folders(entry, cx))
         });
-        let accounts = self.render_accounts(cx);
+        let accounts = (!self.accounts.is_empty()).then(|| self.render_accounts(cx));
         let appearance = Self::render_appearance(cx);
         let theme = cx.theme().clone();
 
@@ -1210,7 +1201,7 @@ impl MainWindow {
                     .flex_col()
                     .gap_5()
                     .children(folders)
-                    .child(accounts),
+                    .children(accounts),
             )
             .child(div().pt_3().border_t_1().border_color(theme.sidebar_border).child(appearance))
     }
@@ -1284,6 +1275,25 @@ impl MainWindow {
             }
             accounts.push(group);
         }
+        let add_label = t(cx, "sidebar-add-account");
+        let add_account = div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(
+            div()
+                .id("add-account-button")
+                .role(Role::Button)
+                .test_support()
+                .aria_label(add_label.clone())
+                .flex()
+                .items_center()
+                .gap_3()
+                .h(px(36.))
+                .px_3()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.secondary))
+                .child(Icon::new(IconName::UserPlus).small().text_color(theme.muted_foreground))
+                .child(div().flex_1().min_w_0().truncate().child(add_label))
+                .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx))),
+        );
         div()
             .id("settings-nav")
             .role(Role::TabList)
@@ -1311,7 +1321,8 @@ impl MainWindow {
                     .flex_col()
                     .gap_5()
                     .child(general)
-                    .children(accounts),
+                    .children(accounts)
+                    .child(add_account),
             )
     }
 
@@ -1434,7 +1445,8 @@ impl MainWindow {
 }
 
 impl Render for MainWindow {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.ensure_mailbox(window, cx);
         let theme = cx.theme();
         let (background, foreground, overlay) = (theme.background, theme.foreground, theme.overlay);
         let content = self.render_content(cx);
@@ -1477,9 +1489,13 @@ impl Render for MainWindow {
             .bg(background)
             .text_color(foreground)
             .child(self.render_rail(cx))
-            .child(match self.settings_page {
-                Some(_) => self.render_settings_nav(cx).into_any_element(),
-                None => self.render_sidebar(cx).into_any_element(),
+            // The mail sidebar belongs to mail; contacts, the calendar and the
+            // settings use the whole width next to the navigation bar.
+            .children(match (self.settings_page, self.section) {
+                (Some(_), _) => Some(self.render_settings_nav(cx).into_any_element()),
+                (None, Section::Mail) => Some(self.render_sidebar(cx).into_any_element()),
+                (None, _) if self.accounts.is_empty() => Some(self.render_sidebar(cx).into_any_element()),
+                (None, _) => None,
             })
             .child(
                 div()
