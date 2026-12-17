@@ -188,6 +188,19 @@ runners often queue for a long time. Set the repository variable
 `MACOS_BUILDS` to `true` (Settings, Secrets and variables, Actions,
 Variables) to turn them on again for tests and releases.
 
+### Security checks
+
+The `Security` workflow runs on every push and every morning:
+
+- `cargo deny check` checks advisories, licenses (all must be compatible with
+  GPL-3.0) and crate sources. Configuration: `deny.toml`.
+- `cargo audit` checks `Cargo.lock` against the RustSec database and fails on
+  any advisory not ignored with a reason in `.cargo/audit.toml`.
+
+Install both with `cargo install --locked cargo-deny cargo-audit` to run them
+locally. CodeQL scans the Rust code and the workflows, and Dependabot opens
+grouped update PRs every Monday.
+
 ## License
 
 Kastell is licensed under the [GNU General Public License v3.0](LICENSE).

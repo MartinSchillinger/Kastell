@@ -1,0 +1,32 @@
+# Dependabot version updates. Security updates for vulnerable crates are
+# switched on separately under Settings → Code security.
+version: 2
+updates:
+  - package-ecosystem: cargo
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+    groups:
+      # One PR a week for all compatible updates; major updates get their own
+      # PR because they usually need code changes.
+      cargo-minor-and-patch:
+        update-types: [minor, patch]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+      time: "06:00"
+      timezone: Europe/Berlin
+    commit-message:
+      prefix: ci
+    groups:
+      github-actions:
+        patterns: ["*"]

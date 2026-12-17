@@ -1,0 +1,45 @@
+name: Security
+
+# Dependency checks: known vulnerabilities (RustSec), licenses and crate
+# sources. Also runs every morning, because new advisories appear without
+# any change in this repository.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: security-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  deny:
+    name: cargo deny (advisories, licenses, sources)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      # Configuration: deny.toml
+      - run: cargo deny --locked check
+
+  audit:
+    name: cargo audit (RustSec)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit
+      # Configuration and ignored advisories: .cargo/audit.toml
+      - run: cargo audit
