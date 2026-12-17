@@ -49,7 +49,18 @@ pub enum UpdateStatus {
 pub enum SettingsPage {
     /// Light, dark or like the system.
     Appearance,
+    /// The version, and a button to look for updates.
+    About,
     Account(AccountId, AccountPage),
+}
+
+/// A search for updates the user started from the settings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum UpdateCheck {
+    Idle,
+    Checking,
+    UpToDate,
+    Failed(SharedString),
 }
 
 /// The part of the app the navigation bar shows.
@@ -93,6 +104,8 @@ pub struct MainWindow {
     /// The version the user put off with "Later"; not shown again.
     update_dismissed: Option<String>,
     _update_checks: Option<Task<()>>,
+    update_check: UpdateCheck,
+    _manual_check: Option<Task<()>>,
     push: tokio::sync::mpsc::UnboundedSender<AccountId>,
     _push_listener: Task<()>,
     _appearance: Subscription,
@@ -150,14 +163,7 @@ impl MainWindow {
                 cx.background_executor().timer(update::FIRST_CHECK_DELAY).await;
                 loop {
                     let Ok(state) = this.update(cx, |_, cx| cx.global::<AppState>().clone()) else { return };
-                    let source = source.clone();
-                    let found = state
-                        .run(async move {
-                            tokio::task::spawn_blocking(move || update::check(&source))
-                                .await
-                                .unwrap_or_else(|e| Err(e.to_string()))
-                        })
-                        .await;
+                    let found = fetch_update(&state, source.clone()).await;
                     let alive = match found {
                         Ok(Some(found)) => {
                             this.update(cx, |this, cx| this.update_found(found, InstallKind::detect(), cx))
@@ -229,6 +235,8 @@ impl MainWindow {
             update: None,
             update_dismissed: None,
             _update_checks: update_checks,
+            update_check: UpdateCheck::Idle,
+            _manual_check: None,
             push,
             _push_listener: push_listener,
             _appearance: appearance,
@@ -422,6 +430,10 @@ impl MainWindow {
                     this.open_settings(account.id, window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
+                this.show_settings(SettingsPage::About, window, cx);
+                this.check_for_updates(cx);
+            }))
             .on_action(cx.listener(|this, _: &NewContact, window, cx| {
                 this.show_contacts(window, cx);
                 if let Some((view, _)) = &this.contacts {
@@ -549,6 +561,38 @@ impl MainWindow {
             self.section = Section::Mail;
         }
         self.load_cached(cx);
+        cx.notify();
+    }
+
+    pub fn update_check(&self) -> &UpdateCheck {
+        &self.update_check
+    }
+
+    /// Looks for a newer version now, as the button in the settings asks.
+    /// A version the user put off with "Later" is offered again.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = cx.global::<AppState>().updates.clone() else { return };
+        if self.update_check == UpdateCheck::Checking {
+            return;
+        }
+        let state = cx.global::<AppState>().clone();
+        self.update_check = UpdateCheck::Checking;
+        self._manual_check = Some(cx.spawn(async move |this, cx| {
+            let found = fetch_update(&state, source).await;
+            this.update(cx, |this, cx| {
+                this.update_check = match found {
+                    Ok(Some(found)) => {
+                        this.update_dismissed = None;
+                        this.update_found(found, InstallKind::detect(), cx);
+                        UpdateCheck::Idle
+                    }
+                    Ok(None) => UpdateCheck::UpToDate,
+                    Err(error) => UpdateCheck::Failed(error.into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        }));
         cx.notify();
     }
 
@@ -1519,13 +1563,19 @@ impl MainWindow {
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .on_click(cx.listener(move |this, _, window, cx| this.show_settings(page, window, cx)))
             };
-        let general = div().flex().flex_col().gap_1().child(section_label(t(cx, "settings-general"), cx)).child(item(
-            "settings-nav-appearance".into(),
-            IconName::Palette,
-            t(cx, "appearance-label"),
-            SettingsPage::Appearance,
-            cx,
-        ));
+        let general = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_label(t(cx, "settings-general"), cx))
+            .child(item(
+                "settings-nav-appearance".into(),
+                IconName::Palette,
+                t(cx, "appearance-label"),
+                SettingsPage::Appearance,
+                cx,
+            ))
+            .child(item("settings-nav-about".into(), IconName::Info, t(cx, "about-title"), SettingsPage::About, cx));
         let mut accounts = Vec::new();
         for entry in &self.accounts {
             let id = entry.account.id;
@@ -1609,6 +1659,77 @@ impl MainWindow {
     }
 
     /// The appearance page of the settings: three cards to choose from.
+    fn render_about_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let source = cx.global::<AppState>().updates.clone();
+        let version = source.as_ref().map_or_else(update::current_version, |s| s.current_version.clone()).to_string();
+        let checking = self.update_check == UpdateCheck::Checking;
+        let status = match (&self.update, &self.update_check) {
+            (_, UpdateCheck::Checking) => Some(t(cx, "about-checking")),
+            (Some(UpdateStatus::Available { update, .. }), _) => {
+                Some(t_args(cx, "update-available", &[("version", &update.version)]))
+            }
+            (Some(UpdateStatus::Installing { version }), _) => {
+                Some(t_args(cx, "update-installing", &[("version", version)]))
+            }
+            (Some(UpdateStatus::Failed { error, .. }), _) => Some(t_args(cx, "update-failed", &[("details", error)])),
+            (None, UpdateCheck::UpToDate) => Some(t(cx, "about-up-to-date")),
+            (None, UpdateCheck::Failed(error)) => Some(t_args(cx, "about-check-failed", &[("details", error)])),
+            (None, UpdateCheck::Idle) if source.is_none() => Some(t(cx, "about-no-updates")),
+            (None, UpdateCheck::Idle) => None,
+        };
+        let can_install = matches!(self.update, Some(UpdateStatus::Available { .. } | UpdateStatus::Failed { .. }));
+        let install_label = match &self.update {
+            Some(
+                UpdateStatus::Available { kind: InstallKind::Manual, .. }
+                | UpdateStatus::Failed { kind: InstallKind::Manual, .. },
+            ) => t(cx, "update-download"),
+            _ => t(cx, "update-install"),
+        };
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .id("about-version")
+                    .role(Role::Paragraph)
+                    .test_support()
+                    .aria_label(t_args(cx, "about-version", &[("version", &version)]))
+                    .child(t_args(cx, "about-version", &[("version", &version)])),
+            )
+            .children(status.map(|status| {
+                div()
+                    .id("update-check-status")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(status.clone())
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(status)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("check-updates")
+                            .label(t(cx, "about-check"))
+                            .loading(checking)
+                            .disabled(source.is_none() || checking)
+                            .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx))),
+                    )
+                    .children(can_install.then(|| {
+                        Button::new("about-install")
+                            .primary()
+                            .label(install_label)
+                            .on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
+                    })),
+            );
+        let card = settings_card("about-settings", t(cx, "about-card"), Some(t(cx, "about-hint")), content, cx);
+        settings_page("about-page", t(cx, "about-title"), t(cx, "about-title"), None, vec![card.into_any_element()], cx)
+    }
+
     fn render_appearance_page(cx: &mut Context<Self>) -> AnyElement {
         let current = theme::appearance(cx);
         let theme = cx.theme().clone();
@@ -1621,6 +1742,7 @@ impl MainWindow {
             let active = current == appearance;
             div()
                 .id(SharedString::from(format!("appearance-option-{}", appearance.as_str())))
+                .pressable(cx)
                 .role(Role::RadioButton)
                 .test_support()
                 .aria_label(t(cx, key))
@@ -1661,6 +1783,7 @@ impl MainWindow {
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.settings_page {
             Some(SettingsPage::Appearance) => return Self::render_appearance_page(cx),
+            Some(SettingsPage::About) => return self.render_about_page(cx),
             Some(SettingsPage::Account(..)) => {
                 if let Some((view, _)) = &self.settings {
                     return view.clone().into_any_element();
@@ -1814,6 +1937,15 @@ pub fn mailbox_icon(role: Option<MailboxRole>) -> IconName {
 }
 
 /// A button of the navigation bar: an icon on a tinted square when active.
+/// Asks the release channel for a newer version, off the UI thread.
+async fn fetch_update(state: &AppState, source: update::UpdateSource) -> Result<Option<Available>, String> {
+    state
+        .run(async move {
+            tokio::task::spawn_blocking(move || update::check(&source)).await.unwrap_or_else(|e| Err(e.to_string()))
+        })
+        .await
+}
+
 fn rail_item(
     id: String,
     icon: IconName,

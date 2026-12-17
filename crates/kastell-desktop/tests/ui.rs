@@ -104,6 +104,7 @@ fn cancel_closes_the_dialog(cx: &mut TestAppContext) {
 }
 
 /// Waits for core work running on Tokio, outside GPUI's test scheduler.
+#[track_caller]
 fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
     cx.executor().allow_parking();
     for _ in 0..200 {
@@ -113,7 +114,7 @@ fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext)
         }
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
-    panic!("timed out waiting for the core");
+    panic!("timed out waiting for the core (from {})", std::panic::Location::caller());
 }
 
 /// Adds an account through the dialog against a real Stalwart server.
@@ -835,33 +836,10 @@ fn futures_block_on<T>(future: impl std::future::Future<Output = T>) -> T {
 /// A newer version shows a bar at the top; "Later" hides it.
 #[gpui_kit::test]
 fn offers_a_newer_version(cx: &mut TestAppContext) {
-    use kastell_desktop::update::{FIRST_CHECK_DELAY, UpdateSource};
+    use kastell_desktop::update::FIRST_CHECK_DELAY;
     let mut state = AppState::in_memory();
-    let server = futures_block_on(state.run(async {
-        let server = wiremock::MockServer::start().await;
-        let package = format!("{}/kastell-package", server.uri());
-        let signature = include_str!("fixtures/update-package.bin.sig").trim();
-        let platforms: serde_json::Map<String, serde_json::Value> =
-            ["linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64", "windows-x86_64", "windows-aarch64"]
-                .into_iter()
-                .map(|p| {
-                    (p.to_owned(), serde_json::json!({ "url": package, "signature": signature, "format": "nsis" }))
-                })
-                .collect();
-        wiremock::Mock::given(wiremock::matchers::path("/latest.json"))
-            .respond_with(
-                wiremock::ResponseTemplate::new(200)
-                    .set_body_json(serde_json::json!({ "version": "99.0.0", "platforms": platforms })),
-            )
-            .mount(&server)
-            .await;
-        server
-    }));
-    state.updates = Some(UpdateSource {
-        manifest: format!("{}/latest.json", server.uri()).parse().unwrap(),
-        public_key: include_str!("fixtures/update-test-key.pub").trim().to_owned(),
-        current_version: "0.1.0".parse().unwrap(),
-    });
+    let (server, source) = update_server(&state, "99.0.0", "0.1.0");
+    state.updates = Some(source);
     let (window, main) = open_main_window_with(cx, state);
     cx.executor().advance_clock(FIRST_CHECK_DELAY);
     wait_until(cx, |cx| cx.update(|cx| main.read(cx).update_status().is_some()));
@@ -1599,6 +1577,107 @@ fn shortcuts_and_the_command_palette_run_commands(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// A release channel that offers `offered`, for a copy of version `current`.
+fn update_server(
+    state: &AppState,
+    offered: &str,
+    current: &str,
+) -> (wiremock::MockServer, kastell_desktop::update::UpdateSource) {
+    let offered = offered.to_owned();
+    let server = futures_block_on(state.run(async move {
+        let server = wiremock::MockServer::start().await;
+        let package = format!("{}/kastell-package", server.uri());
+        let signature = include_str!("fixtures/update-package.bin.sig").trim();
+        let platforms: serde_json::Map<String, serde_json::Value> =
+            ["linux-x86_64", "linux-aarch64", "macos-x86_64", "macos-aarch64", "windows-x86_64", "windows-aarch64"]
+                .into_iter()
+                .map(|p| {
+                    (p.to_owned(), serde_json::json!({ "url": package, "signature": signature, "format": "nsis" }))
+                })
+                .collect();
+        wiremock::Mock::given(wiremock::matchers::path("/latest.json"))
+            .respond_with(
+                wiremock::ResponseTemplate::new(200)
+                    .set_body_json(serde_json::json!({ "version": offered, "platforms": platforms })),
+            )
+            .mount(&server)
+            .await;
+        server
+    }));
+    let source = kastell_desktop::update::UpdateSource {
+        manifest: format!("{}/latest.json", server.uri()).parse().unwrap(),
+        public_key: include_str!("fixtures/update-test-key.pub").trim().to_owned(),
+        current_version: current.parse().unwrap(),
+    };
+    (server, source)
+}
+
+/// The settings show the version and look for updates on request; a version
+/// put off with "Later" is offered again.
+#[gpui_kit::test]
+fn checks_for_updates_from_the_settings(cx: &mut TestAppContext) {
+    use kastell_desktop::main_window::{SettingsPage, UpdateCheck};
+    let mut state = AppState::in_memory();
+    let (server, source) = update_server(&state, "0.4.0", "0.4.0");
+    state.updates = Some(source);
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.executor().allow_parking();
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.show_settings(SettingsPage::About, window, cx));
+        window.render_frame(cx);
+        assert_eq!(window.find("about-version").label(), Some("Kastell 0.4.0"));
+        assert!(window.try_find("update-check-status").is_none());
+        window.click("check-updates", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| *main.read(cx).update_check() != UpdateCheck::Checking));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let status = window.find("update-check-status");
+        assert_eq!(status.role(), Some(Role::Status));
+        assert_eq!(status.label(), Some("Kastell ist auf dem neuesten Stand."));
+        assert!(window.try_find("about-install").is_none());
+    })
+    .unwrap();
+
+    // A newer version shows up; "Later" hides the banner, the button finds it again.
+    let (newer, source) = update_server(&state, "0.5.0", "0.4.0");
+    cx.update(|cx| cx.global_mut::<AppState>().updates = Some(source));
+    cx.update_window(window.into(), |_, window, cx| window.click("check-updates", cx)).unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).update_status().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("update-check-status").label(), Some("Kastell 0.5.0 ist verfügbar."));
+        assert_eq!(window.find("about-install").label(), Some("Zur Download-Seite"));
+        window.click("update-later", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("about-install").is_none());
+        window.click("check-updates", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).update_status().is_some()));
+
+    // A server that cannot be reached says so.
+    drop(newer);
+    drop(server);
+    cx.update(|cx| {
+        let updates = cx.global_mut::<AppState>().updates.as_mut().unwrap();
+        updates.manifest = "http://127.0.0.1:9/latest.json".parse().unwrap();
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.dismiss_update(cx));
+        window.click("check-updates", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| matches!(main.read(cx).update_check(), UpdateCheck::Failed(_))));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let label = window.find("update-check-status").label().unwrap().to_owned();
+        assert!(label.starts_with("Die Suche nach Updates hat nicht geklappt"), "{label}");
+    })
+    .unwrap();
+}
+
 /// Problems a screen reader or keyboard user would meet in the current
 /// frame: controls without an accessible name or out of the keyboard's
 /// reach, and observed elements without a role.
@@ -1688,6 +1767,7 @@ fn accessibility_problems(window: &Window, view: &str) -> Vec<String> {
 /// and named by assistive technology, and that the keyboard reaches them.
 #[gpui_kit::test]
 fn every_view_is_accessible(cx: &mut TestAppContext) {
+    use kastell_desktop::main_window::SettingsPage;
     let Some((state, _account)) = stalwart_account() else { return };
     let (window, main) = open_main_window_with(cx, state);
     wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| !v.read(cx).listing().is_empty())));
@@ -1774,6 +1854,13 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     .unwrap();
     audit(cx, "event editor");
 
+    for page in [SettingsPage::Appearance, SettingsPage::About] {
+        cx.update_window(window.into(), |_, window, cx| {
+            main.update(cx, |main, cx| main.show_settings(page, window, cx));
+        })
+        .unwrap();
+        audit(cx, &format!("{page:?}"));
+    }
     cx.update_window(window.into(), |_, window, cx| window.press(&primary(","), cx)).unwrap();
     for page in kastell_desktop::account_settings::AccountPage::ALL {
         cx.update_window(window.into(), |_, window, cx| {

@@ -28,6 +28,7 @@ actions!(
         Search,
         Refresh,
         ShowMail,
+        CheckForUpdates,
         ShowContacts,
         ShowCalendar,
         OpenSettings,
@@ -95,6 +96,7 @@ pub fn palette_groups(cx: &App) -> Vec<CommandGroup> {
             item("nav-contacts", IconName::Users, ShowContacts, &["adressbuch", "address"], cx),
             item("nav-calendar", IconName::Calendar, ShowCalendar, &["termine", "events"], cx),
             item("cmd-settings", IconName::Settings, OpenSettings, &["einstellungen", "preferences"], cx),
+            item("about-check", IconName::Info, CheckForUpdates, &["update", "version", "aktualisieren"], cx),
         ]),
         CommandGroup::new().label(t(cx, "cmd-create")).items([
             item("contacts-new-title", IconName::UserPlus, NewContact, &["kontakt", "contact"], cx),
