@@ -2532,3 +2532,88 @@ fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
         assert!(draft.body.contains("> Streng geheim"));
     });
 }
+
+/// An invitation shows as a card; answering it adds the meeting to the
+/// calendar with the answer.
+#[gpui_kit::test]
+fn answers_a_meeting_invitation(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let title = format!("Planung {tag}");
+    let ics = format!(
+        "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Kastell test//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
+         UID:{tag}@example.org\r\nDTSTAMP:20261217T120000Z\r\nDTSTART:20261221T090000Z\r\nDTEND:20261221T100000Z\r\n\
+         SUMMARY:{title}\r\nLOCATION:Raum 4\r\nORGANIZER;CN=Grace:mailto:grace@example.org\r\n\
+         ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        account.email
+    );
+    let core = state.core.clone();
+    let (inbox, email_id) = futures_block_on(state.run({
+        let (account, title) = (account.clone(), title.clone());
+        async move {
+            let inbox = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            let blob = client.upload(ics.into_bytes(), "text/calendar").await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.clone(): true},
+                "from": [{"name": "Grace", "email": "grace@example.org"}],
+                "subject": format!("Einladung: {title}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "multipart/mixed", "subParts": [
+                    {"type": "text/plain", "partId": "1"},
+                    {"type": "text/calendar", "blobId": blob.blob_id, "name": "invite.ics"}
+                ]},
+                "bodyValues": {"1": {"value": "Kommst du?"}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            let responses =
+                client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            let id = responses[0].1["created"]["e"]["id"].as_str().unwrap_or_else(|| panic!("{:?}", responses[0].1));
+            (inbox, id.to_owned())
+        }
+    }));
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    let thread = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let found = mail_view(&main, cx).read(cx).listing().iter().find(|e| e.email.id == email_id).cloned();
+            if let Some(entry) = &found {
+                *thread.borrow_mut() = entry.email.thread_id.clone();
+            }
+            found.is_some()
+        })
+    });
+    let thread = thread.into_inner();
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread(thread, cx)));
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).invitation(0).is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("invitation-0").label(), Some(format!("Einladung: {title}").as_str()));
+        assert_eq!(window.find("invitation-status-0").label(), Some("Noch nicht beantwortet."));
+        assert_eq!(window.find("invitation-accept-0").label(), Some("Zusagen"));
+        window.click("invitation-accept-0", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            !view.is_answering() && view.invitation(0).and_then(|i| i.reply()).is_some()
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("invitation-status-0").label(), Some("Du hast zugesagt."));
+    })
+    .unwrap();
+    let events = state.core.cached_events(account.id).unwrap();
+    let event = events.iter().find(|e| e.title() == title).expect("the meeting is in the calendar");
+    assert_eq!(event.location(), "Raum 4");
+
+    let (core, id) = (state.core.clone(), event.id.clone());
+    futures_block_on(state.run(async move { core.delete_event(&account, &id).await.unwrap() }));
+}

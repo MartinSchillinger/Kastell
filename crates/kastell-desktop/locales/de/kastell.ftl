@@ -400,3 +400,20 @@ crypto-source-contact = aus den Kontakten
 crypto-source-autocrypt = per Autocrypt mitgeschickt
 crypto-source-wkd = Web Key Directory
 crypto-source-message = aus einer Nachricht
+
+## Meeting invitations
+invitation-title = Einladung
+invitation-when = Wann
+invitation-where = Wo
+invitation-organizer = Von
+invitation-open = Noch nicht beantwortet.
+invitation-accepted = Du hast zugesagt.
+invitation-tentative = Du hast mit Vielleicht geantwortet.
+invitation-declined = Du hast abgesagt.
+invitation-cancelled = Der Termin wurde abgesagt.
+invitation-update = Antwort auf einen Termin.
+invitation-not-for-me = Die Einladung ist nicht an dieses Konto gerichtet.
+invitation-accept = Zusagen
+invitation-maybe = Vielleicht
+invitation-decline = Absagen
+invitation-remove = Aus dem Kalender entfernen

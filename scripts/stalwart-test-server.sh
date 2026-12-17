@@ -12,6 +12,7 @@ IMAGE=${STALWART_IMAGE:-stalwartlabs/stalwart:v1}
 ADMIN_PW=kastell-bootstrap-pw
 USER_NAME=martin
 USER_PW=kastell-test-pw
+PEER_NAME=bea
 DOMAIN=kastell.test
 
 if [[ "${1:-start}" == "stop" ]]; then
@@ -53,12 +54,16 @@ domain_id=$(jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:j
   "methodCalls":[["x:Domain/query",{},"a"]]}' |
   python3 -c 'import json,sys; print(json.load(sys.stdin)["methodResponses"][0][1]["ids"][0])')
 
-jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
-  "methodCalls":[["x:Account/set",{"create":{"u":{"@type":"User","name":"'"$USER_NAME"'",
-  "domainId":"'"$domain_id"'","credentials":{"0":{"@type":"Password","secret":"'"$USER_PW"'"}}}}},"c1"]]}' >/dev/null
+# The second user organizes meetings in the invitation tests.
+for name in "$USER_NAME" "$PEER_NAME"; do
+  jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
+    "methodCalls":[["x:Account/set",{"create":{"u":{"@type":"User","name":"'"$name"'",
+    "domainId":"'"$domain_id"'","credentials":{"0":{"@type":"Password","secret":"'"$USER_PW"'"}}}}},"c1"]]}' >/dev/null
+done
 
 cat <<VARS
 KASTELL_TEST_JMAP_URL=https://localhost/.well-known/jmap
 KASTELL_TEST_EMAIL=$USER_NAME@$DOMAIN
 KASTELL_TEST_PASSWORD=$USER_PW
+KASTELL_TEST_PEER_EMAIL=$PEER_NAME@$DOMAIN
 VARS

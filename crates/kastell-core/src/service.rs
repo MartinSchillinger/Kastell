@@ -15,7 +15,8 @@ use crate::crypto::pgp_mime::{
 use crate::discovery::Discovery;
 use crate::jmap::{
     Address, AddressBook, Calendar, Contact, ContactDraft, Credentials, Email, Event, EventDraft, Filters, Identity,
-    JmapClient, Mailbox, MailboxRole, Rule, SentMessage, Vacation, default_address_book, default_calendar, keyword,
+    Invitation, JmapClient, Mailbox, MailboxRole, Reply, Rule, SentMessage, Vacation, default_address_book,
+    default_calendar, keyword,
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
@@ -774,6 +775,48 @@ impl Kastell {
 
     pub async fn save_filters(&self, account: &Account, rules: &[Rule]) -> Result<()> {
         self.connect(account).await?.save_filters(rules).await
+    }
+
+    /// The meeting invitation in an email, if it carries one the server
+    /// can read.
+    pub async fn invitation(&self, account: &Account, email: &Email) -> Result<Option<Invitation>> {
+        let Some(blob) = crate::jmap::invitation_part(email).and_then(|p| p.blob_id.clone()) else { return Ok(None) };
+        let client = self.connect(account).await?;
+        if client.calendars_account_id().is_err() {
+            return Ok(None);
+        }
+        client.invitation(&blob, &account.email.to_string()).await
+    }
+
+    /// Answers an invitation (see [`JmapClient::answer_invitation`]): new
+    /// events go to the default calendar. Returns the invitation as it now
+    /// stands.
+    pub async fn answer_invitation(
+        &self,
+        account: &Account,
+        invitation: &Invitation,
+        reply: Reply,
+    ) -> Result<Invitation> {
+        let client = self.connect(account).await?;
+        let mut calendars = self.store().calendars(account.id)?;
+        if calendars.is_empty() {
+            calendars = client.calendars().await?;
+        }
+        let calendar_id = default_calendar(&calendars).map(|c| c.id.clone()).unwrap_or_default();
+        let id = client.answer_invitation(invitation, reply, &calendar_id).await?;
+        let event = client.events(std::slice::from_ref(&id)).await?.into_iter().next();
+        if let Some(event) = &event {
+            self.store().save_events(account.id, std::slice::from_ref(event))?;
+        }
+        Ok(Invitation { existing: event, ..invitation.clone() })
+    }
+
+    /// Removes a cancelled meeting from the calendar.
+    pub async fn remove_cancelled_meeting(&self, account: &Account, invitation: &Invitation) -> Result<Invitation> {
+        if let Some(event) = &invitation.existing {
+            self.delete_event(account, &event.id).await?;
+        }
+        Ok(Invitation { existing: None, ..invitation.clone() })
     }
 
     pub async fn delete_event(&self, account: &Account, id: &str) -> Result<()> {

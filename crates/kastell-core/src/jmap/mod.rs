@@ -9,6 +9,7 @@ mod client;
 mod contact;
 mod email;
 mod filters;
+mod invitation;
 mod mailbox;
 mod push;
 mod session;
@@ -24,6 +25,7 @@ pub use contact::{
 };
 pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, format_addresses, keyword};
 pub use filters::{Filters, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, parse_script, script};
+pub use invitation::{Invitation, Method, Reply, invitation_part};
 pub use mailbox::{Mailbox, MailboxRole, sort_for_display, tree as mailbox_tree};
 pub use push::{SseEvent, SseParser, StateChange};
 pub use session::{Session, SessionAccount};
@@ -35,6 +37,7 @@ pub mod capability {
     pub const MAIL: &str = "urn:ietf:params:jmap:mail";
     pub const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
     pub const CALENDARS: &str = "urn:ietf:params:jmap:calendars";
+    pub const CALENDARS_PARSE: &str = "urn:ietf:params:jmap:calendars:parse";
     pub const CONTACTS: &str = "urn:ietf:params:jmap:contacts";
     pub const SIEVE: &str = "urn:ietf:params:jmap:sieve";
     pub const VACATION: &str = "urn:ietf:params:jmap:vacationresponse";

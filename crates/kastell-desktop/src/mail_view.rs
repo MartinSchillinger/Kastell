@@ -6,7 +6,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme, Icon, Sizable};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
     Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
@@ -17,7 +17,7 @@ use std::collections::HashMap;
 use kastell_core::account::Account;
 use kastell_core::crypto::pgp_mime::Opened;
 use kastell_core::html::RemoteImages;
-use kastell_core::jmap::{Address, Contact, Email, Mailbox, MailboxRole, keyword};
+use kastell_core::jmap::{Address, Contact, Email, Invitation, Mailbox, MailboxRole, Method, Reply, keyword};
 use kastell_core::list_view::{ListOptions, QuickFilter};
 use kastell_core::store::ListingEntry;
 
@@ -41,6 +41,10 @@ pub struct OpenThread {
     pub remote_images: RemoteImages,
     /// Signed or encrypted messages, by email id, as far as they are opened.
     pub protected: HashMap<String, Protected>,
+    /// Meeting invitations, by email id, as far as they are read.
+    pub invitations: HashMap<String, Invitation>,
+    /// The email whose invitation is being answered.
+    pub answering: Option<String>,
 }
 
 /// A signed or encrypted message of the open conversation.
@@ -53,7 +57,14 @@ pub enum Protected {
 
 impl OpenThread {
     pub fn new(thread_id: String, emails: Vec<Email>) -> Self {
-        Self { thread_id, emails, remote_images: RemoteImages::Block, protected: HashMap::new() }
+        Self {
+            thread_id,
+            emails,
+            remote_images: RemoteImages::Block,
+            protected: HashMap::new(),
+            invitations: HashMap::new(),
+            answering: None,
+        }
     }
 
     /// The emails as the reader shows them: opened messages decrypted.
@@ -77,6 +88,8 @@ pub enum MailViewEvent {
     Changed,
     /// Show the contact of this address, or start one.
     ShowContact(Address),
+    /// An invitation was answered: the calendar changed.
+    CalendarChanged,
 }
 
 /// The cached listing of a mailbox, narrowed to the quick filter, for
@@ -1079,6 +1092,7 @@ impl MailView {
                         let pending = this.pending_reply.take_if(|(id, _)| *id == thread_id).map(|(_, kind)| kind);
                         this.thread = Some(OpenThread::new(thread_id, emails));
                         this.open_protected(cx);
+                        this.read_invitations(cx);
                         if let Some(kind) = pending {
                             this.answer(kind, cx);
                         }
@@ -1344,6 +1358,86 @@ impl MailView {
             })
             .detach();
         }
+    }
+
+    /// Reads the meeting invitations of the open conversation in the background.
+    fn read_invitations(&mut self, cx: &mut Context<Self>) {
+        let Some(thread) = &self.thread else { return };
+        let state = cx.global::<AppState>().clone();
+        for email in thread.emails.iter().filter(|email| kastell_core::jmap::invitation_part(email).is_some()) {
+            let core = state.core.clone();
+            let account = self.account.clone();
+            let (email, thread_id) = (email.clone(), thread.thread_id.clone());
+            let task = state.run(async move { core.invitation(&account, &email).await.map(|i| (email.id, i)) });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                this.update(cx, |this, cx| {
+                    let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) else { return };
+                    match result {
+                        Ok((id, Some(invitation))) => {
+                            thread.invitations.insert(id, invitation);
+                        }
+                        Ok((_, None)) => {}
+                        // Without the card the attachment is still there.
+                        Err(error) => tracing::warn!(%error, "could not read an invitation"),
+                    }
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// The meeting invitation in a message of the open conversation.
+    pub fn invitation(&self, message: usize) -> Option<&Invitation> {
+        let thread = self.thread.as_ref()?;
+        thread.invitations.get(&thread.emails.get(message)?.id)
+    }
+
+    /// Whether an answer to an invitation is on its way.
+    pub fn is_answering(&self) -> bool {
+        self.thread.as_ref().is_some_and(|t| t.answering.is_some())
+    }
+
+    /// Answers the invitation in a message (`None` removes a cancelled
+    /// meeting from the calendar).
+    pub fn answer_invitation(&mut self, message: usize, reply: Option<Reply>, cx: &mut Context<Self>) {
+        let Some(thread) = &mut self.thread else { return };
+        if thread.answering.is_some() {
+            return;
+        }
+        let Some(email) = thread.emails.get(message) else { return };
+        let Some(invitation) = thread.invitations.get(&email.id).cloned() else { return };
+        let (id, thread_id) = (email.id.clone(), thread.thread_id.clone());
+        thread.answering = Some(id.clone());
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move {
+            match reply {
+                Some(reply) => core.answer_invitation(&account, &invitation, reply).await,
+                None => core.remove_cancelled_meeting(&account, &invitation).await,
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) else { return };
+                thread.answering = None;
+                match result {
+                    Ok(invitation) => {
+                        thread.invitations.insert(id, invitation);
+                        this.error = None;
+                        cx.emit(MailViewEvent::CalendarChanged);
+                    }
+                    Err(error) => this.error = Some(error.to_string()),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// How a message is protected, for the line above its text.
@@ -1861,11 +1955,100 @@ impl MailView {
             .into_any_element()
     }
 
+    /// The card of a meeting invitation, with the buttons to answer it.
+    fn render_invitation(invitation: &Invitation, index: usize, answering: bool, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let language = cx.global::<I18n>().language().to_owned();
+        let event = invitation.existing.as_ref().unwrap_or(&invitation.event);
+        let when = reader::meeting_time(event, &language, &TimeZone::system());
+        let location = event.location();
+        let organizer = invitation
+            .organizer()
+            .map(|(name, email)| if name.is_empty() { email } else { format!("{name} <{email}>") })
+            .unwrap_or_default();
+        let status = t(cx, reader::invitation_status_key(invitation));
+        let reply = invitation.reply();
+        let answer = |id: &str, key: &str, icon: IconName, choice: Reply, cx: &mut Context<Self>| {
+            Button::new(SharedString::from(format!("{id}-{index}")))
+                .small()
+                .outline()
+                .icon(icon)
+                .label(t(cx, key))
+                .toggled(reply == Some(choice))
+                .disabled(answering)
+                .on_click(cx.listener(move |this, _, _, cx| this.answer_invitation(index, Some(choice), cx)))
+        };
+        let mut buttons = Vec::new();
+        if invitation.is_open() {
+            buttons.push(answer("invitation-accept", "invitation-accept", IconName::Check, Reply::Accepted, cx));
+            buttons.push(answer("invitation-tentative", "invitation-maybe", IconName::Info, Reply::Tentative, cx));
+            buttons.push(answer("invitation-decline", "invitation-decline", IconName::Close, Reply::Declined, cx));
+        }
+        if invitation.method == Method::Cancel && invitation.existing.is_some() {
+            buttons.push(
+                Button::new(SharedString::from(format!("invitation-remove-{index}")))
+                    .small()
+                    .outline()
+                    .icon(IconName::Trash)
+                    .label(t(cx, "invitation-remove"))
+                    .disabled(answering)
+                    .on_click(cx.listener(move |this, _, _, cx| this.answer_invitation(index, None, cx))),
+            );
+        }
+        let line = |label: SharedString, value: String| {
+            (!value.is_empty()).then(|| {
+                div()
+                    .flex()
+                    .gap_2()
+                    .text_sm()
+                    .child(div().w(px(90.)).flex_none().text_color(theme.muted_foreground).child(label))
+                    .child(div().min_w_0().child(value))
+            })
+        };
+        div()
+            .id(SharedString::from(format!("invitation-{index}")))
+            .role(Role::Group)
+            .test_support()
+            .aria_label(SharedString::from(format!("{}: {}", t(cx, "invitation-title"), event.title())))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p_4()
+            .rounded_lg()
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.secondary)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(Icon::new(IconName::Calendar).text_color(theme.primary))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(event.title())),
+            )
+            .children(line(t(cx, "invitation-when"), when))
+            .children(line(t(cx, "invitation-where"), location))
+            .children(line(t(cx, "invitation-organizer"), organizer))
+            .child(
+                div()
+                    .id(SharedString::from(format!("invitation-status-{index}")))
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(status.clone())
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(status),
+            )
+            .when(!buttons.is_empty(), |el| el.child(div().flex().flex_wrap().gap_2().children(buttons)))
+            .into_any_element()
+    }
+
     fn render_message(
         view: MessageView,
         email: &Email,
         contact: Option<Contact>,
         protection: Option<AnyElement>,
+        invitation: Option<AnyElement>,
         index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1980,6 +2163,7 @@ impl MailView {
                     ))),
             )
             .children(protection)
+            .children(invitation)
             .child(body)
             .children(attachments)
             .child(actions)
@@ -2036,6 +2220,9 @@ impl MailView {
         let toolbar = self.render_toolbar(thread, cx);
         let protections: Vec<Option<Protected>> =
             thread.emails.iter().map(|e| thread.protected.get(&e.id).cloned()).collect();
+        let invitations: Vec<Option<Invitation>> =
+            thread.emails.iter().map(|e| thread.invitations.get(&e.id).cloned()).collect();
+        let answering = thread.answering.is_some();
         let emails = shown;
         let messages: Vec<AnyElement> = views
             .into_iter()
@@ -2045,7 +2232,8 @@ impl MailView {
                 let contact =
                     contact_for(&self.contacts, email.sender().map(|a| a.email.as_str()).unwrap_or("")).cloned();
                 let protection = protections[i].as_ref().map(|p| Self::render_protection(p, i, cx));
-                Self::render_message(view, email, contact, protection, i, cx)
+                let invitation = invitations[i].as_ref().map(|inv| Self::render_invitation(inv, i, answering, cx));
+                Self::render_message(view, email, contact, protection, invitation, i, cx)
             })
             .collect();
         div()

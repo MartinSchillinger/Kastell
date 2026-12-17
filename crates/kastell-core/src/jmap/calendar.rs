@@ -630,7 +630,7 @@ impl JmapClient {
     }
 }
 
-fn set_error(error: &Value) -> Error {
+pub(super) fn set_error(error: &Value) -> Error {
     Error::Jmap {
         kind: error["type"].as_str().unwrap_or("serverFail").to_owned(),
         description: error["description"].as_str().unwrap_or_default().to_owned(),
