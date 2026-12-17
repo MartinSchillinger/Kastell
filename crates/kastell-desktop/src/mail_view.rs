@@ -12,7 +12,10 @@ use gpui_kit::{
     Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
+use std::collections::HashMap;
+
 use kastell_core::account::Account;
+use kastell_core::crypto::pgp_mime::Opened;
 use kastell_core::html::RemoteImages;
 use kastell_core::jmap::{Address, Contact, Email, Mailbox, MailboxRole, keyword};
 use kastell_core::list_view::{ListOptions, QuickFilter};
@@ -36,6 +39,34 @@ pub struct OpenThread {
     pub thread_id: String,
     pub emails: Vec<Email>,
     pub remote_images: RemoteImages,
+    /// Signed or encrypted messages, by email id, as far as they are opened.
+    pub protected: HashMap<String, Protected>,
+}
+
+/// A signed or encrypted message of the open conversation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Protected {
+    Opening,
+    Opened(Opened),
+    Failed(String),
+}
+
+impl OpenThread {
+    pub fn new(thread_id: String, emails: Vec<Email>) -> Self {
+        Self { thread_id, emails, remote_images: RemoteImages::Block, protected: HashMap::new() }
+    }
+
+    /// The emails as the reader shows them: opened messages decrypted.
+    pub fn shown(&self) -> Vec<Email> {
+        self.emails.iter().map(|email| self.shown_email(email)).collect()
+    }
+
+    fn shown_email(&self, email: &Email) -> Email {
+        match self.protected.get(&email.id) {
+            Some(Protected::Opened(opened)) => reader::with_opened(email, opened),
+            _ => email.clone(),
+        }
+    }
 }
 
 /// Requests for the main window.
@@ -925,7 +956,7 @@ impl MailView {
     /// which replies and forwards refer to.
     fn latest_message(&self) -> Option<Email> {
         let thread = self.thread.as_ref()?;
-        thread.emails.iter().rev().find(|e| !e.has_keyword(keyword::DRAFT)).cloned()
+        thread.emails.iter().rev().find(|e| !e.has_keyword(keyword::DRAFT)).map(|e| thread.shown_email(e))
     }
 
     /// Answers the open conversation (keyboard and command palette).
@@ -1046,7 +1077,8 @@ impl MailView {
                             entry.email.keywords.insert(kastell_core::jmap::keyword::SEEN.into(), true);
                         }
                         let pending = this.pending_reply.take_if(|(id, _)| *id == thread_id).map(|(_, kind)| kind);
-                        this.thread = Some(OpenThread { thread_id, emails, remote_images: RemoteImages::Block });
+                        this.thread = Some(OpenThread::new(thread_id, emails));
+                        this.open_protected(cx);
                         if let Some(kind) = pending {
                             this.answer(kind, cx);
                         }
@@ -1267,7 +1299,57 @@ impl MailView {
 
     /// An attachment of the open conversation: message, then attachment index.
     fn attachment(&self, message: usize, index: usize) -> Option<kastell_core::jmap::BodyPart> {
-        self.thread.as_ref()?.emails.get(message)?.attachments.get(index).cloned()
+        let thread = self.thread.as_ref()?;
+        thread.shown_email(thread.emails.get(message)?).attachments.get(index).cloned()
+    }
+
+    /// The bytes of an attachment of an opened (decrypted) message.
+    fn opened_attachment(&self, message: usize, index: usize) -> Option<Vec<u8>> {
+        let thread = self.thread.as_ref()?;
+        match thread.protected.get(&thread.emails.get(message)?.id)? {
+            Protected::Opened(opened) => Some(opened.attachments.get(index)?.data.clone()),
+            _ => None,
+        }
+    }
+
+    /// Decrypts and checks the signed or encrypted messages of the open
+    /// conversation in the background.
+    fn open_protected(&mut self, cx: &mut Context<Self>) {
+        let Some(thread) = &mut self.thread else { return };
+        let state = cx.global::<AppState>().clone();
+        for email in thread.emails.iter().filter(|email| kastell_core::crypto::looks_protected(email)) {
+            thread.protected.insert(email.id.clone(), Protected::Opening);
+            let core = state.core.clone();
+            let account = self.account.clone();
+            let (email, thread_id) = (email.clone(), thread.thread_id.clone());
+            let id = email.id.clone();
+            let task = state.run(async move { core.open_protected(&account, &email).await });
+            cx.spawn(async move |this, cx| {
+                let result = task.await;
+                this.update(cx, |this, cx| {
+                    let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) else { return };
+                    let state = match result {
+                        Ok(Some(opened)) => Protected::Opened(opened),
+                        Ok(None) => {
+                            thread.protected.remove(&id);
+                            cx.notify();
+                            return;
+                        }
+                        Err(error) => Protected::Failed(error.to_string()),
+                    };
+                    thread.protected.insert(id, state);
+                    cx.notify();
+                })
+                .ok();
+            })
+            .detach();
+        }
+    }
+
+    /// How a message is protected, for the line above its text.
+    pub fn protection(&self, message: usize) -> Option<&Protected> {
+        let thread = self.thread.as_ref()?;
+        thread.protected.get(&thread.emails.get(message)?.id)
     }
 
     /// Downloads an attachment and hands the bytes to `done` on the UI thread.
@@ -1279,8 +1361,12 @@ impl MailView {
         done: impl FnOnce(&mut Self, String, Vec<u8>, &mut Context<Self>) + 'static,
     ) {
         let Some(part) = self.attachment(message, index) else { return };
-        let Some(blob) = part.blob_id.clone() else { return };
         let name = attachment_file_name(&part);
+        if let Some(bytes) = self.opened_attachment(message, index) {
+            done(self, name, bytes, cx);
+            return;
+        }
+        let Some(blob) = part.blob_id.clone() else { return };
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
@@ -1304,7 +1390,11 @@ impl MailView {
     /// Opens an attachment in the app the system uses for its type. The
     /// file goes to a folder of its own in the temporary directory.
     pub fn open_attachment(&mut self, message: usize, index: usize, cx: &mut Context<Self>) {
-        let blob = self.attachment(message, index).and_then(|p| p.blob_id).unwrap_or_default();
+        let blob = self.attachment(message, index).and_then(|p| p.blob_id).unwrap_or_else(|| {
+            // Decrypted attachments have no blob; keep them apart per message.
+            let id = self.thread.as_ref().and_then(|t| t.emails.get(message)).map(|e| e.id.clone());
+            format!("{}-{index}", id.unwrap_or_default())
+        });
         self.download_attachment(message, index, cx, move |this, name, bytes, cx| {
             let dir = std::env::temp_dir().join("kastell-attachments").join(safe_file_name(&blob));
             let path = dir.join(name);
@@ -1737,10 +1827,45 @@ impl MailView {
         )
     }
 
+    /// The line that says whether a message is encrypted and who signed it.
+    fn render_protection(protected: &Protected, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (icon, text, color) = match protected {
+            Protected::Opening => (IconName::Lock, t(cx, "crypto-opening"), theme.muted_foreground),
+            Protected::Failed(details) => {
+                (IconName::ShieldAlert, t_args(cx, "crypto-failed", &[("details", details)]), theme.danger)
+            }
+            Protected::Opened(opened) => {
+                let (key, detail) = reader::protection_text(opened);
+                let color = match opened.signature {
+                    kastell_core::crypto::SignatureStatus::Bad => theme.danger,
+                    kastell_core::crypto::SignatureStatus::UnknownKey { .. } => theme.warning,
+                    _ => theme.success,
+                };
+                let icon = if opened.encrypted { IconName::Lock } else { IconName::ShieldCheck };
+                (icon, t_args(cx, key, &[("signer", &detail)]), color)
+            }
+        };
+        div()
+            .id(SharedString::from(format!("protection-{index}")))
+            .role(Role::Status)
+            .test_support()
+            .aria_label(text.clone())
+            .flex()
+            .items_center()
+            .gap_2()
+            .text_sm()
+            .text_color(color)
+            .child(Icon::new(icon).small())
+            .child(div().min_w_0().child(text))
+            .into_any_element()
+    }
+
     fn render_message(
         view: MessageView,
         email: &Email,
         contact: Option<Contact>,
+        protection: Option<AnyElement>,
         index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1854,6 +1979,7 @@ impl MailView {
                         &TimeZone::system(),
                     ))),
             )
+            .children(protection)
             .child(body)
             .children(attachments)
             .child(actions)
@@ -1878,8 +2004,8 @@ impl MailView {
                 .child(t(cx, "reader-empty"))
                 .into_any_element();
         };
-        let views: Vec<MessageView> =
-            thread.emails.iter().map(|e| reader::message_view(e, thread.remote_images)).collect();
+        let shown = thread.shown();
+        let views: Vec<MessageView> = shown.iter().map(|e| reader::message_view(e, thread.remote_images)).collect();
         let blocked: usize = views.iter().map(MessageView::blocked_images).sum();
         let banner = (blocked > 0).then(|| {
             let text = t_args(cx, "reader-images-blocked", &[("count", &blocked.to_string())]);
@@ -1906,9 +2032,11 @@ impl MailView {
                         .on_click(cx.listener(|this, _, _, cx| this.load_remote_images(cx))),
                 )
         });
-        let subject = reader::thread_subject(&thread.emails);
+        let subject = reader::thread_subject(&shown);
         let toolbar = self.render_toolbar(thread, cx);
-        let emails = thread.emails.clone();
+        let protections: Vec<Option<Protected>> =
+            thread.emails.iter().map(|e| thread.protected.get(&e.id).cloned()).collect();
+        let emails = shown;
         let messages: Vec<AnyElement> = views
             .into_iter()
             .zip(&emails)
@@ -1916,7 +2044,8 @@ impl MailView {
             .map(|(i, (view, email))| {
                 let contact =
                     contact_for(&self.contacts, email.sender().map(|a| a.email.as_str()).unwrap_or("")).cloned();
-                Self::render_message(view, email, contact, i, cx)
+                let protection = protections[i].as_ref().map(|p| Self::render_protection(p, i, cx));
+                Self::render_message(view, email, contact, protection, i, cx)
             })
             .collect();
         div()

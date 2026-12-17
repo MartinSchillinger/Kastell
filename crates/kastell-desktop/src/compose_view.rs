@@ -7,6 +7,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -110,6 +111,10 @@ pub struct ComposeView {
     /// Bumped on every change, so a save knows whether it is still current.
     revision: u64,
     autosave: Option<Task<()>>,
+    /// Whether the account has an OpenPGP key to sign and decrypt with.
+    has_key: bool,
+    /// Recipients without a public key, while encryption is on.
+    missing_keys: Vec<String>,
     to: Entity<InputState>,
     cc: Entity<InputState>,
     bcc: Entity<InputState>,
@@ -151,6 +156,8 @@ impl ComposeView {
             saved: false,
             revision: 0,
             autosave: None,
+            has_key: false,
+            missing_keys: Vec::new(),
             to,
             cc,
             bcc,
@@ -230,7 +237,13 @@ impl ComposeView {
             forward_header: i18n.t("compose-forward-header"),
         };
         let language = i18n.language();
-        let draft = match self.mode.take().unwrap_or(ComposeMode::New) {
+        self.has_key = matches!(cx.global::<AppState>().core.openpgp_key(self.account.id), Ok(Some(_)));
+        let answers_encrypted = matches!(
+            &self.mode,
+            Some(ComposeMode::Reply { original, .. } | ComposeMode::Forward(original))
+                if original.has_keyword(crate::reader::DECRYPTED)
+        );
+        let mut draft = match self.mode.take().unwrap_or(ComposeMode::New) {
             ComposeMode::New => Draft::new(&identity),
             ComposeMode::To(recipients) => Draft { to: recipients, ..Draft::new(&identity) },
             ComposeMode::Mailto(link) => {
@@ -250,6 +263,11 @@ impl ComposeView {
             }
             ComposeMode::Restore(draft) => *draft,
         };
+        if answers_encrypted && self.has_key {
+            // An encrypted message is answered encrypted.
+            draft.sign = true;
+            draft.encrypt = true;
+        }
         self.show_cc = !draft.cc.is_empty() || !draft.bcc.is_empty();
         let fields = [
             (&self.to, format_addresses(&draft.to)),
@@ -411,6 +429,7 @@ impl ComposeView {
         if self.status != Status::Editing {
             return;
         }
+        self.check_keys(cx);
         self.revision += 1;
         self.saved = false;
         let timer = cx.background_executor().timer(AUTOSAVE_DELAY);
@@ -458,6 +477,40 @@ impl ComposeView {
         cx.notify();
     }
 
+    pub fn has_key(&self) -> bool {
+        self.has_key
+    }
+
+    pub fn missing_keys(&self) -> &[String] {
+        &self.missing_keys
+    }
+
+    /// Signs the message with the account's OpenPGP key, or not.
+    pub fn set_sign(&mut self, sign: bool, cx: &mut Context<Self>) {
+        self.draft.sign = sign && self.has_key;
+        self.changed(cx);
+    }
+
+    /// Encrypts the message to every recipient, or not. Encrypted messages
+    /// are signed too.
+    pub fn set_encrypt(&mut self, encrypt: bool, cx: &mut Context<Self>) {
+        self.draft.encrypt = encrypt && self.has_key;
+        if self.draft.encrypt {
+            self.draft.sign = true;
+        }
+        self.changed(cx);
+    }
+
+    /// Looks up which recipients have no public key yet.
+    fn check_keys(&mut self, cx: &mut Context<Self>) {
+        self.missing_keys = if self.draft.encrypt {
+            let draft = self.current_draft(cx);
+            cx.global::<AppState>().core.missing_certificates(&draft).unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+    }
+
     /// Checks the recipients and sends the message.
     pub fn send(&mut self, cx: &mut Context<Self>) {
         if self.status != Status::Editing || self.uploading > 0 {
@@ -477,6 +530,12 @@ impl ComposeView {
         let draft = self.current_draft(cx);
         if !draft.has_recipients() {
             self.error = Some(t(cx, "error-no-recipients"));
+            cx.notify();
+            return;
+        }
+        self.check_keys(cx);
+        if !self.missing_keys.is_empty() {
+            self.error = Some(t_args(cx, "crypto-missing-keys", &[("addresses", &self.missing_keys.join(", "))]));
             cx.notify();
             return;
         }
@@ -751,6 +810,17 @@ impl Render for ComposeView {
                 .children(self.render_suggestions(Field::Bcc, cx))
         });
         let to_suggestions = self.render_suggestions(Field::To, cx);
+        let missing_keys = (!self.missing_keys.is_empty()).then(|| {
+            let text = t_args(cx, "crypto-missing-keys", &[("addresses", &self.missing_keys.join(", "))]);
+            div()
+                .id("compose-missing-keys")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(text.clone())
+                .text_sm()
+                .text_color(cx.theme().warning)
+                .child(text)
+        });
         let cc_toggle = (!self.show_cc).then(|| {
             Button::new("compose-show-cc").ghost().label(t(cx, "compose-show-cc")).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -828,6 +898,7 @@ impl Render for ComposeView {
                     ),
             )
             .children(self.render_attachments(cx))
+            .children(missing_keys)
             .children(error)
             .child(
                 div()
@@ -836,10 +907,45 @@ impl Render for ComposeView {
                     .justify_between()
                     .gap_2()
                     .child(
-                        Button::new("compose-attach")
-                            .label(t(cx, "compose-attach"))
-                            .disabled(!editing)
-                            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Button::new("compose-attach")
+                                    .label(t(cx, "compose-attach"))
+                                    .disabled(!editing)
+                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                            )
+                            .child(
+                                Button::new("compose-sign")
+                                    .ghost()
+                                    .icon(IconName::ShieldCheck)
+                                    .label(t(cx, "compose-sign"))
+                                    .tooltip(t(cx, if self.has_key { "compose-sign-hint" } else { "compose-no-key" }))
+                                    .toggled(self.draft.sign)
+                                    .disabled(!editing || !self.has_key || self.draft.encrypt)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let sign = !this.draft.sign;
+                                        this.set_sign(sign, cx);
+                                    })),
+                            )
+                            .child(
+                                Button::new("compose-encrypt")
+                                    .ghost()
+                                    .icon(IconName::Lock)
+                                    .label(t(cx, "compose-encrypt"))
+                                    .tooltip(t(
+                                        cx,
+                                        if self.has_key { "compose-encrypt-hint" } else { "compose-no-key" },
+                                    ))
+                                    .toggled(self.draft.encrypt)
+                                    .disabled(!editing || !self.has_key)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let encrypt = !this.draft.encrypt;
+                                        this.set_encrypt(encrypt, cx);
+                                    })),
+                            ),
                     )
                     .child(
                         div().flex().items_center().gap_3().children(status).child(

@@ -36,3 +36,13 @@ impl SignatureStatus {
         matches!(self, Self::Valid { emails, .. } if emails.contains(&email))
     }
 }
+
+/// Whether an email (as JMAP describes it) is signed or encrypted with
+/// OpenPGP, so that it is worth downloading and opening.
+pub fn looks_protected(email: &crate::jmap::Email) -> bool {
+    let pgp_part = email.attachments.iter().any(|part| {
+        let media_type = part.media_type.to_ascii_lowercase();
+        media_type == "application/pgp-encrypted" || media_type == "application/pgp-signature"
+    });
+    pgp_part || email.text().is_some_and(|text| text.contains("-----BEGIN PGP MESSAGE-----"))
+}

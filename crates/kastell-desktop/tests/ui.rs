@@ -2356,3 +2356,164 @@ fn context_menus_for_mail_and_folders(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| find(&main, cx, &renamed).is_none() && main.read(cx).folder_dialog().is_none()));
 }
+
+/// An OpenPGP key is created in the settings; a message to oneself goes out
+/// encrypted, opens decrypted in the reader, and is answered encrypted.
+#[gpui_kit::test]
+fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
+    use kastell_desktop::encryption_settings::Notice;
+    use kastell_desktop::mail_view::Protected;
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let subject = format!("Vertraulich {tag}");
+    let dir = tempfile::tempdir().unwrap();
+    let (window, main) = open_main_window_with(cx, state.clone());
+    let encryption = |main: &Entity<MainWindow>, cx: &gpui_kit::App| {
+        main.read(cx).settings_view().unwrap().read(cx).encryption_view().cloned().unwrap()
+    };
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-encryption", account.id)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("crypto-key").label(), Some("Dein Schlüssel"));
+        assert!(window.try_find("crypto-fingerprint").is_none());
+        window.click("crypto-create-key", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| encryption(&main, cx).read(cx).key().is_some()));
+    let fingerprint = cx.update(|cx| encryption(&main, cx).read(cx).key().unwrap().fingerprint());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let shown = window.find("crypto-fingerprint").label().unwrap().replace(' ', "");
+        assert_eq!(shown, fingerprint);
+        assert_eq!(window.find("crypto-notice").label(), Some("Der Schlüssel wurde erstellt."));
+    })
+    .unwrap();
+
+    // Public key and backup go to files; the backup needs a password.
+    let view = cx.update(|cx| encryption(&main, cx));
+    let public = dir.path().join("public.asc");
+    cx.update(|cx| view.update(cx, |view, cx| view.export_public_to(public.clone(), cx)));
+    assert!(std::fs::read_to_string(&public).unwrap().contains("BEGIN PGP PUBLIC KEY BLOCK"));
+    let backup = dir.path().join("backup.asc");
+    cx.update(|cx| view.update(cx, |view, cx| view.export_backup_to(backup.clone(), cx)));
+    cx.update(|cx| assert!(matches!(view.read(cx).notice(), Some(Notice::Failed(_)))));
+    assert!(!backup.exists());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("crypto-backup-passphrase", cx);
+        window.input("sicher-123", cx);
+    })
+    .unwrap();
+    cx.update(|cx| view.update(cx, |view, cx| view.export_backup_to(backup.clone(), cx)));
+    let saved = kastell_core::crypto::openpgp::SecretKey::parse(&std::fs::read(&backup).unwrap()).unwrap();
+    assert!(saved.unlocks_with("sicher-123"));
+
+    // Someone else's public key is imported, listed and removed again.
+    let other = kastell_core::crypto::openpgp::SecretKey::generate("Bea", "bea@kastell.test", "x").unwrap();
+    let other_file = dir.path().join("bea.asc");
+    std::fs::write(&other_file, other.certificate().armored().unwrap()).unwrap();
+    cx.update(|cx| view.update(cx, |view, cx| view.import_certificates_from(vec![other_file.clone()], cx)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("certificate-0").label(), Some("Bea <bea@kastell.test>"));
+        assert_eq!(window.find("crypto-notice").label(), Some("Importierte Schlüssel: 1"));
+        window.click("certificate-remove-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("certificate-0").is_none());
+    })
+    .unwrap();
+
+    // Writing: encryption needs keys for everyone.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("nav-mail", cx);
+        window.render_frame(cx);
+        window.click("compose-button", cx);
+    })
+    .unwrap();
+    let editing = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    };
+    wait_until(cx, editing);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_ne!(window.find("compose-encrypt").disabled(), Some(true));
+        window.click("compose-to", cx);
+        window.input(&format!("{}, bea@kastell.test", account.email), cx);
+        window.click("compose-subject", cx);
+        window.input(&subject, cx);
+        window.click("compose-body", cx);
+        window.input("Streng geheim", cx);
+        window.click("compose-encrypt", cx);
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("compose-missing-keys").label(),
+            Some("Für diese Empfänger fehlt ein öffentlicher Schlüssel: bea@kastell.test")
+        );
+        window.click("compose-send", cx);
+        window.render_frame(cx);
+        assert!(window.find("compose-error").label().unwrap().contains("bea@kastell.test"));
+        window.click("compose-to", cx);
+        window.press("ctrl-a", cx);
+        window.press("cmd-a", cx);
+        window.press("backspace", cx);
+        window.input(&account.email.to_string(), cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("compose-missing-keys").is_none());
+        window.click("compose-send", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).toast().is_some()));
+    let sent = cx.update(|cx| main.read(cx).toast().unwrap().undo.as_ref().unwrap().1.clone());
+    let email = futures_block_on(state.run({
+        let (core, account, id) = (core.clone(), account.clone(), sent.email_id.clone());
+        async move { core.email(&account, &id).await.unwrap().unwrap() }
+    }));
+    assert_eq!(email.subject.as_deref(), Some("..."), "the server never sees the subject");
+
+    // Reading: the reader decrypts and says so.
+    let inbox = futures_block_on(state.run({
+        let (core, account) = (core.clone(), account.clone());
+        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+    }));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some()));
+    let thread = email.thread_id.clone();
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread(thread, cx)));
+    wait_until(cx, |cx| {
+        cx.update(|cx| matches!(mail_view(&main, cx).read(cx).protection(0), Some(Protected::Opened(_))))
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("reader").label(), Some(subject.as_str()));
+        assert_eq!(
+            window.find("protection-0").label().map(str::to_owned),
+            Some(format!("Verschlüsselt und signiert von {}", account.email))
+        );
+    })
+    .unwrap();
+
+    // Answering an encrypted message encrypts the answer.
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.reply(false, cx)));
+    wait_until(cx, editing);
+    cx.update(|cx| {
+        let compose = main.read(cx).compose_view().unwrap().read(cx);
+        let draft = compose.current_draft(cx);
+        assert!(draft.encrypt && draft.sign);
+        assert_eq!(draft.subject, format!("Re: {subject}"));
+        assert!(draft.body.contains("> Streng geheim"));
+    });
+}

@@ -1,7 +1,9 @@
 //! Prepares a conversation for display. Pure functions, no UI.
 
+use kastell_core::crypto::SignatureStatus;
+use kastell_core::crypto::pgp_mime::Opened;
 use kastell_core::html::{RemoteImages, SafeHtml, sanitize, text_to_html};
-use kastell_core::jmap::Email;
+use kastell_core::jmap::{BodyPart, BodyValue, Email};
 
 /// The body of one message, ready to render.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,6 +69,87 @@ pub fn message_view(email: &Email, remote_images: RemoteImages) -> MessageView {
     }
 }
 
+/// A local keyword that marks an email Kastell has decrypted. It never
+/// goes to the server.
+pub const DECRYPTED: &str = "$kastell-decrypted";
+
+/// The email as the reader shows it once a signed or encrypted message has
+/// been opened: the protected subject, the decrypted bodies and the real
+/// attachments (which carry no blob id; their bytes stay in memory).
+pub fn with_opened(email: &Email, opened: &Opened) -> Email {
+    let mut shown = email.clone();
+    if let Some(subject) = &opened.subject {
+        shown.subject = Some(subject.clone());
+    }
+    shown.body_values.clear();
+    shown.text_body.clear();
+    shown.html_body.clear();
+    let part = |id: &str, media_type: &str| BodyPart {
+        part_id: Some(id.into()),
+        blob_id: None,
+        size: 0,
+        name: None,
+        media_type: media_type.into(),
+        charset: None,
+        disposition: None,
+        cid: None,
+    };
+    let value = |text: &str| BodyValue { value: text.to_owned(), is_truncated: false, is_encoding_problem: false };
+    if let Some(text) = &opened.text {
+        shown.body_values.insert("kastell-text".into(), value(text));
+        shown.text_body.push(part("kastell-text", "text/plain"));
+    }
+    if let Some(html) = &opened.html {
+        shown.body_values.insert("kastell-html".into(), value(html));
+        shown.html_body.push(part("kastell-html", "text/html"));
+    }
+    shown.attachments = opened
+        .attachments
+        .iter()
+        .map(|attachment| BodyPart {
+            part_id: None,
+            name: Some(attachment.name.clone()),
+            size: attachment.data.len() as u64,
+            disposition: Some("attachment".into()),
+            ..part("", &attachment.media_type)
+        })
+        .collect();
+    shown.has_attachment = !shown.attachments.is_empty();
+    if let Some(text) = &opened.text {
+        shown.preview = text.chars().take(256).collect();
+    }
+    if opened.encrypted {
+        shown.keywords.insert(DECRYPTED.into(), true);
+    }
+    shown
+}
+
+/// The Fluent key and arguments that describe how a message is protected.
+pub fn protection_text(opened: &Opened) -> (&'static str, String) {
+    let detail = match &opened.signature {
+        SignatureStatus::Valid { emails, fingerprint } => {
+            emails.first().cloned().unwrap_or_else(|| format_fingerprint(fingerprint))
+        }
+        SignatureStatus::UnknownKey { issuer } => issuer.as_deref().map(format_fingerprint).unwrap_or_default(),
+        SignatureStatus::Unsigned | SignatureStatus::Bad => String::new(),
+    };
+    let key = match (&opened.signature, opened.encrypted) {
+        (SignatureStatus::Valid { .. }, true) => "crypto-encrypted-signed",
+        (SignatureStatus::Valid { .. }, false) => "crypto-signed",
+        (SignatureStatus::UnknownKey { .. }, true) => "crypto-encrypted-unknown-signer",
+        (SignatureStatus::UnknownKey { .. }, false) => "crypto-unknown-signer",
+        (SignatureStatus::Bad, _) => "crypto-bad-signature",
+        (SignatureStatus::Unsigned, true) => "crypto-encrypted",
+        (SignatureStatus::Unsigned, false) => "crypto-unsigned",
+    };
+    (key, detail)
+}
+
+/// A fingerprint in groups of four, as people compare them.
+pub fn format_fingerprint(fingerprint: &str) -> String {
+    fingerprint.as_bytes().chunks(4).map(|chunk| String::from_utf8_lossy(chunk)).collect::<Vec<_>>().join(" ")
+}
+
 /// The subject of a conversation: that of its first message.
 pub fn thread_subject(emails: &[Email]) -> String {
     emails.first().and_then(|e| e.subject.clone()).unwrap_or_default()
@@ -112,6 +195,55 @@ mod tests {
         }));
         let Body::Html(html) = message_view(&e, RemoteImages::Block).body else { panic!() };
         assert!(html.html.contains("&lt;b&gt;"));
+    }
+
+    fn opened(encrypted: bool, signature: SignatureStatus) -> Opened {
+        Opened {
+            encrypted,
+            signature,
+            subject: Some("Geheim".into()),
+            text: Some("Klartext".into()),
+            html: None,
+            attachments: vec![kastell_core::crypto::pgp_mime::Attachment {
+                name: "a.txt".into(),
+                media_type: "text/plain".into(),
+                data: b"abc".to_vec(),
+            }],
+        }
+    }
+
+    #[test]
+    fn shows_opened_messages() {
+        let e = email(serde_json::json!({
+            "id": "1", "subject": "...", "blobId": "b",
+            "attachments": [{"blobId": "x", "type": "application/pgp-encrypted"},
+                            {"blobId": "y", "type": "application/octet-stream", "name": "encrypted.asc"}]
+        }));
+        let shown = with_opened(&e, &opened(true, SignatureStatus::Unsigned));
+        assert_eq!(shown.subject.as_deref(), Some("Geheim"));
+        assert_eq!(shown.text().as_deref(), Some("Klartext"));
+        assert!(shown.has_keyword(DECRYPTED));
+        assert_eq!(shown.attachments.len(), 1);
+        assert_eq!(shown.attachments[0].name.as_deref(), Some("a.txt"));
+        assert_eq!(shown.attachments[0].size, 3);
+        assert!(shown.attachments[0].blob_id.is_none());
+        let view = message_view(&shown, RemoteImages::Block);
+        let Body::Html(html) = view.body else { panic!() };
+        assert!(html.html.contains("Klartext"));
+
+        let signed_only = with_opened(&e, &opened(false, SignatureStatus::Unsigned));
+        assert!(!signed_only.has_keyword(DECRYPTED));
+    }
+
+    #[test]
+    fn describes_the_protection() {
+        let valid = SignatureStatus::Valid { fingerprint: "ABCD1234".into(), emails: vec!["a@example.org".into()] };
+        assert_eq!(protection_text(&opened(true, valid.clone())), ("crypto-encrypted-signed", "a@example.org".into()));
+        assert_eq!(protection_text(&opened(false, valid)).0, "crypto-signed");
+        let unknown = SignatureStatus::UnknownKey { issuer: Some("ABCD1234EF".into()) };
+        assert_eq!(protection_text(&opened(false, unknown)), ("crypto-unknown-signer", "ABCD 1234 EF".into()));
+        assert_eq!(protection_text(&opened(true, SignatureStatus::Bad)).0, "crypto-bad-signature");
+        assert_eq!(protection_text(&opened(true, SignatureStatus::Unsigned)).0, "crypto-encrypted");
     }
 
     #[test]

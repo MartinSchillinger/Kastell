@@ -13,6 +13,7 @@ pub mod calendar_view;
 pub mod commands;
 pub mod compose_view;
 pub mod contacts_view;
+pub mod encryption_settings;
 pub mod flow;
 pub mod format;
 pub mod i18n;

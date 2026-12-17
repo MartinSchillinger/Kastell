@@ -7,6 +7,11 @@ use url::Url;
 
 use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
 use crate::compose::{Attachment, Draft};
+use crate::crypto::keys::{Keyring, Source as KeySource, UnlockedKey};
+use crate::crypto::openpgp::Certificate;
+use crate::crypto::pgp_mime::{
+    self, Attachment as MimeAttachment, Content, Envelope, Mailbox as MimeMailbox, Opened, Protection,
+};
 use crate::discovery::Discovery;
 use crate::jmap::{
     Address, AddressBook, Calendar, Contact, ContactDraft, Credentials, Email, Event, EventDraft, Filters, Identity,
@@ -418,9 +423,14 @@ impl Kastell {
     }
 
     /// Sends a message, held back by the server for `undo_secs` seconds.
+    /// Signed or encrypted drafts are built locally and sent as they are.
     pub async fn send(&self, account: &Account, draft: &Draft, undo_secs: u32) -> Result<SentMessage> {
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
         let sent = self.mailbox_with_role(account, MailboxRole::Sent).await?;
+        if draft.sign || draft.encrypt {
+            let raw = self.protected_message(account, draft).await?;
+            return self.connect(account).await?.send_raw(raw, draft, &drafts, &sent, undo_secs).await;
+        }
         self.connect(account).await?.send(draft, &drafts, &sent, undo_secs).await
     }
 
@@ -872,6 +882,142 @@ impl Kastell {
             }
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
         }
+    }
+
+    fn keyring<T>(&self, then: impl FnOnce(&Keyring<'_>) -> Result<T>) -> Result<T> {
+        let store = self.store();
+        then(&Keyring::new(&store, self.secrets.as_ref()))
+    }
+
+    /// The certificate of the account's OpenPGP key in use, if it has one.
+    pub fn openpgp_key(&self, account: AccountId) -> Result<Option<Certificate>> {
+        self.keyring(|keyring| Ok(keyring.signing_key(account)?.map(|key| key.key.certificate())))
+    }
+
+    /// Creates a new OpenPGP key for the account's address.
+    pub fn create_openpgp_key(&self, account: &Account) -> Result<Certificate> {
+        let name = if account.display_name == account.email.to_string() { "" } else { &account.display_name };
+        self.keyring(|keyring| keyring.create_key(account.id, name, &account.email.to_string()))
+    }
+
+    /// Imports a secret key backup that `passphrase` unlocks.
+    pub fn import_openpgp_key(&self, account: AccountId, data: &[u8], passphrase: &str) -> Result<Certificate> {
+        self.keyring(|keyring| keyring.import_secret_key(account, data, passphrase))
+    }
+
+    /// A backup of the key in use, locked with `passphrase`.
+    pub fn export_openpgp_key(&self, account: AccountId, passphrase: &str) -> Result<String> {
+        self.keyring(|keyring| {
+            let key = keyring.signing_key(account)?.ok_or_else(|| Error::Crypto("no OpenPGP key".into()))?;
+            keyring.export_secret_key(account, &key.key.fingerprint(), passphrase)
+        })
+    }
+
+    /// Removes the key in use. Older keys of the account remain.
+    pub fn remove_openpgp_key(&self, account: AccountId, fingerprint: &str) -> Result<()> {
+        self.keyring(|keyring| {
+            keyring.remove_secret_key(fingerprint)?;
+            // Without the secret key, the own certificate is just clutter.
+            if keyring.secret_keys(account)?.iter().all(|key| key.key.fingerprint() != fingerprint) {
+                keyring.remove_certificate(fingerprint)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Imports the public keys of correspondents from a file.
+    pub fn import_certificates(&self, data: &[u8]) -> Result<Vec<Certificate>> {
+        self.keyring(|keyring| keyring.import_certificates(data, KeySource::Import))
+    }
+
+    /// Every known public key, most recently updated first.
+    pub fn certificates(&self) -> Result<Vec<Certificate>> {
+        self.keyring(|keyring| keyring.certificates())
+    }
+
+    pub fn remove_certificate(&self, fingerprint: &str) -> Result<()> {
+        self.keyring(|keyring| keyring.remove_certificate(fingerprint))
+    }
+
+    /// The recipients of a draft that have no public key to encrypt to.
+    pub fn missing_certificates(&self, draft: &Draft) -> Result<Vec<String>> {
+        self.keyring(|keyring| keyring.missing_certificates(draft.recipients().map(|a| a.email.as_str())))
+    }
+
+    /// The signed or encrypted message as it goes out, built locally.
+    async fn protected_message(&self, account: &Account, draft: &Draft) -> Result<Vec<u8>> {
+        let client = self.connect(account).await?;
+        let mut attachments = Vec::new();
+        for attachment in &draft.attachments {
+            let data = client.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
+            attachments.push(MimeAttachment {
+                name: attachment.name.clone(),
+                media_type: attachment.media_type.clone(),
+                data,
+            });
+        }
+        let mailbox = |address: &Address| MimeMailbox::new(address.name.as_deref(), &address.email);
+        let from = draft.from.as_ref().ok_or_else(|| Error::Crypto("a message needs a sender".into()))?;
+        let domain = from.email.rsplit_once('@').map_or("kastell.invalid", |(_, domain)| domain);
+        let envelope = Envelope {
+            from: Some(mailbox(from)),
+            to: draft.to.iter().map(mailbox).collect(),
+            cc: draft.cc.iter().map(mailbox).collect(),
+            subject: draft.subject.clone(),
+            message_id: format!("{}@{domain}", uuid::Uuid::new_v4()),
+            in_reply_to: draft.in_reply_to.clone(),
+            references: draft.references.clone(),
+        };
+        let content = Content { text: draft.body.clone(), html: None, attachments };
+        self.keyring(|keyring| {
+            let signer = keyring.signing_key(account.id)?;
+            if draft.encrypt {
+                let mut recipients = Vec::new();
+                let mut missing = Vec::new();
+                for address in draft.recipients().chain(std::iter::once(from)) {
+                    match keyring.certificate_for(&address.email)? {
+                        Some(certificate) => recipients.push(certificate),
+                        None if std::ptr::eq(address, from) => {}
+                        None => missing.push(address.email.clone()),
+                    }
+                }
+                if !missing.is_empty() {
+                    return Err(Error::Crypto(format!("no public key for {}", missing.join(", "))));
+                }
+                if let Some(own) = &signer {
+                    recipients.push(own.key.certificate());
+                }
+                let mut seen = std::collections::HashSet::new();
+                recipients.retain(|certificate| seen.insert(certificate.fingerprint()));
+                let recipients: Vec<&Certificate> = recipients.iter().collect();
+                let signer = signer.as_ref().filter(|_| draft.sign).map(UnlockedKey::as_pair);
+                pgp_mime::build(&envelope, &content, Protection::Encrypt { recipients: &recipients, signer })
+            } else {
+                let signer = signer.ok_or_else(|| Error::Crypto("no OpenPGP key to sign with".into()))?;
+                pgp_mime::build(
+                    &envelope,
+                    &content,
+                    Protection::Sign { key: &signer.key, passphrase: &signer.passphrase },
+                )
+            }
+        })
+    }
+
+    /// Opens a signed or encrypted email: decrypts it with the account's
+    /// keys and checks its signature. `None` if the email is not protected.
+    /// The result is not cached, so decrypted content never reaches the disk.
+    pub async fn open_protected(&self, account: &Account, email: &Email) -> Result<Option<Opened>> {
+        if !crate::crypto::looks_protected(email) {
+            return Ok(None);
+        }
+        let raw = self.connect(account).await?.download(&email.blob_id, "message/rfc822", "message.eml").await?;
+        self.keyring(|keyring| {
+            let keys = keyring.secret_keys(account.id)?;
+            let keys: Vec<_> = keys.iter().map(UnlockedKey::as_pair).collect();
+            let known = keyring.certificates()?;
+            let known: Vec<_> = known.iter().collect();
+            pgp_mime::open(&raw, &keys, &known)
+        })
     }
 
     /// Removes an account, its cache and its secrets.

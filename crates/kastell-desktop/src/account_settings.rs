@@ -16,6 +16,7 @@ use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
 use kastell_core::jmap::Identity;
 use kastell_core::mcp::Access;
 
+use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
 use crate::mail_rules::{FiltersView, VacationView};
 use crate::state::AppState;
@@ -34,6 +35,8 @@ pub enum AccountPage {
     Vacation,
     /// Rules the server applies to incoming mail.
     Filters,
+    /// OpenPGP keys for signed and encrypted mail.
+    Encryption,
     /// What AI assistants may do through MCP.
     Assistants,
     /// Account details and removing the account.
@@ -41,10 +44,11 @@ pub enum AccountPage {
 }
 
 impl AccountPage {
-    pub const ALL: [AccountPage; 5] = [
+    pub const ALL: [AccountPage; 6] = [
         AccountPage::Identities,
         AccountPage::Vacation,
         AccountPage::Filters,
+        AccountPage::Encryption,
         AccountPage::Assistants,
         AccountPage::Account,
     ];
@@ -54,6 +58,7 @@ impl AccountPage {
             AccountPage::Identities => "identities",
             AccountPage::Vacation => "vacation",
             AccountPage::Filters => "filters",
+            AccountPage::Encryption => "encryption",
             AccountPage::Assistants => "assistants",
             AccountPage::Account => "account",
         }
@@ -80,6 +85,7 @@ pub struct AccountSettingsView {
     page: AccountPage,
     vacation: Option<Entity<VacationView>>,
     filters: Option<Entity<FiltersView>>,
+    encryption: Option<Entity<EncryptionView>>,
 }
 
 impl EventEmitter<SettingsEvent> for AccountSettingsView {}
@@ -101,6 +107,7 @@ impl AccountSettingsView {
             page,
             vacation: None,
             filters: None,
+            encryption: None,
         };
         this.load(window, cx);
         this.open_page(window, cx);
@@ -132,6 +139,9 @@ impl AccountSettingsView {
             AccountPage::Filters if self.filters.is_none() => {
                 self.filters = Some(cx.new(|cx| FiltersView::new(account, window, cx)));
             }
+            AccountPage::Encryption if self.encryption.is_none() => {
+                self.encryption = Some(cx.new(|cx| EncryptionView::new(account, window, cx)));
+            }
             _ => {}
         }
     }
@@ -142,6 +152,10 @@ impl AccountSettingsView {
 
     pub fn filters_view(&self) -> Option<&Entity<FiltersView>> {
         self.filters.as_ref()
+    }
+
+    pub fn encryption_view(&self) -> Option<&Entity<EncryptionView>> {
+        self.encryption.as_ref()
     }
 
     pub fn identities(&self) -> Vec<&Identity> {
@@ -666,6 +680,10 @@ impl Render for AccountSettingsView {
             AccountPage::Filters => (
                 t(cx, "filters-title"),
                 self.filters.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),
+            ),
+            AccountPage::Encryption => (
+                t(cx, "crypto-title"),
+                self.encryption.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),
             ),
             AccountPage::Assistants => (t(cx, "mcp-title"), self.render_mcp(cx)),
             AccountPage::Account => (t(cx, "settings-account"), self.render_account_details(cx)),
