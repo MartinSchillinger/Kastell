@@ -56,6 +56,9 @@ pub enum Error {
 
     #[error("SMTP error: {0}")]
     Smtp(String),
+
+    #[error("CalDAV/CardDAV error: {0}")]
+    Dav(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

@@ -79,6 +79,9 @@ struct CachedClient {
 /// How long a fetched session is reused before it is fetched again.
 const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 
+#[path = "service_dav.rs"]
+mod dav_sync;
+
 impl Kastell {
     pub fn new(http: reqwest::Client, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
         Self {
@@ -672,7 +675,7 @@ impl Kastell {
     /// changed. Servers without contacts have none, which is no error.
     pub async fn sync_contacts(&self, account: &Account) -> Result<bool> {
         if !account.is_jmap() {
-            return Ok(false);
+            return self.sync_dav_contacts(account).await;
         }
         let mut client = self.connect(account).await?;
         if client.contacts_account_id().is_err() {
@@ -885,7 +888,7 @@ impl Kastell {
     /// the user's own calendars and those other users share with them.
     pub async fn sync_calendars(&self, account: &Account) -> Result<bool> {
         if !account.is_jmap() {
-            return Ok(false);
+            return self.sync_dav_calendars(account).await;
         }
         let mut client = self.connect(account).await?;
         if client.calendars_account_id().is_err() {
@@ -1157,6 +1160,9 @@ impl Kastell {
         owner: &str,
         changes: &[(String, CalendarChange)],
     ) -> Result<()> {
+        if !account.is_jmap() {
+            return self.update_dav_calendars(account, changes);
+        }
         let client = self.connect(account).await?.owned_by(owner);
         for (id, change) in changes {
             client.update_calendar(id, change).await?;

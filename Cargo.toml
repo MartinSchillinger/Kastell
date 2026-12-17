@@ -39,6 +39,8 @@ const-oid = { version = "0.9", features = ["db"] }
 rustls-pki-types = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink", "alloc"] }
 mail-send = { version = "0.7", default-features = false, features = ["aws_lc_rs", "tls12"] }
+roxmltree = "0.21"
+calcard = "0.3"
 async-imap = { version = "0.12", default-features = false, features = ["runtime-tokio"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }

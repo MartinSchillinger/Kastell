@@ -18,6 +18,7 @@ pub mod account;
 pub mod backend;
 pub mod compose;
 pub mod crypto;
+pub mod dav;
 pub mod discovery;
 pub mod error;
 pub mod html;
