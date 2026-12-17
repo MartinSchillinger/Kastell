@@ -205,6 +205,18 @@ impl JmapClient {
 
     /// One page of an `Email/query` with the given filter (RFC 8621, 4.4.1).
     pub async fn query_page(&self, filter: Value, position: u64, limit: u64) -> Result<EmailPage> {
+        self.query_page_with(filter, position, limit, true).await
+    }
+
+    /// Like [`Self::query_page`]; `collapse_threads` false lists every
+    /// message instead of one per conversation.
+    pub async fn query_page_with(
+        &self,
+        filter: Value,
+        position: u64,
+        limit: u64,
+        collapse_threads: bool,
+    ) -> Result<EmailPage> {
         let account = self.mail_account_id()?;
         let calls = [
             MethodCall(
@@ -213,7 +225,7 @@ impl JmapClient {
                     "accountId": account,
                     "filter": filter,
                     "sort": [{"property": "receivedAt", "isAscending": false}],
-                    "collapseThreads": true,
+                    "collapseThreads": collapse_threads,
                     "position": position,
                     "limit": limit,
                     "calculateTotal": true

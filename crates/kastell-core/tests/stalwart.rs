@@ -218,6 +218,67 @@ mod mail {
         assert!(!entry.email.is_unread(), "cache reflects the read state");
     }
 
+    /// Quick filters and the listing without conversations, in a mailbox of
+    /// its own so other tests' messages don't get in the way.
+    #[tokio::test]
+    async fn lists_with_quick_filters_and_without_grouping() {
+        use kastell_core::list_view::{ListOptions, QuickFilter};
+        let Some(server) = server() else { return };
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        let client = client(&server).await;
+        let tag = uuid_like();
+        let mail_account = client.mail_account_id().unwrap();
+        let call = MethodCall(
+            "Mailbox/set".into(),
+            json!({"accountId": mail_account, "create": {"m": {"name": format!("Liste {tag}")}}}),
+            "m".into(),
+        );
+        let responses = client.call(&[capability::CORE, capability::MAIL], &[call]).await.unwrap();
+        let mailbox = responses[0].1["created"]["m"]["id"].as_str().unwrap().to_owned();
+
+        let first_id = format!("<a{tag}@kastell.test>");
+        let first = create_email(&client, &mailbox, &format!("Liste {tag}"), "Eins", &first_id, None).await;
+        let reply = create_email(
+            &client,
+            &mailbox,
+            &format!("Re: Liste {tag}"),
+            "Zwei",
+            &format!("<b{tag}@k>"),
+            Some(&first_id),
+        )
+        .await;
+        kastell.set_read(&account, std::slice::from_ref(&reply), true).await.unwrap();
+        client.set_keyword(std::slice::from_ref(&first), keyword::FLAGGED, true).await.unwrap();
+
+        let list = |filter, grouped| {
+            let (kastell, account, mailbox) = (&kastell, &account, &mailbox);
+            async move {
+                let entries =
+                    kastell.list_mailbox(account, mailbox, ListOptions { filter, grouped }, 50).await.unwrap();
+                entries.into_iter().map(|e| (e.email.id, e.thread_size)).collect::<Vec<_>>()
+            }
+        };
+        assert_eq!(list(QuickFilter::All, true).await, vec![(reply.clone(), 2)], "one entry per conversation");
+        let single = list(QuickFilter::All, false).await;
+        assert_eq!(single.len(), 2, "every message: {single:?}");
+        assert!(single.iter().all(|(_, size)| *size == 1));
+        assert_eq!(list(QuickFilter::Unread, false).await, vec![(first.clone(), 1)]);
+        assert_eq!(list(QuickFilter::Flagged, false).await, vec![(first.clone(), 1)]);
+        assert_eq!(list(QuickFilter::Unread, true).await.len(), 1, "the conversation has an unread message");
+
+        let call = MethodCall(
+            "Mailbox/set".into(),
+            json!({"accountId": mail_account, "destroy": [mailbox], "onDestroyRemoveEmails": true}),
+            "d".into(),
+        );
+        client.call(&[capability::CORE, capability::MAIL], &[call]).await.unwrap();
+    }
+
     #[tokio::test]
     async fn searches_moves_flags_and_deletes_conversations() {
         let Some(server) = server() else { return };

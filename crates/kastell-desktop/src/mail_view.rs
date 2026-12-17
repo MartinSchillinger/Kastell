@@ -14,12 +14,14 @@ use jiff::{Timestamp, tz::TimeZone};
 use kastell_core::account::Account;
 use kastell_core::html::RemoteImages;
 use kastell_core::jmap::{Address, Contact, Email, Mailbox, MailboxRole, keyword};
+use kastell_core::list_view::{ListOptions, QuickFilter};
 use kastell_core::store::ListingEntry;
 
 use crate::a11y::Pressable;
 use crate::compose_view::ComposeMode;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
+use crate::list_settings::{Density, list_settings, update_list_settings};
 use crate::main_window::avatar;
 use crate::reader::{self, Body, MessageView};
 use crate::state::AppState;
@@ -43,6 +45,19 @@ pub enum MailViewEvent {
     Changed,
     /// Show the contact of this address, or start one.
     ShowContact(Address),
+}
+
+/// The cached listing of a mailbox, narrowed to the quick filter, for
+/// showing something right away while the server is asked.
+fn cached_listing(
+    core: &kastell_core::service::Kastell,
+    account: &Account,
+    mailbox_id: &str,
+    options: ListOptions,
+) -> Vec<ListingEntry> {
+    let mut listing = core.cached_listing(account.id, mailbox_id, PAGE_SIZE).unwrap_or_default();
+    listing.retain(|e| options.matches(&e.email));
+    listing
 }
 
 /// The preview on one line: the server keeps the line breaks and blank
@@ -103,6 +118,12 @@ pub struct MailView {
     choosing_folder: bool,
     /// The account's contacts, for the details over a sender.
     contacts: Vec<Contact>,
+    /// Quick filter and grouping of the list, as last chosen.
+    options: ListOptions,
+    density: Density,
+    view_menu_open: bool,
+    /// The message chosen in the list when it shows every message on its own.
+    selected_email: Option<String>,
     _search_subscription: Subscription,
 }
 
@@ -111,7 +132,8 @@ impl EventEmitter<MailViewEvent> for MailView {}
 impl MailView {
     pub fn new(account: Account, mailbox_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let core = cx.global::<AppState>().core.clone();
-        let listing = core.cached_listing(account.id, &mailbox_id, PAGE_SIZE).unwrap_or_default();
+        let settings = list_settings(cx);
+        let listing = cached_listing(&core, &account, &mailbox_id, settings.options);
         let mailboxes = core.cached_mailboxes(account.id).unwrap_or_default();
         let contacts = core.cached_contacts(account.id).unwrap_or_default();
         let placeholder = t(cx, "search-placeholder");
@@ -133,10 +155,18 @@ impl MailView {
             searching: None,
             choosing_folder: false,
             contacts,
+            options: settings.options,
+            density: settings.density,
+            view_menu_open: false,
+            selected_email: None,
             _search_subscription: subscription,
         };
         this.refresh(cx);
         this
+    }
+
+    pub fn is_loading(&self) -> bool {
+        self.loading
     }
 
     pub fn is_searching(&self) -> bool {
@@ -189,8 +219,48 @@ impl MailView {
     fn clear_search_results(&mut self, cx: &mut Context<Self>) {
         self.searching = None;
         let core = cx.global::<AppState>().core.clone();
-        self.listing = core.cached_listing(self.account.id, &self.mailbox_id, PAGE_SIZE).unwrap_or_default();
+        self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options);
         self.refresh(cx);
+    }
+
+    pub fn options(&self) -> ListOptions {
+        self.options
+    }
+
+    pub fn density(&self) -> Density {
+        self.density
+    }
+
+    pub fn is_view_menu_open(&self) -> bool {
+        self.view_menu_open
+    }
+
+    pub fn toggle_view_menu(&mut self, cx: &mut Context<Self>) {
+        self.view_menu_open = !self.view_menu_open;
+        cx.notify();
+    }
+
+    /// Shows the list with another quick filter or grouping, and keeps the
+    /// choice for every mailbox and the next start.
+    pub fn set_options(&mut self, options: ListOptions, cx: &mut Context<Self>) {
+        if options == self.options {
+            return;
+        }
+        self.options = options;
+        update_list_settings(cx, |settings| settings.options = options);
+        if self.searching.is_none() {
+            let core = cx.global::<AppState>().core.clone();
+            self.listing = cached_listing(&core, &self.account, &self.mailbox_id, options);
+            self.loading = true;
+            self.refresh(cx);
+        }
+        cx.notify();
+    }
+
+    pub fn set_density(&mut self, density: Density, cx: &mut Context<Self>) {
+        self.density = density;
+        update_list_settings(cx, |settings| settings.density = density);
+        cx.notify();
     }
 
     fn mailbox_with_role(&self, role: MailboxRole) -> Option<&Mailbox> {
@@ -408,6 +478,161 @@ impl MailView {
             .children(clear)
     }
 
+    /// The quick filters (all, unread, flagged) and the button for the view
+    /// options. A search lists every match, so they hide meanwhile.
+    fn render_list_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.searching.is_some() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let options = self.options;
+        let mut tabs = div()
+            .id("list-filter")
+            .role(Role::TabList)
+            .test_support()
+            .aria_label(t(cx, "list-filter"))
+            .flex()
+            .items_center()
+            .gap_1();
+        for filter in QuickFilter::ALL {
+            let active = options.filter == filter;
+            let label = t(cx, &format!("list-filter-{}", filter.as_str()));
+            tabs = tabs.child(
+                div()
+                    .id(SharedString::from(format!("list-filter-{}", filter.as_str())))
+                    .pressable(cx)
+                    .role(Role::Tab)
+                    .test_support()
+                    .aria_label(label.clone())
+                    .aria_selected(active)
+                    .px_2p5()
+                    .py_1()
+                    .rounded(theme.radius)
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(active, |el| {
+                        el.bg(theme.secondary).text_color(theme.foreground).font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!active, |el| el.text_color(theme.muted_foreground).hover(|el| el.bg(theme.list_hover)))
+                    .child(label)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.set_options(ListOptions { filter, ..this.options }, cx)),
+                    ),
+            );
+        }
+        let label = t(cx, "list-view");
+        let menu = self.view_menu_open.then(|| self.render_view_menu(cx));
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(tabs)
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            Button::new("list-view-options")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(IconName::SlidersHorizontal))
+                                .accessibility_label(label.clone())
+                                .tooltip(label)
+                                .toggled(self.view_menu_open)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_view_menu(cx))),
+                        )
+                        .children(
+                            menu.map(|menu| {
+                                gpui_kit::deferred(div().absolute().top_full().right_0().mt_1().child(menu))
+                            }),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The menu of the view options: density and grouping.
+    fn render_view_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let heading = |key: &str, cx: &mut Context<Self>| {
+            div()
+                .px_2()
+                .pt_1()
+                .pb_0p5()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(t(cx, key))
+        };
+        let item = |id: String, label: SharedString, checked: bool, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(id))
+                .pressable(cx)
+                .role(Role::MenuItemRadio)
+                .test_support()
+                .aria_label(label.clone())
+                .aria_toggled(if checked { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(30.))
+                .px_2()
+                .rounded(theme.radius)
+                .text_sm()
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.accent))
+                .child(
+                    div()
+                        .size(px(16.))
+                        .flex_none()
+                        .children(checked.then(|| Icon::new(IconName::Check).small().text_color(theme.primary))),
+                )
+                .child(label)
+        };
+        let mut menu = div()
+            .id("list-view-menu")
+            .role(Role::Menu)
+            .test_support()
+            .aria_label(t(cx, "list-view"))
+            .w(px(220.))
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .p_1()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow_lg()
+            // A click anywhere else closes the menu.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.view_menu_open = false;
+                cx.notify();
+            }))
+            .child(heading("list-density", cx));
+        for density in Density::ALL {
+            let label = t(cx, &format!("list-density-{}", density.as_str()));
+            menu = menu.child(
+                item(format!("list-density-{}", density.as_str()), label, self.density == density, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_density(density, cx))),
+            );
+        }
+        menu = menu.child(div().h(px(1.)).my_1().bg(theme.border)).child(heading("list-conversations", cx));
+        for grouped in [true, false] {
+            let key = if grouped { "list-grouped" } else { "list-single" };
+            menu = menu.child(item(key.to_owned(), t(cx, key), self.options.grouped == grouped, cx).on_click(
+                cx.listener(move |this, _, _, cx| this.set_options(ListOptions { grouped, ..this.options }, cx)),
+            ));
+        }
+        menu.into_any_element()
+    }
+
     /// The name of the mailbox and its unread count, or the search heading.
     fn render_list_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
@@ -499,15 +724,19 @@ impl MailView {
     /// Opens the next (`1`) or previous (`-1`) conversation of the list.
     pub fn select_adjacent(&mut self, step: isize, cx: &mut Context<Self>) {
         let open = self.thread.as_ref().map(|t| t.thread_id.as_str());
-        let position = open.and_then(|id| self.listing.iter().position(|e| e.email.thread_id == id));
+        let position = match (self.single_messages(), &self.selected_email) {
+            (true, Some(email)) => self.listing.iter().position(|e| &e.email.id == email),
+            _ => open.and_then(|id| self.listing.iter().position(|e| e.email.thread_id == id)),
+        };
         let next = match position {
             Some(index) => index.checked_add_signed(step),
             None if step > 0 => Some(0),
             None => self.listing.len().checked_sub(1),
         };
         if let Some(entry) = next.and_then(|index| self.listing.get(index)) {
-            let id = entry.email.thread_id.clone();
-            self.select_thread(id, cx);
+            let (thread, email) = (entry.email.thread_id.clone(), entry.email.id.clone());
+            self.selected_email = Some(email);
+            self.select_thread(thread, cx);
         }
     }
 
@@ -527,11 +756,13 @@ impl MailView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
-        let task = state.run(async move { core.sync_listing(&account, &mailbox, PAGE_SIZE).await });
+        let options = self.options;
+        let task = state.run(async move { core.list_mailbox(&account, &mailbox, options, PAGE_SIZE).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                if this.searching.is_some() {
+                // Ignore a listing for a search or for other options.
+                if this.searching.is_some() || this.options != options {
                     return;
                 }
                 this.loading = false;
@@ -589,6 +820,12 @@ impl MailView {
         .detach();
     }
 
+    /// Whether the list shows every message on its own (and not a search,
+    /// which always groups).
+    fn single_messages(&self) -> bool {
+        !self.options.grouped && self.searching.is_none()
+    }
+
     pub fn load_remote_images(&mut self, cx: &mut Context<Self>) {
         if let Some(thread) = &mut self.thread {
             thread.remote_images = RemoteImages::Allow;
@@ -603,17 +840,29 @@ impl MailView {
         let mut list = div().id("message-list").role(Role::List).flex().flex_col().size_full().overflow_y_scroll();
 
         if self.listing.is_empty() {
-            let key = match (self.loading, self.searching.is_some()) {
-                (true, _) => "list-loading",
-                (false, true) => "search-empty",
-                (false, false) => "list-empty",
+            let key = match (self.loading, self.searching.is_some(), self.options.filter) {
+                (true, _, _) => "list-loading",
+                (false, true, _) => "search-empty",
+                (false, false, QuickFilter::All) => "list-empty",
+                (false, false, QuickFilter::Unread) => "list-empty-unread",
+                (false, false, QuickFilter::Flagged) => "list-empty-flagged",
             };
             list = list.child(div().p_4().text_sm().text_color(theme.muted_foreground).child(t(cx, key)));
         }
+        let single = self.single_messages();
+        let density = self.density;
+        let compact = density == Density::Compact;
         for entry in &self.listing {
             let email = &entry.email;
             let thread_id = email.thread_id.clone();
-            let selected = self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id);
+            let email_id = email.id.clone();
+            let thread_open = self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id);
+            let selected = match (single, &self.selected_email) {
+                (true, Some(chosen)) => thread_open && *chosen == email.id,
+                _ => thread_open,
+            };
+            let row_id =
+                if single { format!("list-email-{}", email.id) } else { format!("thread-{}", email.thread_id) };
             let unread = email.is_unread();
             let (sender, sender_key) =
                 email.sender().map(|a| (a.display().to_owned(), a.email.clone())).unwrap_or_default();
@@ -648,7 +897,7 @@ impl MailView {
             let date_color = if unread { theme.primary } else { theme.muted_foreground };
             list = list.child(
                 div()
-                    .id(SharedString::from(format!("thread-{}", email.thread_id)))
+                    .id(SharedString::from(row_id))
                     .pressable(cx)
                     .role(Role::ListItem)
                     .test_support()
@@ -657,7 +906,8 @@ impl MailView {
                     .gap_3()
                     .pl_4()
                     .pr_4()
-                    .py_3()
+                    .when(compact, |el| el.py_2())
+                    .when(!compact, |el| el.py_3())
                     .relative()
                     .border_b_1()
                     .border_color(theme.border)
@@ -674,13 +924,15 @@ impl MailView {
                         )
                     })
                     .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
-                    .child(
-                        div()
-                            .relative()
-                            .flex_none()
-                            .child(avatar(&sender, &sender_key, theme::AVATAR_SIZE, cx))
-                            .children(unread_dot),
-                    )
+                    .when(!compact, |el| {
+                        el.child(
+                            div()
+                                .relative()
+                                .flex_none()
+                                .child(avatar(&sender, &sender_key, theme::AVATAR_SIZE, cx))
+                                .children(unread_dot),
+                        )
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -732,13 +984,6 @@ impl MailView {
                             )
                             .child(
                                 div()
-                                    .text_sm()
-                                    .truncate()
-                                    .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                    .child(subject),
-                            )
-                            .child(
-                                div()
                                     .flex()
                                     .items_center()
                                     .gap_2()
@@ -747,15 +992,37 @@ impl MailView {
                                             .flex_1()
                                             .min_w_0()
                                             .text_sm()
-                                            .text_color(theme.muted_foreground)
                                             .truncate()
-                                            .child(one_line(&email.preview)),
+                                            .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                            .child(subject),
                                     )
-                                    .children(attachment)
-                                    .children(flag),
-                            ),
+                                    .when(compact, |el| el.children(attachment.clone()).children(flag.clone())),
+                            )
+                            .when(!compact, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground)
+                                                .when(density == Density::Medium, |el| el.truncate())
+                                                .when(density == Density::Informative, |el| el.line_clamp(2))
+                                                .child(one_line(&email.preview)),
+                                        )
+                                        .children(attachment)
+                                        .children(flag),
+                                )
+                            }),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.select_thread(thread_id.clone(), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.selected_email = Some(email_id.clone());
+                        this.select_thread(thread_id.clone(), cx)
+                    })),
             );
         }
         list
@@ -1122,6 +1389,7 @@ impl Render for MailView {
                     .border_color(border)
                     .child(self.render_list_header(cx))
                     .child(self.render_search(cx))
+                    .children(self.render_list_controls(cx))
                     .children(error)
                     .child(self.render_list(cx)),
             )

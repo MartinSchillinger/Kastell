@@ -18,6 +18,7 @@ pub mod error;
 pub mod html;
 pub mod http;
 pub mod jmap;
+pub mod list_view;
 pub mod mailto;
 pub mod mcp;
 pub mod oauth;
