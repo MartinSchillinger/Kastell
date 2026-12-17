@@ -1148,7 +1148,7 @@ mod tests {
         store.save_account(&a).unwrap();
         let calendar: Calendar = serde_json::from_value(serde_json::json!({"id": "c1", "name": "Privat"})).unwrap();
         store.replace_calendars(a.id, "", std::slice::from_ref(&calendar)).unwrap();
-        assert_eq!(store.calendars(a.id).unwrap(), [calendar.clone()]);
+        assert_eq!(store.calendars(a.id).unwrap(), std::slice::from_ref(&calendar));
         let event = |id: &str, title: &str| -> Event {
             serde_json::from_value(serde_json::json!({"id": id, "title": title})).unwrap()
         };
