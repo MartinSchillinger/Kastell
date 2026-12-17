@@ -423,6 +423,49 @@ mod mail {
         watcher.abort();
     }
 
+    /// Both transports report a new message: the WebSocket Stalwart offers
+    /// and the event source Kastell falls back to.
+    #[tokio::test]
+    async fn push_arrives_over_websocket_and_event_source() {
+        use kastell_core::jmap::PushTransport;
+        let Some(server) = server() else { return };
+        let client = Arc::new(client(&server).await);
+        assert!(client.websocket_url().is_some(), "Stalwart offers push over a WebSocket");
+        let inbox = {
+            let kastell =
+                Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+            let email = EmailAddress::parse(&server.email).unwrap();
+            let account = kastell
+                .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+                .await
+                .unwrap();
+            kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap()
+        };
+        let mail_account = client.mail_account_id().unwrap();
+        for transport in [PushTransport::WebSocket, PushTransport::EventSource] {
+            let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+            let listener = tokio::spawn({
+                let (client, mail_account) = (client.clone(), mail_account.clone());
+                async move {
+                    client
+                        .listen_over(Some(transport), |change| {
+                            if change.touches(&mail_account, &["Email"]) {
+                                let _ = tx.send(());
+                            }
+                        })
+                        .await
+                }
+            });
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let tag = uuid_like();
+            let id = create_email(&client, &inbox, &format!("Push {tag}"), "neu", &format!("<{tag}@k>"), None).await;
+            let notified = tokio::time::timeout(std::time::Duration::from_secs(10), rx.recv()).await;
+            assert_eq!(notified.ok().flatten(), Some(()), "{transport:?} reports the new message");
+            listener.abort();
+            client.destroy_emails(std::slice::from_ref(&id)).await.unwrap();
+        }
+    }
+
     fn uuid_like() -> String {
         format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
     }

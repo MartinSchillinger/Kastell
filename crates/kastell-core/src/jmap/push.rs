@@ -1,10 +1,14 @@
-//! Push notifications over the JMAP event source (RFC 8620, section 7.3).
+//! Push notifications: over a WebSocket (RFC 8887) when the server offers
+//! one, else over the JMAP event source (RFC 8620, section 7.3).
 
 use std::collections::BTreeMap;
 
 use serde::Deserialize;
 
-use super::JmapClient;
+use futures_util::{SinkExt, StreamExt};
+use reqwest_websocket::{Message, Upgrade};
+
+use super::{JmapClient, capability};
 use crate::{Error, Result};
 
 /// Which data types changed, per account: `{accountId: {"Email": state}}`.
@@ -18,6 +22,13 @@ impl StateChange {
     pub fn touches(&self, account_id: &str, data_types: &[&str]) -> bool {
         self.changed.get(account_id).is_some_and(|types| data_types.iter().any(|t| types.contains_key(*t)))
     }
+}
+
+/// How push notifications arrive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushTransport {
+    WebSocket,
+    EventSource,
 }
 
 /// One server-sent event.
@@ -73,7 +84,63 @@ const PING_SECS: u64 = 60;
 
 impl JmapClient {
     /// Listens for state changes until the connection closes or fails.
-    pub async fn listen(&self, mut on_change: impl FnMut(StateChange)) -> Result<()> {
+    /// Uses a WebSocket if the server offers push over one, and the event
+    /// source if not or if the WebSocket cannot be opened.
+    pub async fn listen(&self, on_change: impl FnMut(StateChange)) -> Result<()> {
+        self.listen_over(None, on_change).await
+    }
+
+    /// Like [`Self::listen`], over the given transport (`None` picks one).
+    pub async fn listen_over(
+        &self,
+        transport: Option<PushTransport>,
+        mut on_change: impl FnMut(StateChange),
+    ) -> Result<()> {
+        if transport != Some(PushTransport::EventSource) {
+            let opened = match self.websocket_url() {
+                Some(url) => self.open_websocket(&url).await,
+                None => Err(Error::MissingCapability(capability::WEBSOCKET.into())),
+            };
+            match opened {
+                Ok(socket) => return listen_websocket(socket, &mut on_change).await,
+                Err(error) if transport == Some(PushTransport::WebSocket) => return Err(error),
+                Err(error) => tracing::info!(%error, "no WebSocket, using the event source"),
+            }
+        }
+        self.listen_event_source(on_change).await
+    }
+
+    /// The URL of the WebSocket, if the server pushes over it.
+    pub fn websocket_url(&self) -> Option<url::Url> {
+        let capability = self.session().capabilities.get(capability::WEBSOCKET)?;
+        if !capability.get("supportsPush").and_then(serde_json::Value::as_bool).unwrap_or(false) {
+            return None;
+        }
+        let mut url = self.resolve(capability.get("url")?.as_str()?).ok()?;
+        let scheme = match url.scheme() {
+            "wss" => "https",
+            "ws" => "http",
+            other => other,
+        }
+        .to_owned();
+        url.set_scheme(&scheme).ok()?;
+        Some(url)
+    }
+
+    /// Opens the WebSocket and asks for push notifications of every type.
+    async fn open_websocket(&self, url: &url::Url) -> Result<reqwest_websocket::WebSocket> {
+        let request = self.credentials().apply(self.http().get(url.clone()));
+        let response = request.upgrade().protocols(["jmap"]).send().await.map_err(websocket_error)?;
+        if response.status() == reqwest::StatusCode::UNAUTHORIZED {
+            return Err(Error::Unauthorized);
+        }
+        let mut socket = response.into_websocket().await.map_err(websocket_error)?;
+        let enable = serde_json::json!({"@type": "WebSocketPushEnable", "dataTypes": null});
+        socket.send(Message::Text(enable.to_string())).await.map_err(websocket_error)?;
+        Ok(socket)
+    }
+
+    async fn listen_event_source(&self, mut on_change: impl FnMut(StateChange)) -> Result<()> {
         let template = &self.session().event_source_url;
         if template.is_empty() {
             return Err(Error::MissingCapability("eventSourceUrl".into()));
@@ -93,10 +160,7 @@ impl JmapClient {
         let mut parser = SseParser::default();
         // A missed ping means the connection is dead.
         let timeout = std::time::Duration::from_secs(PING_SECS * 2 + 10);
-        while let Some(chunk) = tokio::time::timeout(timeout, response.chunk())
-            .await
-            .map_err(|_| Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "event source timed out")))??
-        {
+        while let Some(chunk) = tokio::time::timeout(timeout, response.chunk()).await.map_err(|_| timed_out())?? {
             for event in parser.feed(&chunk) {
                 if event.event == "state"
                     && let Ok(change) = serde_json::from_str::<StateChange>(&event.data)
@@ -107,6 +171,56 @@ impl JmapClient {
         }
         Ok(())
     }
+}
+
+/// Reads state changes from the WebSocket until it closes. Pings the server
+/// now and then; silence for longer than that means the connection is dead.
+async fn listen_websocket(
+    mut socket: reqwest_websocket::WebSocket,
+    on_change: &mut impl FnMut(StateChange),
+) -> Result<()> {
+    let interval = std::time::Duration::from_secs(PING_SECS);
+    let mut last_heard = tokio::time::Instant::now();
+    loop {
+        let message = match tokio::time::timeout(interval, socket.next()).await {
+            Ok(Some(message)) => message.map_err(websocket_error)?,
+            Ok(None) => return Ok(()),
+            Err(_) => {
+                if last_heard.elapsed() > interval * 2 + std::time::Duration::from_secs(10) {
+                    return Err(timed_out());
+                }
+                socket.send(Message::Ping(Default::default())).await.map_err(websocket_error)?;
+                continue;
+            }
+        };
+        last_heard = tokio::time::Instant::now();
+        match message {
+            Message::Text(text) => {
+                if let Some(change) = state_change(&text) {
+                    on_change(change);
+                }
+            }
+            Message::Close { .. } => return Ok(()),
+            _ => {}
+        }
+    }
+}
+
+/// A `StateChange` push message; responses and other messages are not.
+fn state_change(text: &str) -> Option<StateChange> {
+    let value: serde_json::Value = serde_json::from_str(text).ok()?;
+    if value.get("@type").and_then(serde_json::Value::as_str) != Some("StateChange") {
+        return None;
+    }
+    serde_json::from_value(value).ok()
+}
+
+fn websocket_error(error: reqwest_websocket::Error) -> Error {
+    Error::Io(std::io::Error::other(format!("WebSocket: {error}")))
+}
+
+fn timed_out() -> Error {
+    Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, "push connection timed out"))
 }
 
 #[cfg(test)]
@@ -134,5 +248,13 @@ mod tests {
         assert!(change.touches("c", &["Email"]));
         assert!(!change.touches("c", &["Thread"]));
         assert!(!change.touches("x", &["Email"]));
+    }
+
+    #[test]
+    fn only_state_changes_count_on_the_websocket() {
+        let change = state_change(r#"{"@type":"StateChange","changed":{"c":{"Email":"s1"}}}"#).unwrap();
+        assert!(change.touches("c", &["Email"]));
+        assert!(state_change(r#"{"@type":"Response","methodResponses":[]}"#).is_none());
+        assert!(state_change("kein json").is_none());
     }
 }
