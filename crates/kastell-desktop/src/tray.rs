@@ -247,7 +247,7 @@ mod platform {
             menu.append_items(&[&open, &compose, &PredefinedMenuItem::separator(), &quit])
                 .map_err(|e| e.to_string())?;
             let menu_events = events.clone();
-            MenuEvent::set_event_handler(Some(move |event: MenuEvent| {
+            MenuEvent::set_event_handler(Some(std::sync::Arc::new(move |event: MenuEvent| {
                 let event = match event.id.0.as_str() {
                     "open" => TrayEvent::Open,
                     "compose" => TrayEvent::Compose,
@@ -255,7 +255,7 @@ mod platform {
                     _ => return,
                 };
                 let _ = menu_events.send(event);
-            }));
+            })));
             TrayIconEvent::set_event_handler(Some(move |event: TrayIconEvent| {
                 if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } =
                     event
