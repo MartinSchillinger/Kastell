@@ -23,18 +23,43 @@ env:
   PACKAGER_VERSION: "0.11.8"
 
 jobs:
+  # macOS builds are off for now: GitHub's macOS runners often queue for a
+  # long time or are cancelled for lack of capacity. Set the repository
+  # variable MACOS_BUILDS to "true" (Settings > Secrets and variables >
+  # Actions > Variables) to build and publish macOS packages again.
+  targets:
+    name: Pick targets
+    runs-on: ubuntu-24.04
+    outputs:
+      matrix: ${{ steps.pick.outputs.matrix }}
+      platforms: ${{ steps.pick.outputs.platforms }}
+    steps:
+      - id: pick
+        env:
+          MACOS_BUILDS: ${{ vars.MACOS_BUILDS }}
+        run: |
+          targets='[
+            {"target": "x86_64-unknown-linux-gnu", "os": "ubuntu-24.04", "platform": "linux-x86_64", "formats": "deb,appimage"},
+            {"target": "aarch64-unknown-linux-gnu", "os": "ubuntu-24.04-arm", "platform": "linux-aarch64", "formats": "deb,appimage"},
+            {"target": "x86_64-apple-darwin", "os": "macos-latest", "platform": "macos-x86_64", "formats": "app,dmg"},
+            {"target": "aarch64-apple-darwin", "os": "macos-latest", "platform": "macos-aarch64", "formats": "app,dmg"},
+            {"target": "x86_64-pc-windows-msvc", "os": "windows-latest", "platform": "windows-x86_64", "formats": "nsis"},
+            {"target": "aarch64-pc-windows-msvc", "os": "windows-11-arm", "platform": "windows-aarch64", "formats": "nsis"}
+          ]'
+          if [ "$MACOS_BUILDS" != "true" ]; then
+            echo "::notice::macOS builds are off (repository variable MACOS_BUILDS is not \"true\")"
+            targets=$(jq 'map(select(.os | startswith("macos") | not))' <<< "$targets")
+          fi
+          echo "matrix=$(jq -c . <<< "$targets")" >> "$GITHUB_OUTPUT"
+          echo "platforms=$(jq -r 'map(.platform) | join(",")' <<< "$targets")" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build ${{ matrix.target }}
+    needs: targets
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { target: x86_64-unknown-linux-gnu, os: ubuntu-24.04, platform: linux-x86_64, formats: "deb,appimage" }
-          - { target: aarch64-unknown-linux-gnu, os: ubuntu-24.04-arm, platform: linux-aarch64, formats: "deb,appimage" }
-          - { target: x86_64-apple-darwin, os: macos-latest, platform: macos-x86_64, formats: "app,dmg" }
-          - { target: aarch64-apple-darwin, os: macos-latest, platform: macos-aarch64, formats: "app,dmg" }
-          - { target: x86_64-pc-windows-msvc, os: windows-latest, platform: windows-x86_64, formats: nsis }
-          - { target: aarch64-pc-windows-msvc, os: windows-11-arm, platform: windows-aarch64, formats: nsis }
+        include: ${{ fromJSON(needs.targets.outputs.matrix) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -93,11 +118,13 @@ jobs:
 
   publish:
     name: Publish pre-release
-    needs: build
+    needs: [targets, build]
     if: startsWith(github.ref, 'refs/tags/')
     runs-on: ubuntu-24.04
     env:
       GH_TOKEN: ${{ github.token }}
+      # The update manifest must cover every platform that was built.
+      REQUIRED_PLATFORMS: ${{ needs.targets.outputs.platforms }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/download-artifact@v5

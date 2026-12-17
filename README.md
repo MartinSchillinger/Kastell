@@ -157,9 +157,15 @@ cargo test -p kastell-desktop --test ui
 scripts/stalwart-test-server.sh stop
 ```
 
-GitHub Actions runs formatting, Clippy and all tests on Linux, macOS and
-Windows for every push. Pushing a tag such as `v0.2.0` builds Kastell for all
-six platform targets and publishes them as a GitHub pre-release (see above).
+GitHub Actions runs formatting, Clippy and all tests on Linux and Windows for
+every push. Pushing a tag such as `v0.2.0` builds Kastell for the Linux and
+Windows targets and publishes them as a GitHub pre-release (see above).
+
+macOS remains a supported platform, and code must keep building there. Only
+the macOS CI and release builds are paused for now, because GitHub's macOS
+runners often queue for a long time. Set the repository variable
+`MACOS_BUILDS` to `true` (Settings, Secrets and variables, Actions,
+Variables) to turn them on again for tests and releases.
 
 ## License
 
