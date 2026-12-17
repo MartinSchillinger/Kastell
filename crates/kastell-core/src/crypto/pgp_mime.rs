@@ -661,12 +661,9 @@ mod tests {
     fn builds_and_opens_smime_encrypted_messages() {
         let (alice, bob) = (smime_identity("alice"), smime_identity("bob"));
         let recipients = [&bob.certificate, &alice.certificate];
-        let raw = build(
-            &envelope(),
-            &content(),
-            Protection::SmimeEncrypt { recipients: &recipients, signer: Some(&alice) },
-        )
-        .unwrap();
+        let raw =
+            build(&envelope(), &content(), Protection::SmimeEncrypt { recipients: &recipients, signer: Some(&alice) })
+                .unwrap();
         let text = String::from_utf8_lossy(&raw);
         assert!(text.contains("smime-type=enveloped-data") || text.contains("smime-type=\"enveloped-data\""), "{text}");
         assert!(!text.contains("10 Uhr"), "the content is encrypted");

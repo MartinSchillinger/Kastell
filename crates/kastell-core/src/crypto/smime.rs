@@ -152,7 +152,8 @@ impl SmimeCertificate {
 
     fn public_key(&self) -> Result<RsaPublicKey> {
         let spki = self.cert.tbs_certificate.subject_public_key_info.to_der().map_err(|e| crypto("bad key", e))?;
-        RsaPublicKey::from_public_key_der(&spki).map_err(|_| Error::Crypto("only RSA certificates are supported".into()))
+        RsaPublicKey::from_public_key_der(&spki)
+            .map_err(|_| Error::Crypto("only RSA certificates are supported".into()))
     }
 
     fn issuer_and_serial(&self) -> IssuerAndSerialNumber {
@@ -429,7 +430,11 @@ pub fn verify(signature: &[u8], content: Option<&[u8]>, trusted: &[&SmimeCertifi
     ordered.extend(certificates.iter().filter(|c| **c != signer).cloned());
     let digest_oid = signer_info.digest_alg.oid;
     let Some(content_digest) = digest(digest_oid, &data) else {
-        return Ok(Verified { status: SignatureStatus::UnknownKey { issuer: None }, certificates: ordered, content: attached });
+        return Ok(Verified {
+            status: SignatureStatus::UnknownKey { issuer: None },
+            certificates: ordered,
+            content: attached,
+        });
     };
     // With signed attributes, the signature covers them, and they hold the digest.
     let signed_bytes = match &signer_info.signed_attrs {
@@ -551,7 +556,7 @@ mod tests {
         assert_eq!(alice.certificate.fingerprint().len(), 64);
         assert!(SmimeIdentity::from_pkcs12(ALICE_P12, "wrong").is_err());
         let again = SmimeCertificate::parse_all(alice.certificate.pem().as_bytes()).unwrap();
-        assert_eq!(again, [alice.certificate.clone()]);
+        assert_eq!(again, std::slice::from_ref(&alice.certificate));
     }
 
     #[test]

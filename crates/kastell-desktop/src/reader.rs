@@ -73,6 +73,10 @@ pub fn message_view(email: &Email, remote_images: RemoteImages) -> MessageView {
 /// goes to the server.
 pub const DECRYPTED: &str = "$kastell-decrypted";
 
+/// A local keyword that marks an email protected with S/MIME, so that
+/// answers use S/MIME too.
+pub const SMIME: &str = "$kastell-smime";
+
 /// The email as the reader shows it once a signed or encrypted message has
 /// been opened: the protected subject, the decrypted bodies and the real
 /// attachments (which carry no blob id; their bytes stay in memory).
@@ -121,13 +125,16 @@ pub fn with_opened(email: &Email, opened: &Opened) -> Email {
     if opened.encrypted {
         shown.keywords.insert(DECRYPTED.into(), true);
     }
+    if opened.smime {
+        shown.keywords.insert(SMIME.into(), true);
+    }
     shown
 }
 
 /// The Fluent key and arguments that describe how a message is protected.
 pub fn protection_text(opened: &Opened) -> (&'static str, String) {
     let detail = match &opened.signature {
-        SignatureStatus::Valid { emails, fingerprint } => {
+        SignatureStatus::Valid { emails, fingerprint } | SignatureStatus::Untrusted { emails, fingerprint } => {
             emails.first().cloned().unwrap_or_else(|| format_fingerprint(fingerprint))
         }
         SignatureStatus::UnknownKey { issuer } => issuer.as_deref().map(format_fingerprint).unwrap_or_default(),
@@ -136,6 +143,8 @@ pub fn protection_text(opened: &Opened) -> (&'static str, String) {
     let key = match (&opened.signature, opened.encrypted) {
         (SignatureStatus::Valid { .. }, true) => "crypto-encrypted-signed",
         (SignatureStatus::Valid { .. }, false) => "crypto-signed",
+        (SignatureStatus::Untrusted { .. }, true) => "crypto-encrypted-untrusted-signer",
+        (SignatureStatus::Untrusted { .. }, false) => "crypto-untrusted-signer",
         (SignatureStatus::UnknownKey { .. }, true) => "crypto-encrypted-unknown-signer",
         (SignatureStatus::UnknownKey { .. }, false) => "crypto-unknown-signer",
         (SignatureStatus::Bad, _) => "crypto-bad-signature",
@@ -247,6 +256,8 @@ mod tests {
                 media_type: "text/plain".into(),
                 data: b"abc".to_vec(),
             }],
+            certificates: Vec::new(),
+            smime: false,
         }
     }
 
@@ -278,6 +289,12 @@ mod tests {
         let valid = SignatureStatus::Valid { fingerprint: "ABCD1234".into(), emails: vec!["a@example.org".into()] };
         assert_eq!(protection_text(&opened(true, valid.clone())), ("crypto-encrypted-signed", "a@example.org".into()));
         assert_eq!(protection_text(&opened(false, valid)).0, "crypto-signed");
+        let untrusted = SignatureStatus::Untrusted { fingerprint: "ABCD".into(), emails: vec!["b@example.org".into()] };
+        assert_eq!(
+            protection_text(&opened(false, untrusted.clone())),
+            ("crypto-untrusted-signer", "b@example.org".into())
+        );
+        assert_eq!(protection_text(&opened(true, untrusted)).0, "crypto-encrypted-untrusted-signer");
         let unknown = SignatureStatus::UnknownKey { issuer: Some("ABCD1234EF".into()) };
         assert_eq!(protection_text(&opened(false, unknown)), ("crypto-unknown-signer", "ABCD 1234 EF".into()));
         assert_eq!(protection_text(&opened(true, SignatureStatus::Bad)).0, "crypto-bad-signature");

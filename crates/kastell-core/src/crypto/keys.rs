@@ -546,7 +546,7 @@ mod tests {
         let identities = keyring.smime_identities(account).unwrap();
         assert_eq!(identities[0].certificate, certificate);
         assert_eq!(identities[0].chain.len(), 1, "the CA came along");
-        assert_eq!(keyring.smime_identity_certificates(account).unwrap(), [certificate.clone()]);
+        assert_eq!(keyring.smime_identity_certificates(account).unwrap(), std::slice::from_ref(&certificate));
         assert_eq!(keyring.smime_certificate_for("alice@example.org").unwrap(), Some(certificate.clone()));
         assert!(keyring.trusted_cas().unwrap().is_empty(), "importing a .p12 trusts no CA");
 

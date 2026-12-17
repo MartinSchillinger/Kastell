@@ -132,6 +132,8 @@ mod tests {
         ("signer", "x@y.z"),
         ("path", "/tmp/k.asc"),
         ("source", "wkd"),
+        ("issuer", "CA"),
+        ("expires", "1.1.2030"),
     ];
 
     #[test]

@@ -9,10 +9,10 @@ use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
 use crate::compose::{Attachment, Draft};
 use crate::crypto::keys::{Keyring, Source as KeySource, UnlockedKey};
 use crate::crypto::openpgp::Certificate;
-use crate::crypto::smime::SmimeCertificate;
 use crate::crypto::pgp_mime::{
     self, Attachment as MimeAttachment, Content, Envelope, Mailbox as MimeMailbox, Opened, Protection,
 };
+use crate::crypto::smime::SmimeCertificate;
 use crate::discovery::Discovery;
 use crate::jmap::{
     Address, AddressBook, Calendar, Contact, ContactDraft, Credentials, Email, Event, EventDraft, Filters, Identity,
