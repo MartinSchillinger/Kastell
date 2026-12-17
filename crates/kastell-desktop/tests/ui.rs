@@ -1621,6 +1621,68 @@ fn shares_a_calendar_with_another_user(cx: &mut TestAppContext) {
     futures_block_on(state.run(async move { core.delete_calendar(&account, &calendar_id).await.unwrap() }));
 }
 
+/// Contacts: an address book is shared from the panel next to "New",
+/// switched to editing and shared no more.
+#[gpui_kit::test]
+fn shares_an_address_book_from_the_contacts(cx: &mut TestAppContext) {
+    let Some((state, _account)) = stalwart_account() else { return };
+    let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    let view = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).contacts_view().cloned().unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-contacts", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| main.read(cx).contacts_view().is_some_and(|v| !v.read(cx).address_books().is_empty()))
+    });
+    let settled = |cx: &mut TestAppContext, shares: usize| {
+        cx.update(|cx| {
+            let view = view(&main, cx);
+            let view = view.read(cx);
+            !view.is_busy() && (view.shares().len() == shares || view.error().is_some())
+        })
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("contacts-share", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("contacts-sharing").label(), Some("Adressbuch teilen"));
+        window.click("contacts-share-email", cx);
+        window.input(&peer_email, cx);
+        window.click("contacts-share-add-read", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| settled(cx, 1));
+    cx.update(|cx| assert_eq!(view(&main, cx).read(cx).error(), None, "sharing failed"));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("contacts-share-rights-0").label(), Some("Darf ansehen"));
+        window.click("contacts-share-rights-0", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        settled(cx, 1)
+            && cx.update(|cx| {
+                view(&main, cx)
+                    .read(cx)
+                    .shares()
+                    .first()
+                    .is_some_and(|(_, r)| *r == kastell_core::jmap::ShareRights::Write)
+            })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("contacts-share-rights-0").label(), Some("Darf bearbeiten"));
+        window.click("contacts-share-remove-0", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| settled(cx, 0));
+    cx.update(|cx| assert_eq!(view(&main, cx).read(cx).error(), None));
+}
+
 /// The gear opens the settings: their menu replaces the sidebar, so no
 /// mail shows next to them, and the mail button closes them again.
 #[gpui_kit::test]

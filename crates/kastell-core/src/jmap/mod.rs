@@ -22,7 +22,7 @@ pub use calendar::{
 pub use client::{Credentials, EmailChanges, JmapClient, MethodCall, MethodResponse};
 pub use contact::{
     AddressBook, AddressBookRights, Contact, ContactChanges, ContactDraft, ContactEmail, ContactPhone, Label,
-    default_address_book,
+    address_book_rights, default_address_book, read_address_book_rights,
 };
 pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, format_addresses, keyword};
 pub use filters::{Filters, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, parse_script, script};

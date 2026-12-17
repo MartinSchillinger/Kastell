@@ -10,7 +10,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::client::{GetResponse, response_args};
-use super::{JmapClient, MethodCall, capability};
+use super::{JmapClient, MethodCall, ShareRights, capability};
 use crate::{Error, Result};
 
 const USING: &[&str] = &[capability::CORE, capability::CONTACTS];
@@ -28,6 +28,16 @@ pub struct AddressBook {
     pub sort_order: u32,
     #[serde(default)]
     pub my_rights: Option<AddressBookRights>,
+    /// Whom the address book is shared with: principal id to rights.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_with: Option<BTreeMap<String, Value>>,
+    /// The shared account the address book belongs to; empty for the
+    /// user's own. Set by Kastell, not by the server.
+    #[serde(rename = "kastellOwner", default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
+    /// The name of that account, usually the owner's address.
+    #[serde(rename = "kastellOwnerName", default, skip_serializing_if = "String::is_empty")]
+    pub owner_name: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -56,6 +66,10 @@ pub struct Contact {
     pub id: String,
     #[serde(default)]
     pub address_book_ids: BTreeMap<String, bool>,
+    /// The shared account the card belongs to; empty for the user's own.
+    /// Set by Kastell, not by the server.
+    #[serde(rename = "kastellOwner", default, skip_serializing_if = "String::is_empty")]
+    pub owner: String,
     /// All other JSContact properties, unchanged.
     #[serde(flatten)]
     pub card: Map<String, Value>,
@@ -351,6 +365,9 @@ pub struct ContactChanges {
 impl JmapClient {
     /// The id of the primary contacts account, if the server has contacts.
     pub fn contacts_account_id(&self) -> Result<String> {
+        if let Some(owner) = &self.shared_owner {
+            return Ok(owner.clone());
+        }
         self.session()
             .primary_account(capability::CONTACTS)
             .map(str::to_owned)
@@ -463,6 +480,35 @@ impl JmapClient {
             None => Ok(()),
         }
     }
+
+    /// Shares an address book with a principal, or changes or ends
+    /// (`None`) sharing it with them.
+    pub async fn share_address_book(&self, id: &str, principal: &str, rights: Option<ShareRights>) -> Result<()> {
+        let account = self.contacts_account_id()?;
+        let value = rights.map_or(Value::Null, address_book_rights);
+        let path = format!("shareWith/{}", principal.replace('~', "~0").replace('/', "~1"));
+        let call = MethodCall(
+            "AddressBook/set".into(),
+            json!({"accountId": account, "update": { id: { path: value } }}),
+            "s".into(),
+        );
+        let responses = self.call(USING, &[call]).await?;
+        match response_args(&responses, "s")?["notUpdated"].get(id) {
+            Some(error) => Err(set_error(error)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// The JMAP `AddressBookRights` object for `shareWith`.
+pub fn address_book_rights(rights: ShareRights) -> Value {
+    let write = rights == ShareRights::Write;
+    json!({"mayRead": true, "mayWrite": write, "mayShare": false, "mayDelete": false})
+}
+
+/// Reads rights from an address book's `shareWith`.
+pub fn read_address_book_rights(value: &Value) -> ShareRights {
+    if value["mayWrite"].as_bool() == Some(true) { ShareRights::Write } else { ShareRights::Read }
 }
 
 fn set_error(error: &Value) -> Error {
@@ -604,6 +650,9 @@ mod tests {
             is_default: default,
             sort_order: 0,
             my_rights: Some(AddressBookRights { may_write: write }),
+            share_with: None,
+            owner: String::new(),
+            owner_name: String::new(),
         };
         assert_eq!(default_address_book(&[book("a", false, true), book("b", true, true)]).unwrap().id, "b");
         assert_eq!(default_address_book(&[book("a", true, false), book("b", false, true)]).unwrap().id, "b");

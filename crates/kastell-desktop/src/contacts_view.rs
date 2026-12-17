@@ -7,15 +7,21 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
-use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
     Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
 };
 use kastell_core::account::Account;
-use kastell_core::jmap::{Address, Contact, ContactDraft, ContactEmail, ContactPhone, Label};
+use std::collections::HashMap;
+
+use kastell_core::jmap::{
+    Address, AddressBook, Contact, ContactDraft, ContactEmail, ContactPhone, Label, ShareRights,
+    read_address_book_rights,
+};
 
 use crate::a11y::Pressable;
+use crate::calendar_view::{owned_key, split_key};
 use crate::i18n::{t, t_args};
 use crate::main_window::avatar;
 use crate::state::AppState;
@@ -36,7 +42,7 @@ pub struct FieldRow {
 
 /// The form for a new or an existing contact.
 pub struct Editor {
-    /// `None` for a new contact.
+    /// The key (see [`owned_key`]) of the contact; `None` for a new one.
     pub id: Option<String>,
     pub given: Entity<InputState>,
     pub surname: Entity<InputState>,
@@ -68,9 +74,27 @@ impl Editor {
     }
 }
 
+/// The key of a contact: its id, after the owner's for a card in an
+/// address book someone shares (ids repeat across owners).
+pub fn contact_key(contact: &Contact) -> String {
+    owned_key(&contact.owner, &contact.id)
+}
+
+/// The open panel for sharing an address book of the user's own.
+struct Sharing {
+    /// The address book's id.
+    book: String,
+    input: Entity<InputState>,
+    /// Names of the people it is shared with, by principal id.
+    names: HashMap<String, String>,
+}
+
 pub struct ContactsView {
     account: Account,
     contacts: Vec<Contact>,
+    books: Vec<AddressBook>,
+    sharing: Option<Sharing>,
+    /// The key of the selected contact.
     selected: Option<String>,
     editor: Option<Editor>,
     loading: bool,
@@ -104,6 +128,7 @@ pub fn label_key(label: Label) -> &'static str {
 impl ContactsView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let contacts = cx.global::<AppState>().core.cached_contacts(account.id).unwrap_or_default();
+        let books = cx.global::<AppState>().core.cached_address_books(account.id).unwrap_or_default();
         let placeholder = t(cx, "contacts-search-placeholder");
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let subscription = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
@@ -114,8 +139,10 @@ impl ContactsView {
         let mut this = Self {
             account,
             loading: contacts.is_empty(),
-            selected: contacts.first().map(|c| c.id.clone()),
+            selected: contacts.first().map(contact_key),
             contacts,
+            books,
+            sharing: None,
             editor: None,
             busy: false,
             confirm_delete: false,
@@ -142,7 +169,23 @@ impl ContactsView {
     }
 
     pub fn selected(&self) -> Option<&Contact> {
-        self.selected.as_ref().and_then(|id| self.contacts.iter().find(|c| &c.id == id))
+        self.selected.as_ref().and_then(|key| self.contacts.iter().find(|c| contact_key(c) == *key))
+    }
+
+    /// The cached address books, the user's own first.
+    pub fn address_books(&self) -> &[AddressBook] {
+        &self.books
+    }
+
+    /// The address book a contact is in.
+    fn book_of(&self, contact: &Contact) -> Option<&AddressBook> {
+        self.books.iter().find(|b| b.owner == contact.owner && contact.address_book_ids.get(&b.id) == Some(&true))
+    }
+
+    /// Whether the user may change or delete a contact: not in an address
+    /// book shared with them only for reading.
+    pub fn may_edit(&self, contact: &Contact) -> bool {
+        self.book_of(contact).is_none_or(AddressBook::may_write)
     }
 
     pub fn editor(&self) -> Option<&Editor> {
@@ -160,11 +203,15 @@ impl ContactsView {
     /// Shows the cache again, for example after a sync elsewhere.
     pub fn reload_cached(&mut self, cx: &mut Context<Self>) {
         let core = cx.global::<AppState>().core.clone();
-        match core.cached_contacts(self.account.id) {
-            Ok(contacts) => {
+        let loaded = core
+            .cached_contacts(self.account.id)
+            .and_then(|contacts| Ok((contacts, core.cached_address_books(self.account.id)?)));
+        match loaded {
+            Ok((contacts, books)) => {
                 self.contacts = contacts;
+                self.books = books;
                 if self.selected().is_none() {
-                    self.selected = self.contacts.first().map(|c| c.id.clone());
+                    self.selected = self.contacts.first().map(contact_key);
                 }
             }
             Err(error) => self.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())])),
@@ -238,7 +285,7 @@ impl ContactsView {
     /// name and address filled in.
     pub fn show_address(&mut self, address: &Address, window: &mut Window, cx: &mut Context<Self>) {
         self.filter.update(cx, |state, cx| state.set_value("", window, cx));
-        if let Some(id) = crate::mail_view::contact_for(&self.contacts, &address.email).map(|c| c.id.clone()) {
+        if let Some(id) = crate::mail_view::contact_for(&self.contacts, &address.email).map(contact_key) {
             self.select(&id, cx);
             return;
         }
@@ -263,7 +310,7 @@ impl ContactsView {
 
     pub fn edit_selected(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(contact) = self.selected() else { return };
-        let (draft, id) = (ContactDraft::from_contact(contact), contact.id.clone());
+        let (draft, id) = (ContactDraft::from_contact(contact), contact_key(contact));
         self.open_editor(draft, Some(id), window, cx);
     }
 
@@ -329,7 +376,13 @@ impl ContactsView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.save_contact(&account, id.as_deref(), &draft).await });
+        let task = state.run(async move {
+            let (owner, id) = id.as_deref().map_or(("", None), |key| {
+                let (owner, id) = split_key(key);
+                (owner, Some(id))
+            });
+            core.save_contact_in(&account, owner, id, &draft).await
+        });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -337,7 +390,7 @@ impl ContactsView {
                 match result {
                     Ok(contact) => {
                         this.editor = None;
-                        this.selected = Some(contact.id.clone());
+                        this.selected = Some(contact_key(&contact));
                         this.reload_cached(cx);
                     }
                     Err(error) => {
@@ -369,7 +422,10 @@ impl ContactsView {
         let account = self.account.clone();
         let task = state.run({
             let id = id.clone();
-            async move { core.delete_contact(&account, &id).await }
+            async move {
+                let (owner, id) = split_key(&id);
+                core.delete_contact_in(&account, owner, id).await
+            }
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -377,10 +433,10 @@ impl ContactsView {
                 this.busy = false;
                 match result {
                     Ok(()) => {
-                        let index = this.contacts.iter().position(|c| c.id == id).unwrap_or(0);
-                        this.contacts.retain(|c| c.id != id);
+                        let index = this.contacts.iter().position(|c| contact_key(c) == id).unwrap_or(0);
+                        this.contacts.retain(|c| contact_key(c) != id);
                         this.selected =
-                            this.contacts.get(index.min(this.contacts.len().saturating_sub(1))).map(|c| c.id.clone());
+                            this.contacts.get(index.min(this.contacts.len().saturating_sub(1))).map(contact_key);
                     }
                     Err(error) => {
                         this.error = Some(t_args(cx, "contacts-error-delete", &[("details", &error.to_string())]));
@@ -392,6 +448,236 @@ impl ContactsView {
         })
         .detach();
         cx.notify();
+    }
+
+    /// The address books of the user's own, which they can share.
+    pub fn own_books(&self) -> Vec<&AddressBook> {
+        self.books.iter().filter(|b| b.owner.is_empty()).collect()
+    }
+
+    /// Opens or closes the panel for sharing an address book.
+    pub fn toggle_sharing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sharing.take().is_none()
+            && let Some(book) = self.own_books().first().map(|b| b.id.clone())
+        {
+            self.open_sharing(book, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_sharing(&mut self, book: String, window: &mut Window, cx: &mut Context<Self>) {
+        let placeholder = t(cx, "calendar-share-placeholder");
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        self.sharing = Some(Sharing { book, input, names: HashMap::new() });
+        self.load_share_names(cx);
+    }
+
+    /// Shows the next address book of the user's own in the sharing panel.
+    pub fn cycle_shared_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sharing) = &self.sharing else { return };
+        let books: Vec<String> = self.own_books().into_iter().map(|b| b.id.clone()).collect();
+        let next = books.iter().position(|b| *b == sharing.book).map_or(0, |i| (i + 1) % books.len().max(1));
+        if let Some(book) = books.get(next).cloned() {
+            self.open_sharing(book, window, cx);
+        }
+        cx.notify();
+    }
+
+    /// The people the address book in the sharing panel is shared with.
+    pub fn shares(&self) -> Vec<(String, ShareRights)> {
+        let Some(sharing) = &self.sharing else { return Vec::new() };
+        self.books
+            .iter()
+            .find(|b| b.owner.is_empty() && b.id == sharing.book)
+            .and_then(|b| b.share_with.as_ref())
+            .map(|map| map.iter().map(|(id, rights)| (id.clone(), read_address_book_rights(rights))).collect())
+            .unwrap_or_default()
+    }
+
+    /// Looks up the names of the people in the sharing panel's list.
+    fn load_share_names(&mut self, cx: &mut Context<Self>) {
+        let Some(sharing) = &self.sharing else { return };
+        let ids: Vec<String> =
+            self.shares().into_iter().map(|(id, _)| id).filter(|id| !sharing.names.contains_key(id)).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move { core.principal_names(&account, &ids).await });
+        cx.spawn(async move |this, cx| {
+            // Without names the list shows the ids; nothing else to report.
+            let Ok(names) = task.await else { return };
+            this.update(cx, |this, cx| {
+                if let Some(sharing) = &mut this.sharing {
+                    sharing.names.extend(names);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Shares the address book in the panel with the address typed.
+    pub fn share_book(&mut self, rights: ShareRights, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(sharing) = &self.sharing else { return };
+        let email = sharing.input.read(cx).value().trim().to_owned();
+        if !email.contains('@') {
+            self.error = Some(t(cx, "calendar-error-share-address"));
+            cx.notify();
+            return;
+        }
+        sharing.input.update(cx, |input, cx| input.set_value("", window, cx));
+        let book = sharing.book.clone();
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move { core.share_address_book(&account, &book, &email, Some(rights)).await });
+        self.share_task(task, cx);
+    }
+
+    /// Changes what someone may do with the address book in the panel, or
+    /// stops sharing it with them (`None`).
+    pub fn change_share(&mut self, principal: &str, rights: Option<ShareRights>, cx: &mut Context<Self>) {
+        let Some(sharing) = &self.sharing else { return };
+        let book = sharing.book.clone();
+        let principal = principal.to_owned();
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move { core.set_address_book_share(&account, &book, &principal, rights).await });
+        self.share_task(task, cx);
+    }
+
+    fn share_task(&mut self, task: impl Future<Output = kastell_core::Result<()>> + 'static, cx: &mut Context<Self>) {
+        self.busy = true;
+        self.error = None;
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                if let Err(error) = result {
+                    this.error = Some(match &error {
+                        kastell_core::Error::Jmap { kind, .. } if kind == "notFound" => {
+                            t(cx, "calendar-error-share-unknown")
+                        }
+                        kastell_core::Error::Jmap { kind, .. } if kind == "forbidden" => {
+                            t(cx, "calendar-error-share-forbidden")
+                        }
+                        _ => t_args(cx, "calendar-error-manage", &[("details", &error.to_string())]),
+                    });
+                }
+                this.reload_cached(cx);
+                this.load_share_names(cx);
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_sharing(&self, sharing: &Sharing, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let own = self.own_books();
+        let book_name = own.iter().find(|b| b.id == sharing.book).map(|b| b.name.clone()).unwrap_or_default();
+        let mut list = div().flex().flex_col().gap_1();
+        for (index, (principal, rights)) in self.shares().into_iter().enumerate() {
+            let name = sharing.names.get(&principal).cloned().unwrap_or_else(|| principal.clone());
+            let (rights_key, other) = match rights {
+                ShareRights::Read => ("calendar-share-read", ShareRights::Write),
+                ShareRights::Write => ("calendar-share-write", ShareRights::Read),
+            };
+            list = list.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().text_xs().truncate().child(name.clone()))
+                    .child({
+                        let principal = principal.clone();
+                        Button::new(SharedString::from(format!("contacts-share-rights-{index}")))
+                            .ghost()
+                            .xsmall()
+                            .label(t(cx, rights_key))
+                            .tooltip(t_args(cx, "calendar-share-change", &[("name", &name)]))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.change_share(&principal, Some(other), cx)))
+                    })
+                    .child(
+                        Button::new(SharedString::from(format!("contacts-share-remove-{index}")))
+                            .ghost()
+                            .xsmall()
+                            .icon(Icon::new(IconName::Close))
+                            .tooltip(t_args(cx, "calendar-share-remove", &[("name", &name)]))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(move |this, _, _, cx| this.change_share(&principal, None, cx))),
+                    ),
+            );
+        }
+        div()
+            .id("contacts-sharing")
+            .role(Role::Group)
+            .test_support()
+            .aria_label(t(cx, "contacts-share-book"))
+            .mx_4()
+            .mb_3()
+            .p_2()
+            .rounded_md()
+            .bg(theme.secondary)
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(t_args(
+                        cx,
+                        "contacts-share-book-name",
+                        &[("name", &book_name)],
+                    )))
+                    .when(own.len() > 1, |el| {
+                        el.child(
+                            Button::new("contacts-share-next-book")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(IconName::ChevronRight))
+                                .tooltip(t(cx, "contacts-share-next-book"))
+                                .on_click(cx.listener(|this, _, window, cx| this.cycle_shared_book(window, cx))),
+                        )
+                    }),
+            )
+            .child(list)
+            .child(Input::new(&sharing.input).id("contacts-share-email").small().aria_label(t(cx, "calendar-share")))
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        Button::new("contacts-share-add-read")
+                            .outline()
+                            .xsmall()
+                            .label(t(cx, "calendar-share-add-read"))
+                            .disabled(self.busy)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.share_book(ShareRights::Read, window, cx)),
+                            ),
+                    )
+                    .child(
+                        Button::new("contacts-share-add-write")
+                            .outline()
+                            .xsmall()
+                            .label(t(cx, "calendar-share-add-write"))
+                            .disabled(self.busy)
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.share_book(ShareRights::Write, window, cx)),
+                            ),
+                    ),
+            )
+            .into_any_element()
     }
 
     fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -418,8 +704,8 @@ impl ContactsView {
             list = list.child(div().p_4().text_sm().text_color(theme.muted_foreground).child(t(cx, key)));
         }
         for contact in visible {
-            let id = contact.id.clone();
-            let selected = self.selected.as_deref() == Some(contact.id.as_str());
+            let id = contact_key(&contact);
+            let selected = self.selected.as_deref() == Some(id.as_str());
             let name = contact.display_name();
             let name = if name.is_empty() { t(cx, "contacts-no-name").to_string() } else { name };
             let detail = contact
@@ -431,7 +717,7 @@ impl ContactsView {
                 .unwrap_or_default();
             list = list.child(
                 div()
-                    .id(SharedString::from(format!("contact-{}", contact.id)))
+                    .id(SharedString::from(format!("contact-{id}")))
                     .pressable(cx)
                     .role(Role::ListItem)
                     .test_support()
@@ -511,14 +797,32 @@ impl ContactsView {
                             ),
                     )
                     .child(
-                        Button::new("contact-new")
-                            .primary()
-                            .small()
-                            .icon(Icon::new(IconName::UserPlus))
-                            .label(t(cx, "contacts-new"))
-                            .on_click(cx.listener(|this, _, window, cx| this.new_contact(window, cx))),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .when(!self.own_books().is_empty(), |el| {
+                                el.child(
+                                    Button::new("contacts-share")
+                                        .ghost()
+                                        .small()
+                                        .icon(Icon::new(IconName::Share2))
+                                        .tooltip(t(cx, "contacts-share-book"))
+                                        .selected(self.sharing.is_some())
+                                        .on_click(cx.listener(|this, _, window, cx| this.toggle_sharing(window, cx))),
+                                )
+                            })
+                            .child(
+                                Button::new("contact-new")
+                                    .primary()
+                                    .small()
+                                    .icon(Icon::new(IconName::UserPlus))
+                                    .label(t(cx, "contacts-new"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.new_contact(window, cx))),
+                            ),
                     ),
             )
+            .children(self.sharing.as_ref().map(|sharing| self.render_sharing(sharing, cx)))
             .child(
                 div().px_4().pb_3().border_b_1().border_color(theme.border).child(
                     Input::new(&self.filter)
@@ -638,6 +942,24 @@ impl ContactsView {
                 .into_any_element()
         };
         let display = if name.is_empty() { t(cx, "contacts-no-name").to_string() } else { name.clone() };
+        let editable = self.may_edit(contact);
+        let shared_by = (!contact.owner.is_empty()).then(|| {
+            let owner = self
+                .book_of(contact)
+                .map(|b| b.owner_name.clone())
+                .filter(|n| !n.is_empty())
+                .unwrap_or_else(|| contact.owner.clone());
+            let key = if editable { "contacts-shared-by" } else { "contacts-shared-by-read-only" };
+            let text = t_args(cx, key, &[("name", &owner)]);
+            div()
+                .id("contact-shared-by")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(text.clone())
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        });
         div()
             .id("contact-card")
             .role(Role::Article)
@@ -672,20 +994,23 @@ impl ContactsView {
                                             .map(|org| div().text_color(theme.muted_foreground).truncate().child(org)),
                                     ),
                             )
-                            .child(
-                                Button::new("contact-edit")
-                                    .outline()
-                                    .small()
-                                    .icon(Icon::new(IconName::Pencil))
-                                    .label(t(cx, "contacts-edit"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.edit_selected(window, cx))),
-                            ),
+                            .when(editable, |el| {
+                                el.child(
+                                    Button::new("contact-edit")
+                                        .outline()
+                                        .small()
+                                        .icon(Icon::new(IconName::Pencil))
+                                        .label(t(cx, "contacts-edit"))
+                                        .on_click(cx.listener(|this, _, window, cx| this.edit_selected(window, cx))),
+                                )
+                            }),
                     )
+                    .children(shared_by)
                     .children(section(t(cx, "contacts-emails"), emails))
                     .children(section(t(cx, "contacts-phones"), phones))
                     .children(section(t(cx, "contacts-note"), notes))
                     .children(self.render_error(cx))
-                    .child(div().pt_4().border_t_1().border_color(theme.border).child(delete)),
+                    .when(editable, |el| el.child(div().pt_4().border_t_1().border_color(theme.border).child(delete))),
             )
             .into_any_element()
     }

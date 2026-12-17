@@ -609,17 +609,17 @@ pub struct EventChanges {
 }
 
 impl JmapClient {
-    /// The same connection, with calendar calls going to the account
+    /// The same connection, with calendar and contact calls going to the account
     /// `owner` (another user's, shared with this one). Empty means the own
     /// account.
     pub fn owned_by(&self, owner: &str) -> Self {
         let mut client = self.clone();
-        client.calendar_owner = (!owner.is_empty()).then(|| owner.to_owned());
+        client.shared_owner = (!owner.is_empty()).then(|| owner.to_owned());
         client
     }
 
     pub fn calendars_account_id(&self) -> Result<String> {
-        if let Some(owner) = &self.calendar_owner {
+        if let Some(owner) = &self.shared_owner {
             return Ok(owner.clone());
         }
         self.session()

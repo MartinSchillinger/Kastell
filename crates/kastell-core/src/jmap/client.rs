@@ -85,9 +85,9 @@ pub struct JmapClient {
     credentials: Credentials,
     session: Session,
     api_url: Url,
-    /// The JMAP account calendar calls go to instead of the primary one,
-    /// for calendars other users share (see [`JmapClient::owned_by`]).
-    pub(crate) calendar_owner: Option<String>,
+    /// The JMAP account calendar and contact calls go to instead of the
+    /// primary one, for what other users share (see [`JmapClient::owned_by`]).
+    pub(crate) shared_owner: Option<String>,
     /// Set once a response reports a newer session, for example after
     /// someone shared a calendar with the user; shared by every clone.
     stale: Arc<AtomicBool>,
@@ -101,7 +101,7 @@ impl JmapClient {
             return Err(Error::Unauthorized);
         }
         let api_url = resolve_server_url(session_url, &session.api_url)?;
-        Ok(Self { http, credentials, session, api_url, calendar_owner: None, stale: Arc::default() })
+        Ok(Self { http, credentials, session, api_url, shared_owner: None, stale: Arc::default() })
     }
 
     /// Whether the server's session changed since this client fetched it
