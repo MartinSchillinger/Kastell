@@ -1,0 +1,691 @@
+//! Settings pages for rules the server applies to incoming mail: the
+//! vacation response and simple filters. Both are read from the server when
+//! the page opens and written back on save; nothing is cached locally.
+
+use gpui_kit::assets::IconName;
+use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
+use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
+use gpui_kit::{
+    AnyElement, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, SharedString,
+    Styled, TestSupportExt, Window, div, prelude::*, px,
+};
+use jiff::civil::{Date, Time};
+use jiff::tz::TimeZone;
+use jiff::{Timestamp, ToSpan, Zoned};
+use kastell_core::Error;
+use kastell_core::account::Account;
+use kastell_core::jmap::{Mailbox, Rule, RuleField, RuleMailbox, Vacation};
+
+use crate::account_settings::settings_card;
+use crate::calendar_view::{format_date, parse_date};
+use crate::i18n::{I18n, t, t_args};
+use crate::state::AppState;
+
+/// Where a page stands with the server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Status {
+    Loading,
+    /// The server does not offer this feature.
+    Unsupported,
+    Ready,
+    Saving,
+    Saved,
+}
+
+fn error_text(error: &Error, cx: &App) -> SharedString {
+    t_args(cx, "error-generic", &[("details", &error.to_string())])
+}
+
+fn message(id: &'static str, text: SharedString, danger: bool, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .role(if danger { Role::Alert } else { Role::Status })
+        .test_support()
+        .aria_label(text.clone())
+        .text_sm()
+        .text_color(if danger { theme.danger } else { theme.muted_foreground })
+        .child(text)
+        .into_any_element()
+}
+
+fn label(text: SharedString) -> impl IntoElement {
+    div().text_sm().font_weight(FontWeight::MEDIUM).child(text)
+}
+
+/// The local date of a UTC date-time from the server.
+fn local_date(value: Option<&str>, zone: &TimeZone, end: bool) -> Option<Date> {
+    let timestamp: Timestamp = value?.parse().ok()?;
+    // The end is stored as the start of the next day.
+    let timestamp = if end { timestamp.checked_sub(1.second()).ok()? } else { timestamp };
+    Some(timestamp.to_zoned(zone.clone()).date())
+}
+
+/// The start of a local day as a UTC date-time for the server.
+fn day_start(date: Date, zone: &TimeZone) -> Option<String> {
+    Some(date.to_datetime(Time::midnight()).to_zoned(zone.clone()).ok()?.timestamp().to_string())
+}
+
+pub struct VacationView {
+    account: Account,
+    status: Status,
+    enabled: bool,
+    from: Entity<InputState>,
+    to: Entity<InputState>,
+    subject: Entity<InputState>,
+    body: Entity<TextareaState>,
+    error: Option<SharedString>,
+}
+
+impl VacationView {
+    pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let placeholder = t(cx, "vacation-date-placeholder");
+        let input = |placeholder: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let state = InputState::new(window, cx);
+                match placeholder {
+                    Some(text) => state.placeholder(text),
+                    None => state,
+                }
+            })
+        };
+        let from = input(Some(placeholder.clone()), window, cx);
+        let to = input(Some(placeholder), window, cx);
+        let subject = input(None, window, cx);
+        let body = cx.new(|cx| TextareaState::new(window, cx));
+        let mut this = Self { account, status: Status::Loading, enabled: false, from, to, subject, body, error: None };
+        this.load(window, cx);
+        this
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    pub fn is_enabled(&self) -> bool {
+        self.enabled
+    }
+
+    /// The text of the reply.
+    pub fn body(&self) -> &Entity<TextareaState> {
+        &self.body
+    }
+
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move { core.vacation(&account).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(vacation) => this.show(&vacation, window, cx),
+                    Err(Error::MissingCapability(_)) => this.status = Status::Unsupported,
+                    Err(error) => {
+                        this.status = Status::Ready;
+                        this.error = Some(error_text(&error, cx));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn show(&mut self, vacation: &Vacation, window: &mut Window, cx: &mut Context<Self>) {
+        let language = cx.global::<I18n>().language();
+        let zone = TimeZone::system();
+        let date = |value: Option<&str>, end: bool| {
+            local_date(value, &zone, end).map(|d| format_date(d, language)).unwrap_or_default()
+        };
+        let (from, to) = (date(vacation.from_date.as_deref(), false), date(vacation.to_date.as_deref(), true));
+        let subject = vacation.subject.clone().unwrap_or_default();
+        let body = vacation.text_body.clone().unwrap_or_default();
+        self.from.update(cx, |input, cx| input.set_value(from, window, cx));
+        self.to.update(cx, |input, cx| input.set_value(to, window, cx));
+        self.subject.update(cx, |input, cx| input.set_value(subject, window, cx));
+        self.body.update(cx, |input, cx| input.set_value(body, window, cx));
+        self.enabled = vacation.is_enabled;
+        self.status = Status::Ready;
+    }
+
+    pub fn toggle(&mut self, cx: &mut Context<Self>) {
+        self.enabled = !self.enabled;
+        if self.status == Status::Saved {
+            self.status = Status::Ready;
+        }
+        cx.notify();
+    }
+
+    /// The vacation as the form describes it, or the key of what is wrong.
+    pub fn vacation(&self, cx: &App) -> Result<Vacation, &'static str> {
+        let zone = TimeZone::system();
+        let year = Zoned::now().with_time_zone(zone.clone()).year();
+        let date = |input: &Entity<InputState>| -> Result<Option<Date>, &'static str> {
+            let text = input.read(cx).value().trim().to_owned();
+            if text.is_empty() {
+                return Ok(None);
+            }
+            parse_date(&text, year).map(Some).ok_or("vacation-error-date")
+        };
+        let (from, to) = (date(&self.from)?, date(&self.to)?);
+        if let (Some(from), Some(to)) = (from, to)
+            && to < from
+        {
+            return Err("vacation-error-order");
+        }
+        let text = |value: String| Some(value.trim().to_owned()).filter(|v| !v.is_empty());
+        let body = text(self.body.read(cx).value().to_string());
+        if self.enabled && body.is_none() {
+            return Err("vacation-error-body");
+        }
+        Ok(Vacation {
+            is_enabled: self.enabled,
+            from_date: from.and_then(|d| day_start(d, &zone)),
+            to_date: to.and_then(|d| d.checked_add(1.day()).ok()).and_then(|d| day_start(d, &zone)),
+            subject: text(self.subject.read(cx).value().to_string()),
+            text_body: body,
+        })
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.status, Status::Saving | Status::Loading | Status::Unsupported) {
+            return;
+        }
+        let vacation = match self.vacation(cx) {
+            Ok(vacation) => vacation,
+            Err(key) => {
+                self.error = Some(t(cx, key));
+                cx.notify();
+                return;
+            }
+        };
+        self.status = Status::Saving;
+        self.error = None;
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move { core.save_vacation(&account, &vacation).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => this.status = Status::Saved,
+                    Err(error) => {
+                        this.status = Status::Ready;
+                        this.error = Some(error_text(&error, cx));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+}
+
+impl Render for VacationView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match self.status {
+            Status::Loading => message("vacation-status", t(cx, "rules-loading"), false, cx),
+            Status::Unsupported => message("vacation-status", t(cx, "vacation-unsupported"), false, cx),
+            _ => {
+                let field = |id: &'static str, key: &str, input: &Entity<InputState>, cx: &App| {
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .flex_1()
+                        .min_w_0()
+                        .child(label(t(cx, key)))
+                        .child(Input::new(input).id(id).aria_label(t(cx, key)))
+                };
+                let status = match (&self.error, &self.status) {
+                    (Some(error), _) => Some(message("vacation-error", error.clone(), true, cx)),
+                    (None, Status::Saved) => Some(message("vacation-saved", t(cx, "rules-saved"), false, cx)),
+                    _ => None,
+                };
+                let saving = self.status == Status::Saving;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        Checkbox::new("vacation-enabled")
+                            .label(t(cx, "vacation-enabled"))
+                            .checked(self.enabled)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .gap_3()
+                            .child(field("vacation-from", "vacation-from", &self.from, cx))
+                            .child(field("vacation-to", "vacation-to", &self.to, cx)),
+                    )
+                    .child(field("vacation-subject", "vacation-subject", &self.subject, cx))
+                    .child(
+                        div().flex().flex_col().gap_1().child(label(t(cx, "vacation-body"))).child(
+                            div().h(px(140.)).child(
+                                Textarea::new(&self.body)
+                                    .accessibility_id("vacation-body")
+                                    .aria_label(t(cx, "vacation-body"))
+                                    .h_full(),
+                            ),
+                        ),
+                    )
+                    .children(status)
+                    .child(
+                        div().child(
+                            Button::new("vacation-save")
+                                .primary()
+                                .label(t(cx, if saving { "contacts-saving" } else { "settings-save" }))
+                                .disabled(saving)
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        ),
+                    )
+                    .into_any_element()
+            }
+        };
+        settings_card("vacation", t(cx, "vacation-title"), Some(t(cx, "vacation-description")), content, cx)
+    }
+}
+
+/// One rule as the form holds it.
+pub struct RuleRow {
+    pub field: RuleField,
+    pub value: Entity<InputState>,
+    pub move_to: Option<RuleMailbox>,
+    pub mark_read: bool,
+    pub flag: bool,
+}
+
+const FIELDS: [RuleField; 3] = [RuleField::From, RuleField::To, RuleField::Subject];
+
+fn field_key(field: RuleField) -> &'static str {
+    match field {
+        RuleField::From => "filters-field-from",
+        RuleField::To => "filters-field-to",
+        RuleField::Subject => "filters-field-subject",
+    }
+}
+
+pub struct FiltersView {
+    account: Account,
+    status: Status,
+    rows: Vec<RuleRow>,
+    mailboxes: Vec<Mailbox>,
+    /// The rule whose folder choice is open.
+    choosing: Option<usize>,
+    other_active: Option<String>,
+    error: Option<SharedString>,
+}
+
+impl FiltersView {
+    pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mailboxes = cx.global::<AppState>().core.cached_mailboxes(account.id).unwrap_or_default();
+        let mut this = Self {
+            account,
+            status: Status::Loading,
+            rows: Vec::new(),
+            mailboxes,
+            choosing: None,
+            other_active: None,
+            error: None,
+        };
+        this.load(window, cx);
+        this
+    }
+
+    pub fn status(&self) -> &Status {
+        &self.status
+    }
+
+    pub fn rows(&self) -> &[RuleRow] {
+        &self.rows
+    }
+
+    fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move { core.filters(&account).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(filters) => {
+                        this.rows = filters.rules.iter().map(|rule| this.row(rule, window, cx)).collect();
+                        this.other_active = filters.other_active;
+                        this.status = Status::Ready;
+                    }
+                    Err(Error::MissingCapability(_)) => this.status = Status::Unsupported,
+                    Err(error) => {
+                        this.status = Status::Ready;
+                        this.error = Some(error_text(&error, cx));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn row(&self, rule: &Rule, window: &mut Window, cx: &mut Context<Self>) -> RuleRow {
+        let value = rule.value.clone();
+        let placeholder = t(cx, "filters-value-placeholder");
+        RuleRow {
+            field: rule.field,
+            value: cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value)),
+            move_to: rule.move_to.clone(),
+            mark_read: rule.mark_read,
+            flag: rule.flag,
+        }
+    }
+
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        if self.status == Status::Saved {
+            self.status = Status::Ready;
+        }
+        cx.notify();
+    }
+
+    pub fn add_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let row = self.row(&Rule::default(), window, cx);
+        self.rows.push(row);
+        self.changed(cx);
+    }
+
+    pub fn remove_rule(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index < self.rows.len() {
+            self.rows.remove(index);
+            self.choosing = None;
+            self.changed(cx);
+        }
+    }
+
+    pub fn cycle_field(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.get_mut(index) {
+            let next = FIELDS.iter().position(|f| *f == row.field).map_or(0, |i| (i + 1) % FIELDS.len());
+            row.field = FIELDS[next];
+            self.changed(cx);
+        }
+    }
+
+    pub fn toggle_read(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.get_mut(index) {
+            row.mark_read = !row.mark_read;
+            self.changed(cx);
+        }
+    }
+
+    pub fn toggle_flag(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(row) = self.rows.get_mut(index) {
+            row.flag = !row.flag;
+            self.changed(cx);
+        }
+    }
+
+    pub fn choose_folder(&mut self, index: usize, cx: &mut Context<Self>) {
+        self.choosing = if self.choosing == Some(index) { None } else { Some(index) };
+        cx.notify();
+    }
+
+    /// Sets the folder of a rule; `None` keeps the mail where it is.
+    pub fn set_folder(&mut self, index: usize, mailbox_id: Option<&str>, cx: &mut Context<Self>) {
+        let target = mailbox_id
+            .and_then(|id| self.mailboxes.iter().find(|m| m.id == id))
+            .map(|m| RuleMailbox { id: m.id.clone(), name: m.name.clone() });
+        if let Some(row) = self.rows.get_mut(index) {
+            row.move_to = target;
+        }
+        self.choosing = None;
+        self.changed(cx);
+    }
+
+    /// The rules of the form. Rows without text are left out; a row with
+    /// text but nothing to do is an error.
+    pub fn rules(&self, cx: &App) -> Result<Vec<Rule>, &'static str> {
+        let mut rules = Vec::new();
+        for row in &self.rows {
+            let rule = Rule {
+                field: row.field,
+                value: row.value.read(cx).value().trim().to_owned(),
+                move_to: row.move_to.clone(),
+                mark_read: row.mark_read,
+                flag: row.flag,
+            };
+            if rule.value.is_empty() {
+                continue;
+            }
+            if !rule.is_complete() {
+                return Err("filters-error-action");
+            }
+            rules.push(rule);
+        }
+        Ok(rules)
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.status, Status::Saving | Status::Loading | Status::Unsupported) {
+            return;
+        }
+        let rules = match self.rules(cx) {
+            Ok(rules) => rules,
+            Err(key) => {
+                self.error = Some(t(cx, key));
+                cx.notify();
+                return;
+            }
+        };
+        self.status = Status::Saving;
+        self.error = None;
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move { core.save_filters(&account, &rules).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(()) => {
+                        this.status = Status::Saved;
+                        this.other_active = None;
+                    }
+                    Err(error) => {
+                        this.status = Status::Ready;
+                        this.error = Some(error_text(&error, cx));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn render_row(&self, index: usize, row: &RuleRow, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let folder = row.move_to.as_ref().map_or_else(
+            || t(cx, "filters-no-move"),
+            |m| t_args(cx, "filters-move-to", &[("folder", m.name.as_str())]),
+        );
+        let folders = (self.choosing == Some(index)).then(|| {
+            let mut list = div()
+                .id(SharedString::from(format!("filter-folders-{index}")))
+                .role(Role::List)
+                .test_support()
+                .aria_label(t(cx, "filters-choose-folder"))
+                .flex()
+                .flex_wrap()
+                .gap_1()
+                .child(
+                    Button::new(SharedString::from(format!("filter-folder-{index}-none")))
+                        .ghost()
+                        .small()
+                        .label(t(cx, "filters-no-move"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_folder(index, None, cx))),
+                );
+            for mailbox in &self.mailboxes {
+                let id = mailbox.id.clone();
+                list = list.child(
+                    Button::new(SharedString::from(format!("filter-folder-{index}-{}", mailbox.id)))
+                        .ghost()
+                        .small()
+                        .icon(Icon::new(crate::main_window::mailbox_icon(mailbox.role)))
+                        .label(mailbox.name.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_folder(index, Some(&id), cx))),
+                );
+            }
+            list
+        });
+        div()
+            .id(SharedString::from(format!("filter-{index}")))
+            .role(Role::Group)
+            .test_support()
+            .aria_label(t_args(cx, "filters-rule", &[("number", &(index + 1).to_string())]))
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(t(cx, "filters-if")))
+                    .child(
+                        Button::new(SharedString::from(format!("filter-field-{index}")))
+                            .outline()
+                            .small()
+                            .label(t(cx, field_key(row.field)))
+                            .on_click(cx.listener(move |this, _, _, cx| this.cycle_field(index, cx))),
+                    )
+                    .child(div().text_sm().child(t(cx, "filters-contains")))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&row.value)
+                                .id(SharedString::from(format!("filter-value-{index}")))
+                                .aria_label(t(cx, "filters-value")),
+                        ),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("filter-remove-{index}")))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Close).text_color(theme.muted_foreground))
+                            .tooltip(t(cx, "filters-remove"))
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_rule(index, cx))),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_4()
+                    .child(
+                        Button::new(SharedString::from(format!("filter-move-{index}")))
+                            .outline()
+                            .small()
+                            .icon(Icon::new(IconName::FolderInput))
+                            .label(folder)
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_folder(index, cx))),
+                    )
+                    .child(
+                        Checkbox::new(SharedString::from(format!("filter-read-{index}")))
+                            .label(t(cx, "filters-mark-read"))
+                            .checked(row.mark_read)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_read(index, cx))),
+                    )
+                    .child(
+                        Checkbox::new(SharedString::from(format!("filter-flag-{index}")))
+                            .label(t(cx, "filters-flag"))
+                            .checked(row.flag)
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_flag(index, cx))),
+                    ),
+            )
+            .children(folders)
+            .into_any_element()
+    }
+}
+
+impl Render for FiltersView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match self.status {
+            Status::Loading => message("filters-status", t(cx, "rules-loading"), false, cx),
+            Status::Unsupported => message("filters-status", t(cx, "filters-unsupported"), false, cx),
+            _ => {
+                let rows: Vec<AnyElement> =
+                    (0..self.rows.len()).map(|i| self.render_row(i, &self.rows[i], cx)).collect();
+                let empty = rows.is_empty().then(|| message("filters-empty", t(cx, "filters-empty"), false, cx));
+                let other = self.other_active.clone().map(|name| {
+                    message("filters-other", t_args(cx, "filters-other-active", &[("name", &name)]), false, cx)
+                });
+                let status = match (&self.error, &self.status) {
+                    (Some(error), _) => Some(message("filters-error", error.clone(), true, cx)),
+                    (None, Status::Saved) => Some(message("filters-saved", t(cx, "rules-saved"), false, cx)),
+                    _ => None,
+                };
+                let saving = self.status == Status::Saving;
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .children(other)
+                    .children(empty)
+                    .children(rows)
+                    .child(
+                        div().child(
+                            Button::new("filter-add")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(IconName::Plus))
+                                .label(t(cx, "filters-add"))
+                                .on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx))),
+                        ),
+                    )
+                    .children(status)
+                    .child(
+                        div().child(
+                            Button::new("filters-save")
+                                .primary()
+                                .label(t(cx, if saving { "contacts-saving" } else { "settings-save" }))
+                                .disabled(saving)
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        ),
+                    )
+                    .into_any_element()
+            }
+        };
+        settings_card("filters", t(cx, "filters-title"), Some(t(cx, "filters-description")), content, cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vacation_days_cover_whole_local_days() {
+        let zone = TimeZone::get("Europe/Berlin").unwrap();
+        let start = day_start(Date::new(2026, 12, 24).unwrap(), &zone).unwrap();
+        assert_eq!(start, "2026-12-23T23:00:00Z");
+        assert_eq!(local_date(Some(&start), &zone, false), Some(Date::new(2026, 12, 24).unwrap()));
+        // The end is the start of the day after the last day.
+        let end = day_start(Date::new(2027, 1, 2).unwrap(), &zone).unwrap();
+        assert_eq!(local_date(Some(&end), &zone, true), Some(Date::new(2027, 1, 1).unwrap()));
+        assert_eq!(local_date(None, &zone, false), None);
+        assert_eq!(local_date(Some("kaputt"), &zone, false), None);
+    }
+}

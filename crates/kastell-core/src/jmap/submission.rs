@@ -107,7 +107,12 @@ impl JmapClient {
     /// Uploads a file for use as an attachment.
     pub async fn upload(&self, data: Vec<u8>, media_type: &str) -> Result<UploadedBlob> {
         let account = self.mail_account_id()?;
-        let url = self.upload_url(&account)?;
+        self.upload_to(&account, data, media_type).await
+    }
+
+    /// Uploads a blob into the given account, for example a Sieve script.
+    pub async fn upload_to(&self, account: &str, data: Vec<u8>, media_type: &str) -> Result<UploadedBlob> {
+        let url = self.upload_url(account)?;
         let request = self.http().post(url.clone()).header("Content-Type", media_type).body(data);
         let response = self.credentials().apply(request).send().await?;
         let status = response.status();

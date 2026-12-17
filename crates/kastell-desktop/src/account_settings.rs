@@ -1,5 +1,6 @@
 //! Settings of one account, one page at a time: sender identities with their
-//! signatures, what AI assistants may do through MCP, and the account itself.
+//! signatures, the vacation reply and filters, what AI assistants may do
+//! through MCP, and the account itself.
 //! Also the card and page frames that every settings page uses.
 
 use gpui_kit::assets::IconName;
@@ -16,6 +17,7 @@ use kastell_core::jmap::Identity;
 use kastell_core::mcp::Access;
 
 use crate::i18n::{t, t_args};
+use crate::mail_rules::{FiltersView, VacationView};
 use crate::state::AppState;
 
 #[derive(Debug, Clone)]
@@ -28,6 +30,10 @@ pub enum SettingsEvent {
 pub enum AccountPage {
     /// Sender addresses and signatures.
     Identities,
+    /// The automatic reply while away.
+    Vacation,
+    /// Rules the server applies to incoming mail.
+    Filters,
     /// What AI assistants may do through MCP.
     Assistants,
     /// Account details and removing the account.
@@ -35,11 +41,19 @@ pub enum AccountPage {
 }
 
 impl AccountPage {
-    pub const ALL: [AccountPage; 3] = [AccountPage::Identities, AccountPage::Assistants, AccountPage::Account];
+    pub const ALL: [AccountPage; 5] = [
+        AccountPage::Identities,
+        AccountPage::Vacation,
+        AccountPage::Filters,
+        AccountPage::Assistants,
+        AccountPage::Account,
+    ];
 
     pub fn id(self) -> &'static str {
         match self {
             AccountPage::Identities => "identities",
+            AccountPage::Vacation => "vacation",
+            AccountPage::Filters => "filters",
             AccountPage::Assistants => "assistants",
             AccountPage::Account => "account",
         }
@@ -64,6 +78,8 @@ pub struct AccountSettingsView {
     mcp_access: Access,
     config_copied: bool,
     page: AccountPage,
+    vacation: Option<Entity<VacationView>>,
+    filters: Option<Entity<FiltersView>>,
 }
 
 impl EventEmitter<SettingsEvent> for AccountSettingsView {}
@@ -83,8 +99,11 @@ impl AccountSettingsView {
             mcp_access,
             config_copied: false,
             page,
+            vacation: None,
+            filters: None,
         };
         this.load(window, cx);
+        this.open_page(window, cx);
         this
     }
 
@@ -96,10 +115,33 @@ impl AccountSettingsView {
         self.page
     }
 
-    pub fn set_page(&mut self, page: AccountPage, cx: &mut Context<Self>) {
+    pub fn set_page(&mut self, page: AccountPage, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
         self.confirm_remove = false;
+        self.open_page(window, cx);
         cx.notify();
+    }
+
+    /// Pages that talk to the server load when they are first shown.
+    fn open_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let account = self.account.clone();
+        match self.page {
+            AccountPage::Vacation if self.vacation.is_none() => {
+                self.vacation = Some(cx.new(|cx| VacationView::new(account, window, cx)));
+            }
+            AccountPage::Filters if self.filters.is_none() => {
+                self.filters = Some(cx.new(|cx| FiltersView::new(account, window, cx)));
+            }
+            _ => {}
+        }
+    }
+
+    pub fn vacation_view(&self) -> Option<&Entity<VacationView>> {
+        self.vacation.as_ref()
+    }
+
+    pub fn filters_view(&self) -> Option<&Entity<FiltersView>> {
+        self.filters.as_ref()
     }
 
     pub fn identities(&self) -> Vec<&Identity> {
@@ -614,6 +656,14 @@ impl Render for AccountSettingsView {
         });
         let (title, card) = match self.page {
             AccountPage::Identities => (t(cx, "settings-identities"), self.render_identities(cx)),
+            AccountPage::Vacation => (
+                t(cx, "vacation-title"),
+                self.vacation.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),
+            ),
+            AccountPage::Filters => (
+                t(cx, "filters-title"),
+                self.filters.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),
+            ),
             AccountPage::Assistants => (t(cx, "mcp-title"), self.render_mcp(cx)),
             AccountPage::Account => (t(cx, "settings-account"), self.render_account_details(cx)),
         };

@@ -9,8 +9,8 @@ use crate::account::{Account, AccountId, AuthMethod, EmailAddress};
 use crate::compose::{Attachment, Draft};
 use crate::discovery::Discovery;
 use crate::jmap::{
-    Address, AddressBook, Calendar, Contact, ContactDraft, Credentials, Email, Event, EventDraft, Identity, JmapClient,
-    Mailbox, MailboxRole, SentMessage, default_address_book, default_calendar, keyword,
+    Address, AddressBook, Calendar, Contact, ContactDraft, Credentials, Email, Event, EventDraft, Filters, Identity,
+    JmapClient, Mailbox, MailboxRole, Rule, SentMessage, Vacation, default_address_book, default_calendar, keyword,
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
@@ -626,6 +626,24 @@ impl Kastell {
             .ok_or_else(|| Error::Jmap { kind: "notFound".into(), description: format!("event {id} is gone") })?;
         self.store().save_events(account.id, std::slice::from_ref(&event))?;
         Ok(event)
+    }
+
+    /// The vacation response of an account.
+    pub async fn vacation(&self, account: &Account) -> Result<Vacation> {
+        self.connect(account).await?.vacation().await
+    }
+
+    pub async fn save_vacation(&self, account: &Account, vacation: &Vacation) -> Result<()> {
+        self.connect(account).await?.set_vacation(vacation).await
+    }
+
+    /// The filter rules Kastell keeps on the server.
+    pub async fn filters(&self, account: &Account) -> Result<Filters> {
+        self.connect(account).await?.filters().await
+    }
+
+    pub async fn save_filters(&self, account: &Account, rules: &[Rule]) -> Result<()> {
+        self.connect(account).await?.save_filters(rules).await
     }
 
     pub async fn delete_event(&self, account: &Account, id: &str) -> Result<()> {
