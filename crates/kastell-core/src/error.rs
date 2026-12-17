@@ -50,6 +50,9 @@ pub enum Error {
 
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
+
+    #[error("IMAP error: {0}")]
+    Imap(String),
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
