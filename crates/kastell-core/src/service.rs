@@ -15,7 +15,8 @@ use crate::crypto::pgp_mime::{
 use crate::discovery::Discovery;
 use crate::jmap::{
     Address, AddressBook, Calendar, Contact, ContactDraft, Credentials, Email, Event, EventDraft, Filters, Identity,
-    JmapClient, Mailbox, MailboxRole, Rule, SentMessage, Vacation, default_address_book, default_calendar, keyword,
+    Invitation, JmapClient, Mailbox, MailboxRole, Reply, Rule, SentMessage, Vacation, default_address_book,
+    default_calendar, keyword,
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
@@ -468,6 +469,20 @@ impl Kastell {
         self.store().remove_from_listing(account.id, from, thread_ids)
     }
 
+    /// Reports conversations as spam (`junk`) or as not spam: marks their
+    /// messages in `from` with `$junk` or `$notjunk` and moves them to the
+    /// junk folder or the inbox. The server learns from both.
+    pub async fn mark_junk(&self, account: &Account, thread_ids: &[String], from: &str, junk: bool) -> Result<()> {
+        let to = self.mailbox_with_role(account, if junk { MailboxRole::Junk } else { MailboxRole::Inbox }).await?;
+        let client = self.connect(account).await?;
+        let members = client.thread_members(thread_ids).await?;
+        client.update_emails(junk_patches(&members, from, &to, junk)).await?;
+        if from != to {
+            self.store().remove_from_listing(account.id, from, thread_ids)?;
+        }
+        Ok(())
+    }
+
     /// Moves conversations to the trash. In the trash they are deleted for good.
     pub async fn delete_threads(&self, account: &Account, thread_ids: &[String], from: &str) -> Result<()> {
         let trash = self.mailbox_with_role(account, MailboxRole::Trash).await?;
@@ -774,6 +789,48 @@ impl Kastell {
 
     pub async fn save_filters(&self, account: &Account, rules: &[Rule]) -> Result<()> {
         self.connect(account).await?.save_filters(rules).await
+    }
+
+    /// The meeting invitation in an email, if it carries one the server
+    /// can read.
+    pub async fn invitation(&self, account: &Account, email: &Email) -> Result<Option<Invitation>> {
+        let Some(blob) = crate::jmap::invitation_part(email).and_then(|p| p.blob_id.clone()) else { return Ok(None) };
+        let client = self.connect(account).await?;
+        if client.calendars_account_id().is_err() {
+            return Ok(None);
+        }
+        client.invitation(&blob, &account.email.to_string()).await
+    }
+
+    /// Answers an invitation (see [`JmapClient::answer_invitation`]): new
+    /// events go to the default calendar. Returns the invitation as it now
+    /// stands.
+    pub async fn answer_invitation(
+        &self,
+        account: &Account,
+        invitation: &Invitation,
+        reply: Reply,
+    ) -> Result<Invitation> {
+        let client = self.connect(account).await?;
+        let mut calendars = self.store().calendars(account.id)?;
+        if calendars.is_empty() {
+            calendars = client.calendars().await?;
+        }
+        let calendar_id = default_calendar(&calendars).map(|c| c.id.clone()).unwrap_or_default();
+        let id = client.answer_invitation(invitation, reply, &calendar_id).await?;
+        let event = client.events(std::slice::from_ref(&id)).await?.into_iter().next();
+        if let Some(event) = &event {
+            self.store().save_events(account.id, std::slice::from_ref(event))?;
+        }
+        Ok(Invitation { existing: event, ..invitation.clone() })
+    }
+
+    /// Removes a cancelled meeting from the calendar.
+    pub async fn remove_cancelled_meeting(&self, account: &Account, invitation: &Invitation) -> Result<Invitation> {
+        if let Some(event) = &invitation.existing {
+            self.delete_event(account, &event.id).await?;
+        }
+        Ok(Invitation { existing: None, ..invitation.clone() })
     }
 
     pub async fn delete_event(&self, account: &Account, id: &str) -> Result<()> {
@@ -1100,6 +1157,25 @@ pub fn move_patches(emails: &[Email], from: &str, to: &str) -> serde_json::Map<S
         .collect()
 }
 
+/// Patches that mark the messages in `from` as spam or not spam and move
+/// them to `to`.
+pub fn junk_patches(emails: &[Email], from: &str, to: &str, junk: bool) -> serde_json::Map<String, serde_json::Value> {
+    emails
+        .iter()
+        .filter(|e| e.is_in(from))
+        .map(|e| {
+            let (set, clear) =
+                if junk { (keyword::JUNK, keyword::NOT_JUNK) } else { (keyword::NOT_JUNK, keyword::JUNK) };
+            let mut patch = serde_json::json!({ format!("keywords/{set}"): true, format!("keywords/{clear}"): null });
+            if from != to {
+                patch[format!("mailboxIds/{from}")] = serde_json::Value::Null;
+                patch[format!("mailboxIds/{to}")] = serde_json::Value::Bool(true);
+            }
+            (e.id.clone(), patch)
+        })
+        .collect()
+}
+
 /// A media type from the file extension. Servers detect the real type
 /// themselves; this only gives recipients a sensible hint.
 pub fn media_type_for(name: &str) -> &'static str {
@@ -1259,6 +1335,27 @@ mod tests {
         assert_eq!(patches.len(), 1);
         assert_eq!(patches["1"], json!({"mailboxIds/inbox": null, "mailboxIds/archive": true}));
         assert!(move_patches(&[email("1", "inbox")], "inbox", "inbox").is_empty());
+    }
+
+    #[test]
+    fn junk_patches_mark_and_move() {
+        let email = |id: &str, mailbox: &str| -> Email {
+            serde_json::from_value(json!({"id": id, "mailboxIds": {mailbox: true}})).unwrap()
+        };
+        let patches = junk_patches(&[email("1", "inbox"), email("2", "sent")], "inbox", "junk", true);
+        assert_eq!(patches.len(), 1);
+        assert_eq!(
+            patches["1"],
+            json!({"keywords/$junk": true, "keywords/$notjunk": null, "mailboxIds/inbox": null, "mailboxIds/junk": true})
+        );
+        let patches = junk_patches(&[email("1", "junk")], "junk", "inbox", false);
+        assert_eq!(
+            patches["1"],
+            json!({"keywords/$notjunk": true, "keywords/$junk": null, "mailboxIds/junk": null, "mailboxIds/inbox": true})
+        );
+        // Already in the right folder: only the keyword changes.
+        let patches = junk_patches(&[email("1", "inbox")], "inbox", "inbox", false);
+        assert_eq!(patches["1"], json!({"keywords/$notjunk": true, "keywords/$junk": null}));
     }
 
     #[test]

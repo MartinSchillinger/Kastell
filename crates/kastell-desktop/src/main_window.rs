@@ -906,6 +906,7 @@ impl MainWindow {
             cx.subscribe_in(&view, window, move |this, _, event: &MailViewEvent, window, cx| match event {
                 MailViewEvent::Compose(mode) => this.compose(mode.clone(), window, cx),
                 MailViewEvent::Changed => this.sync_account(account.clone(), cx),
+                MailViewEvent::CalendarChanged => this.sync_calendars(account.clone(), cx),
                 MailViewEvent::ShowContact(address) => {
                     this.show_contacts(window, cx);
                     if let Some((view, _)) = &this.contacts {
