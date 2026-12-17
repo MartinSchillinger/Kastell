@@ -111,6 +111,8 @@ action-unread = Mark as unread
 action-flag = Flag
 action-unflag = Remove flag
 action-move = Move to …
+action-junk = Report spam
+action-not-junk = Not spam
 
 mcp-title = AI assistants (MCP)
 mcp-intro = AI assistants such as Claude can use this account through the kastell-mcp program. You confirm every send and delete here in Kastell.

@@ -2617,3 +2617,85 @@ fn answers_a_meeting_invitation(cx: &mut TestAppContext) {
     let (core, id) = (state.core.clone(), event.id.clone());
     futures_block_on(state.run(async move { core.delete_event(&account, &id).await.unwrap() }));
 }
+
+/// "Report spam" moves a conversation to the junk folder with `$junk`;
+/// there, "Not spam" brings it back with `$notjunk`.
+#[gpui_kit::test]
+fn reports_spam_and_brings_it_back(cx: &mut TestAppContext) {
+    use kastell_core::jmap::MailboxRole;
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let subject = format!("Gewinnspiel {tag}");
+    let core = state.core.clone();
+    let (inbox, junk) = futures_block_on(state.run({
+        let account = account.clone();
+        async move {
+            let inbox = core.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+            let junk = core.mailbox_with_role(&account, MailboxRole::Junk).await.unwrap();
+            (inbox, junk)
+        }
+    }));
+    deliver(&state, &account, &inbox, &subject);
+    let (window, main) = open_main_window_with(cx, state.clone());
+
+    // Opens the mailbox and the conversation with the subject.
+    let open = |cx: &mut TestAppContext, mailbox: &str| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{mailbox}", account.id)), cx);
+        })
+        .unwrap();
+        let thread = std::cell::RefCell::new(String::new());
+        wait_until(cx, |cx| {
+            cx.update(|cx| {
+                let view = mail_view(&main, cx).read(cx);
+                let found =
+                    view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject.as_str())).cloned();
+                if let Some(entry) = &found {
+                    *thread.borrow_mut() = entry.email.thread_id.clone();
+                }
+                found.is_some()
+            })
+        });
+        let thread = thread.into_inner();
+        cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread(thread.clone(), cx)));
+        wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+        thread
+    };
+    // The keywords of the conversation's message, once it is in `mailbox`.
+    let wait_in = |mailbox: &str, thread: &str| {
+        let core = state.core.clone();
+        let (account, mailbox, thread) = (account.clone(), mailbox.to_owned(), thread.to_owned());
+        futures_block_on(state.run(async move {
+            let client = core.connect(&account).await.unwrap();
+            for _ in 0..40 {
+                let members = client.thread_members(std::slice::from_ref(&thread)).await.unwrap();
+                if let Some(email) = members.into_iter().find(|e| e.is_in(&mailbox)) {
+                    return email.keywords;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            }
+            panic!("the conversation did not arrive in {mailbox}");
+        }))
+    };
+
+    let thread = open(cx, &inbox);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("thread-junk").label(), Some("Als Spam melden"));
+        window.click("thread-junk", cx);
+    })
+    .unwrap();
+    let keywords = wait_in(&junk, &thread);
+    assert!(keywords.contains_key("$junk") && !keywords.contains_key("$notjunk"));
+
+    open(cx, &junk);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("thread-not-junk").label(), Some("Kein Spam"));
+        window.click("thread-not-junk", cx);
+    })
+    .unwrap();
+    let keywords = wait_in(&inbox, &thread);
+    assert!(keywords.contains_key("$notjunk") && !keywords.contains_key("$junk"));
+}

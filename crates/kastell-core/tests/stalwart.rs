@@ -367,6 +367,17 @@ mod mail {
         assert!(client.thread_members(&thread).await.unwrap()[0].is_in(&drafts));
         kastell.move_threads(&account, &thread, &drafts, &inbox).await.unwrap();
 
+        // Spam and back: keywords for the server's training, and the folder.
+        let junk = role(MailboxRole::Junk).await.unwrap();
+        kastell.mark_junk(&account, &thread, &inbox, true).await.unwrap();
+        let member = client.thread_members(&thread).await.unwrap().remove(0);
+        assert!(member.is_in(&junk) && !member.is_in(&inbox));
+        assert!(member.keywords.contains_key(keyword::JUNK) && !member.keywords.contains_key(keyword::NOT_JUNK));
+        kastell.mark_junk(&account, &thread, &junk, false).await.unwrap();
+        let member = client.thread_members(&thread).await.unwrap().remove(0);
+        assert!(member.is_in(&inbox) && !member.is_in(&junk));
+        assert!(member.keywords.contains_key(keyword::NOT_JUNK) && !member.keywords.contains_key(keyword::JUNK));
+
         kastell.delete_threads(&account, &thread, &inbox).await.unwrap();
         let members = client.thread_members(&thread).await.unwrap();
         assert!(members[0].is_in(&trash) && !members[0].is_in(&inbox));

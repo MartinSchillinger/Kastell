@@ -111,6 +111,8 @@ action-unread = Als ungelesen markieren
 action-flag = Markieren
 action-unflag = Markierung entfernen
 action-move = Verschieben nach …
+action-junk = Als Spam melden
+action-not-junk = Kein Spam
 
 mcp-title = KI-Assistenten (MCP)
 mcp-intro = KI-Assistenten wie Claude können über das Programm kastell-mcp auf dieses Konto zugreifen. Senden und Löschen musst du hier in Kastell jedes Mal bestätigen.

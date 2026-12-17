@@ -134,6 +134,7 @@ fn list_menu(
     let source = if this.searching.is_none() { Some(this.mailbox_id.clone()) } else { None };
     let archive =
         this.mailbox_with_role(MailboxRole::Archive).filter(|m| Some(&m.id) != source.as_ref()).map(|m| m.id.clone());
+    let in_junk = source.as_ref().is_some_and(|s| this.is_junk(s));
     let folders: Vec<(String, String, Option<MailboxRole>)> = this
         .mailboxes
         .iter()
@@ -203,6 +204,15 @@ fn list_menu(
                 .on_click(act(Box::new(move |this, cx| this.move_threads(ids.clone(), to.clone(), cx)))),
         );
     }
+    let ids = targets.clone();
+    menu = menu.item(
+        item(
+            if in_junk { "action-not-junk" } else { "action-junk" },
+            if in_junk { IconName::ShieldCheck } else { IconName::ShieldAlert },
+            cx,
+        )
+        .on_click(act(Box::new(move |this, cx| this.mark_junk(ids.clone(), !in_junk, cx)))),
+    );
     let ids = targets;
     menu.item(
         item("action-delete", IconName::Trash, cx)
@@ -547,6 +557,31 @@ impl MailView {
         });
     }
 
+    /// Reports conversations as spam (to the junk folder) or, from the junk
+    /// folder, as not spam (back to the inbox). The server learns from it.
+    pub fn mark_junk(&mut self, thread_ids: Vec<String>, junk: bool, cx: &mut Context<Self>) {
+        let groups = self.by_source(&thread_ids);
+        self.run_thread_action(thread_ids, cx, move |core, account| async move {
+            for (from, ids) in groups {
+                core.mark_junk(&account, &ids, &from, junk).await?;
+            }
+            Ok(())
+        });
+    }
+
+    /// Whether `mailbox` is the junk folder.
+    fn is_junk(&self, mailbox: &str) -> bool {
+        self.mailbox_with_role(MailboxRole::Junk).is_some_and(|m| m.id == mailbox)
+    }
+
+    /// Reports the open conversation as spam, or as not spam in the junk folder.
+    pub fn toggle_open_thread_junk(&mut self, cx: &mut Context<Self>) {
+        let Some(thread) = &self.thread else { return };
+        let junk = !self.is_junk(&self.source_mailbox(thread));
+        let ids = vec![thread.thread_id.clone()];
+        self.mark_junk(ids, junk, cx);
+    }
+
     /// Moves conversations to the trash, or deletes them in the trash.
     pub fn delete_threads(&mut self, thread_ids: Vec<String>, cx: &mut Context<Self>) {
         let groups = self.by_source(&thread_ids);
@@ -653,6 +688,13 @@ impl MailView {
             tool("thread-archive", IconName::Archive, t(cx, "action-archive"))
                 .on_click(cx.listener(move |this, _, _, cx| this.move_open_thread(id.clone(), cx)))
         });
+        let in_junk = self.is_junk(&source);
+        let junk = tool(
+            if in_junk { "thread-not-junk" } else { "thread-junk" },
+            if in_junk { IconName::ShieldCheck } else { IconName::ShieldAlert },
+            t(cx, if in_junk { "action-not-junk" } else { "action-junk" }),
+        )
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_open_thread_junk(cx)));
         let flag_label = t(cx, if flagged { "action-unflag" } else { "action-flag" });
         let flag = Button::new("thread-flag")
             .ghost()
@@ -693,6 +735,7 @@ impl MailView {
                 tool("thread-unread", IconName::MailOpen, t(cx, "action-unread"))
                     .on_click(cx.listener(|this, _, _, cx| this.set_open_thread_keyword(keyword::SEEN, false, cx))),
             )
+            .child(junk)
             .child(
                 tool("thread-delete", IconName::Trash, t(cx, "action-delete"))
                     .on_click(cx.listener(|this, _, _, cx| this.delete_open_thread(cx))),
@@ -1232,6 +1275,16 @@ impl MailView {
         let read = keyword_action("selection-read", IconName::Mail, "selection-read", keyword::SEEN, true, cx);
         let unread = keyword_action("selection-unread", IconName::MailOpen, "action-unread", keyword::SEEN, false, cx);
         let flag = keyword_action("selection-flag", IconName::Star, "action-flag", keyword::FLAGGED, true, cx);
+        let junk = {
+            let (ids, in_junk) = (ids.clone(), self.searching.is_none() && self.is_junk(&self.mailbox_id));
+            let (id, icon, key) = if in_junk {
+                ("selection-not-junk", IconName::ShieldCheck, "action-not-junk")
+            } else {
+                ("selection-junk", IconName::ShieldAlert, "action-junk")
+            };
+            action(id, icon, key, cx)
+                .on_click(cx.listener(move |this, _, _, cx| this.mark_junk(ids.clone(), !in_junk, cx)))
+        };
         let delete = {
             let ids = ids.clone();
             action("selection-delete", IconName::Trash, "action-delete", cx)
@@ -1290,6 +1343,7 @@ impl MailView {
                     .child(unread)
                     .child(flag)
                     .children(archive)
+                    .child(junk)
                     .child(delete),
             )
             .child(

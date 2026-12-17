@@ -47,6 +47,9 @@ calendars and contacts sync over one protocol without extra setup.
 - Meeting invitations show as a card in the message with Accept, Maybe and
   Decline. The answer goes into the calendar and to the organizer (the
   server sends it); cancelled meetings can be removed from the calendar.
+- "Report spam" and "Not spam" in the toolbar, the context menu and for
+  several conversations at once. They set `$junk`/`$notjunk` and move the
+  mail, so Stalwart's spam filter learns from them.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.

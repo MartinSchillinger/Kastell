@@ -74,6 +74,10 @@ pub mod keyword {
     pub const ANSWERED: &str = "$answered";
     pub const DRAFT: &str = "$draft";
     pub const FORWARDED: &str = "$forwarded";
+    /// Spam, as the user judged it (RFC 9051 / IANA keyword registry).
+    pub const JUNK: &str = "$junk";
+    /// Not spam, as the user judged it.
+    pub const NOT_JUNK: &str = "$notjunk";
 }
 
 /// An email. Which fields are filled depends on the requested properties:
