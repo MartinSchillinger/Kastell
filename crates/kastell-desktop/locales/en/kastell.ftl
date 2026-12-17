@@ -280,3 +280,6 @@ filters-error-action = Every rule needs an action: move, mark as read or star.
 
 notify-new = New message
 notify-many = { $count } new messages
+
+sender-open-contact = Click to open the contact
+sender-create-contact = Not in your contacts. Click to add them

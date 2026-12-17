@@ -292,6 +292,26 @@ fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
         assert!(draft.body.contains("schrieb Newsletter:"), "{}", draft.body);
         assert!(draft.body.contains(&format!("> Hallo {tag}")), "{}", draft.body);
     });
+
+    // A click on the sender opens the contacts; as there is no contact for
+    // the address yet, a new one with the name and address is started.
+    cx.update_window(window.into(), |_, window, cx| window.click("compose-close", cx)).unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("sender-0").label(), Some("Newsletter"));
+        assert_eq!(window.find("sender-0").role(), Some(Role::Link));
+        window.click("sender-0", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("nav-contacts").selected(), Some(true));
+        assert_eq!(window.find("contact-editor").label(), Some("Neuer Kontakt"));
+        assert_eq!(window.find("contact-given").value(), Some("Newsletter"));
+        assert_eq!(window.find("contact-email-0").value(), Some("news@kastell.test"));
+    })
+    .unwrap();
 }
 
 /// Writes a message, checks the validation, sends it to oneself, undoes
