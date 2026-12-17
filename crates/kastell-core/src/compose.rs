@@ -150,6 +150,29 @@ impl Draft {
         self.recipients().next().is_some()
     }
 
+    /// The headers for building this draft as a whole message, with a new
+    /// message id in the sender's domain. Bcc is left out (see
+    /// [`crate::crypto::pgp_mime::build_plain`]).
+    pub fn mime_envelope(&self) -> crate::crypto::pgp_mime::Envelope {
+        use crate::crypto::pgp_mime::{Envelope, Mailbox};
+        let mailbox = |address: &Address| Mailbox::new(address.name.as_deref(), &address.email);
+        let domain = self
+            .from
+            .as_ref()
+            .and_then(|from| from.email.rsplit_once('@'))
+            .map_or("kastell.invalid", |(_, domain)| domain);
+        Envelope {
+            from: self.from.as_ref().map(mailbox),
+            to: self.to.iter().map(mailbox).collect(),
+            cc: self.cc.iter().map(mailbox).collect(),
+            subject: self.subject.clone(),
+            message_id: format!("{}@{domain}", uuid::Uuid::new_v4()),
+            in_reply_to: self.in_reply_to.clone(),
+            references: self.references.clone(),
+            autocrypt: self.autocrypt.clone(),
+        }
+    }
+
     /// The `Email/set` create object for this draft.
     pub fn to_email_object(&self, mailbox_id: &str, is_draft: bool) -> Value {
         let mut keywords = json!({ keyword::SEEN: true });

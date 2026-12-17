@@ -14,7 +14,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 use super::convert::FetchMeta;
-use crate::account::Security;
+use crate::account::{Endpoint, Security};
 use crate::jmap::MailboxRole;
 use crate::{Error, Result};
 
@@ -48,6 +48,8 @@ pub struct ImapConfig {
     pub auth: ImapAuth,
     /// The account's address, for the sender identity.
     pub email: String,
+    /// The SMTP submission server, signed in to with the same credentials.
+    pub smtp: Endpoint,
     /// Accept invalid TLS certificates. Only for local test servers.
     pub accept_invalid_certs: bool,
 }
@@ -343,6 +345,16 @@ impl Connection {
         Ok(fetches.iter().filter_map(|f| Some((f.uid?, f.header().unwrap_or_default().to_vec()))).collect())
     }
 
+    /// Stores a whole message in a folder (APPEND) with the given flags,
+    /// such as `(\\Seen \\Draft)`.
+    pub async fn append(&mut self, mailbox: &str, flags: &str, raw: &[u8]) -> Result<()> {
+        self.last_used = std::time::Instant::now();
+        match self.session.append(mailbox, Some(flags), None, raw).await {
+            Ok(()) => Ok(()),
+            Err(error) => Err(self.fail(error)),
+        }
+    }
+
     /// UIDs in a folder whose flags changed after a mod-sequence (CONDSTORE).
     pub async fn changed_since(&mut self, mailbox: &str, modseq: u64) -> Result<Vec<u32>> {
         self.select(mailbox).await?;
@@ -455,7 +467,7 @@ async fn starttls(tcp: TcpStream) -> Result<TcpStream> {
     }
 }
 
-fn tls_config(accept_invalid_certs: bool) -> Result<Arc<ClientConfig>> {
+pub(super) fn tls_config(accept_invalid_certs: bool) -> Result<Arc<ClientConfig>> {
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
     let builder = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()

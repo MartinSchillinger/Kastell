@@ -12,9 +12,7 @@ use crate::backend::{Capabilities, MailBackend};
 use crate::compose::{Attachment, Draft};
 use crate::crypto::keys::{Keyring, Source as KeySource, UnlockedKey};
 use crate::crypto::openpgp::Certificate;
-use crate::crypto::pgp_mime::{
-    self, Attachment as MimeAttachment, Content, Envelope, Mailbox as MimeMailbox, Opened, Protection,
-};
+use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Envelope, Opened, Protection};
 use crate::crypto::smime::SmimeCertificate;
 use crate::discovery::Discovery;
 use crate::jmap::{
@@ -261,7 +259,7 @@ impl Kastell {
 
     /// How to reach the IMAP server of an account.
     async fn imap_config(&self, account: &Account) -> Result<ImapConfig> {
-        let Some(MailServer::Imap { imap, .. }) = &account.mail_server else {
+        let Some(MailServer::Imap { imap, smtp }) = &account.mail_server else {
             return Err(Error::MissingCapability("IMAP".into()));
         };
         let (username, auth) = match &account.auth {
@@ -283,6 +281,7 @@ impl Kastell {
             username,
             auth,
             email: account.email.to_string(),
+            smtp: smtp.clone(),
             accept_invalid_certs: self.accept_invalid_certs,
         })
     }
@@ -1455,19 +1454,8 @@ impl Kastell {
                 data,
             });
         }
-        let mailbox = |address: &Address| MimeMailbox::new(address.name.as_deref(), &address.email);
         let from = draft.from.as_ref().ok_or_else(|| Error::Crypto("a message needs a sender".into()))?;
-        let domain = from.email.rsplit_once('@').map_or("kastell.invalid", |(_, domain)| domain);
-        let envelope = Envelope {
-            from: Some(mailbox(from)),
-            to: draft.to.iter().map(mailbox).collect(),
-            cc: draft.cc.iter().map(mailbox).collect(),
-            subject: draft.subject.clone(),
-            message_id: format!("{}@{domain}", uuid::Uuid::new_v4()),
-            in_reply_to: draft.in_reply_to.clone(),
-            references: draft.references.clone(),
-            autocrypt: draft.autocrypt.clone(),
-        };
+        let envelope = draft.mime_envelope();
         let content = Content { text: draft.body.clone(), html: None, attachments };
         if draft.smime {
             return self.keyring(|keyring| smime_message(keyring, account, draft, from, &envelope, &content));

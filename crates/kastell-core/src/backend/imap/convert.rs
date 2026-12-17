@@ -92,6 +92,11 @@ pub fn thread_root_of_headers(raw: &[u8]) -> Option<String> {
     thread_root(parsed.message_id(), &ids(parsed.in_reply_to()), &ids(parsed.references()))
 }
 
+/// The `Message-ID` of a message or its headers, without angle brackets.
+pub fn message_id_of(raw: &[u8]) -> Option<String> {
+    MessageParser::default().parse_headers(raw)?.message_id().map(str::to_owned)
+}
+
 /// What one FETCH reported about a message besides its content.
 #[derive(Debug, Clone, Default)]
 pub struct FetchMeta {
