@@ -105,7 +105,9 @@ Gatekeeper warn on first start. On macOS, open Kastell with right-click, *Open*.
 Kastell looks for a new version 10 seconds after start and then every six
 hours. It reads `latest.json` from the `updates` release. A bar at the top
 offers the new version; Kastell downloads it, checks its signature against
-the key built into the program, installs it and restarts. Set
+the key built into the program, installs it and restarts. Settings → About
+Kastell shows the version and has a "Check for updates" button (also in the
+command palette); it offers a version again that was put off with "Later". Set
 `KASTELL_NO_UPDATES=1` to turn the checks off; developer builds never check.
 
 ### Publishing a release

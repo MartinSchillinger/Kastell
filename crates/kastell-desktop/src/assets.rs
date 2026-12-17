@@ -16,6 +16,7 @@ icon_assets!(
         ExternalLink,
         FolderInput,
         Forward,
+        Info,
         Funnel,
         Mail,
         MailOpen,

@@ -311,6 +311,16 @@ list-conversations = Conversations
 list-grouped = Grouped
 list-single = One by one
 
+about-title = About Kastell
+about-card = Version and updates
+about-hint = Kastell looks for updates regularly on its own. Here you can look right now.
+about-version = Kastell { $version }
+about-check = Check for updates
+about-checking = Looking for updates …
+about-up-to-date = Kastell is up to date.
+about-check-failed = Looking for updates did not work: { $details }
+about-no-updates = This build of Kastell gets no updates.
+
 attachment-open = Open
 attachment-save = Save as …
 

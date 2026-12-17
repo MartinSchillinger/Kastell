@@ -311,6 +311,16 @@ list-conversations = Konversationen
 list-grouped = Gruppiert
 list-single = Einzeln
 
+about-title = Über Kastell
+about-card = Version und Updates
+about-hint = Kastell sucht von selbst regelmäßig nach Updates. Hier kannst du sofort suchen.
+about-version = Kastell { $version }
+about-check = Nach Updates suchen
+about-checking = Suche nach Updates …
+about-up-to-date = Kastell ist auf dem neuesten Stand.
+about-check-failed = Die Suche nach Updates hat nicht geklappt: { $details }
+about-no-updates = Diese Ausgabe von Kastell bekommt keine Updates.
+
 attachment-open = Öffnen
 attachment-save = Speichern unter …
 
