@@ -27,6 +27,8 @@ calendars and contacts sync over one protocol without extra setup.
   click opens the conversation.
 - Kastell can be the system's mail program: `mailto:` links open a new
   message, also when Kastell is already running.
+- Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on
+  macOS) that lists every command with its shortcut.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - German and English user interface.

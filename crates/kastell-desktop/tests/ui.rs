@@ -23,6 +23,7 @@ fn open_main_window_with(cx: &mut TestAppContext, state: AppState) -> (WindowHan
         gpui_kit::init(cx);
         cx.set_global(I18n::new("de"));
         cx.set_global(state);
+        kastell_desktop::commands::bind_keys(cx);
     });
     let mut content = None;
     let window = cx.open_window(size(px(1100.), px(720.)), |window: &mut Window, cx: &mut Context<Root>| {
@@ -1480,4 +1481,100 @@ fn new_mail_is_announced_and_opens_from_the_notification(cx: &mut TestAppContext
                 })
         })
     });
+}
+
+/// Shortcuts and the command palette reach the app's commands.
+#[gpui_kit::test]
+fn shortcuts_and_the_command_palette_run_commands(cx: &mut TestAppContext) {
+    use kastell_desktop::main_window::Section;
+    let Some((state, _account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| !v.read(cx).listing().is_empty())));
+    let primary = |key: &str| if cfg!(target_os = "macos") { format!("cmd-{key}") } else { format!("ctrl-{key}") };
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(&primary("3"), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(main.read(cx).section(), Section::Calendar));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press(&primary("2"), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(main.read(cx).section(), Section::Contacts));
+    // Other tests add mail at the same time, so the first conversation is
+    // taken right before the shortcut.
+    let mut first = String::new();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press(&primary("1"), cx);
+        window.render_frame(cx);
+        first = main.read(cx).mail_view().unwrap().read(cx).listing()[0].email.thread_id.clone();
+        window.press("alt-down", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(main.read(cx).section(), Section::Mail));
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| v.read(cx).open_thread().is_some())));
+    cx.update(|cx| {
+        let view = main.read(cx).mail_view().unwrap().read(cx);
+        assert_eq!(view.open_thread().unwrap().thread_id, first, "alt-down opens the first");
+    });
+
+    // The palette finds commands by name and runs them.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(&primary("k"), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("command-palette").label(), Some("Befehle"));
+        window.input("Neuer Kontakt", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("command-palette").is_none(), "running a command closes the palette");
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(main.read(cx).section(), Section::Contacts);
+        assert!(main.read(cx).contacts_view().unwrap().read(cx).editor().is_some());
+    });
+
+    // Escape closes the palette without running anything.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(&primary("shift-p"), cx);
+        window.render_frame(cx);
+        assert!(window.find("command-palette").visible());
+        window.press("escape", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("command-palette").is_none());
+        // Shortcuts keep working afterwards.
+        window.press(&primary("1"), cx);
+        window.press(&primary("n"), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    cx.update(|cx| {
+        let view = main.read(cx).mail_view().unwrap().read(cx);
+        assert_eq!(view.open_thread().map(|t| t.thread_id.as_str()), Some(first.as_str()));
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-discard", cx);
+    })
+    .unwrap();
 }

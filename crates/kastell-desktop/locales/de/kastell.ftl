@@ -280,3 +280,15 @@ filters-error-action = Jede Regel braucht eine Aktion: verschieben, als gelesen 
 
 notify-new = Neue Nachricht
 notify-many = { $count } neue Nachrichten
+
+cmd-palette = Befehle
+cmd-placeholder = Befehl suchen …
+cmd-go = Gehe zu
+cmd-create = Neu anlegen
+cmd-new-message = Neue Nachricht
+cmd-toggle-flag = Stern setzen oder entfernen
+cmd-next = Nächste Unterhaltung
+cmd-previous = Vorige Unterhaltung
+cmd-search = Mails durchsuchen
+cmd-refresh = Mails abrufen
+cmd-settings = Einstellungen
