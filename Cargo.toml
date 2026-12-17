@@ -24,6 +24,19 @@ hickory-resolver = "0.26"
 keyring = "4"
 rand = "0.10"
 reqwest-websocket = "0.6"
+cms = { version = "0.2.3", features = ["builder"] }
+x509-cert = { version = "0.2.5", features = ["builder", "pem"] }
+rsa = { version = "0.9", features = ["sha2"] }
+pkcs8 = { version = "0.10", features = ["encryption", "pem"] }
+p12-keystore = "0.4"
+webpki = { package = "rustls-webpki", version = "0.103", default-features = false, features = ["std", "ring"] }
+webpki-roots = "1"
+sha2_010 = { package = "sha2", version = "0.10", features = ["oid"] }
+aes_08 = { package = "aes", version = "0.8" }
+cbc_01 = { package = "cbc", version = "0.1", features = ["std"] }
+der_07 = { package = "der", version = "0.7", features = ["alloc", "oid"] }
+const-oid = { version = "0.9", features = ["db"] }
+rustls-pki-types = "1"
 futures-util = { version = "0.3", default-features = false, features = ["sink"] }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "form"] }
 rmcp = { version = "3.15", default-features = false }
@@ -32,7 +45,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1"
 sha2 = "0.11"
-sha1 = "0.10"
+sha1 = { version = "0.10", features = ["oid"] }
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
@@ -51,3 +64,18 @@ unsafe_code = "forbid"
 
 [workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
+
+# RSA (S/MIME) and the OpenPGP crypto are very slow without optimisation;
+# tests would take minutes.
+[profile.dev.package.num-bigint-dig]
+opt-level = 3
+[profile.dev.package.rsa]
+opt-level = 3
+[profile.dev.package.scrypt]
+opt-level = 3
+[profile.dev.package.salsa20]
+opt-level = 3
+[profile.dev.package.pbkdf2]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3

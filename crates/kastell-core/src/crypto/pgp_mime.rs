@@ -16,6 +16,7 @@ use mail_parser::{MessageParser, MessagePart};
 
 use super::SignatureStatus;
 use super::openpgp::{self, Certificate, SecretKey};
+use super::smime::{self, SmimeCertificate, SmimeIdentity};
 use crate::{Error, Result};
 
 /// The subject that replaces the real one outside the encryption.
@@ -81,6 +82,41 @@ pub enum Protection<'a> {
     /// Encrypted to the recipients (and the sender), and signed when a
     /// signer is given (multipart/encrypted).
     Encrypt { recipients: &'a [&'a Certificate], signer: Option<(&'a SecretKey, &'a str)> },
+    /// Signed with S/MIME in clear text (multipart/signed).
+    SmimeSign { identity: &'a SmimeIdentity },
+    /// Encrypted with S/MIME (application/pkcs7-mime), signed inside when a
+    /// signer is given. The subject stays visible, as most S/MIME clients
+    /// do not read protected headers.
+    SmimeEncrypt { recipients: &'a [&'a SmimeCertificate], signer: Option<&'a SmimeIdentity> },
+}
+
+/// The keys to open messages with.
+#[derive(Default, Clone, Copy)]
+pub struct Keys<'a> {
+    /// OpenPGP secret keys with their passphrases.
+    pub pgp: &'a [(&'a SecretKey, &'a str)],
+    /// Known OpenPGP certificates, for checking signatures.
+    pub known: &'a [&'a Certificate],
+    /// The user's S/MIME identities.
+    pub smime: &'a [&'a SmimeIdentity],
+    /// CAs the user trusts on top of the Mozilla roots.
+    pub trusted: &'a [&'a SmimeCertificate],
+}
+
+/// A multipart/signed entity with an S/MIME signature.
+fn smime_signed(entity: Vec<u8>, identity: &SmimeIdentity) -> Result<MimePart<'static>> {
+    let signature = identity.sign_detached(&entity)?;
+    Ok(MimePart::new(
+        ContentType::new("multipart/signed")
+            .attribute("protocol", "application/pkcs7-signature")
+            .attribute("micalg", "sha-256"),
+        vec![
+            MimePart::raw(entity),
+            MimePart::new(ContentType::new("application/pkcs7-signature").attribute("name", "smime.p7s"), signature)
+                .header("Content-Description", Text::new("S/MIME Cryptographic Signature"))
+                .attachment("smime.p7s"),
+        ],
+    ))
 }
 
 /// The MIME entity with the content, before signing or encryption.
@@ -141,6 +177,7 @@ fn protect<'a>(entity: MimePart<'a>, envelope: &'a Envelope) -> MimePart<'a> {
 
 /// Builds a complete RFC 5322 message, signed or encrypted with PGP/MIME.
 pub fn build(envelope: &Envelope, content: &Content, protection: Protection<'_>) -> Result<Vec<u8>> {
+    // Only OpenPGP messages hide the subject (see Protection::SmimeEncrypt).
     let encrypt = matches!(protection, Protection::Encrypt { .. });
     let entity = content_entity(envelope, content, encrypt);
     let body = match protection {
@@ -177,6 +214,26 @@ pub fn build(envelope: &Envelope, content: &Content, protection: Protection<'_>)
                     .header("Content-Disposition", ContentType::new("inline").attribute("filename", "encrypted.asc")),
                 ],
             )
+        }
+        Protection::SmimeSign { identity } => smime_signed(entity, identity)?,
+        Protection::SmimeEncrypt { recipients, signer } => {
+            let inner = match signer {
+                Some(identity) => {
+                    let mut out = Vec::new();
+                    smime_signed(entity, identity)?.write_part(&mut out);
+                    out
+                }
+                None => entity,
+            };
+            let encrypted = smime::encrypt(&inner, recipients)?;
+            MimePart::new(
+                ContentType::new("application/pkcs7-mime")
+                    .attribute("smime-type", "enveloped-data")
+                    .attribute("name", "smime.p7m"),
+                encrypted,
+            )
+            .header("Content-Description", Text::new("S/MIME Encrypted Message"))
+            .attachment("smime.p7m")
         }
     };
     let mut message = MessageBuilder::new()
@@ -217,6 +274,10 @@ pub struct Opened {
     pub text: Option<String>,
     pub html: Option<String>,
     pub attachments: Vec<OpenedAttachment>,
+    /// Certificates that came with an S/MIME signature, signer first.
+    pub certificates: Vec<SmimeCertificate>,
+    /// Whether S/MIME (rather than OpenPGP) protects the message.
+    pub smime: bool,
 }
 
 /// Whether a raw message uses PGP/MIME or carries an inline PGP message.
@@ -225,6 +286,7 @@ pub fn is_protected(raw: &[u8]) -> bool {
     let root = message.root_part();
     signed_parts(&root).is_some()
         || encrypted_part(&root).is_some()
+        || smime_part(&root).is_some()
         || message.body_text(0).is_some_and(|text| text.contains(INLINE_START))
 }
 
@@ -240,13 +302,34 @@ fn protocol(part: &MessagePart<'_>) -> Option<String> {
     part.content_type().and_then(|ct| ct.attribute("protocol")).map(str::to_ascii_lowercase)
 }
 
+/// How a multipart/signed part is signed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Scheme {
+    OpenPgp,
+    Smime,
+}
+
 /// The signed entity and the signature of a multipart/signed part.
-fn signed_parts<'m>(part: &MessagePart<'m>) -> Option<(MessagePart<'m>, MessagePart<'m>)> {
-    if !is_type(part, "multipart", "signed") || protocol(part).as_deref() != Some("application/pgp-signature") {
+fn signed_parts<'m>(part: &MessagePart<'m>) -> Option<(MessagePart<'m>, MessagePart<'m>, Scheme)> {
+    if !is_type(part, "multipart", "signed") {
         return None;
     }
+    let scheme = match protocol(part).as_deref() {
+        Some("application/pgp-signature") => Scheme::OpenPgp,
+        Some("application/pkcs7-signature" | "application/x-pkcs7-signature") => Scheme::Smime,
+        _ => return None,
+    };
     let mut children = part.children();
-    Some((children.next()?, children.next()?))
+    Some((children.next()?, children.next()?, scheme))
+}
+
+/// An S/MIME body: encrypted (enveloped-data) or signed with the content
+/// inside (signed-data).
+fn smime_part<'m>(part: &MessagePart<'m>) -> Option<Vec<u8>> {
+    let pkcs7 = is_type(part, "application", "pkcs7-mime") || is_type(part, "application", "x-pkcs7-mime");
+    let p7m_file = is_type(part, "application", "octet-stream")
+        && part.attachment_name().is_some_and(|name| name.to_ascii_lowercase().ends_with(".p7m"));
+    (pkcs7 || p7m_file).then(|| part.decoded().into_owned())
 }
 
 /// The encrypted payload of a multipart/encrypted part.
@@ -261,11 +344,17 @@ fn encrypted_part<'m>(part: &MessagePart<'m>) -> Option<MessagePart<'m>> {
 /// and checks the signature against the known certificates. Returns
 /// `None` for a message without PGP protection.
 pub fn open(raw: &[u8], keys: &[(&SecretKey, &str)], known: &[&Certificate]) -> Result<Option<Opened>> {
+    open_with(raw, &Keys { pgp: keys, known, ..Keys::default() })
+}
+
+/// Opens an OpenPGP or S/MIME message (see [`open`]).
+pub fn open_with(raw: &[u8], keys: &Keys<'_>) -> Result<Option<Opened>> {
     let Some(message) = MessageParser::default().parse(raw) else { return Ok(None) };
     let root = message.root_part();
+    let known = keys.known;
     if let Some(payload) = encrypted_part(&root) {
-        let decrypted = openpgp::decrypt(&payload.decoded(), keys, known)?;
-        let mut opened = open_entity(&decrypted.data, known)?;
+        let decrypted = openpgp::decrypt(&payload.decoded(), keys.pgp, known)?;
+        let mut opened = open_entity(&decrypted.data, keys, 0)?;
         opened.encrypted = true;
         // Sign-and-encrypt in one OpenPGP message, or a signed entity inside.
         if decrypted.signature != SignatureStatus::Unsigned {
@@ -273,14 +362,14 @@ pub fn open(raw: &[u8], keys: &[(&SecretKey, &str)], known: &[&Certificate]) -> 
         }
         return Ok(Some(opened));
     }
-    if signed_parts(&root).is_some() {
-        return open_entity(raw, known).map(Some);
+    if signed_parts(&root).is_some() || smime_part(&root).is_some() {
+        return open_entity(raw, keys, 0).map(Some);
     }
     // Inline PGP, as older clients send it.
     if let Some(text) = message.body_text(0)
         && let Some(start) = text.find(INLINE_START)
     {
-        let decrypted = openpgp::decrypt(text[start..].as_bytes(), keys, known)?;
+        let decrypted = openpgp::decrypt(text[start..].as_bytes(), keys.pgp, known)?;
         return Ok(Some(Opened {
             encrypted: true,
             signature: decrypted.signature,
@@ -288,19 +377,57 @@ pub fn open(raw: &[u8], keys: &[(&SecretKey, &str)], known: &[&Certificate]) -> 
             text: Some(String::from_utf8_lossy(&decrypted.data).into_owned()),
             html: None,
             attachments: Vec::new(),
+            certificates: Vec::new(),
+            smime: false,
         }));
     }
     Ok(None)
 }
 
-/// Reads a (decrypted) entity, verifying it first if it is multipart/signed.
-fn open_entity(entity: &[u8], known: &[&Certificate]) -> Result<Opened> {
+/// Reads a (decrypted) entity, verifying it first if it is signed, and
+/// unwrapping S/MIME layers (signed inside encrypted, or the other way).
+fn open_entity(entity: &[u8], keys: &Keys<'_>, depth: usize) -> Result<Opened> {
     let message =
         MessageParser::default().parse(entity).ok_or_else(|| Error::Crypto("the content cannot be read".into()))?;
     let root = message.root_part();
+    if let Some(data) = smime_part(&root)
+        && depth < 4
+    {
+        return match smime::kind(&data) {
+            smime::Kind::Enveloped => {
+                let mut opened = open_entity(&smime::decrypt(&data, keys.smime)?, keys, depth + 1)?;
+                opened.encrypted = true;
+                opened.smime = true;
+                Ok(opened)
+            }
+            smime::Kind::Signed => {
+                let verified = smime::verify(&data, None, keys.trusted)?;
+                let mut opened = open_entity(&verified.content.unwrap_or_default(), keys, depth + 1)?;
+                if opened.signature == SignatureStatus::Unsigned {
+                    opened.signature = verified.status;
+                    opened.certificates = verified.certificates;
+                }
+                opened.smime = true;
+                Ok(opened)
+            }
+            smime::Kind::Other => Err(Error::Crypto("unknown S/MIME content".into())),
+        };
+    }
+    let mut certificates = Vec::new();
+    let smime = matches!(signed_parts(&root), Some((_, _, Scheme::Smime)));
     let (content, signature) = match signed_parts(&root) {
-        Some((signed, signature)) => {
-            let status = openpgp::verify_detached(&canonical(signed.raw()), &signature.decoded(), known);
+        Some((signed, signature, Scheme::OpenPgp)) => {
+            let status = openpgp::verify_detached(&canonical(signed.raw()), &signature.decoded(), keys.known);
+            (signed, status)
+        }
+        Some((signed, signature, Scheme::Smime)) => {
+            let status = match smime::verify(&signature.decoded(), Some(&canonical(signed.raw())), keys.trusted) {
+                Ok(verified) => {
+                    certificates = verified.certificates;
+                    verified.status
+                }
+                Err(_) => SignatureStatus::Bad,
+            };
             (signed, status)
         }
         None => (root, SignatureStatus::Unsigned),
@@ -333,6 +460,8 @@ fn open_entity(entity: &[u8], known: &[&Certificate]) -> Result<Opened> {
         text: inner.body_text(0).map(|text| text.replace("\r\n", "\n")),
         html: inner.html_body().next().and_then(|_| inner.body_html(0)).map(|html| html.into_owned()),
         attachments,
+        certificates,
+        smime,
     })
 }
 
@@ -490,5 +619,63 @@ mod tests {
         let raw = b"From: a@example.org\r\nSubject: Hi\r\nContent-Type: text/plain\r\n\r\nHallo\r\n";
         assert!(!is_protected(raw));
         assert_eq!(open(raw, &[], &[]).unwrap(), None);
+    }
+
+    fn smime_identity(name: &str) -> SmimeIdentity {
+        let data: &[u8] = match name {
+            "alice" => include_bytes!("testdata/alice.p12"),
+            _ => include_bytes!("testdata/bob.p12"),
+        };
+        SmimeIdentity::from_pkcs12(data, &crate::crypto::test_password(name)).unwrap()
+    }
+
+    fn test_ca() -> SmimeCertificate {
+        SmimeCertificate::parse_all(include_bytes!("testdata/ca.pem")).unwrap().remove(0)
+    }
+
+    #[test]
+    fn builds_and_opens_smime_signed_messages() {
+        let alice = smime_identity("alice");
+        let raw = build(&envelope(), &content(), Protection::SmimeSign { identity: &alice }).unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("application/pkcs7-signature"), "{text}");
+        let parsed = MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(parsed.subject(), Some("Geheimes Treffen über Ostern"), "a signed message keeps its subject");
+        assert!(is_protected(&raw));
+
+        let ca = test_ca();
+        let opened = open_with(&raw, &Keys { trusted: &[&ca], ..Keys::default() }).unwrap().unwrap();
+        assert!(!opened.encrypted);
+        assert!(opened.signature.signed_by("alice@example.org"), "{:?}", opened.signature);
+        assert_eq!(opened.certificates[0], alice.certificate);
+        assert_eq!(opened.text.as_deref(), Some(content().text.as_str()));
+        assert_eq!(opened.attachments[0].data, [0, 1, 2, 3, 255]);
+
+        // Changed on the way: the signature no longer matches.
+        let tampered = String::from_utf8_lossy(&raw).replace("10 Uhr", "11 Uhr");
+        let opened = open_with(tampered.as_bytes(), &Keys { trusted: &[&ca], ..Keys::default() }).unwrap().unwrap();
+        assert_eq!(opened.signature, SignatureStatus::Bad);
+    }
+
+    #[test]
+    fn builds_and_opens_smime_encrypted_messages() {
+        let (alice, bob) = (smime_identity("alice"), smime_identity("bob"));
+        let recipients = [&bob.certificate, &alice.certificate];
+        let raw =
+            build(&envelope(), &content(), Protection::SmimeEncrypt { recipients: &recipients, signer: Some(&alice) })
+                .unwrap();
+        let text = String::from_utf8_lossy(&raw);
+        assert!(text.contains("smime-type=enveloped-data") || text.contains("smime-type=\"enveloped-data\""), "{text}");
+        assert!(!text.contains("10 Uhr"), "the content is encrypted");
+        let parsed = MessageParser::default().parse(&raw).unwrap();
+        assert_eq!(parsed.subject(), Some("Geheimes Treffen über Ostern"), "S/MIME keeps the subject visible");
+
+        let ca = test_ca();
+        let opened = open_with(&raw, &Keys { smime: &[&bob], trusted: &[&ca], ..Keys::default() }).unwrap().unwrap();
+        assert!(opened.encrypted && opened.smime);
+        assert!(opened.signature.signed_by("alice@example.org"), "{:?}", opened.signature);
+        assert_eq!(opened.text.as_deref(), Some(content().text.as_str()));
+        assert_eq!(opened.attachments[0].name, "plan.pdf");
+        assert!(open_with(&raw, &Keys::default()).is_err(), "no key, no content");
     }
 }

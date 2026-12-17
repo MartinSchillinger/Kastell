@@ -10,9 +10,10 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 
 use super::openpgp::{Certificate, SecretKey};
+use super::smime::{SmimeCertificate, SmimeIdentity};
 use crate::account::AccountId;
 use crate::secrets::{SecretKind, SecretStore};
-use crate::store::{Store, StoredCertificate, StoredSecretKey};
+use crate::store::{Store, StoredCertificate, StoredSecretKey, StoredSmimeCertificate, StoredSmimeIdentity};
 use crate::{Error, Result};
 
 /// Where a certificate came from.
@@ -248,6 +249,139 @@ impl<'a> Keyring<'a> {
     pub fn remove_certificate(&self, fingerprint: &str) -> Result<()> {
         self.store.delete_certificate(fingerprint)
     }
+
+    // S/MIME. The private key is locked with the same keychain passphrase.
+
+    /// Imports the user's S/MIME certificate and key from a PKCS #12 file
+    /// and makes it the one in use. CAs in the file are not trusted by this.
+    pub fn import_smime_identity(&self, account: AccountId, data: &[u8], password: &str) -> Result<SmimeCertificate> {
+        let identity = SmimeIdentity::from_pkcs12(data, password)?;
+        let certificates: String =
+            std::iter::once(&identity.certificate).chain(&identity.chain).map(SmimeCertificate::pem).collect();
+        self.store.save_smime_identity(&StoredSmimeIdentity {
+            fingerprint: identity.certificate.fingerprint(),
+            account,
+            certificates,
+            locked_key: identity.locked_key(&self.passphrase(account)?)?,
+        })?;
+        self.add_smime_certificate(&identity.certificate, Source::Own, false)?;
+        Ok(identity.certificate)
+    }
+
+    /// The account's S/MIME identities, newest (the one in use) first.
+    pub fn smime_identities(&self, account: AccountId) -> Result<Vec<SmimeIdentity>> {
+        let stored = self.store.smime_identities(account)?;
+        if stored.is_empty() {
+            return Ok(Vec::new());
+        }
+        let passphrase = self.passphrase(account)?;
+        stored
+            .iter()
+            .map(|stored| {
+                let certificates = SmimeCertificate::parse_all(stored.certificates.as_bytes())?;
+                SmimeIdentity::unlock(&certificates, &stored.locked_key, &passphrase)
+            })
+            .collect()
+    }
+
+    /// The certificates of the account's identities, without unlocking keys.
+    pub fn smime_identity_certificates(&self, account: AccountId) -> Result<Vec<SmimeCertificate>> {
+        Ok(self
+            .store
+            .smime_identities(account)?
+            .iter()
+            .filter_map(|stored| SmimeCertificate::parse_all(stored.certificates.as_bytes()).ok()?.into_iter().next())
+            .collect())
+    }
+
+    pub fn remove_smime_identity(&self, fingerprint: &str) -> Result<()> {
+        self.store.delete_smime_identity(fingerprint)
+    }
+
+    /// Stores an S/MIME certificate. An existing one keeps its source unless
+    /// the user imported the new one.
+    fn add_smime_certificate(&self, certificate: &SmimeCertificate, source: Source, trusted: bool) -> Result<()> {
+        let fingerprint = certificate.fingerprint();
+        let existing = self.store.smime_certificates()?.into_iter().find(|c| c.fingerprint == fingerprint);
+        let (source, trusted) = match existing {
+            Some(existing) if source != Source::Import && source != Source::Own => {
+                (existing.source, existing.trusted || trusted)
+            }
+            _ => (source.as_str().to_owned(), trusted),
+        };
+        self.store.save_smime_certificate(&StoredSmimeCertificate {
+            fingerprint,
+            pem: certificate.pem(),
+            emails: certificate.emails(),
+            source,
+            trusted,
+        })
+    }
+
+    /// Imports certificates (PEM or DER) from a file. CA certificates the
+    /// user imports are trusted for checking signatures.
+    pub fn import_smime_certificates(&self, data: &[u8]) -> Result<Vec<SmimeCertificate>> {
+        let certificates = SmimeCertificate::parse_all(data)?;
+        for certificate in &certificates {
+            self.add_smime_certificate(certificate, Source::Import, certificate.is_ca())?;
+        }
+        Ok(certificates)
+    }
+
+    /// Remembers the certificates of a signed message, so that mail to the
+    /// signer can be encrypted. CAs among them are not trusted by this.
+    pub fn learn_smime(&self, certificates: &[SmimeCertificate]) -> Result<()> {
+        for certificate in certificates.iter().filter(|c| !c.is_ca() && !c.emails().is_empty()) {
+            self.add_smime_certificate(certificate, Source::Message, false)?;
+        }
+        Ok(())
+    }
+
+    /// Every stored S/MIME certificate with its source and whether it is a
+    /// trusted CA, most recently updated first.
+    pub fn smime_certificates(&self) -> Result<Vec<(SmimeCertificate, Source, bool)>> {
+        Ok(self
+            .store
+            .smime_certificates()?
+            .iter()
+            .filter_map(|stored| {
+                let certificate = SmimeCertificate::parse_all(stored.pem.as_bytes()).ok()?.into_iter().next()?;
+                Some((certificate, Source::parse(&stored.source).unwrap_or(Source::Import), stored.trusted))
+            })
+            .collect())
+    }
+
+    /// The CAs the user trusts on top of the Mozilla roots.
+    pub fn trusted_cas(&self) -> Result<Vec<SmimeCertificate>> {
+        Ok(self.smime_certificates()?.into_iter().filter(|(_, _, trusted)| *trusted).map(|(c, _, _)| c).collect())
+    }
+
+    /// The S/MIME certificate to encrypt to for an address.
+    pub fn smime_certificate_for(&self, email: &str) -> Result<Option<SmimeCertificate>> {
+        let mut candidates: Vec<(SmimeCertificate, Source)> = self
+            .smime_certificates()?
+            .into_iter()
+            .filter(|(c, _, _)| c.has_email(email) && c.can_encrypt() && !c.is_ca())
+            .map(|(c, source, _)| (c, source))
+            .collect();
+        candidates.sort_by_key(|(_, source)| source.rank());
+        Ok(candidates.into_iter().next().map(|(c, _)| c))
+    }
+
+    /// The addresses that have no S/MIME certificate to encrypt to.
+    pub fn missing_smime_certificates<'e>(&self, emails: impl IntoIterator<Item = &'e str>) -> Result<Vec<String>> {
+        let mut missing = Vec::new();
+        for email in emails {
+            if self.smime_certificate_for(email)?.is_none() {
+                missing.push(email.to_owned());
+            }
+        }
+        Ok(missing)
+    }
+
+    pub fn remove_smime_certificate(&self, fingerprint: &str) -> Result<()> {
+        self.store.delete_smime_certificate(fingerprint)
+    }
 }
 
 #[cfg(test)]
@@ -395,5 +529,41 @@ mod tests {
         let opened = pgp_mime::open(&raw, &pairs, &known).unwrap().unwrap();
         assert_eq!(opened.subject.as_deref(), Some("Notiz"));
         assert!(opened.signature.signed_by("alice@example.org"));
+    }
+
+    #[test]
+    fn keeps_smime_identities_and_certificates() {
+        let (store, secrets, account) = setup();
+        let keyring = Keyring::new(&store, &secrets);
+        let p12 = include_bytes!("testdata/alice.p12");
+        assert!(keyring.import_smime_identity(account, p12, &crate::crypto::test_password("bob")).is_err());
+        let certificate = keyring.import_smime_identity(account, p12, &crate::crypto::test_password("alice")).unwrap();
+        assert_eq!(certificate.emails(), ["alice@example.org"]);
+
+        // Only the locked key is in the database.
+        let stored = store.smime_identities(account).unwrap();
+        assert!(stored[0].locked_key.contains("ENCRYPTED PRIVATE KEY"));
+        let identities = keyring.smime_identities(account).unwrap();
+        assert_eq!(identities[0].certificate, certificate);
+        assert_eq!(identities[0].chain.len(), 1, "the CA came along");
+        assert_eq!(keyring.smime_identity_certificates(account).unwrap(), std::slice::from_ref(&certificate));
+        assert_eq!(keyring.smime_certificate_for("alice@example.org").unwrap(), Some(certificate.clone()));
+        assert!(keyring.trusted_cas().unwrap().is_empty(), "importing a .p12 trusts no CA");
+
+        // Bob's certificate arrives with a signed message; the CA is imported by hand.
+        let bob = SmimeCertificate::parse_all(include_bytes!("testdata/bob.pem")).unwrap();
+        let ca = SmimeCertificate::parse_all(include_bytes!("testdata/ca.pem")).unwrap();
+        assert_eq!(keyring.missing_smime_certificates(["bob@example.org"]).unwrap(), ["bob@example.org"]);
+        keyring.learn_smime(&[bob[0].clone(), ca[0].clone()]).unwrap();
+        assert_eq!(keyring.smime_certificate_for("BOB@example.org").unwrap(), Some(bob[0].clone()));
+        assert!(keyring.missing_smime_certificates(["bob@example.org"]).unwrap().is_empty());
+        assert_eq!(keyring.smime_certificates().unwrap().len(), 2, "the CA from a message is not kept");
+        keyring.import_smime_certificates(include_bytes!("testdata/ca.pem")).unwrap();
+        assert_eq!(keyring.trusted_cas().unwrap(), ca);
+
+        keyring.remove_smime_certificate(&bob[0].fingerprint()).unwrap();
+        assert!(keyring.smime_certificate_for("bob@example.org").unwrap().is_none());
+        keyring.remove_smime_identity(&certificate.fingerprint()).unwrap();
+        assert!(keyring.smime_identities(account).unwrap().is_empty());
     }
 }

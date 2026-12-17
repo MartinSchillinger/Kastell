@@ -556,6 +556,54 @@ mod sending {
     }
 
     #[tokio::test]
+    async fn sends_and_reads_smime_mail() {
+        let Some(server) = server() else { return };
+        if server.email != "martin@kastell.test" {
+            eprintln!("the S/MIME test certificate is for martin@kastell.test, skipping");
+            return;
+        }
+        let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/crypto/testdata");
+        let (kastell, account) = signed_in(&server).await;
+        let p12 = std::fs::read(testdata.join("martin.p12")).unwrap();
+        let own = kastell
+            .import_smime_identity(
+                account.id,
+                &p12,
+                std::fs::read_to_string(testdata.join("martin.pw")).unwrap().trim(),
+            )
+            .unwrap();
+        assert_eq!(kastell.smime_identity(account.id).unwrap(), Some(own.clone()));
+        kastell.import_smime_certificates(&std::fs::read(testdata.join("ca.pem")).unwrap()).unwrap();
+
+        // Signed only.
+        let subject = format!("S/MIME signiert {}", tag());
+        let mut draft = draft_to_self(&kastell, &account, &server, &subject).await;
+        (draft.smime, draft.sign) = (true, true);
+        let sent = kastell.send(&account, &draft, 0).await.unwrap();
+        let sent_copy = kastell.email(&account, &sent.email_id).await.unwrap().unwrap();
+        assert_eq!(sent_copy.subject.as_deref(), Some(subject.as_str()));
+        let opened = kastell.open_protected(&account, &sent_copy).await.unwrap().expect("a signed message");
+        assert!(!opened.encrypted);
+        assert!(opened.signature.signed_by(&server.email), "{:?}", opened.signature);
+
+        // Signed and encrypted; a recipient without certificate stops it.
+        let subject = format!("S/MIME verschlüsselt {}", tag());
+        let mut draft = draft_to_self(&kastell, &account, &server, &subject).await;
+        draft.to.push(Address { name: None, email: "nobody@kastell.test".into() });
+        (draft.smime, draft.sign, draft.encrypt) = (true, true, true);
+        assert_eq!(kastell.missing_certificates(&draft).unwrap(), ["nobody@kastell.test"]);
+        assert!(matches!(kastell.send(&account, &draft, 0).await, Err(kastell_core::Error::Crypto(_))));
+        draft.to.pop();
+        let sent = kastell.send(&account, &draft, 0).await.unwrap();
+        let sent_copy = kastell.email(&account, &sent.email_id).await.unwrap().unwrap();
+        assert!(!sent_copy.preview.contains("Hallo"), "the server cannot read it");
+        let opened = kastell.open_protected(&account, &sent_copy).await.unwrap().expect("an encrypted message");
+        assert!(opened.encrypted);
+        assert!(opened.signature.signed_by(&server.email), "{:?}", opened.signature);
+        assert!(opened.text.unwrap().starts_with("Hallo!"));
+    }
+
+    #[tokio::test]
     async fn sends_and_reads_signed_and_encrypted_mail() {
         let Some(server) = server() else { return };
         let (kastell, account) = signed_in(&server).await;

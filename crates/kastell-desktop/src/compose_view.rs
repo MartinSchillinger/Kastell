@@ -112,7 +112,9 @@ pub struct ComposeView {
     revision: u64,
     autosave: Option<Task<()>>,
     /// Whether the account has an OpenPGP key to sign and decrypt with.
-    has_key: bool,
+    has_pgp: bool,
+    /// Whether the account has an S/MIME certificate with its key.
+    has_smime: bool,
     /// Recipients without a public key, while encryption is on.
     missing_keys: Vec<String>,
     /// Whether keys are being looked up on the web right now.
@@ -158,7 +160,8 @@ impl ComposeView {
             saved: false,
             revision: 0,
             autosave: None,
-            has_key: false,
+            has_pgp: false,
+            has_smime: false,
             missing_keys: Vec::new(),
             finding_keys: false,
             to,
@@ -240,7 +243,14 @@ impl ComposeView {
             forward_header: i18n.t("compose-forward-header"),
         };
         let language = i18n.language();
-        self.has_key = matches!(cx.global::<AppState>().core.openpgp_key(self.account.id), Ok(Some(_)));
+        let core = cx.global::<AppState>().core.clone();
+        self.has_pgp = matches!(core.openpgp_key(self.account.id), Ok(Some(_)));
+        self.has_smime = matches!(core.smime_identity(self.account.id), Ok(Some(_)));
+        let answers_smime = matches!(
+            &self.mode,
+            Some(ComposeMode::Reply { original, .. } | ComposeMode::Forward(original))
+                if original.has_keyword(crate::reader::SMIME)
+        );
         let answers_encrypted = matches!(
             &self.mode,
             Some(ComposeMode::Reply { original, .. } | ComposeMode::Forward(original))
@@ -266,7 +276,12 @@ impl ComposeView {
             }
             ComposeMode::Restore(draft) => *draft,
         };
-        if answers_encrypted && self.has_key {
+        let restored = draft.saved_as.is_some() || draft.sign || draft.encrypt;
+        if !restored {
+            // S/MIME when that is all the account has, or the original used it.
+            draft.smime = self.has_smime && (!self.has_pgp || answers_smime);
+        }
+        if answers_encrypted && self.key_for(draft.smime) {
             // An encrypted message is answered encrypted.
             draft.sign = true;
             draft.encrypt = true;
@@ -480,8 +495,27 @@ impl ComposeView {
         cx.notify();
     }
 
+    /// Whether there is a key for the chosen scheme (OpenPGP or S/MIME).
     pub fn has_key(&self) -> bool {
-        self.has_key
+        self.key_for(self.draft.smime)
+    }
+
+    fn key_for(&self, smime: bool) -> bool {
+        if smime { self.has_smime } else { self.has_pgp }
+    }
+
+    pub fn uses_smime(&self) -> bool {
+        self.draft.smime
+    }
+
+    /// Switches between S/MIME and OpenPGP (when the account has both).
+    pub fn set_smime(&mut self, smime: bool, cx: &mut Context<Self>) {
+        self.draft.smime = smime && self.has_smime;
+        if !self.has_key() {
+            self.draft.sign = false;
+            self.draft.encrypt = false;
+        }
+        self.changed(cx);
     }
 
     pub fn missing_keys(&self) -> &[String] {
@@ -490,14 +524,14 @@ impl ComposeView {
 
     /// Signs the message with the account's OpenPGP key, or not.
     pub fn set_sign(&mut self, sign: bool, cx: &mut Context<Self>) {
-        self.draft.sign = sign && self.has_key;
+        self.draft.sign = sign && self.has_key();
         self.changed(cx);
     }
 
     /// Encrypts the message to every recipient, or not. Encrypted messages
     /// are signed too.
     pub fn set_encrypt(&mut self, encrypt: bool, cx: &mut Context<Self>) {
-        self.draft.encrypt = encrypt && self.has_key;
+        self.draft.encrypt = encrypt && self.has_key();
         if self.draft.encrypt {
             self.draft.sign = true;
         }
@@ -810,6 +844,7 @@ impl Render for ComposeView {
         let theme = cx.theme();
         let (border, danger, muted) = (theme.border, theme.danger, theme.muted_foreground);
         let editing = self.status == Status::Editing;
+        let has_key = self.has_key();
         let status_key = match self.status {
             Status::Loading => Some("compose-loading"),
             Status::Sending => Some("compose-sending"),
@@ -867,15 +902,18 @@ impl Render for ComposeView {
                         .text_color(cx.theme().warning)
                         .child(text),
                 )
-                .child(
-                    Button::new("compose-find-keys")
-                        .small()
-                        .label(t(cx, "compose-find-keys"))
-                        .tooltip(t(cx, "compose-find-keys-hint"))
-                        .loading(self.finding_keys)
-                        .disabled(self.finding_keys)
-                        .on_click(cx.listener(|this, _, _, cx| this.find_keys(cx))),
-                )
+                // Web Key Directories only know OpenPGP keys.
+                .when(!self.draft.smime, |el| {
+                    el.child(
+                        Button::new("compose-find-keys")
+                            .small()
+                            .label(t(cx, "compose-find-keys"))
+                            .tooltip(t(cx, "compose-find-keys-hint"))
+                            .loading(self.finding_keys)
+                            .disabled(self.finding_keys)
+                            .on_click(cx.listener(|this, _, _, cx| this.find_keys(cx))),
+                    )
+                })
         });
         let cc_toggle = (!self.show_cc).then(|| {
             Button::new("compose-show-cc").ghost().label(t(cx, "compose-show-cc")).on_click(cx.listener(
@@ -978,9 +1016,9 @@ impl Render for ComposeView {
                                     .ghost()
                                     .icon(IconName::ShieldCheck)
                                     .label(t(cx, "compose-sign"))
-                                    .tooltip(t(cx, if self.has_key { "compose-sign-hint" } else { "compose-no-key" }))
+                                    .tooltip(t(cx, if has_key { "compose-sign-hint" } else { "compose-no-key" }))
                                     .toggled(self.draft.sign)
-                                    .disabled(!editing || !self.has_key || self.draft.encrypt)
+                                    .disabled(!editing || !has_key || self.draft.encrypt)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let sign = !this.draft.sign;
                                         this.set_sign(sign, cx);
@@ -991,17 +1029,28 @@ impl Render for ComposeView {
                                     .ghost()
                                     .icon(IconName::Lock)
                                     .label(t(cx, "compose-encrypt"))
-                                    .tooltip(t(
-                                        cx,
-                                        if self.has_key { "compose-encrypt-hint" } else { "compose-no-key" },
-                                    ))
+                                    .tooltip(t(cx, if has_key { "compose-encrypt-hint" } else { "compose-no-key" }))
                                     .toggled(self.draft.encrypt)
-                                    .disabled(!editing || !self.has_key)
+                                    .disabled(!editing || !has_key)
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let encrypt = !this.draft.encrypt;
                                         this.set_encrypt(encrypt, cx);
                                     })),
-                            ),
+                            )
+                            .when(self.has_pgp && self.has_smime, |el| {
+                                el.child(
+                                    Button::new("compose-smime")
+                                        .ghost()
+                                        .label(t(cx, "compose-smime"))
+                                        .tooltip(t(cx, "compose-smime-hint"))
+                                        .toggled(self.draft.smime)
+                                        .disabled(!editing)
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            let smime = !this.draft.smime;
+                                            this.set_smime(smime, cx);
+                                        })),
+                                )
+                            }),
                     )
                     .child(
                         div().flex().items_center().gap_3().children(status).child(

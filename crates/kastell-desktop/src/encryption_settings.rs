@@ -1,5 +1,7 @@
-//! The OpenPGP settings of an account: the own key (create, import,
-//! back up, remove) and the public keys of correspondents.
+//! The encryption settings of an account: the own OpenPGP key (create,
+//! import, back up, remove), the public keys of correspondents, and the
+//! same for S/MIME (certificate from a .p12 file, certificates of others,
+//! CAs to trust).
 
 use std::path::PathBuf;
 
@@ -14,6 +16,7 @@ use gpui_kit::{
 use kastell_core::account::Account;
 use kastell_core::crypto::keys::Source;
 use kastell_core::crypto::openpgp::Certificate;
+use kastell_core::crypto::smime::SmimeCertificate;
 
 use crate::account_settings::settings_card;
 use crate::i18n::{t, t_args};
@@ -38,12 +41,19 @@ pub struct EncryptionView {
     import_passphrase: Entity<InputState>,
     /// The passphrase that will lock an exported backup.
     backup_passphrase: Entity<InputState>,
+    smime: Option<SmimeCertificate>,
+    /// S/MIME certificates of others and trusted CAs (the flag).
+    smime_certificates: Vec<(SmimeCertificate, Source, bool)>,
+    confirm_remove_smime: bool,
+    /// The password of a .p12 file to import.
+    smime_password: Entity<InputState>,
 }
 
 impl EncryptionView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let import_passphrase = cx.new(|cx| InputState::new(window, cx).masked(true));
         let backup_passphrase = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let smime_password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let mut this = Self {
             account,
             key: None,
@@ -53,6 +63,10 @@ impl EncryptionView {
             notice: None,
             import_passphrase,
             backup_passphrase,
+            smime: None,
+            smime_certificates: Vec::new(),
+            confirm_remove_smime: false,
+            smime_password,
         };
         this.reload(cx);
         this
@@ -68,7 +82,73 @@ impl EncryptionView {
             .into_iter()
             .filter(|(certificate, _)| Some(certificate.fingerprint()) != own)
             .collect();
+        self.smime = core.smime_identity(self.account.id).unwrap_or_default();
+        let own = self.smime.as_ref().map(SmimeCertificate::fingerprint);
+        self.smime_certificates = core
+            .smime_certificates()
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|(certificate, source, _)| *source != Source::Own && Some(certificate.fingerprint()) != own)
+            .collect();
         cx.notify();
+    }
+
+    pub fn smime(&self) -> Option<&SmimeCertificate> {
+        self.smime.as_ref()
+    }
+
+    pub fn smime_certificates(&self) -> &[(SmimeCertificate, Source, bool)] {
+        &self.smime_certificates
+    }
+
+    /// Imports the S/MIME certificate and key from a .p12 file, unlocked
+    /// with the password field.
+    pub fn import_smime_from(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        let password = self.smime_password.read(cx).value().to_string();
+        let core = cx.global::<AppState>().core.clone();
+        let result = std::fs::read(&path)
+            .map_err(kastell_core::Error::from)
+            .and_then(|data| core.import_smime_identity(self.account.id, &data, &password))
+            .map(|_| t(cx, "smime-imported"));
+        self.finish(result, cx);
+    }
+
+    /// Removes the own S/MIME certificate and key after a second click.
+    pub fn remove_smime(&mut self, cx: &mut Context<Self>) {
+        let Some(certificate) = &self.smime else { return };
+        if !self.confirm_remove_smime {
+            self.confirm_remove_smime = true;
+            cx.notify();
+            return;
+        }
+        self.confirm_remove_smime = false;
+        let fingerprint = certificate.fingerprint();
+        let result = cx.global::<AppState>().core.remove_smime_identity(&fingerprint).map(|()| t(cx, "crypto-removed"));
+        self.finish(result, cx);
+    }
+
+    /// Imports certificates of others, or CAs to trust, from files.
+    pub fn import_smime_certificates_from(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let core = cx.global::<AppState>().core.clone();
+        let mut count = 0usize;
+        let mut result = Ok(());
+        for path in paths {
+            match std::fs::read(&path)
+                .map_err(kastell_core::Error::from)
+                .and_then(|data| core.import_smime_certificates(&data))
+            {
+                Ok(imported) => count += imported.len(),
+                Err(error) => result = Err(error),
+            }
+        }
+        let result = result.map(|()| t_args(cx, "crypto-certificates-imported", &[("count", &count.to_string())]));
+        self.finish(result, cx);
+    }
+
+    pub fn remove_smime_certificate(&mut self, fingerprint: &str, cx: &mut Context<Self>) {
+        let result =
+            cx.global::<AppState>().core.remove_smime_certificate(fingerprint).map(|()| t(cx, "crypto-removed"));
+        self.finish(result, cx);
     }
 
     pub fn key(&self) -> Option<&Certificate> {
@@ -425,6 +505,177 @@ impl EncryptionView {
     }
 }
 
+impl EncryptionView {
+    fn render_smime(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let language = cx.global::<crate::i18n::I18n>().language().to_owned();
+        let content = match &self.smime {
+            None => div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .child(div().text_sm().text_color(theme.muted_foreground).child(t(cx, "smime-none")))
+                .child(
+                    div()
+                        .flex()
+                        .items_end()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .flex_1()
+                                .min_w_0()
+                                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "smime-password")))
+                                .child(
+                                    Input::new(&self.smime_password)
+                                        .id("smime-password")
+                                        .aria_label(t(cx, "smime-password")),
+                                ),
+                        )
+                        .child(Button::new("smime-import").label(t(cx, "smime-import")).disabled(self.busy).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.pick(false, cx, |this, mut paths, cx| {
+                                    if let Some(path) = paths.pop() {
+                                        this.import_smime_from(path, cx);
+                                    }
+                                })
+                            }),
+                        )),
+                )
+                .into_any_element(),
+            Some(certificate) => {
+                let expires = jiff::Timestamp::from_second(certificate.not_after())
+                    .map(|ts| {
+                        crate::calendar_view::format_date(
+                            ts.to_zoned_datetime(jiff::tz::TimeZone::UTC).date(),
+                            &language,
+                        )
+                    })
+                    .unwrap_or_default();
+                let details =
+                    t_args(cx, "smime-details", &[("issuer", &certificate.issuer_name()), ("expires", &expires)]);
+                let fingerprint = format_fingerprint(&certificate.fingerprint());
+                let remove_label =
+                    t(cx, if self.confirm_remove_smime { "crypto-remove-confirm" } else { "smime-remove" });
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_4()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(Icon::new(IconName::ShieldCheck).text_color(theme.success))
+                            .child(
+                                div()
+                                    .id("smime-subject")
+                                    .test_support()
+                                    .aria_label(SharedString::from(certificate.emails().join(", ")))
+                                    .flex()
+                                    .flex_col()
+                                    .min_w_0()
+                                    .child(div().font_weight(FontWeight::MEDIUM).truncate().child(format!(
+                                        "{} <{}>",
+                                        certificate.name(),
+                                        certificate.emails().join(", ")
+                                    )))
+                                    .child(div().text_sm().text_color(theme.muted_foreground).child(details))
+                                    .child(
+                                        div()
+                                            .font_family("monospace")
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(fingerprint),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div().child(
+                            Button::new("smime-remove")
+                                .danger()
+                                .small()
+                                .label(remove_label)
+                                .on_click(cx.listener(|this, _, _, cx| this.remove_smime(cx))),
+                        ),
+                    )
+                    .into_any_element()
+            }
+        };
+        settings_card("smime-identity", t(cx, "smime-card"), Some(t(cx, "smime-intro")), content, cx).into_any_element()
+    }
+
+    fn render_smime_certificates(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let rows: Vec<AnyElement> = self
+            .smime_certificates
+            .iter()
+            .enumerate()
+            .map(|(i, (certificate, source, trusted))| {
+                let label = if *trusted {
+                    t_args(cx, "smime-trusted-ca", &[("name", &certificate.name())]).to_string()
+                } else {
+                    format!("{} <{}>", certificate.name(), certificate.emails().join(", "))
+                };
+                let source =
+                    t_args(cx, "crypto-source", &[("source", &t(cx, &format!("crypto-source-{}", source.as_str())))]);
+                let issuer = t_args(cx, "smime-issuer", &[("issuer", &certificate.issuer_name())]);
+                let fingerprint = certificate.fingerprint();
+                div()
+                    .id(SharedString::from(format!("smime-certificate-{i}")))
+                    .role(Role::ListItem)
+                    .test_support()
+                    .aria_label(SharedString::from(label.clone()))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .min_w_0()
+                            .child(div().truncate().child(label))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(issuer))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(source)),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("smime-certificate-remove-{i}")))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Trash))
+                            .tooltip(t(cx, "crypto-remove-certificate"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.remove_smime_certificate(&fingerprint, cx)),
+                            ),
+                    )
+                    .into_any_element()
+            })
+            .collect();
+        let empty = rows
+            .is_empty()
+            .then(|| div().text_sm().text_color(theme.muted_foreground).child(t(cx, "crypto-no-certificates")));
+        let content = div().flex().flex_col().gap_3().children(empty).children(rows).child(
+            div().child(
+                Button::new("smime-import-certificates")
+                    .icon(Icon::new(IconName::Plus))
+                    .label(t(cx, "smime-import-certificates"))
+                    .on_click(cx.listener(|this, _, _, cx| this.pick(true, cx, Self::import_smime_certificates_from))),
+            ),
+        );
+        settings_card(
+            "smime-certificates",
+            t(cx, "smime-certificates-card"),
+            Some(t(cx, "smime-certificates-intro")),
+            content,
+            cx,
+        )
+        .into_any_element()
+    }
+}
+
 impl Render for EncryptionView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
@@ -442,6 +693,14 @@ impl Render for EncryptionView {
                 .text_color(if danger { theme.danger } else { theme.muted_foreground })
                 .child(text)
         });
-        div().flex().flex_col().gap_6().children(notice).child(self.render_key(cx)).child(self.render_certificates(cx))
+        div()
+            .flex()
+            .flex_col()
+            .gap_6()
+            .children(notice)
+            .child(self.render_key(cx))
+            .child(self.render_certificates(cx))
+            .child(self.render_smime(cx))
+            .child(self.render_smime_certificates(cx))
     }
 }

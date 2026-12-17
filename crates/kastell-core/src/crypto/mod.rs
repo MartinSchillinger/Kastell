@@ -1,7 +1,9 @@
 //! End-to-end encryption of mail.
 //!
 //! * [`openpgp`] holds OpenPGP keys and messages.
-//! * [`pgp_mime`] wraps and unwraps PGP/MIME messages (RFC 3156).
+//! * [`pgp_mime`] wraps and unwraps PGP/MIME messages (RFC 3156) and
+//!   S/MIME messages (RFC 8551).
+//! * [`smime`] holds X.509 certificates and CMS messages.
 //! * [`autocrypt`] and [`wkd`] find the keys of correspondents.
 //! * [`keys`] keeps the user's secret keys and the certificates of
 //!   correspondents in the local database.
@@ -13,7 +15,16 @@ pub mod autocrypt;
 pub mod keys;
 pub mod openpgp;
 pub mod pgp_mime;
+pub mod smime;
 pub mod wkd;
+
+/// The password of a test .p12 file in `testdata`. It lives in a file next
+/// to it so that no password is written into the code.
+#[cfg(test)]
+pub(crate) fn test_password(name: &str) -> String {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(format!("src/crypto/testdata/{name}.pw"));
+    std::fs::read_to_string(path).unwrap().trim().to_owned()
+}
 
 /// What a signature says about a message.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,6 +33,9 @@ pub enum SignatureStatus {
     Unsigned,
     /// The signature is valid and was made by this key.
     Valid { fingerprint: String, emails: Vec<String> },
+    /// The signature is valid, but the S/MIME certificate does not lead to
+    /// a trusted authority (or has expired, or is not meant for email).
+    Untrusted { fingerprint: String, emails: Vec<String> },
     /// The signature was made by a key Kastell does not know (yet).
     UnknownKey { issuer: Option<String> },
     /// The signature does not match the content or the key.
@@ -41,11 +55,19 @@ impl SignatureStatus {
 }
 
 /// Whether an email (as JMAP describes it) is signed or encrypted with
-/// OpenPGP, so that it is worth downloading and opening.
+/// OpenPGP or S/MIME, so that it is worth downloading and opening.
 pub fn looks_protected(email: &crate::jmap::Email) -> bool {
     let pgp_part = email.attachments.iter().any(|part| {
         let media_type = part.media_type.to_ascii_lowercase();
-        media_type == "application/pgp-encrypted" || media_type == "application/pgp-signature"
+        matches!(
+            media_type.as_str(),
+            "application/pgp-encrypted"
+                | "application/pgp-signature"
+                | "application/pkcs7-mime"
+                | "application/x-pkcs7-mime"
+                | "application/pkcs7-signature"
+                | "application/x-pkcs7-signature"
+        ) || part.name.as_deref().is_some_and(|name| name.to_ascii_lowercase().ends_with(".p7m"))
     });
     pgp_part || email.text().is_some_and(|text| text.contains("-----BEGIN PGP MESSAGE-----"))
 }

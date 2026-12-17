@@ -1987,7 +1987,8 @@ impl MailView {
                 let (key, detail) = reader::protection_text(opened);
                 let color = match opened.signature {
                     kastell_core::crypto::SignatureStatus::Bad => theme.danger,
-                    kastell_core::crypto::SignatureStatus::UnknownKey { .. } => theme.warning,
+                    kastell_core::crypto::SignatureStatus::UnknownKey { .. }
+                    | kastell_core::crypto::SignatureStatus::Untrusted { .. } => theme.warning,
                     _ => theme.success,
                 };
                 let icon = if opened.encrypted { IconName::Lock } else { IconName::ShieldCheck };

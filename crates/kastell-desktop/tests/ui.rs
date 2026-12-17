@@ -666,9 +666,14 @@ fn searches_and_organises_conversations(cx: &mut TestAppContext) {
         window.press("enter", cx);
     })
     .unwrap();
+    // Stalwart indexes new mail for full-text search in the background, so
+    // under load the first search can come back empty: search again then,
+    // like a person would.
     let thread_id = std::cell::RefCell::new(String::new());
+    let mut polls = 0;
     wait_until(cx, |cx| {
-        cx.update(|cx| {
+        polls += 1;
+        let found = cx.update(|cx| {
             let view = mail_view(&main, cx);
             let view = view.read(cx);
             assert!(view.is_searching());
@@ -677,7 +682,11 @@ fn searches_and_organises_conversations(cx: &mut TestAppContext) {
                 return true;
             }
             false
-        })
+        });
+        if !found && polls % 20 == 0 {
+            cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.run_search(cx)));
+        }
+        found
     });
     let thread_id = thread_id.into_inner();
     cx.update_window(window.into(), |_, window, cx| {
@@ -2545,6 +2554,113 @@ fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
         assert!(draft.encrypt && draft.sign);
         assert_eq!(draft.subject, format!("Re: {subject}"));
         assert!(draft.body.contains("> Streng geheim"));
+    });
+}
+
+/// An S/MIME certificate is imported from a .p12 file; a message to oneself
+/// goes out signed and encrypted with it and opens decrypted in the reader.
+#[gpui_kit::test]
+fn imports_an_smime_certificate_and_sends_encrypted_mail(cx: &mut TestAppContext) {
+    use kastell_desktop::mail_view::Protected;
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let p12 = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../kastell-core/src/crypto/testdata/martin.p12");
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let subject = format!("S/MIME {tag}");
+    let (window, main) = open_main_window_with(cx, state.clone());
+    let encryption = |main: &Entity<MainWindow>, cx: &gpui_kit::App| {
+        main.read(cx).settings_view().unwrap().read(cx).encryption_view().cloned().unwrap()
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-encryption", account.id)), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("smime-subject").is_none());
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
+        window.scroll("account-settings", down, cx);
+        window.render_frame(cx);
+        window.click("smime-password", cx);
+        window.input("martin-pw", cx);
+    })
+    .unwrap();
+    let view = cx.update(|cx| encryption(&main, cx));
+    cx.update(|cx| view.update(cx, |view, cx| view.import_smime_from(p12.clone(), cx)));
+    cx.update(|cx| assert!(view.read(cx).smime().is_some_and(|c| c.has_email(&account.email.to_string()))));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("smime-subject").is_some());
+        window.click("nav-mail", cx);
+        window.render_frame(cx);
+        window.click("compose-button", cx);
+    })
+    .unwrap();
+    let editing = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    };
+    wait_until(cx, editing);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // S/MIME is the only scheme of this account, so there is no switch.
+        assert!(window.try_find("compose-smime").is_none());
+        assert_ne!(window.find("compose-encrypt").disabled(), Some(true));
+        assert!(window.try_find("compose-find-keys").is_none());
+        window.click("compose-to", cx);
+        window.input(&account.email.to_string(), cx);
+        window.click("compose-subject", cx);
+        window.input(&subject, cx);
+        window.click("compose-body", cx);
+        window.input("Nur für mich", cx);
+        window.click("compose-encrypt", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("compose-missing-keys").is_none());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let draft = main.read(cx).compose_view().unwrap().read(cx).current_draft(cx);
+        assert!(draft.smime && draft.sign && draft.encrypt);
+    });
+    cx.update_window(window.into(), |_, window, cx| window.click("compose-send", cx)).unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).toast().is_some()));
+    let sent = cx.update(|cx| main.read(cx).toast().unwrap().undo.as_ref().unwrap().1.clone());
+    let email = futures_block_on(state.run({
+        let (core, account, id) = (core.clone(), account.clone(), sent.email_id.clone());
+        async move { core.email(&account, &id).await.unwrap().unwrap() }
+    }));
+    // S/MIME keeps the subject visible.
+    assert_eq!(email.subject.as_deref(), Some(subject.as_str()));
+
+    let inbox = futures_block_on(state.run({
+        let (core, account) = (core.clone(), account.clone());
+        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+    }));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some()));
+    let thread = email.thread_id.clone();
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread(thread, cx)));
+    wait_until(cx, |cx| {
+        cx.update(|cx| matches!(mail_view(&main, cx).read(cx).protection(0), Some(Protected::Opened(_))))
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let label = window.find("protection-0").label().map(str::to_owned).unwrap();
+        assert!(label.starts_with("Verschlüsselt"), "{label}");
+    })
+    .unwrap();
+
+    // The answer uses S/MIME again.
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.reply(false, cx)));
+    wait_until(cx, editing);
+    cx.update(|cx| {
+        let draft = main.read(cx).compose_view().unwrap().read(cx).current_draft(cx);
+        assert!(draft.smime && draft.encrypt && draft.sign);
     });
 }
 
