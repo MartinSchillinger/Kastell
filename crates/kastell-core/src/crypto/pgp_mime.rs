@@ -50,6 +50,7 @@ pub struct Envelope {
     pub from: Option<Mailbox>,
     pub to: Vec<Mailbox>,
     pub cc: Vec<Mailbox>,
+    pub reply_to: Vec<Mailbox>,
     pub subject: String,
     /// Without angle brackets, such as `uuid@example.org`.
     pub message_id: String,
@@ -263,6 +264,9 @@ fn finish(envelope: &Envelope, body: MimePart<'_>, hide_subject: bool, bcc: &[Ma
     }
     if !envelope.cc.is_empty() {
         message = message.cc(address_list(&envelope.cc));
+    }
+    if !envelope.reply_to.is_empty() {
+        message = message.reply_to(address_list(&envelope.reply_to));
     }
     if !envelope.in_reply_to.is_empty() {
         message = message.in_reply_to(envelope.in_reply_to.iter().map(String::as_str).collect::<Vec<_>>());
@@ -503,6 +507,7 @@ mod tests {
             from: Some(Mailbox::new(Some("Alice"), "alice@example.org")),
             to: vec![Mailbox::new(Some("Bob"), "bob@example.org")],
             cc: vec![Mailbox::new(None, "carol@example.org")],
+            reply_to: Vec::new(),
             subject: "Geheimes Treffen über Ostern".into(),
             message_id: "1234@example.org".into(),
             in_reply_to: vec!["earlier@example.org".into()],

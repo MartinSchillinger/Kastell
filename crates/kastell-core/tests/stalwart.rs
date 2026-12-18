@@ -632,7 +632,7 @@ mod sending {
     use super::*;
     use kastell_core::account::Account;
     use kastell_core::compose::{Draft, QuoteTexts};
-    use kastell_core::jmap::{Address, Email};
+    use kastell_core::jmap::{Address, Email, Identity};
 
     async fn signed_in(server: &Server) -> (Kastell, Account) {
         let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
@@ -685,6 +685,24 @@ mod sending {
             kastell.add_imap_account(email, mail_server, server.email.clone(), server.password.clone()).await.unwrap();
         kastell.sync_mailboxes(&account).await.unwrap();
 
+        // Identities live on this device: the account's own address, which
+        // stays, and aliases that can go again.
+        let own = kastell.identities(&account).await.unwrap();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].email, server.email);
+        assert!(!own[0].may_delete);
+        let mut default = own[0].clone();
+        default.name = "Ada".into();
+        default.reply_to = Some(vec![Address { name: Some("Antworten".into()), email: "antwort@kastell.test".into() }]);
+        kastell.save_identity(&account, &default).await.unwrap();
+        let alias = Identity { id: String::new(), email: "alias@kastell.test".into(), ..default.clone() };
+        let alias = kastell.save_identity(&account, &alias).await.unwrap();
+        assert!(alias.may_delete && !alias.id.is_empty());
+        assert_eq!(kastell.identities(&account).await.unwrap().len(), 2);
+        assert!(kastell.delete_identity(&account, &default.id).await.is_err(), "the own address stays");
+        kastell.delete_identity(&account, &alias.id).await.unwrap();
+        assert_eq!(kastell.identities(&account).await.unwrap(), [default.clone()]);
+
         let subject = format!("SMTP {}", tag());
         let mut draft = draft_to_self(&kastell, &account, &server, &subject).await;
         let dir = tempfile::tempdir().unwrap();
@@ -706,6 +724,7 @@ mod sending {
         assert_eq!(original.attachments.len(), 1);
         assert_eq!(original.attachments[0].name.as_deref(), Some("notiz.txt"));
         assert!(original.text().unwrap().starts_with("Hallo!"));
+        assert_eq!(original.reply_to, default.reply_to, "answers go where the identity says");
 
         // Held back and taken back: it stays in drafts and never arrives.
         let held = format!("Zurück {}", tag());

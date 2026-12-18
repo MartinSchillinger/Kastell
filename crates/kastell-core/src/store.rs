@@ -148,6 +148,15 @@ const MIGRATIONS: &[&str] = &[
         DELETE FROM email_search WHERE rowid = old.rowid;
     END;
 ",
+    // Sender identities of accounts whose server keeps none (IMAP).
+    "
+    CREATE TABLE local_identities (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        id         TEXT NOT NULL,
+        data       TEXT NOT NULL,
+        PRIMARY KEY (account_id, id)
+    );
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -661,6 +670,38 @@ impl Store {
                 row.get::<_, String>(0)
             })?;
         Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+}
+
+/// Sender identities kept on this device.
+impl Store {
+    /// The local identities of an account, in the order they were added.
+    pub fn local_identities(&self, account: AccountId) -> Result<Vec<crate::jmap::Identity>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM local_identities WHERE account_id = ?1 ORDER BY rowid")?;
+        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
+        let mut identities = Vec::new();
+        for data in rows {
+            identities.push(serde_json::from_str(&data?)?);
+        }
+        Ok(identities)
+    }
+
+    /// Adds a local identity or updates it in place.
+    pub fn save_local_identity(&self, account: AccountId, identity: &crate::jmap::Identity) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO local_identities (account_id, id, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id, id) DO UPDATE SET data = excluded.data",
+            params![account.to_string(), identity.id, serde_json::to_string(identity)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_local_identity(&self, account: AccountId, id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM local_identities WHERE account_id = ?1 AND id = ?2",
+            params![account.to_string(), id],
+        )?;
+        Ok(())
     }
 }
 
@@ -1430,11 +1471,39 @@ mod tests {
                 .save_emails(a.id, &[indexed("1", "t1", "2026-01-01T00:00:00Z", "Steuererklärung", None)], false)
                 .unwrap();
             // Back to the version before the index, as an older Kastell left it.
-            store.conn.execute_batch("DROP TRIGGER emails_search_delete; DROP TABLE email_search;").unwrap();
+            store
+                .conn
+                .execute_batch(
+                    "DROP TRIGGER emails_search_delete; DROP TABLE email_search; DROP TABLE local_identities;",
+                )
+                .unwrap();
             store.conn.pragma_update(None, "user_version", 10).unwrap();
         }
         let store = Store::open(&path).unwrap();
         assert_eq!(found(&store, "erklärung", None), ["1"]);
+    }
+
+    #[test]
+    fn keeps_local_identities_per_account() {
+        let store = Store::open_in_memory().unwrap();
+        let (a, b) = (account("a@example.org"), account("b@example.org"));
+        store.save_account(&a).unwrap();
+        store.save_account(&b).unwrap();
+        let identity = |id: &str, email: &str| -> crate::jmap::Identity {
+            serde_json::from_value(serde_json::json!({"id": id, "email": email})).unwrap()
+        };
+        store.save_local_identity(a.id, &identity("1", "a@example.org")).unwrap();
+        store.save_local_identity(a.id, &identity("2", "alias@example.org")).unwrap();
+        store.save_local_identity(b.id, &identity("1", "b@example.org")).unwrap();
+        let mut renamed = identity("1", "a@example.org");
+        renamed.name = "Ada".into();
+        store.save_local_identity(a.id, &renamed).unwrap();
+        let ids: Vec<_> = store.local_identities(a.id).unwrap().into_iter().map(|i| (i.id, i.name)).collect();
+        assert_eq!(ids, [("1".into(), "Ada".into()), ("2".into(), String::new())], "updates keep the order");
+        store.delete_local_identity(a.id, "2").unwrap();
+        assert_eq!(store.local_identities(a.id).unwrap().len(), 1);
+        store.delete_account(b.id).unwrap();
+        assert!(store.local_identities(b.id).unwrap().is_empty());
     }
 
     #[test]

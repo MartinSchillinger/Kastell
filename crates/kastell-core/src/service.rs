@@ -78,6 +78,10 @@ struct CachedClient {
     expires: Option<SystemTime>,
 }
 
+/// The id of the identity Kastell creates for the address of an IMAP
+/// account. It cannot be deleted.
+const LOCAL_DEFAULT_IDENTITY: &str = "imap";
+
 /// How far back the search index fetches message bodies for accounts
 /// whose server search is not used offline (IMAP).
 pub const SEARCH_INDEX_DAYS: i64 = 365;
@@ -489,18 +493,58 @@ impl Kastell {
         Ok(())
     }
 
-    /// The sender identities of an account. Stalwart creates one per address.
+    /// The sender identities of an account. Stalwart creates one per
+    /// address. IMAP servers keep none, so Kastell keeps them on this device,
+    /// starting with one for the account's address; whether the SMTP server
+    /// accepts another address as sender is up to it.
     pub async fn identities(&self, account: &Account) -> Result<Vec<Identity>> {
-        self.mail(account).await?.identities().await
+        if account.is_jmap() {
+            return self.mail(account).await?.identities().await;
+        }
+        let store = self.store();
+        let mut identities = store.local_identities(account.id)?;
+        if identities.is_empty() {
+            let default = Identity {
+                id: LOCAL_DEFAULT_IDENTITY.into(),
+                name: String::new(),
+                email: account.email.to_string(),
+                reply_to: None,
+                bcc: None,
+                text_signature: None,
+                html_signature: None,
+                may_delete: false,
+            };
+            store.save_local_identity(account.id, &default)?;
+            identities.push(default);
+        }
+        Ok(identities)
     }
 
-    /// Creates or updates a sender identity.
+    /// Creates (empty id) or updates a sender identity.
     pub async fn save_identity(&self, account: &Account, identity: &Identity) -> Result<Identity> {
-        self.mail(account).await?.save_identity(identity).await
+        if account.is_jmap() {
+            return self.mail(account).await?.save_identity(identity).await;
+        }
+        let mut saved = identity.clone();
+        if saved.id.is_empty() {
+            EmailAddress::parse(&saved.email)?;
+            saved.id = uuid::Uuid::new_v4().to_string();
+        }
+        saved.may_delete = saved.id != LOCAL_DEFAULT_IDENTITY;
+        // Make sure the default exists before the first added one.
+        self.identities(account).await?;
+        self.store().save_local_identity(account.id, &saved)?;
+        Ok(saved)
     }
 
     pub async fn delete_identity(&self, account: &Account, identity_id: &str) -> Result<()> {
-        self.mail(account).await?.delete_identity(identity_id).await
+        if account.is_jmap() {
+            return self.mail(account).await?.delete_identity(identity_id).await;
+        }
+        if identity_id == LOCAL_DEFAULT_IDENTITY {
+            return Err(Error::Jmap { kind: "forbidden".into(), description: "the account's own address".into() });
+        }
+        self.store().delete_local_identity(account.id, identity_id)
     }
 
     /// The id of the mailbox with a role, from the cache or the server.
