@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
@@ -27,6 +28,7 @@ use crate::compose_view::ComposeMode;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
 use crate::list_settings::{Density, QuickAction, list_settings, update_list_settings};
+use crate::loading;
 use crate::main_window::avatar;
 use crate::reader::{self, Body, MessageView};
 use crate::state::AppState;
@@ -336,6 +338,9 @@ pub struct MailView {
     loading: bool,
     error: Option<String>,
     thread: Option<OpenThread>,
+    /// The conversation being loaded from the server; the reader shows a
+    /// placeholder until it arrives.
+    opening: Option<String>,
     search: Entity<InputState>,
     /// The search shown instead of the mailbox, if any.
     searching: Option<String>,
@@ -393,6 +398,7 @@ impl MailView {
             listing,
             error: None,
             thread: None,
+            opening: None,
             search,
             searching: None,
             elsewhere: Vec::new(),
@@ -1256,6 +1262,10 @@ impl MailView {
 
     /// Opens a conversation and marks its unread messages as read.
     pub fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        // Reloading the open conversation keeps it on screen.
+        let reopening = self.thread.as_ref().is_some_and(|t| t.thread_id == thread_id);
+        self.opening = (!reopening).then(|| thread_id.clone());
+        cx.notify();
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
@@ -1274,6 +1284,11 @@ impl MailView {
         cx.spawn(async move |this, cx| {
             let result: kastell_core::Result<(Vec<Email>, Vec<String>)> = task.await;
             this.update(cx, |this, cx| {
+                // Another conversation was chosen in the meantime.
+                if this.opening.as_ref().is_some_and(|opening| *opening != thread_id) {
+                    return;
+                }
+                this.opening = None;
                 match result {
                     Ok((mut emails, unread)) => {
                         for email in emails.iter_mut().filter(|e| unread.contains(&e.id)) {
@@ -1298,6 +1313,11 @@ impl MailView {
             .ok();
         })
         .detach();
+    }
+
+    /// The conversation being loaded, while the reader shows its placeholder.
+    pub fn opening(&self) -> Option<&str> {
+        self.opening.as_deref()
     }
 
     /// Whether the list shows every message on its own (and not a search,
@@ -1756,15 +1776,16 @@ impl MailView {
         let theme = cx.theme().clone();
         let language = cx.global::<I18n>().language();
         let (now, tz) = (Timestamp::now(), TimeZone::system());
-        let mut list = div().id("message-list").role(Role::List).flex().flex_col().size_full().overflow_y_scroll();
+        let mut list = div().id("message-list").role(Role::List).flex().flex_col();
 
-        if self.listing.is_empty() {
-            let key = match (self.loading, self.searching.is_some(), self.options.filter) {
-                (true, _, _) => "list-loading",
-                (false, true, _) => "search-empty",
-                (false, false, QuickFilter::All) => "list-empty",
-                (false, false, QuickFilter::Unread) => "list-empty-unread",
-                (false, false, QuickFilter::Flagged) => "list-empty-flagged",
+        if self.listing.is_empty() && self.loading {
+            list = list.child(loading::list(self.density, t(cx, "list-loading"), cx));
+        } else if self.listing.is_empty() {
+            let key = match (self.searching.is_some(), self.options.filter) {
+                (true, _) => "search-empty",
+                (false, QuickFilter::All) => "list-empty",
+                (false, QuickFilter::Unread) => "list-empty-unread",
+                (false, QuickFilter::Flagged) => "list-empty-flagged",
             };
             list = list.child(div().p_4().text_sm().text_color(theme.muted_foreground).child(t(cx, key)));
         }
@@ -1777,7 +1798,11 @@ impl MailView {
             let thread_id = email.thread_id.clone();
             let menu_thread = thread_id.clone();
             let email_id = email.id.clone();
-            let thread_open = self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id);
+            // A conversation being loaded is marked at once.
+            let thread_open = match &self.opening {
+                Some(opening) => *opening == email.thread_id,
+                None => self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id),
+            };
             let selected = if self.checked.is_empty() {
                 match (single, &self.selected_email) {
                     (true, Some(chosen)) => thread_open && *chosen == email.id,
@@ -1994,7 +2019,8 @@ impl MailView {
                     }),
             );
         }
-        list.children(self.render_elsewhere(cx))
+        // The scrollbar shows where in the list the view is.
+        div().size_full().child(list.children(self.render_elsewhere(cx))).overflow_y_scrollbar().id("message-scroll")
     }
 
     /// Below the results of a search: the other accounts with matches in
@@ -2455,6 +2481,9 @@ impl MailView {
         if !self.checked.is_empty() {
             return self.render_selection(cx);
         }
+        if self.opening.is_some() {
+            return loading::reader(t(cx, "reader-loading"), cx);
+        }
         let theme = cx.theme().clone();
         let Some(thread) = &self.thread else {
             return div()
@@ -2527,7 +2556,7 @@ impl MailView {
             .flex_col()
             .child(toolbar)
             .child(
-                div().id("reader-scroll").flex_1().min_h_0().overflow_y_scroll().child(
+                div().id("reader-scroll").flex_1().min_h_0().overflow_y_scrollbar().child(
                     div()
                         .flex()
                         .flex_col()

@@ -52,6 +52,7 @@ list-no-subject = (No subject)
 list-thread-count = { $count } messages
 
 reader-empty = Select a message.
+reader-loading = Loading message …
 reader-from = From
 reader-to = To
 reader-cc = Cc
