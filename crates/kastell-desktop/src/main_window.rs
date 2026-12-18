@@ -31,6 +31,7 @@ use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::i18n::{t, t_args};
 use crate::instance;
+use crate::layout::{self, Pane};
 use crate::logging;
 use crate::mail_view::{DraggedThreads, MailView, MailViewEvent};
 use crate::notifications;
@@ -1954,15 +1955,15 @@ impl MainWindow {
 
     /// The mail sidebar: "New message", the favorite folders, and every
     /// account with its folders.
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let favorites = (!self.accounts.is_empty()).then(|| self.render_favorites(cx));
         let accounts = (!self.accounts.is_empty()).then(|| self.render_accounts(cx));
         let appearance = Self::render_appearance(cx);
         let theme = cx.theme().clone();
 
-        div()
+        let sidebar = div()
             .id("sidebar")
-            .w(theme::SIDEBAR_WIDTH)
+            .w(width)
             .flex_none()
             .h_full()
             .flex()
@@ -1996,11 +1997,12 @@ impl MainWindow {
                     .children(favorites)
                     .children(accounts),
             )
-            .child(div().pt_3().border_t_1().border_color(theme.sidebar_border).child(appearance))
+            .child(div().pt_3().border_t_1().border_color(theme.sidebar_border).child(appearance));
+        layout::resizable(sidebar, Pane::Sidebar, cx)
     }
 
     /// The settings menu, in place of the sidebar while the settings are open.
-    fn render_settings_nav(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn render_settings_nav(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let current = self.settings_page;
         let item =
@@ -2104,7 +2106,7 @@ impl MainWindow {
             .role(Role::TabList)
             .test_support()
             .aria_label(t(cx, "settings-heading"))
-            .w(theme::SIDEBAR_WIDTH)
+            .w(width)
             .flex_none()
             .h_full()
             .flex()
@@ -2394,6 +2396,7 @@ impl MainWindow {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_mailbox(window, cx);
+        let sidebar_width = layout::sidebar_width(window, cx);
         let theme = cx.theme();
         let (background, foreground, overlay) = (theme.background, theme.foreground, theme.overlay);
         let content = self.render_content(cx);
@@ -2445,9 +2448,11 @@ impl Render for MainWindow {
             // The mail sidebar belongs to mail; contacts, the calendar and the
             // settings use the whole width next to the navigation bar.
             .children(match (self.settings_page, self.section) {
-                (Some(_), _) => Some(self.render_settings_nav(cx).into_any_element()),
-                (None, Section::Mail) => Some(self.render_sidebar(cx).into_any_element()),
-                (None, _) if self.accounts.is_empty() => Some(self.render_sidebar(cx).into_any_element()),
+                (Some(_), _) => Some(self.render_settings_nav(sidebar_width, cx).into_any_element()),
+                (None, Section::Mail) => Some(self.render_sidebar(sidebar_width, cx).into_any_element()),
+                (None, _) if self.accounts.is_empty() => {
+                    Some(self.render_sidebar(sidebar_width, cx).into_any_element())
+                }
                 (None, _) => None,
             })
             .child(

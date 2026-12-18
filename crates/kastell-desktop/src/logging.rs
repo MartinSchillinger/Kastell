@@ -381,7 +381,10 @@ mod tests {
 
         let target = dir.path().join("export.txt");
         export_report(dir.path(), &target).unwrap();
-        assert_eq!(std::fs::read_to_string(target).unwrap(), report);
+        // The report names the time it was made, which can tick on between the two.
+        let without_time =
+            |text: &str| text.lines().filter(|l| !l.starts_with("Time: ")).collect::<Vec<_>>().join("\n");
+        assert_eq!(without_time(&std::fs::read_to_string(target).unwrap()), without_time(&report));
     }
 
     #[test]

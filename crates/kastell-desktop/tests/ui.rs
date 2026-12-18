@@ -14,6 +14,14 @@ fn open_main_window(cx: &mut TestAppContext) -> (WindowHandle<Root>, Entity<Main
 }
 
 fn open_main_window_with(cx: &mut TestAppContext, state: AppState) -> (WindowHandle<Root>, Entity<MainWindow>) {
+    open_main_window_sized(cx, state, size(px(1100.), px(720.)))
+}
+
+fn open_main_window_sized(
+    cx: &mut TestAppContext,
+    state: AppState,
+    window_size: gpui_kit::Size<gpui_kit::Pixels>,
+) -> (WindowHandle<Root>, Entity<MainWindow>) {
     // With an account the window syncs from a real server at once; its
     // results arrive from the core's Tokio threads at any time.
     if !state.core.accounts().unwrap_or_default().is_empty() {
@@ -26,7 +34,7 @@ fn open_main_window_with(cx: &mut TestAppContext, state: AppState) -> (WindowHan
         kastell_desktop::commands::bind_keys(cx);
     });
     let mut content = None;
-    let window = cx.open_window(size(px(1100.), px(720.)), |window: &mut Window, cx: &mut Context<Root>| {
+    let window = cx.open_window(window_size, |window: &mut Window, cx: &mut Context<Root>| {
         let view = cx.new(|cx| MainWindow::new(window, cx));
         content = Some(view.clone());
         Root::new(view, window, cx)
@@ -955,6 +963,49 @@ fn offers_a_newer_version(cx: &mut TestAppContext) {
 }
 
 /// Light or dark can be pinned in the sidebar; "system" follows the OS again.
+/// The sidebar is dragged wider at its right edge, and a double click on
+/// the edge puts it back.
+#[gpui_kit::test]
+fn sidebar_width_can_be_dragged(cx: &mut TestAppContext) {
+    use gpui_kit::point;
+    let (window, _) = open_main_window_sized(cx, AppState::in_memory(), size(px(1600.), px(900.)));
+    let compose_width = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.find("compose-button").bounds().size.width
+        })
+        .unwrap()
+    };
+    let start = compose_width(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        let button = window.find("compose-button").bounds();
+        let edge = point(button.right() + px(10.), button.center().y);
+        window.drag(edge, point(edge.x + px(80.), edge.y), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    // The edge follows the pointer, give or take where on the edge it was grabbed.
+    let grown = compose_width(cx) - start;
+    assert!(grown > px(77.) && grown < px(83.), "grew by {grown:?}");
+    cx.update(|cx| assert!(cx.global::<kastell_desktop::layout::PaneWidths>().sidebar > px(320.)));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
+        let button = window.find("compose-button").bounds();
+        let position = point(button.right() + px(10.), button.center().y);
+        for click_count in [1, 2] {
+            let (modifiers, button) = (Modifiers::default(), MouseButton::Left);
+            let down = MouseDownEvent { button, position, modifiers, click_count, first_mouse: false };
+            window.dispatch_event(gpui_kit::PlatformInput::MouseDown(down), cx);
+            let up = MouseUpEvent { button, position, modifiers, click_count };
+            window.dispatch_event(gpui_kit::PlatformInput::MouseUp(up), cx);
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    assert_eq!(compose_width(cx), start);
+}
+
 #[gpui_kit::test]
 fn appearance_can_be_pinned(cx: &mut TestAppContext) {
     use gpui_kit::component::ActiveTheme;
