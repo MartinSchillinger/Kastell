@@ -136,7 +136,32 @@ const MIGRATIONS: &[&str] = &[
     ALTER TABLE address_books ADD COLUMN owner TEXT NOT NULL DEFAULT '';
     ALTER TABLE contacts ADD COLUMN owner TEXT NOT NULL DEFAULT '';
 ",
+    // The full-text index of the email cache (see `crate::search`). Its
+    // rowids are those of `emails`; the trigger keeps deletions in step,
+    // also when an account is removed. Filled from Rust after migrating.
+    "
+    CREATE VIRTUAL TABLE email_search USING fts5(
+        subject, sender, recipients, body, attachments,
+        tokenize = 'trigram remove_diacritics 1'
+    );
+    CREATE TRIGGER emails_search_delete AFTER DELETE ON emails BEGIN
+        DELETE FROM email_search WHERE rowid = old.rowid;
+    END;
+",
+    // Sender identities of accounts whose server keeps none (IMAP).
+    "
+    CREATE TABLE local_identities (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        id         TEXT NOT NULL,
+        data       TEXT NOT NULL,
+        PRIMARY KEY (account_id, id)
+    );
+",
 ];
+
+/// The schema version that added the search index; older databases are
+/// indexed once when they reach it.
+const SEARCH_INDEX_VERSION: usize = 11;
 
 pub struct Store {
     conn: Connection,
@@ -168,13 +193,18 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", true)?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        let fresh = version == 0;
         for (index, migration) in MIGRATIONS.iter().enumerate().skip(usize::try_from(version).unwrap_or(0)) {
             let tx = conn.unchecked_transaction()?;
             tx.execute_batch(migration)?;
             tx.pragma_update(None, "user_version", i64::try_from(index + 1).unwrap_or(i64::MAX))?;
             tx.commit()?;
         }
-        Ok(Self { conn })
+        let store = Self { conn };
+        if !fresh && usize::try_from(version).unwrap_or(0) < SEARCH_INDEX_VERSION {
+            store.rebuild_search_index()?;
+        }
+        Ok(store)
     }
 
     pub fn schema_version(&self) -> Result<usize> {
@@ -278,11 +308,12 @@ impl Store {
                 }
             }
             let has_body = with_body || !email.body_values.is_empty();
-            tx.execute(
+            let rowid: i64 = tx.query_row(
                 "INSERT INTO emails (account_id, id, thread_id, received_at, has_body, data)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
                  ON CONFLICT(account_id, id) DO UPDATE SET thread_id = excluded.thread_id,
-                     received_at = excluded.received_at, has_body = excluded.has_body, data = excluded.data",
+                     received_at = excluded.received_at, has_body = excluded.has_body, data = excluded.data
+                 RETURNING rowid",
                 params![
                     account.to_string(),
                     email.id,
@@ -291,7 +322,9 @@ impl Store {
                     has_body,
                     serde_json::to_string(&email)?
                 ],
+                |row| row.get(0),
             )?;
+            index_email(&tx, rowid, &email)?;
         }
         tx.commit()?;
         Ok(())
@@ -497,6 +530,16 @@ impl Store {
         Ok(emails)
     }
 
+    /// How many messages of a conversation are cached.
+    pub fn thread_size(&self, account: AccountId, thread_id: &str) -> Result<usize> {
+        let count: i64 = self.conn.query_row(
+            "SELECT COUNT(*) FROM emails WHERE account_id = ?1 AND thread_id = ?2",
+            params![account.to_string(), thread_id],
+            |row| row.get(0),
+        )?;
+        Ok(usize::try_from(count).unwrap_or(0))
+    }
+
     /// Updates a cached email in place, for example after marking it read.
     pub fn update_email(&self, account: AccountId, email_id: &str, update: impl FnOnce(&mut Email)) -> Result<()> {
         let data: Option<(String, bool)> = self
@@ -512,6 +555,152 @@ impl Store {
             update(&mut email);
             self.save_emails(account, &[email], has_body)?;
         }
+        Ok(())
+    }
+}
+
+/// Writes the searchable text of a cached email into the index.
+fn index_email(conn: &Connection, rowid: i64, email: &Email) -> Result<()> {
+    let doc = crate::search::Document::of(email);
+    conn.execute("DELETE FROM email_search WHERE rowid = ?1", [rowid])?;
+    conn.execute(
+        "INSERT INTO email_search (rowid, subject, sender, recipients, body, attachments)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![rowid, doc.subject, doc.sender, doc.recipients, doc.body, doc.attachments],
+    )?;
+    Ok(())
+}
+
+/// A cached email found by [`Store::search_emails`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchHit {
+    pub account: AccountId,
+    pub email: Email,
+}
+
+/// The full-text index.
+impl Store {
+    /// Indexes every cached email again, after the index was added.
+    pub fn rebuild_search_index(&self) -> Result<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute("DELETE FROM email_search", [])?;
+        {
+            let mut stmt = tx.prepare("SELECT rowid, data FROM emails")?;
+            let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+            for row in rows {
+                let (rowid, data) = row?;
+                // An entry this version cannot read is left out of the index.
+                if let Ok(email) = serde_json::from_str::<Email>(&data) {
+                    index_email(&tx, rowid, &email)?;
+                }
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Cached emails that match `query`, newest first, at most `limit`.
+    /// `accounts` narrows the search; `None` searches every account.
+    pub fn search_emails(
+        &self,
+        query: &crate::search::Query,
+        accounts: Option<&[AccountId]>,
+        limit: usize,
+    ) -> Result<Vec<SearchHit>> {
+        use rusqlite::types::Value;
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut conditions = Vec::new();
+        let mut values: Vec<Value> = Vec::new();
+        if let Some(fts) = query.fts() {
+            values.push(Value::Text(fts));
+            conditions.push(format!("email_search MATCH ?{}", values.len()));
+        }
+        for term in query.short_terms() {
+            values.push(Value::Text(term.like_pattern()));
+            let n = values.len();
+            let fields = match term.field {
+                Some(field) => vec![field],
+                None => crate::search::Field::ALL.to_vec(),
+            };
+            let any: Vec<String> = fields.iter().map(|f| format!("s.{} LIKE ?{n} ESCAPE '\\'", f.column())).collect();
+            conditions.push(format!("({})", any.join(" OR ")));
+        }
+        if let Some(accounts) = accounts {
+            if accounts.is_empty() {
+                return Ok(Vec::new());
+            }
+            let mut list = Vec::new();
+            for account in accounts {
+                values.push(Value::Text(account.to_string()));
+                list.push(format!("?{}", values.len()));
+            }
+            conditions.push(format!("e.account_id IN ({})", list.join(", ")));
+        }
+        values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
+        let sql = format!(
+            "SELECT e.account_id, e.data FROM email_search s JOIN emails e ON e.rowid = s.rowid
+             WHERE {} ORDER BY e.received_at DESC, e.rowid DESC LIMIT ?{}",
+            conditions.join(" AND "),
+            values.len()
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })?;
+        let mut hits = Vec::new();
+        for row in rows {
+            let (account, data) = row?;
+            let Ok(uuid) = account.parse() else { continue };
+            hits.push(SearchHit { account: AccountId(uuid), email: serde_json::from_str(&data)? });
+        }
+        Ok(hits)
+    }
+
+    /// Ids of cached emails received at or after `since` (RFC 3339) that
+    /// have no body yet, newest first: the ones the background indexer fetches.
+    pub fn emails_without_body(&self, account: AccountId, since: &str, limit: usize) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id FROM emails WHERE account_id = ?1 AND has_body = 0 AND received_at >= ?2
+             ORDER BY received_at DESC LIMIT ?3",
+        )?;
+        let rows = stmt
+            .query_map(params![account.to_string(), since, i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+                row.get::<_, String>(0)
+            })?;
+        Ok(rows.collect::<std::result::Result<_, _>>()?)
+    }
+}
+
+/// Sender identities kept on this device.
+impl Store {
+    /// The local identities of an account, in the order they were added.
+    pub fn local_identities(&self, account: AccountId) -> Result<Vec<crate::jmap::Identity>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM local_identities WHERE account_id = ?1 ORDER BY rowid")?;
+        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
+        let mut identities = Vec::new();
+        for data in rows {
+            identities.push(serde_json::from_str(&data?)?);
+        }
+        Ok(identities)
+    }
+
+    /// Adds a local identity or updates it in place.
+    pub fn save_local_identity(&self, account: AccountId, identity: &crate::jmap::Identity) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO local_identities (account_id, id, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id, id) DO UPDATE SET data = excluded.data",
+            params![account.to_string(), identity.id, serde_json::to_string(identity)?],
+        )?;
+        Ok(())
+    }
+
+    pub fn delete_local_identity(&self, account: AccountId, id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM local_identities WHERE account_id = ?1 AND id = ?2",
+            params![account.to_string(), id],
+        )?;
         Ok(())
     }
 }
@@ -1204,6 +1393,117 @@ mod tests {
         store.delete_account(a.id).unwrap();
         assert!(store.events(a.id).unwrap().is_empty());
         assert!(store.calendars(a.id).unwrap().is_empty());
+    }
+
+    fn indexed(id: &str, thread: &str, received: &str, subject: &str, body: Option<&str>) -> Email {
+        let mut email = email(id, thread, received, body);
+        email.subject = Some(subject.into());
+        email.preview = "Vorschau".into();
+        email.from =
+            Some(vec![crate::jmap::Address { name: Some("Jürgen Groß".into()), email: "j@example.org".into() }]);
+        email
+    }
+
+    fn found(store: &Store, text: &str, accounts: Option<&[AccountId]>) -> Vec<String> {
+        let query = crate::search::Query::parse(text);
+        store.search_emails(&query, accounts, 50).unwrap().into_iter().map(|h| h.email.id).collect()
+    }
+
+    #[test]
+    fn searches_the_cache_of_all_accounts() {
+        let store = Store::open_in_memory().unwrap();
+        let (a, b) = (account("a@example.org"), account("b@example.org"));
+        store.save_account(&a).unwrap();
+        store.save_account(&b).unwrap();
+        store
+            .save_emails(
+                a.id,
+                &[
+                    indexed("1", "t1", "2026-01-01T00:00:00Z", "Ihre Rechnungsadresse", None),
+                    indexed("2", "t2", "2026-02-01T00:00:00Z", "Grüße", Some("Die Straße ist gesperrt")),
+                ],
+                false,
+            )
+            .unwrap();
+        store.save_emails(b.id, &[indexed("3", "t3", "2026-03-01T00:00:00Z", "Müller & Co", None)], false).unwrap();
+
+        // Parts of compound words, umlauts with and without dots, ß as ss.
+        assert_eq!(found(&store, "adresse", None), ["1"]);
+        assert_eq!(found(&store, "muller", None), ["3"]);
+        assert_eq!(found(&store, "Mueller", None), ["3"]);
+        assert_eq!(found(&store, "MÜLLER", None), ["3"]);
+        assert_eq!(found(&store, "strasse", None), ["2"]);
+        assert_eq!(found(&store, "Straße gesperrt", None), ["2"]);
+        // Every word must match; the newest comes first.
+        assert_eq!(found(&store, "von:jürgen", None), ["3", "2", "1"]);
+        assert_eq!(found(&store, "von:gross Grüße", None), ["2"]);
+        assert!(found(&store, "betreff:jürgen", None).is_empty());
+        // Short words without trigrams, and narrowing to accounts.
+        assert_eq!(found(&store, "Co", None), ["3"]);
+        assert_eq!(found(&store, "von:jürgen", Some(&[a.id])), ["2", "1"]);
+        assert!(found(&store, "von:jürgen", Some(&[])).is_empty());
+
+        // Bodies fetched later are indexed; deleted mail leaves the index.
+        store
+            .save_emails(
+                a.id,
+                &[indexed("1", "t1", "2026-01-01T00:00:00Z", "Ihre Rechnungsadresse", Some("Kontonummer"))],
+                true,
+            )
+            .unwrap();
+        assert_eq!(found(&store, "kontonummer", None), ["1"]);
+        store.delete_emails(a.id, &["1".into()]).unwrap();
+        assert!(found(&store, "kontonummer", None).is_empty());
+        store.delete_account(b.id).unwrap();
+        assert!(found(&store, "muller", None).is_empty());
+        assert_eq!(store.emails_without_body(a.id, "2026-01-01T00:00:00Z", 10).unwrap(), Vec::<String>::new());
+    }
+
+    #[test]
+    fn indexes_existing_mail_when_upgrading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kastell.db");
+        let a = account("a@example.org");
+        {
+            let store = Store::open(&path).unwrap();
+            store.save_account(&a).unwrap();
+            store
+                .save_emails(a.id, &[indexed("1", "t1", "2026-01-01T00:00:00Z", "Steuererklärung", None)], false)
+                .unwrap();
+            // Back to the version before the index, as an older Kastell left it.
+            store
+                .conn
+                .execute_batch(
+                    "DROP TRIGGER emails_search_delete; DROP TABLE email_search; DROP TABLE local_identities;",
+                )
+                .unwrap();
+            store.conn.pragma_update(None, "user_version", 10).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(found(&store, "erklärung", None), ["1"]);
+    }
+
+    #[test]
+    fn keeps_local_identities_per_account() {
+        let store = Store::open_in_memory().unwrap();
+        let (a, b) = (account("a@example.org"), account("b@example.org"));
+        store.save_account(&a).unwrap();
+        store.save_account(&b).unwrap();
+        let identity = |id: &str, email: &str| -> crate::jmap::Identity {
+            serde_json::from_value(serde_json::json!({"id": id, "email": email})).unwrap()
+        };
+        store.save_local_identity(a.id, &identity("1", "a@example.org")).unwrap();
+        store.save_local_identity(a.id, &identity("2", "alias@example.org")).unwrap();
+        store.save_local_identity(b.id, &identity("1", "b@example.org")).unwrap();
+        let mut renamed = identity("1", "a@example.org");
+        renamed.name = "Ada".into();
+        store.save_local_identity(a.id, &renamed).unwrap();
+        let ids: Vec<_> = store.local_identities(a.id).unwrap().into_iter().map(|i| (i.id, i.name)).collect();
+        assert_eq!(ids, [("1".into(), "Ada".into()), ("2".into(), String::new())], "updates keep the order");
+        store.delete_local_identity(a.id, "2").unwrap();
+        assert_eq!(store.local_identities(a.id).unwrap().len(), 1);
+        store.delete_account(b.id).unwrap();
+        assert!(store.local_identities(b.id).unwrap().is_empty());
     }
 
     #[test]

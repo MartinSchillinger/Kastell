@@ -50,6 +50,10 @@ fn imap_server() -> Option<kastell_core::account::MailServer> {
     Some(MailServer::Imap { imap: endpoint("KASTELL_TEST_IMAP")?, smtp: endpoint("KASTELL_TEST_SMTP")? })
 }
 
+/// Tests that change whom something is shared with run one at a time:
+/// each share changes which accounts the other user's session lists.
+static SHARING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 fn http_client() -> reqwest::Client {
     // The test server uses a self-signed certificate.
     http::client(&HttpOptions { accept_invalid_certs: true }).unwrap()
@@ -399,6 +403,12 @@ mod mail {
         assert!(members[0].is_in(&trash) && !members[0].is_in(&inbox));
         kastell.delete_threads(&account, &thread, &trash).await.unwrap();
         assert!(client.thread_members(&thread).await.unwrap().is_empty(), "destroyed in the trash");
+        assert!(kastell.search_local(account.id, &word, 20).unwrap().len() <= 1);
+        assert!(
+            kastell.search(&account, &word, 20).await.map(|f| f.is_empty()).unwrap_or(true),
+            "mail deleted on the server is not offered by the local index"
+        );
+        assert!(kastell.search_local(account.id, &word, 20).unwrap().is_empty(), "and leaves it");
     }
 
     #[tokio::test]
@@ -534,6 +544,13 @@ mod mail {
         assert_eq!(grouped[0].thread_size, 2);
         assert_eq!(list(false).await.len(), 2);
 
+        // The search index fetches the texts of the listed mail once, and
+        // then finds the conversation without the server.
+        assert!(kastell.fill_search_index(&account, 100).await.unwrap() >= 2);
+        assert_eq!(kastell.fill_search_index(&account, 100).await.unwrap(), 0);
+        let local = kastell.search_local(account.id, &format!("zwei IMAP {tag}"), 20).unwrap();
+        assert_eq!(local.len(), 1, "offline search finds the conversation by its text");
+
         let thread = kastell.open_thread(&account, &grouped[0].email.thread_id).await.unwrap();
         let texts: Vec<_> = thread.iter().map(|e| e.text().unwrap_or_default()).collect();
         assert_eq!(texts, ["Eins", "Zwei"]);
@@ -619,7 +636,7 @@ mod sending {
     use super::*;
     use kastell_core::account::Account;
     use kastell_core::compose::{Draft, QuoteTexts};
-    use kastell_core::jmap::{Address, Email};
+    use kastell_core::jmap::{Address, Email, Identity};
 
     async fn signed_in(server: &Server) -> (Kastell, Account) {
         let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
@@ -672,6 +689,24 @@ mod sending {
             kastell.add_imap_account(email, mail_server, server.email.clone(), server.password.clone()).await.unwrap();
         kastell.sync_mailboxes(&account).await.unwrap();
 
+        // Identities live on this device: the account's own address, which
+        // stays, and aliases that can go again.
+        let own = kastell.identities(&account).await.unwrap();
+        assert_eq!(own.len(), 1);
+        assert_eq!(own[0].email, server.email);
+        assert!(!own[0].may_delete);
+        let mut default = own[0].clone();
+        default.name = "Ada".into();
+        default.reply_to = Some(vec![Address { name: Some("Antworten".into()), email: "antwort@kastell.test".into() }]);
+        kastell.save_identity(&account, &default).await.unwrap();
+        let alias = Identity { id: String::new(), email: "alias@kastell.test".into(), ..default.clone() };
+        let alias = kastell.save_identity(&account, &alias).await.unwrap();
+        assert!(alias.may_delete && !alias.id.is_empty());
+        assert_eq!(kastell.identities(&account).await.unwrap().len(), 2);
+        assert!(kastell.delete_identity(&account, &default.id).await.is_err(), "the own address stays");
+        kastell.delete_identity(&account, &alias.id).await.unwrap();
+        assert_eq!(kastell.identities(&account).await.unwrap(), [default.clone()]);
+
         let subject = format!("SMTP {}", tag());
         let mut draft = draft_to_self(&kastell, &account, &server, &subject).await;
         let dir = tempfile::tempdir().unwrap();
@@ -693,6 +728,7 @@ mod sending {
         assert_eq!(original.attachments.len(), 1);
         assert_eq!(original.attachments[0].name.as_deref(), Some("notiz.txt"));
         assert!(original.text().unwrap().starts_with("Hallo!"));
+        assert_eq!(original.reply_to, default.reply_to, "answers go where the identity says");
 
         // Held back and taken back: it stays in drafts and never arrives.
         let held = format!("Zurück {}", tag());
@@ -1203,6 +1239,7 @@ mod contacts {
     /// adds a card the owner then sees; unsharing takes it away again.
     #[tokio::test]
     async fn shares_an_address_book_with_another_user() {
+        let _sharing = SHARING.lock().await;
         use kastell_core::jmap::{ShareRights, read_address_book_rights};
         let Some(server) = server() else { return };
         let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
@@ -1379,6 +1416,7 @@ mod calendars {
     /// can add events to it, and it goes again when sharing ends.
     #[tokio::test]
     async fn shares_calendars_with_another_user() {
+        let _sharing = SHARING.lock().await;
         use kastell_core::jmap::ShareRights;
         let Some(server) = server() else { return };
         let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
@@ -1726,5 +1764,169 @@ mod dav {
         kastell.delete_contact(&account, &contact.id).await.unwrap();
         jmap.sync_contacts(&jmap_account).await.unwrap();
         assert!(!surnames(&jmap, jmap_account.id).contains(&card.surname));
+    }
+}
+
+/// App passwords and two-factor sign-in, on an account of their own: with
+/// two-factor on, its password stops working for everyone else.
+mod security {
+    use super::*;
+    use kastell_core::totp::{Secret, now};
+
+    async fn sign_in(server: &Server, email: &str) -> kastell_core::Result<(Kastell, kastell_core::account::Account)> {
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let address = EmailAddress::parse(email).unwrap();
+        let account = kastell
+            .add_password_account(address, server.session_url.clone(), email.to_owned(), server.password.clone())
+            .await?;
+        Ok((kastell, account))
+    }
+
+    #[tokio::test]
+    async fn manages_app_passwords_and_two_factor_sign_in() {
+        let Some(server) = server() else { return };
+        let Ok(email) = std::env::var("KASTELL_TEST_GUARD_EMAIL") else { return };
+        let (kastell, account) = sign_in(&server, &email).await.unwrap();
+        assert!(kastell.supports_account_security(&account).await.unwrap());
+        assert!(!kastell.two_factor_enabled(&account).await.unwrap());
+
+        // An app password for another program: its secret shows once.
+        let created = kastell.create_app_password(&account, "Thunderbird", None).await.unwrap();
+        assert!(!created.secret.is_empty());
+        let listed = kastell.app_passwords(&account).await.unwrap();
+        assert!(listed.iter().any(|p| p.id == created.password.id && p.description == "Thunderbird"));
+        kastell.delete_app_password(&account, &created.password.id).await.unwrap();
+        assert!(kastell.app_passwords(&account).await.unwrap().iter().all(|p| p.id != created.password.id));
+
+        // Two-factor: a wrong code or password changes nothing.
+        let secret = Secret::generate();
+        let wrong_code = format!("{:06}", (secret.code_at(now()).parse::<u32>().unwrap() + 1) % 1_000_000);
+        let refused = kastell.enable_two_factor(&account, &server.password, &secret, &wrong_code, "Test").await;
+        assert!(matches!(refused, Err(Error::InvalidCode)));
+        let wrong_password = format!("{}-falsch", server.password);
+        let code = secret.code_at(now());
+        let refused = kastell.enable_two_factor(&account, &wrong_password, &secret, &code, "Test").await;
+        assert!(matches!(refused, Err(Error::Unauthorized)));
+        assert!(kastell.app_passwords(&account).await.unwrap().is_empty());
+
+        // On: Kastell moves to an app password of its own and keeps working,
+        // while the password alone is refused.
+        let account =
+            kastell.enable_two_factor(&account, &server.password, &secret, &code, "Kastell Test").await.unwrap();
+        let own = account.app_password_id.clone().expect("Kastell signs in with an app password");
+        assert!(kastell.two_factor_enabled(&account).await.unwrap());
+        assert!(kastell.app_passwords(&account).await.unwrap().iter().any(|p| p.id == own));
+        assert!(kastell.delete_app_password(&account, &own).await.is_err(), "Kastell's own stays");
+        assert!(matches!(sign_in(&server, &email).await, Err(Error::SecondFactorRequired)));
+
+        // Off again, with a current code.
+        assert!(kastell.disable_two_factor(&account, &server.password, &wrong_code).await.is_err());
+        kastell.disable_two_factor(&account, &server.password, &secret.code_at(now() + 30)).await.unwrap();
+        assert!(!kastell.two_factor_enabled(&account).await.unwrap());
+        let (other, other_account) = sign_in(&server, &email).await.expect("the password works again");
+        other.delete_app_password(&other_account, &own).await.unwrap();
+    }
+}
+
+mod sharing {
+    use super::*;
+    use kastell_core::compose::Draft;
+    use kastell_core::jmap::MailboxShare;
+    use kastell_core::list_view::ListOptions;
+
+    async fn signed_in(server: &Server) -> (Kastell, kastell_core::account::Account) {
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        (kastell, account)
+    }
+
+    /// A folder shared with another user shows up in their Kastell as an
+    /// account of its own, with its mail, and goes again when sharing ends.
+    #[tokio::test]
+    async fn shares_folders_with_another_user() {
+        let _sharing = SHARING.lock().await;
+        let Some(server) = server() else { return };
+        let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+        let peer_server = Server { email: peer_email.clone(), ..server.clone() };
+        let (kastell, account) = signed_in(&server).await;
+        let tag =
+            format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+
+        // Folders left over from a failed run would keep the share alive.
+        for old in kastell.sync_mailboxes(&account).await.unwrap() {
+            if old.name.starts_with("Team ") {
+                kastell.delete_mailbox(&account, &old.id).await.unwrap();
+            }
+        }
+
+        // A folder with one message in it, shared to read.
+        let name = format!("Team {tag}");
+        let (folder, _) = kastell.create_mailbox(&account, &name, None).await.unwrap();
+        let identity = kastell.identities(&account).await.unwrap().remove(0);
+        let mut draft = Draft::new(&identity);
+        draft.subject = format!("Protokoll {tag}");
+        let draft_id = kastell.save_draft(&account, &draft).await.unwrap();
+        let saved = kastell.email(&account, &draft_id).await.unwrap().expect("the draft");
+        let drafts = kastell.cached_mailboxes(account.id).unwrap();
+        let drafts = drafts.iter().find(|m| m.role == Some(MailboxRole::Drafts)).unwrap().id.clone();
+        kastell.move_threads(&account, std::slice::from_ref(&saved.thread_id), &drafts, &folder).await.unwrap();
+        let mailboxes = kastell.share_mailbox(&account, &folder, &peer_email, Some(MailboxShare::Read)).await.unwrap();
+        let shared_folder = mailboxes.iter().find(|m| m.id == folder).unwrap();
+        assert!(shared_folder.may_share());
+        let shares = shared_folder.shares();
+        assert_eq!(shares.len(), 1, "shared with one user");
+        assert_eq!(shares[0].1, MailboxShare::Read);
+
+        // The other user gets it as an account of its own.
+        let (peer, peer_account) = signed_in(&peer_server).await;
+        peer.sync_mailboxes(&peer_account).await.unwrap();
+        assert!(peer.sync_shared_accounts(&peer_account).await.unwrap(), "a shared account is added");
+        let shared = peer
+            .accounts()
+            .unwrap()
+            .into_iter()
+            .find(|a| a.shared.as_ref().is_some_and(|s| s.owner == server.email))
+            .expect("the shared account");
+        assert_eq!(shared.shared.as_ref().unwrap().parent, peer_account.id);
+        let theirs = peer.sync_mailboxes(&shared).await.unwrap();
+        let seen = theirs.iter().find(|m| m.name == name).expect("the shared folder");
+        let listing = peer.list_mailbox(&shared, &seen.id, ListOptions::default(), 50).await.unwrap();
+        assert!(listing.iter().any(|e| e.email.subject.as_deref() == Some(draft.subject.as_str())));
+        assert!(!peer.sync_shared_accounts(&peer_account).await.unwrap(), "nothing new the second time");
+        // Mail from there is written as the user; the folder cannot be passed on.
+        let own = peer.identities(&peer_account).await.unwrap();
+        let via_shared = peer.identities(&shared).await.unwrap();
+        assert_eq!(own.iter().map(|i| &i.id).collect::<Vec<_>>(), via_shared.iter().map(|i| &i.id).collect::<Vec<_>>());
+        assert!(peer.share_mailbox(&shared, &seen.id, &server.email, Some(MailboxShare::Read)).await.is_err());
+
+        // Over IMAP the folder shows under the server's shared namespace,
+        // below folders that only hold others and cannot be opened.
+        if let Some(mail_server) = imap_server() {
+            let imap = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+                .accepting_invalid_certs(true);
+            let address = EmailAddress::parse(&peer_email).unwrap();
+            let imap_account =
+                imap.add_imap_account(address, mail_server, peer_email.clone(), server.password.clone()).await.unwrap();
+            let folders = imap.sync_mailboxes(&imap_account).await.unwrap();
+            let folder = folders.iter().find(|m| m.name == name).expect("the shared folder over IMAP");
+            let owner = folders.iter().find(|m| Some(&m.id) == folder.parent_id.as_ref()).expect("the owner's folder");
+            assert!(!owner.may_read(), "the owner's folder only holds others");
+            assert!(folder.may_read());
+            let listing = imap.list_mailbox(&imap_account, &folder.id, ListOptions::default(), 50).await.unwrap();
+            assert!(listing.iter().any(|e| e.email.subject.as_deref() == Some(draft.subject.as_str())));
+        }
+
+        // Sharing ends: the account goes, and the user's own stays.
+        kastell.share_mailbox(&account, &folder, &peer_email, None).await.unwrap();
+        peer.sync_mailboxes(&peer_account).await.unwrap();
+        assert!(peer.sync_shared_accounts(&peer_account).await.unwrap(), "the shared account is removed");
+        let left = peer.accounts().unwrap();
+        assert!(left.iter().all(|a| a.id != shared.id));
+        assert!(left.iter().any(|a| a.id == peer_account.id));
+        kastell.delete_mailbox(&account, &folder).await.unwrap();
     }
 }

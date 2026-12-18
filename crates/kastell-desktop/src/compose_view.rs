@@ -695,6 +695,7 @@ impl ComposeView {
         let Some(identity) = self.identities.iter().find(|i| i.id == identity_id) else { return };
         self.draft.identity_id = identity.id.clone();
         self.draft.from = Some(identity.address());
+        self.draft.reply_to = identity.reply_to.clone().unwrap_or_default();
         self.changed(cx);
     }
 

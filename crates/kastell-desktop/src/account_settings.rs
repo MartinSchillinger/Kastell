@@ -13,18 +13,22 @@ use gpui_kit::{
     SharedString, Styled, TestSupportExt, Window, div, prelude::*, px, relative,
 };
 use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
-use kastell_core::jmap::{Identity, Quota};
+use kastell_core::compose::parse_addresses;
+use kastell_core::jmap::{Identity, Quota, format_addresses};
 use kastell_core::mcp::Access;
 
 use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
 use crate::mail_rules::{FiltersView, VacationView};
+use crate::security_settings::{AccountChanged, SecurityView};
 use crate::state::AppState;
 use crate::toast;
 
 #[derive(Debug, Clone)]
 pub enum SettingsEvent {
     RemoveAccount(AccountId),
+    /// The account was changed and saved, for example its sign-in.
+    AccountChanged(Box<Account>),
 }
 
 /// The pages of an account's settings, as the settings menu lists them.
@@ -32,6 +36,8 @@ pub enum SettingsEvent {
 pub enum AccountPage {
     /// Sender addresses and signatures.
     Identities,
+    /// Kastell's sign-in, two-factor sign-in and app passwords.
+    Security,
     /// The automatic reply while away.
     Vacation,
     /// Rules the server applies to incoming mail.
@@ -45,8 +51,9 @@ pub enum AccountPage {
 }
 
 impl AccountPage {
-    pub const ALL: [AccountPage; 6] = [
+    pub const ALL: [AccountPage; 7] = [
         AccountPage::Identities,
+        AccountPage::Security,
         AccountPage::Vacation,
         AccountPage::Filters,
         AccountPage::Encryption,
@@ -54,9 +61,16 @@ impl AccountPage {
         AccountPage::Account,
     ];
 
+    /// The pages an account has. Folders someone else shares are read and
+    /// written as the user, so only a few settings apply to them.
+    pub fn of(account: &Account) -> &'static [AccountPage] {
+        if account.is_shared() { &[AccountPage::Assistants, AccountPage::Account] } else { &Self::ALL }
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             AccountPage::Identities => "identities",
+            AccountPage::Security => "security",
             AccountPage::Vacation => "vacation",
             AccountPage::Filters => "filters",
             AccountPage::Encryption => "encryption",
@@ -69,6 +83,8 @@ impl AccountPage {
 struct IdentityRow {
     identity: Identity,
     name: Entity<InputState>,
+    /// Where answers go (`Reply-To`), as typed: addresses separated by commas.
+    reply_to: Entity<InputState>,
     signature: Entity<TextareaState>,
     busy: bool,
     saved: bool,
@@ -87,6 +103,7 @@ pub struct AccountSettingsView {
     vacation: Option<Entity<VacationView>>,
     filters: Option<Entity<FiltersView>>,
     encryption: Option<Entity<EncryptionView>>,
+    security: Option<(Entity<SecurityView>, gpui_kit::Subscription)>,
     /// The account's storage limits; `None` while loading or if the
     /// server could not tell.
     quotas: Option<Vec<Quota>>,
@@ -112,6 +129,7 @@ impl AccountSettingsView {
             vacation: None,
             filters: None,
             encryption: None,
+            security: None,
             quotas: None,
         };
         this.load(window, cx);
@@ -148,8 +166,20 @@ impl AccountSettingsView {
             AccountPage::Encryption if self.encryption.is_none() => {
                 self.encryption = Some(cx.new(|cx| EncryptionView::new(account, window, cx)));
             }
+            AccountPage::Security if self.security.is_none() => {
+                let view = cx.new(|cx| SecurityView::new(account, window, cx));
+                let subscription = cx.subscribe(&view, |this, _, AccountChanged(account), cx| {
+                    this.account = account.clone();
+                    cx.emit(SettingsEvent::AccountChanged(Box::new(account.clone())));
+                });
+                self.security = Some((view, subscription));
+            }
             _ => {}
         }
+    }
+
+    pub fn security_view(&self) -> Option<&Entity<SecurityView>> {
+        self.security.as_ref().map(|(view, _)| view)
     }
 
     pub fn vacation_view(&self) -> Option<&Entity<VacationView>> {
@@ -302,8 +332,10 @@ impl AccountSettingsView {
     fn row(identity: Identity, window: &mut Window, cx: &mut Context<Self>) -> IdentityRow {
         let name = identity.name.clone();
         let signature = identity.text_signature.clone().unwrap_or_default();
+        let reply_to = format_addresses(identity.reply_to.as_deref().unwrap_or_default());
         IdentityRow {
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
+            reply_to: cx.new(|cx| InputState::new(window, cx).default_value(reply_to)),
             signature: cx.new(|cx| TextareaState::new(window, cx).default_value(signature)),
             identity,
             busy: false,
@@ -311,11 +343,25 @@ impl AccountSettingsView {
         }
     }
 
-    /// Saves name and signature of the identity in row `index`.
+    /// Saves name, reply-to address and signature of the identity in row `index`.
     pub fn save(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.rows.get_mut(index) else { return };
+        let Some(row) = self.rows.get(index) else { return };
         let mut identity = row.identity.clone();
         identity.name = row.name.read(cx).value().trim().to_owned();
+        let reply_to = row.reply_to.read(cx).value().trim().to_owned();
+        identity.reply_to = if reply_to.is_empty() {
+            None
+        } else {
+            match parse_addresses(&reply_to) {
+                Ok(addresses) => Some(addresses),
+                Err(_) => {
+                    self.error = Some(t(cx, "error-invalid-email"));
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        let Some(row) = self.rows.get_mut(index) else { return };
         let signature = row.signature.read(cx).value().to_string();
         identity.text_signature = Some(signature);
         row.busy = true;
@@ -425,6 +471,7 @@ impl AccountSettingsView {
         let theme = cx.theme();
         let (muted, row_bg, theme_radius) = (theme.muted_foreground, theme.sidebar, theme.radius_lg);
         let name_label = t(cx, "settings-name");
+        let reply_to_label = t(cx, "settings-reply-to");
         let saved = row.saved.then(|| div().text_sm().text_color(muted).child(t(cx, "settings-saved")));
         let delete = row.identity.may_delete.then(|| {
             Button::new(SharedString::from(format!("identity-delete-{index}")))
@@ -456,6 +503,20 @@ impl AccountSettingsView {
                             Input::new(&row.name)
                                 .id(SharedString::from(format!("identity-name-{index}")))
                                 .aria_label(name_label),
+                        ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().w(px(100.)).flex_none().text_sm().text_color(muted).child(reply_to_label.clone()))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&row.reply_to)
+                                .id(SharedString::from(format!("identity-reply-to-{index}")))
+                                .aria_label(reply_to_label),
                         ),
                     ),
             )
@@ -590,7 +651,10 @@ impl AccountSettingsView {
         settings_card(
             "identities",
             t(cx, "settings-identities-card"),
-            Some(t(cx, "settings-identities-hint")),
+            Some(t(
+                cx,
+                if self.account.is_jmap() { "settings-identities-hint" } else { "settings-identities-hint-local" },
+            )),
             div().flex().flex_col().gap_4().children(loading).children(rows).child(add),
             cx,
         )
@@ -692,7 +756,13 @@ impl AccountSettingsView {
             .child(row(t(cx, "settings-address"), self.account.email.to_string()))
             .child(row(t(cx, "settings-server"), self.account.session_url.host_str().unwrap_or_default().to_owned()))
             .child(row(t(cx, "settings-sign-in"), sign_in.to_string()));
-        let remove = if self.confirm_remove {
+        let details = match &self.account.shared {
+            Some(shared) => details.child(row(t(cx, "shared-owner"), shared.owner.clone())),
+            None => details,
+        };
+        let remove = if self.account.is_shared() {
+            div().text_sm().text_color(theme.muted_foreground).child(t(cx, "shared-account-hint")).into_any_element()
+        } else if self.confirm_remove {
             div()
                 .flex()
                 .flex_col()
@@ -776,6 +846,10 @@ impl Render for AccountSettingsView {
         });
         let (title, card) = match self.page {
             AccountPage::Identities => (t(cx, "settings-identities"), self.render_identities(cx)),
+            AccountPage::Security => (
+                t(cx, "security-title"),
+                self.security.as_ref().map_or_else(|| div().into_any_element(), |(v, _)| v.clone().into_any_element()),
+            ),
             AccountPage::Vacation => (
                 t(cx, "vacation-title"),
                 self.vacation.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),

@@ -34,6 +34,7 @@ use crate::instance;
 use crate::logging;
 use crate::mail_view::{DraggedThreads, MailView, MailViewEvent};
 use crate::notifications;
+use crate::share_folder::{ShareFolderEvent, ShareFolderView};
 use crate::state::AppState;
 use crate::theme;
 use crate::toast;
@@ -42,6 +43,10 @@ use crate::update::{self, Available, InstallKind};
 
 /// How often the window looks for requests from AI assistants.
 pub const MCP_POLL: Duration = Duration::from_secs(2);
+
+/// How many messages of an IMAP account get their text fetched for the
+/// search index per sync.
+const SEARCH_INDEX_BATCH: usize = 500;
 
 /// A newer version of Kastell, as the bar at the top shows it.
 #[derive(Debug, Clone)]
@@ -99,6 +104,8 @@ pub struct MainWindow {
     mail_view: Option<(Entity<MailView>, Subscription)>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
     folder_dialog: Option<FolderDialog>,
+    /// The dialog that shares a folder with other users.
+    share_folder: Option<(Entity<ShareFolderView>, Subscription)>,
     compose: Option<(Entity<ComposeView>, Subscription)>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     settings_page: Option<SettingsPage>,
@@ -115,6 +122,8 @@ pub struct MainWindow {
     update_check: UpdateCheck,
     _manual_check: Option<Task<()>>,
     push: tokio::sync::mpsc::UnboundedSender<AccountId>,
+    /// The accounts whose push notifications are listened to.
+    watched: std::collections::HashSet<AccountId>,
     _push_listener: Task<()>,
     _appearance: Subscription,
     /// The window this view fills, to tell whether it is in front.
@@ -228,6 +237,7 @@ impl MainWindow {
             mail_view: None,
             add_account: None,
             folder_dialog: None,
+            share_folder: None,
             compose: None,
             settings: None,
             settings_page: None,
@@ -243,6 +253,7 @@ impl MainWindow {
             update_check: UpdateCheck::Idle,
             _manual_check: None,
             push,
+            watched: Default::default(),
             _push_listener: push_listener,
             _appearance: appearance,
         };
@@ -252,14 +263,17 @@ impl MainWindow {
             this.switch_account(first, window, cx);
         }
         this.sync_all(cx);
-        for entry in &this.accounts {
-            this.watch(entry.account.clone(), cx);
+        for account in this.accounts.iter().map(|e| e.account.clone()).collect::<Vec<_>>() {
+            this.watch(account, cx);
         }
         this
     }
 
     /// Starts listening for push notifications of an account.
-    fn watch(&self, account: Account, cx: &mut Context<Self>) {
+    fn watch(&mut self, account: Account, cx: &mut Context<Self>) {
+        if !self.watched.insert(account.id) {
+            return;
+        }
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let notify = self.push.clone();
@@ -532,13 +546,20 @@ impl MainWindow {
                 let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
                 let account = entry.account.clone();
                 let view = cx.new(|cx| AccountSettingsView::new(account, account_page, window, cx));
-                let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
-                    let SettingsEvent::RemoveAccount(id) = event;
-                    // Back to mail, or to the welcome screen if it was the last account.
-                    this.settings = None;
-                    this.settings_page = None;
-                    this.remove_account(*id, cx);
-                    cx.notify();
+                let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| match event {
+                    SettingsEvent::RemoveAccount(id) => {
+                        // Back to mail, or to the welcome screen if it was the last account.
+                        this.settings = None;
+                        this.settings_page = None;
+                        this.remove_account(*id, cx);
+                        cx.notify();
+                    }
+                    SettingsEvent::AccountChanged(account) => {
+                        if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == account.id) {
+                            entry.account = (**account).clone();
+                        }
+                        cx.notify();
+                    }
                 });
                 self.settings = Some((view, subscription));
             }
@@ -838,7 +859,15 @@ impl MainWindow {
 
     /// Opens the compose pane in place of the message list.
     pub fn compose(&mut self, mode: ComposeMode, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.current_account() else { return };
+        let Some(mut account) = self.current_account() else { return };
+        // Mail from someone else's shared folders is written as the user.
+        if let Some(parent) = account
+            .shared
+            .as_ref()
+            .and_then(|shared| self.accounts.iter().find(|e| e.account.id == shared.parent).map(|e| e.account.clone()))
+        {
+            account = parent;
+        }
         let view = cx.new(|cx| ComposeView::new(account, mode, window, cx));
         let subscription = cx.subscribe(&view, |this, view, event: &ComposeEvent, cx| {
             if let ComposeEvent::Sent { account, sent } = event {
@@ -935,6 +964,12 @@ impl MainWindow {
                         view.update(cx, |view, cx| view.show_address(address, window, cx));
                     }
                 }
+                MailViewEvent::SearchIn { account, text } => {
+                    this.switch_account(*account, window, cx);
+                    if let Some((view, _)) = &this.mail_view {
+                        view.update(cx, |view, cx| view.search_for(text, window, cx));
+                    }
+                }
             });
         self.mail_view = Some((view, subscription));
         self.compose = None;
@@ -968,7 +1003,7 @@ impl MainWindow {
 
     /// Refreshes the mailboxes, contacts and calendars of every account from
     /// the servers.
-    fn sync_all(&mut self, cx: &mut Context<Self>) {
+    pub fn sync_all(&mut self, cx: &mut Context<Self>) {
         for entry in &self.accounts {
             self.sync_account(entry.account.clone(), cx);
             self.sync_contacts(entry.account.clone(), cx);
@@ -1126,10 +1161,48 @@ impl MainWindow {
         let core = state.core.clone();
         let id = account.id;
         let email = account.email.to_string();
-        let task = state.run(async move { core.sync_mailboxes(&account).await });
+        let task = state.run(async move {
+            let mailboxes = core.sync_mailboxes(&account).await;
+            if mailboxes.is_ok() && !account.is_jmap() {
+                // IMAP: fetch the texts of cached mail for the search index,
+                // in the background and a little at a time.
+                let (core, account) = (core.clone(), account.clone());
+                tokio::spawn(async move {
+                    match core.fill_search_index(&account, SEARCH_INDEX_BATCH).await {
+                        Ok(0) => {}
+                        Ok(count) => tracing::debug!(count, "search index filled"),
+                        Err(error) => tracing::warn!(%error, "filling the search index failed"),
+                    }
+                });
+            }
+            let mailboxes = mailboxes?;
+            // Folders other users share show up like accounts of their own.
+            let shared = match core.sync_shared_accounts(&account).await {
+                Ok(changed) => changed,
+                Err(error) => {
+                    tracing::warn!(%error, "could not look for shared folders");
+                    false
+                }
+            };
+            Ok((mailboxes, shared))
+        });
         cx.spawn(async move |this, cx| match task.await {
-            Ok(mailboxes) => {
+            Ok((mailboxes, shared)) => {
                 this.update(cx, |this, cx| {
+                    if shared {
+                        this.load_cached(cx);
+                        let children: Vec<Account> = this
+                            .accounts
+                            .iter()
+                            .filter(|e| e.account.shared.as_ref().is_some_and(|s| s.parent == id))
+                            .map(|e| e.account.clone())
+                            .collect();
+                        for child in children {
+                            this.watch(child.clone(), cx);
+                            this.sync_account(child.clone(), cx);
+                            this.catch_up(child, cx);
+                        }
+                    }
                     if this.selected.as_ref().is_some_and(|(selected, _)| *selected == id)
                         && let Some((view, _)) = &this.mail_view
                     {
@@ -1322,8 +1395,13 @@ impl MainWindow {
         for (mailbox, depth) in kastell_core::jmap::mailbox_tree(&entry.mailboxes) {
             let selected = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
             let has_children = entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(mailbox.id.as_str()));
-            let menu_mailbox = (mailbox.id.clone(), mailbox.name.clone(), mailbox.role, has_children);
+            // Folders can be shared over JMAP, not from folders that are shared already.
+            let shareable = entry.account.is_jmap() && !entry.account.is_shared() && mailbox.may_share();
+            let menu_mailbox = (mailbox.id.clone(), mailbox.name.clone(), mailbox.role, has_children, shareable);
             let mailbox_id = mailbox.id.clone();
+            // Folders that only hold others, such as IMAP's "Shared Folders",
+            // cannot be opened.
+            let readable = mailbox.may_read();
             let unread = (mailbox.unread_emails > 0).then(|| {
                 let count = mailbox.unread_emails.to_string();
                 div()
@@ -1355,7 +1433,8 @@ impl MainWindow {
                     .h(px(36.))
                     .px_3()
                     .rounded(theme.radius)
-                    .cursor_pointer()
+                    .when(readable, |el| el.cursor_pointer())
+                    .when(!readable, |el| el.text_color(theme.muted_foreground))
                     .when(selected, |el| {
                         el.bg(theme.sidebar_accent)
                             .text_color(theme.sidebar_accent_foreground)
@@ -1375,7 +1454,9 @@ impl MainWindow {
                         move |this, dragged: &DraggedThreads, _, cx| this.drop_threads(dragged, mailbox_id.clone(), cx)
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
+                        if readable {
+                            this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
+                        }
                     }))
                     .pl(px(12. + 16. * depth as f32))
                     .context_menu({
@@ -1419,6 +1500,33 @@ impl MainWindow {
         });
         self.folder_dialog =
             Some(FolderDialog { account, action, name, error: None, busy: false, _subscription: subscription });
+        cx.notify();
+    }
+
+    pub fn share_folder(&self) -> Option<&Entity<ShareFolderView>> {
+        self.share_folder.as_ref().map(|(view, _)| view)
+    }
+
+    /// Opens the dialog that shares a folder with other users.
+    pub fn open_share_folder(
+        &mut self,
+        account: AccountId,
+        mailbox: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.accounts.iter().find(|e| e.account.id == account) else { return };
+        let Some(mailbox) = entry.mailboxes.iter().find(|m| m.id == mailbox).cloned() else { return };
+        let account = entry.account.clone();
+        let view = cx.new(|cx| ShareFolderView::new(account.clone(), mailbox, window, cx));
+        let subscription = cx.subscribe(&view, move |this, _, event: &ShareFolderEvent, cx| match event {
+            ShareFolderEvent::Changed(mailboxes) => this.mailboxes_changed(account.id, mailboxes.clone(), cx),
+            ShareFolderEvent::Closed => {
+                this.share_folder = None;
+                cx.notify();
+            }
+        });
+        self.share_folder = Some((view, subscription));
         cx.notify();
     }
 
@@ -1696,7 +1804,7 @@ impl MainWindow {
                     .pressable(cx)
                     .role(Role::MenuItem)
                     .test_support()
-                    .aria_label(SharedString::from(entry.account.email.to_string()))
+                    .aria_label(account_label(&entry.account, cx))
                     .rounded(theme.radius)
                     .cursor_pointer()
                     .hover(|el| el.bg(theme.accent))
@@ -1758,7 +1866,7 @@ impl MainWindow {
             .gap_0p5();
         for entry in &self.accounts {
             let id = entry.account.id;
-            let email = entry.account.email.to_string();
+            let email = account_label(&entry.account, cx).to_string();
             let unread = entry
                 .mailboxes
                 .iter()
@@ -1907,9 +2015,10 @@ impl MainWindow {
                     .truncate()
                     .child(entry.account.display_name.clone()),
             );
-            for page in AccountPage::ALL {
+            for &page in AccountPage::of(&entry.account) {
                 let (icon, key) = match page {
                     AccountPage::Identities => (IconName::Signature, "settings-identities"),
+                    AccountPage::Security => (IconName::ShieldCheck, "security-title"),
                     AccountPage::Vacation => (IconName::TreePalm, "vacation-title"),
                     AccountPage::Filters => (IconName::Funnel, "filters-title"),
                     AccountPage::Encryption => (IconName::Lock, "crypto-title"),
@@ -2247,6 +2356,9 @@ impl Render for MainWindow {
         let mcp_request = self.render_mcp_request(cx);
         let update_banner = self.render_update(cx);
         let folder_dialog = self.render_folder_dialog(cx);
+        let share_folder = self.share_folder.as_ref().map(|(view, _)| {
+            div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
+        });
         let dialog = self.add_account.as_ref().map(|(view, _)| {
             div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
         });
@@ -2308,6 +2420,7 @@ impl Render for MainWindow {
             .children(toast)
             .children(dialog)
             .children(folder_dialog)
+            .children(share_folder)
             .children(palette)
     }
 }
@@ -2347,9 +2460,15 @@ fn folder_menu(
     menu: PopupMenu,
     view: &gpui_kit::WeakEntity<MainWindow>,
     account: AccountId,
-    (id, name, role, has_children): &(String, String, Option<MailboxRole>, bool),
+    (id, name, role, has_children, shareable): &(String, String, Option<MailboxRole>, bool, bool),
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    let share = {
+        let (view, id) = (view.clone(), id.clone());
+        move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| this.open_share_folder(account, &id, window, cx)).ok();
+        }
+    };
     let open = |action: FolderAction| {
         let view = view.clone();
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -2380,6 +2499,9 @@ fn folder_menu(
                 .disabled(system)
                 .on_click(open(FolderAction::Rename { id: id.clone(), name: name.clone() })),
         )
+        .when(*shareable, |menu| {
+            menu.item(PopupMenuItem::new(t(cx, "folder-share")).icon(Icon::new(IconName::Users)).on_click(share))
+        })
         .separator()
         .item(PopupMenuItem::new(t(cx, "folder-mark-read")).icon(Icon::new(IconName::MailOpen)).on_click(read))
         .separator()
@@ -2477,7 +2599,7 @@ pub fn avatar(name: &str, key: &str, size: Pixels, cx: &App) -> Div {
 /// Avatar, name and address of an account.
 fn account_row(account: &Account, cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let email = account.email.to_string();
+    let email = account_label(account, cx);
     div()
         .flex()
         .items_center()
@@ -2493,6 +2615,15 @@ fn account_row(account: &Account, cx: &App) -> impl IntoElement {
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(account.display_name.clone()))
                 .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(email)),
         )
+}
+
+/// How an account is named where its address would be: folders someone
+/// else shares have the user's own address, so they say whose they are.
+fn account_label(account: &Account, cx: &App) -> SharedString {
+    match &account.shared {
+        Some(shared) => t_args(cx, "shared-account-label", &[("owner", &shared.owner)]),
+        None => account.email.to_string().into(),
+    }
 }
 
 /// Asks where to save a bug report and writes it there.

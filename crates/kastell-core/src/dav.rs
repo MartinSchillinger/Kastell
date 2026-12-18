@@ -8,6 +8,7 @@ use roxmltree::{Document, Node};
 use url::Url;
 
 use crate::jmap::Credentials;
+use crate::jmap::require_secure;
 use crate::{Error, Result};
 
 const DAV: &str = "DAV:";
@@ -230,6 +231,7 @@ impl DavClient {
         if let Some(depth) = depth {
             request = request.header("Depth", depth);
         }
+        require_secure(url)?;
         let response = self.credentials.apply(request).send().await?;
         let status = response.status();
         if status == StatusCode::UNAUTHORIZED {
@@ -395,6 +397,7 @@ impl DavClient {
         if create {
             request = request.header("If-None-Match", "*");
         }
+        require_secure(url)?;
         let status = self.credentials.apply(request).send().await?.status();
         match status {
             StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
@@ -405,6 +408,7 @@ impl DavClient {
 
     /// Deletes a resource; one that is already gone is no error.
     pub async fn delete(&self, url: &Url) -> Result<()> {
+        require_secure(url)?;
         let status = self.credentials.apply(self.http.delete(url.clone())).send().await?.status();
         match status {
             StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),

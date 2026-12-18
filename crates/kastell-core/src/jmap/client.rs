@@ -27,6 +27,22 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+/// Checks that credentials may go to `url`: only over TLS, except to the
+/// same machine (test servers, local proxies).
+pub(crate) fn require_secure(url: &Url) -> Result<()> {
+    let local = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if matches!(url.scheme(), "https" | "wss") || local {
+        Ok(())
+    } else {
+        Err(Error::Insecure(url.host_str().unwrap_or_default().to_owned()))
+    }
+}
+
 impl Credentials {
     pub(crate) fn apply(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match self {
@@ -207,6 +223,9 @@ impl JmapClient {
 
     /// The id of the primary mail account.
     pub fn mail_account_id(&self) -> Result<String> {
+        if let Some(owner) = &self.shared_owner {
+            return Ok(owner.clone());
+        }
         self.session
             .primary_account(capability::MAIL)
             .map(str::to_owned)
@@ -216,8 +235,13 @@ impl JmapClient {
     /// All mailboxes of the primary mail account, sorted for display.
     pub async fn mailboxes(&self) -> Result<Vec<Mailbox>> {
         let account_id = self.mail_account_id()?;
-        let mut list: Vec<Mailbox> =
-            self.get_all(&[capability::CORE, capability::MAIL], "Mailbox/get", &account_id).await?;
+        // With the sharing capability the server also says whom folders are shared with.
+        let using: &[&str] = if self.session.has_capability(capability::MAIL_SHARE) {
+            &[capability::CORE, capability::MAIL, capability::MAIL_SHARE]
+        } else {
+            &[capability::CORE, capability::MAIL]
+        };
+        let mut list: Vec<Mailbox> = self.get_all(using, "Mailbox/get", &account_id).await?;
         sort_for_display(&mut list);
         Ok(list)
     }
@@ -472,6 +496,18 @@ impl JmapClient {
         check_set_errors(response_args(&responses, "m")?, "notUpdated")
     }
 
+    /// Shares a folder with a principal, changes their rights, or stops
+    /// sharing with `None` (RFC 9670).
+    pub async fn share_mailbox(&self, id: &str, principal: &str, rights: Option<super::MailboxShare>) -> Result<()> {
+        let account = self.mail_account_id()?;
+        let value = rights.map_or(Value::Null, super::MailboxShare::to_json);
+        let path = format!("shareWith/{}", principal.replace('~', "~0").replace('/', "~1"));
+        let update = json!({"accountId": account, "update": {id: {path: value}}});
+        let using = [capability::CORE, capability::MAIL, capability::MAIL_SHARE];
+        let responses = self.call(&using, &[MethodCall("Mailbox/set".into(), update, "m".into())]).await?;
+        check_set_errors(response_args(&responses, "m")?, "notUpdated")
+    }
+
     /// Deletes an empty mailbox; the server refuses one with emails or children.
     pub async fn destroy_mailbox(&self, id: &str) -> Result<()> {
         let account = self.mail_account_id()?;
@@ -528,6 +564,9 @@ pub(crate) async fn fetch_session(
     session_url: &Url,
     credentials: Option<&Credentials>,
 ) -> Result<Session> {
+    if credentials.is_some() {
+        require_secure(session_url)?;
+    }
     let response = send_with_retry(|| {
         let request = http.get(session_url.clone()).header("Accept", "application/json");
         match credentials {
@@ -576,8 +615,11 @@ fn retry_delay(header: Option<&reqwest::header::HeaderValue>, attempt: u32) -> s
 ///
 /// Relative URLs are allowed by RFC 8620. Absolute URLs pointing to a
 /// different host are kept, because some servers run the API elsewhere.
+/// A URL the session announces, which is always called with credentials.
 fn resolve_server_url(session_url: &Url, announced: &str) -> Result<Url> {
-    Ok(session_url.join(announced)?)
+    let url = session_url.join(announced)?;
+    require_secure(&url)?;
+    Ok(url)
 }
 
 #[cfg(test)]
@@ -592,6 +634,20 @@ mod tests {
         assert!(printed.contains("martin"));
         assert!(!printed.contains("hunter2"));
         assert!(!printed.contains("tok3n"));
+    }
+
+    #[test]
+    fn credentials_only_go_over_tls_or_to_this_machine() {
+        let check = |url: &str| require_secure(&Url::parse(url).unwrap()).is_ok();
+        assert!(check("https://mail.example.org/jmap"));
+        assert!(check("wss://mail.example.org/jmap/ws"));
+        assert!(check("http://localhost:8080/jmap"));
+        assert!(check("http://127.0.0.1:8080/jmap"));
+        assert!(check("http://[::1]/jmap"));
+        assert!(!check("http://mail.example.org/jmap"));
+        assert!(!check("ws://mail.example.org/jmap/ws"));
+        let session = Url::parse("https://mail.example.org/.well-known/jmap").unwrap();
+        assert!(matches!(resolve_server_url(&session, "http://api.example.org/jmap/"), Err(Error::Insecure(_))));
     }
 
     #[test]

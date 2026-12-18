@@ -139,6 +139,7 @@ mod tests {
         ("percent", "0"),
         ("key", "OpenPGP"),
         ("fingerprint", "ABCD"),
+        ("owner", "o@p.q"),
     ];
 
     #[test]

@@ -16,6 +16,10 @@ use crate::{Error, Result};
 impl MailBackend for JmapClient {
     fn capabilities(&self) -> Capabilities {
         let session = self.session();
+        if self.shared_owner.is_some() {
+            // Another user's folders: reading and filing only.
+            return Capabilities { push: true, ..Capabilities::default() };
+        }
         Capabilities {
             push: true,
             server_undo_send: session.has_capability(capability::SUBMISSION),

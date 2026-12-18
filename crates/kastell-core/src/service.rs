@@ -16,9 +16,10 @@ use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Envel
 use crate::crypto::smime::SmimeCertificate;
 use crate::discovery::Discovery;
 use crate::jmap::{
-    Address, AddressBook, Calendar, CalendarChange, Contact, ContactDraft, Credentials, Email, Event, EventDraft,
-    Filters, Identity, Invitation, JmapClient, Mailbox, MailboxRole, Quota, Reply, Rule, SentMessage, ShareRights,
-    StorageEncryption, Vacation, capability, default_address_book, default_calendar, keyword,
+    Address, AddressBook, AppPassword, Calendar, CalendarChange, Contact, ContactDraft, Credentials, Email, Event,
+    EventDraft, Filters, Identity, Invitation, JmapClient, Mailbox, MailboxRole, MailboxShare, NewAppPassword, Quota,
+    Reply, Rule, SentMessage, ShareRights, StorageEncryption, Vacation, capability, default_address_book,
+    default_calendar, keyword,
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
@@ -64,6 +65,8 @@ pub struct Kastell {
     clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
     /// The IMAP backends of IMAP accounts, each with its connection.
     imap: Mutex<std::collections::HashMap<AccountId, Arc<ImapBackend>>>,
+    /// Accounts whose search index is being filled right now.
+    indexing: Mutex<std::collections::HashSet<AccountId>>,
     /// Accept invalid TLS certificates on IMAP and SMTP connections. Only
     /// for local test servers.
     accept_invalid_certs: bool,
@@ -75,6 +78,14 @@ struct CachedClient {
     /// When the access token expires, for OAuth accounts.
     expires: Option<SystemTime>,
 }
+
+/// The id of the identity Kastell creates for the address of an IMAP
+/// account. It cannot be deleted.
+const LOCAL_DEFAULT_IDENTITY: &str = "imap";
+
+/// How far back the search index fetches message bodies for accounts
+/// whose server search is not used offline (IMAP).
+pub const SEARCH_INDEX_DAYS: i64 = 365;
 
 /// How long a fetched session is reused before it is fetched again.
 const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
@@ -92,6 +103,7 @@ impl Kastell {
             secrets,
             clients: Mutex::new(Default::default()),
             imap: Mutex::new(Default::default()),
+            indexing: Mutex::new(Default::default()),
             accept_invalid_certs: false,
         }
     }
@@ -214,16 +226,18 @@ impl Kastell {
     async fn credentials_until(&self, account: &Account) -> Result<(Credentials, Option<SystemTime>)> {
         match &account.auth {
             AuthMethod::Password { username } => {
-                let password = self.secrets.get(account.id, SecretKind::Password)?.ok_or(Error::Unauthorized)?;
+                let password =
+                    self.secrets.get(account.sign_in_account(), SecretKind::Password)?.ok_or(Error::Unauthorized)?;
                 Ok((Credentials::Basic { username: username.clone(), password }, None))
             }
             AuthMethod::OAuth { client_id, token_endpoint, .. } => {
-                let stored = self.secrets.get(account.id, SecretKind::OAuthTokens)?.ok_or(Error::Unauthorized)?;
+                let owner = account.sign_in_account();
+                let stored = self.secrets.get(owner, SecretKind::OAuthTokens)?.ok_or(Error::Unauthorized)?;
                 let mut tokens: Tokens = serde_json::from_str(&stored)?;
                 if tokens.needs_refresh(SystemTime::now()) {
                     let refresh_token = tokens.refresh_token.as_deref().ok_or(Error::Unauthorized)?;
                     tokens = oauth::refresh(&self.http, token_endpoint, client_id, refresh_token).await?;
-                    self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
+                    self.secrets.set(owner, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
                 }
                 let expires =
                     tokens.expires_at.map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
@@ -248,6 +262,10 @@ impl Kastell {
         }
         let (credentials, expires) = self.credentials_until(account).await?;
         let client = JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+        let client = match &account.shared {
+            Some(shared) => client.owned_by(&shared.account_id),
+            None => client,
+        };
         let cached = CachedClient { client: client.clone(), connected: std::time::Instant::now(), expires };
         self.clients.lock().expect("clients mutex").insert(account.id, cached);
         Ok(client)
@@ -482,18 +500,63 @@ impl Kastell {
         Ok(())
     }
 
-    /// The sender identities of an account. Stalwart creates one per address.
+    /// The sender identities of an account. Stalwart creates one per
+    /// address. IMAP servers keep none, so Kastell keeps them on this device,
+    /// starting with one for the account's address; whether the SMTP server
+    /// accepts another address as sender is up to it.
     pub async fn identities(&self, account: &Account) -> Result<Vec<Identity>> {
-        self.mail(account).await?.identities().await
+        if let Some(shared) = &account.shared {
+            // Mail from someone else's folders is written as the user.
+            let parent = self.store().account(shared.parent)?.ok_or(Error::Unauthorized)?;
+            return Box::pin(self.identities(&parent)).await;
+        }
+        if account.is_jmap() {
+            return self.mail(account).await?.identities().await;
+        }
+        let store = self.store();
+        let mut identities = store.local_identities(account.id)?;
+        if identities.is_empty() {
+            let default = Identity {
+                id: LOCAL_DEFAULT_IDENTITY.into(),
+                name: String::new(),
+                email: account.email.to_string(),
+                reply_to: None,
+                bcc: None,
+                text_signature: None,
+                html_signature: None,
+                may_delete: false,
+            };
+            store.save_local_identity(account.id, &default)?;
+            identities.push(default);
+        }
+        Ok(identities)
     }
 
-    /// Creates or updates a sender identity.
+    /// Creates (empty id) or updates a sender identity.
     pub async fn save_identity(&self, account: &Account, identity: &Identity) -> Result<Identity> {
-        self.mail(account).await?.save_identity(identity).await
+        if account.is_jmap() {
+            return self.mail(account).await?.save_identity(identity).await;
+        }
+        let mut saved = identity.clone();
+        if saved.id.is_empty() {
+            EmailAddress::parse(&saved.email)?;
+            saved.id = uuid::Uuid::new_v4().to_string();
+        }
+        saved.may_delete = saved.id != LOCAL_DEFAULT_IDENTITY;
+        // Make sure the default exists before the first added one.
+        self.identities(account).await?;
+        self.store().save_local_identity(account.id, &saved)?;
+        Ok(saved)
     }
 
     pub async fn delete_identity(&self, account: &Account, identity_id: &str) -> Result<()> {
-        self.mail(account).await?.delete_identity(identity_id).await
+        if account.is_jmap() {
+            return self.mail(account).await?.delete_identity(identity_id).await;
+        }
+        if identity_id == LOCAL_DEFAULT_IDENTITY {
+            return Err(Error::Jmap { kind: "forbidden".into(), description: "the account's own address".into() });
+        }
+        self.store().delete_local_identity(account.id, identity_id)
     }
 
     /// The id of the mailbox with a role, from the cache or the server.
@@ -548,18 +611,125 @@ impl Kastell {
         self.mail(account).await?.cancel_send(sent, &drafts, &sent_box).await
     }
 
-    /// Searches the whole account. Results are not cached.
+    /// Searches the local index of an account: instant and offline, but
+    /// only mail Kastell has cached. Conversations come newest first.
+    pub fn search_local(&self, account: AccountId, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let query = crate::search::Query::parse(text);
+        // Several messages of one conversation may match; ask for more rows.
+        let hits = self.store().search_emails(&query, Some(&[account]), limit.saturating_mul(4))?;
+        let store = self.store();
+        let mut entries: Vec<ListingEntry> = Vec::new();
+        for hit in hits {
+            if entries.len() == limit {
+                break;
+            }
+            if entries.iter().any(|e| e.email.thread_id == hit.email.thread_id) {
+                continue;
+            }
+            let thread_size = store.thread_size(account, &hit.email.thread_id)?.max(1);
+            entries.push(ListingEntry { email: hit.email, thread_size });
+        }
+        Ok(entries)
+    }
+
+    /// Searches the whole account: the local index, completed by the
+    /// server with mail Kastell has not cached yet. Without a connection
+    /// the local results are all there is. Conversations come newest first.
     pub async fn search(&self, account: &Account, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
-        let page = self.mail(account).await?.search(text, limit).await?;
+        let query = crate::search::Query::parse(text);
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let local = self.search_local(account.id, text, limit)?;
+        // The server gets the words without the field prefixes.
+        let server_text = query.terms.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ");
+        let server = match self.mail(account).await {
+            Ok(mail) => mail.search(&server_text, limit).await,
+            Err(error) => Err(error),
+        };
+        let mut entries: Vec<ListingEntry> = Vec::new();
+        let page = match server {
+            Ok(page) => page,
+            Err(error) if local.is_empty() => return Err(error),
+            Err(error) => {
+                tracing::warn!(%error, "server search failed, showing local results only");
+                return Ok(local);
+            }
+        };
         self.store().save_emails(account.id, &page.emails, false)?;
-        Ok(page
-            .emails
-            .into_iter()
-            .map(|email| {
-                let thread_size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
-                ListingEntry { email, thread_size }
-            })
-            .collect())
+        for email in page.emails {
+            let thread_size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
+            entries.push(ListingEntry { email, thread_size });
+        }
+        // What only the local index found (parts of words, say) may be gone
+        // from the server since the last sync: check it, and forget it if so.
+        let local_only: Vec<ListingEntry> =
+            local.into_iter().filter(|l| !entries.iter().any(|e| e.email.thread_id == l.email.thread_id)).collect();
+        if !local_only.is_empty() {
+            let ids: Vec<String> = local_only.iter().map(|e| e.email.id.clone()).collect();
+            let present = self.mail(account).await?.emails_with_bodies(&ids).await?;
+            let store = self.store();
+            store.save_emails(account.id, &present, true)?;
+            let gone: Vec<String> = ids.into_iter().filter(|id| !present.iter().any(|e| &e.id == id)).collect();
+            store.delete_emails(account.id, &gone)?;
+            entries.extend(local_only.into_iter().filter(|e| !gone.contains(&e.email.id)));
+        }
+        entries.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
+        entries.truncate(limit);
+        Ok(entries)
+    }
+
+    /// Fetches the bodies of cached messages from the last year that the
+    /// search index only knows by their summary, so that their text can be
+    /// found offline. JMAP accounts are left alone: there the server search
+    /// finds what is not cached. At most `max` messages per call; returns
+    /// how many were indexed. Does nothing while a call for the account runs.
+    pub async fn fill_search_index(&self, account: &Account, max: usize) -> Result<usize> {
+        const BATCH: usize = 25;
+        if account.is_jmap() || !self.indexing.lock().expect("indexing mutex poisoned").insert(account.id) {
+            return Ok(0);
+        }
+        let result = async {
+            let since = jiff::Timestamp::now()
+                .checked_sub(jiff::SignedDuration::from_hours(24 * SEARCH_INDEX_DAYS))
+                .map(|t| t.to_string())
+                .unwrap_or_default();
+            let mail = self.mail(account).await?;
+            let mut done = 0;
+            while done < max {
+                let ids = self.store().emails_without_body(account.id, &since, BATCH.min(max - done))?;
+                if ids.is_empty() {
+                    break;
+                }
+                let emails = mail.emails_with_bodies(&ids).await?;
+                let store = self.store();
+                store.save_emails(account.id, &emails, true)?;
+                // Messages gone from the server do not come back: forget them,
+                // or they would be asked for again and again.
+                let missing: Vec<String> =
+                    ids.iter().filter(|id| !emails.iter().any(|e| &e.id == *id)).cloned().collect();
+                store.delete_emails(account.id, &missing)?;
+                done += ids.len();
+            }
+            Ok(done)
+        }
+        .await;
+        self.indexing.lock().expect("indexing mutex poisoned").remove(&account.id);
+        result
+    }
+
+    /// How many conversations in the local index of the other accounts
+    /// match `text`, by account, in sidebar order. Accounts without hits
+    /// are left out.
+    pub fn search_elsewhere(&self, except: AccountId, text: &str) -> Result<Vec<(AccountId, usize)>> {
+        let query = crate::search::Query::parse(text);
+        let others: Vec<AccountId> = self.accounts()?.into_iter().map(|a| a.id).filter(|id| *id != except).collect();
+        let hits = self.store().search_emails(&query, Some(&others), 5000)?;
+        let mut threads: BTreeMap<AccountId, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for hit in hits {
+            threads.entry(hit.account).or_default().insert(hit.email.thread_id);
+        }
+        Ok(others.into_iter().filter_map(|id| threads.get(&id).map(|t| (id, t.len()))).collect())
     }
 
     /// Moves the messages of conversations that are in `from` to `to`.
@@ -663,6 +833,131 @@ impl Kastell {
         }
     }
 
+    /// Whether the account's server lets the user manage app passwords and
+    /// two-factor sign-in from Kastell (Stalwart 1.0+ over JMAP).
+    pub async fn supports_account_security(&self, account: &Account) -> Result<bool> {
+        if !account.is_jmap() {
+            return Ok(false);
+        }
+        Ok(self.connect(account).await?.supports_account_security())
+    }
+
+    /// The account's app passwords, oldest first.
+    pub async fn app_passwords(&self, account: &Account) -> Result<Vec<AppPassword>> {
+        self.connect(account).await?.app_passwords().await
+    }
+
+    /// Creates an app password for another program. Its secret is in the
+    /// answer and nowhere else.
+    pub async fn create_app_password(
+        &self,
+        account: &Account,
+        description: &str,
+        expires_at: Option<&str>,
+    ) -> Result<NewAppPassword> {
+        self.connect(account).await?.create_app_password(description.trim(), expires_at).await
+    }
+
+    /// Revokes an app password. The one Kastell signs in with stays.
+    pub async fn delete_app_password(&self, account: &Account, id: &str) -> Result<()> {
+        if account.app_password_id.as_deref() == Some(id) {
+            return Err(Error::Jmap { kind: "forbidden".into(), description: "Kastell signs in with it".into() });
+        }
+        self.connect(account).await?.delete_app_password(id).await
+    }
+
+    /// Whether signing in to the account needs a one-time code.
+    pub async fn two_factor_enabled(&self, account: &Account) -> Result<bool> {
+        self.connect(account).await?.two_factor_enabled().await
+    }
+
+    /// Turns on two-factor sign-in with `secret`, once `code` shows that the
+    /// user's authenticator app has it. `password` is the account's real
+    /// password, which the server asks for.
+    ///
+    /// An account that signs in to Kastell with that password would be
+    /// locked out afterwards, so Kastell first makes an app password for
+    /// itself (named `device`) and signs in with that from then on. Returns
+    /// the account as it is saved now.
+    pub async fn enable_two_factor(
+        &self,
+        account: &Account,
+        password: &str,
+        secret: &crate::totp::Secret,
+        code: &str,
+        device: &str,
+    ) -> Result<Account> {
+        if !secret.verify(code, crate::totp::now()) {
+            return Err(Error::InvalidCode);
+        }
+        self.check_password(account, password).await?;
+        let mut account = account.clone();
+        if let AuthMethod::Password { username } = &account.auth {
+            let created = self.connect(&account).await?.create_app_password(device, None).await?;
+            let credentials = Credentials::Basic { username: username.clone(), password: created.secret.clone() };
+            // Make sure the new password works before the old one is replaced.
+            JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+            self.secrets.set(account.id, SecretKind::Password, &created.secret)?;
+            account.app_password_id = Some(created.password.id);
+            self.store().save_account(&account)?;
+            self.forget_connections(account.id);
+        }
+        let url = secret.url(account.email.domain(), &account.email.to_string());
+        self.connect(&account).await?.enable_two_factor(password, &url).await?;
+        Ok(account)
+    }
+
+    /// Turns two-factor sign-in off. Kastell keeps signing in with its app
+    /// password, if it has one.
+    pub async fn disable_two_factor(&self, account: &Account, password: &str, code: &str) -> Result<()> {
+        let code: String = code.chars().filter(|c| !c.is_whitespace()).collect();
+        self.connect(account).await?.disable_two_factor(password, &code).await
+    }
+
+    /// Replaces the password Kastell signs in with, for example with an app
+    /// password after two-factor sign-in was turned on elsewhere. Checked
+    /// with the server before it is kept.
+    pub async fn replace_password(&self, account: &Account, password: &str) -> Result<()> {
+        let AuthMethod::Password { username } = &account.auth else {
+            return Err(Error::MissingCapability("password sign-in".into()));
+        };
+        if account.is_jmap() {
+            let credentials = Credentials::Basic { username: username.clone(), password: password.into() };
+            JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+        }
+        let old = self.secrets.get(account.id, SecretKind::Password)?;
+        self.secrets.set(account.id, SecretKind::Password, password)?;
+        self.forget_connections(account.id);
+        if !account.is_jmap()
+            && let Err(error) = self.mail(account).await?.mailboxes().await
+        {
+            // IMAP: the new password did not work; keep the old one.
+            if let Some(old) = old {
+                self.secrets.set(account.id, SecretKind::Password, &old)?;
+            }
+            self.forget_connections(account.id);
+            return Err(error);
+        }
+        Ok(())
+    }
+
+    /// Checks the account's real password with the server, which refuses
+    /// it once two-factor sign-in is on (that is reported as such).
+    async fn check_password(&self, account: &Account, password: &str) -> Result<()> {
+        let username = match &account.auth {
+            AuthMethod::Password { username } => username.clone(),
+            AuthMethod::OAuth { .. } => account.email.to_string(),
+        };
+        let credentials = Credentials::Basic { username, password: password.into() };
+        JmapClient::connect(self.http.clone(), &account.session_url, credentials).await.map(|_| ())
+    }
+
+    /// Drops the cached connections of an account, after its credentials changed.
+    fn forget_connections(&self, id: AccountId) {
+        self.clients.lock().expect("clients mutex").remove(&id);
+        self.imap.lock().expect("imap mutex").remove(&id);
+    }
+
     /// The cached contacts of an account, sorted by name.
     pub fn cached_contacts(&self, account: AccountId) -> Result<Vec<Contact>> {
         self.store().contacts(account)
@@ -676,6 +971,11 @@ impl Kastell {
     /// card; later ones fetch only what changed. Returns whether anything
     /// changed. Servers without contacts have none, which is no error.
     pub async fn sync_contacts(&self, account: &Account) -> Result<bool> {
+        if account.is_shared() {
+            // Shared folders are mail only; their owner's calendars and
+            // contacts come through the parent account, if shared.
+            return Ok(false);
+        }
         if !account.is_jmap() {
             return self.sync_dav_contacts(account).await;
         }
@@ -895,6 +1195,11 @@ impl Kastell {
     /// Brings the calendar cache up to date, like [`Self::sync_contacts`]:
     /// the user's own calendars and those other users share with them.
     pub async fn sync_calendars(&self, account: &Account) -> Result<bool> {
+        if account.is_shared() {
+            // Shared folders are mail only; their owner's calendars and
+            // contacts come through the parent account, if shared.
+            return Ok(false);
+        }
         if !account.is_jmap() {
             return self.sync_dav_calendars(account).await;
         }
@@ -1237,6 +1542,35 @@ impl Kastell {
     ) -> Result<()> {
         self.connect(account).await?.share_calendar(id, principal, rights).await?;
         self.sync_calendars(account).await.map(drop)
+    }
+
+    /// Shares a folder of the account with the user who has the address
+    /// `email` (`None` stops sharing), and returns the folders as they are now.
+    pub async fn share_mailbox(
+        &self,
+        account: &Account,
+        id: &str,
+        email: &str,
+        rights: Option<MailboxShare>,
+    ) -> Result<Vec<Mailbox>> {
+        let principal = self.connect(account).await?.find_principal(email).await?;
+        self.set_mailbox_share(account, id, &principal, rights).await
+    }
+
+    /// Like [`Self::share_mailbox`], for a principal known by id, for
+    /// example to change or end a share in the list of shares.
+    pub async fn set_mailbox_share(
+        &self,
+        account: &Account,
+        id: &str,
+        principal: &str,
+        rights: Option<MailboxShare>,
+    ) -> Result<Vec<Mailbox>> {
+        if account.is_shared() {
+            return Err(Error::Jmap { kind: "forbidden".into(), description: "another user's folder".into() });
+        }
+        self.connect(account).await?.share_mailbox(id, principal, rights).await?;
+        self.sync_mailboxes(account).await
     }
 
     /// The names of principals, for showing whom a calendar is shared with.
@@ -1612,10 +1946,48 @@ impl Kastell {
 
     /// Removes an account, its cache and its secrets.
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
-        self.clients.lock().expect("clients mutex").remove(&id);
-        self.imap.lock().expect("imap mutex").remove(&id);
+        // The folders others share with the account go with it.
+        for shared in self.accounts()?.into_iter().filter(|a| a.shared.as_ref().is_some_and(|s| s.parent == id)) {
+            self.forget_connections(shared.id);
+            self.store().delete_account(shared.id)?;
+        }
+        self.forget_connections(id);
         self.store().delete_account(id)?;
         self.secrets.delete_all(id)
+    }
+
+    /// Brings the accounts for folders other users share with `parent` in
+    /// line with its server: one per sharing user, added after the
+    /// accounts there are, removed when nothing is shared any more.
+    /// Returns whether anything changed.
+    pub async fn sync_shared_accounts(&self, parent: &Account) -> Result<bool> {
+        if !parent.is_jmap() || parent.is_shared() {
+            return Ok(false);
+        }
+        let session = self.connect(parent).await?.session().clone();
+        let offered = session.shared_accounts(capability::MAIL);
+        let existing: Vec<Account> =
+            self.accounts()?.into_iter().filter(|a| a.shared.as_ref().is_some_and(|s| s.parent == parent.id)).collect();
+        let mut changed = false;
+        for old in &existing {
+            let shared = old.shared.as_ref().expect("filtered");
+            if !offered.iter().any(|(id, _)| *id == shared.account_id) {
+                self.forget_connections(old.id);
+                self.store().delete_account(old.id)?;
+                changed = true;
+            }
+        }
+        for (account_id, owner) in offered {
+            if existing.iter().any(|a| a.shared.as_ref().is_some_and(|s| s.account_id == account_id)) {
+                continue;
+            }
+            let mut account = Account::new(parent.email.clone(), parent.session_url.clone(), parent.auth.clone());
+            account.display_name = owner.clone();
+            account.shared = Some(crate::account::SharedMail { parent: parent.id, account_id, owner });
+            self.store().save_account(&account)?;
+            changed = true;
+        }
+        Ok(changed)
     }
 }
 
@@ -1729,6 +2101,52 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn searches_the_local_index_offline_and_counts_other_accounts() {
+        let store = Store::open_in_memory().unwrap();
+        // Nothing listens there: the server part of the search fails.
+        let offline = |email: &str| {
+            Account::new(
+                EmailAddress::parse(email).unwrap(),
+                Url::parse("https://127.0.0.1:9/.well-known/jmap").unwrap(),
+                AuthMethod::Password { username: email.into() },
+            )
+        };
+        let (work, home, empty) = (offline("a@example.org"), offline("b@example.org"), offline("c@example.org"));
+        let email = |id: &str, thread: &str, received: &str, subject: &str| -> Email {
+            serde_json::from_value(json!({"id": id, "threadId": thread, "receivedAt": received, "subject": subject}))
+                .unwrap()
+        };
+        for account in [&work, &home, &empty] {
+            store.save_account(account).unwrap();
+        }
+        store
+            .save_emails(
+                work.id,
+                &[
+                    email("1", "t1", "2026-01-01T00:00:00Z", "Steuererklärung 2025"),
+                    email("2", "t1", "2026-01-02T00:00:00Z", "Re: Steuererklärung 2025"),
+                    email("3", "t2", "2026-01-03T00:00:00Z", "Erklärung zur Steuer"),
+                ],
+                false,
+            )
+            .unwrap();
+        store.save_emails(home.id, &[email("4", "t9", "2026-02-01T00:00:00Z", "Ihre Erklärung")], false).unwrap();
+        let secrets = Arc::new(MemoryStore::default());
+        secrets.set(work.id, SecretKind::Password, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let kastell = Kastell::new(reqwest::Client::new(), store, secrets);
+
+        let local = kastell.search_local(work.id, "erklärung", 10).unwrap();
+        let found: Vec<_> = local.iter().map(|e| (e.email.id.as_str(), e.thread_size)).collect();
+        assert_eq!(found, [("3", 1), ("2", 2)], "one entry per conversation, newest first");
+        assert_eq!(kastell.search_elsewhere(work.id, "erklärung").unwrap(), [(home.id, 1)]);
+        assert!(kastell.search_elsewhere(work.id, "nirgends").unwrap().is_empty());
+
+        let merged = kastell.search(&work, "erklärung", 10).await.unwrap();
+        assert_eq!(merged, local, "without the server, the local results are shown");
+        assert!(kastell.search(&work, "nirgends", 10).await.is_err(), "nothing local and no server is an error");
+    }
 
     async fn jmap_server(auth_header: &str) -> MockServer {
         let server = MockServer::start().await;

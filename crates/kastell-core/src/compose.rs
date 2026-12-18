@@ -22,6 +22,9 @@ pub struct Draft {
     pub to: Vec<Address>,
     pub cc: Vec<Address>,
     pub bcc: Vec<Address>,
+    /// Where answers should go, from the identity (`Reply-To`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reply_to: Vec<Address>,
     pub subject: String,
     pub body: String,
     pub in_reply_to: Vec<String>,
@@ -59,6 +62,7 @@ impl Draft {
             identity_id: identity.id.clone(),
             from: Some(identity.address()),
             bcc: identity.bcc.clone().unwrap_or_default(),
+            reply_to: identity.reply_to.clone().unwrap_or_default(),
             body: signature_block(identity),
             ..Self::default()
         }
@@ -131,6 +135,7 @@ impl Draft {
             to: email.to.clone().unwrap_or_default(),
             cc: email.cc.clone().unwrap_or_default(),
             bcc: email.bcc.clone().unwrap_or_default(),
+            reply_to: email.reply_to.clone().unwrap_or_default(),
             subject: email.subject.clone().unwrap_or_default(),
             body: email.text().unwrap_or_default(),
             in_reply_to: email.in_reply_to.clone().unwrap_or_default(),
@@ -165,6 +170,7 @@ impl Draft {
             from: self.from.as_ref().map(mailbox),
             to: self.to.iter().map(mailbox).collect(),
             cc: self.cc.iter().map(mailbox).collect(),
+            reply_to: self.reply_to.iter().map(mailbox).collect(),
             subject: self.subject.clone(),
             message_id: format!("{}@{domain}", uuid::Uuid::new_v4()),
             in_reply_to: self.in_reply_to.clone(),
@@ -198,6 +204,9 @@ impl Draft {
                 |a| json!({"blobId": a.blob_id, "type": a.media_type, "name": a.name, "disposition": "attachment"}),
             ));
             email["bodyStructure"] = json!({"type": "multipart/mixed", "subParts": parts});
+        }
+        if !self.reply_to.is_empty() {
+            email["replyTo"] = json!(self.reply_to);
         }
         if !self.in_reply_to.is_empty() {
             email["inReplyTo"] = json!(self.in_reply_to);
@@ -289,6 +298,24 @@ mod tests {
             "textSignature": "Martin Schillinger\nKastell"
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn answers_go_to_the_reply_to_of_the_identity() {
+        let mut identity = identity();
+        identity.reply_to = Some(vec![Address { name: Some("Team".into()), email: "team@example.org".into() }]);
+        let mut draft = Draft::new(&identity);
+        draft.to = vec![Address { name: None, email: "bea@example.org".into() }];
+        draft.subject = "Hallo".into();
+        assert_eq!(draft.reply_to, identity.reply_to.clone().unwrap());
+        let object = draft.to_email_object("drafts", true);
+        assert_eq!(object["replyTo"], json!([{"name": "Team", "email": "team@example.org"}]));
+        let envelope = draft.mime_envelope();
+        let content = crate::crypto::pgp_mime::Content { text: "Hi".into(), ..Default::default() };
+        let raw = crate::crypto::pgp_mime::build_plain(&envelope, &content, &[]).unwrap();
+        let raw = String::from_utf8(raw).unwrap();
+        assert!(raw.contains("Reply-To: \"Team\" <team@example.org>"), "{raw}");
+        assert!(Draft::new(&self::identity()).to_email_object("d", true).get("replyTo").is_none());
     }
 
     fn texts() -> QuoteTexts {
