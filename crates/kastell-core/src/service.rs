@@ -198,6 +198,7 @@ impl Kastell {
                 client_id,
                 token_endpoint: metadata.token_endpoint.clone(),
                 revocation_endpoint: metadata.revocation_endpoint.clone(),
+                client_secret: None,
             },
         );
         self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
@@ -230,20 +231,41 @@ impl Kastell {
                     self.secrets.get(account.sign_in_account(), SecretKind::Password)?.ok_or(Error::Unauthorized)?;
                 Ok((Credentials::Basic { username: username.clone(), password }, None))
             }
-            AuthMethod::OAuth { client_id, token_endpoint, .. } => {
-                let owner = account.sign_in_account();
-                let stored = self.secrets.get(owner, SecretKind::OAuthTokens)?.ok_or(Error::Unauthorized)?;
-                let mut tokens: Tokens = serde_json::from_str(&stored)?;
-                if tokens.needs_refresh(SystemTime::now()) {
-                    let refresh_token = tokens.refresh_token.as_deref().ok_or(Error::Unauthorized)?;
-                    tokens = oauth::refresh(&self.http, token_endpoint, client_id, refresh_token).await?;
-                    self.secrets.set(owner, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
-                }
-                let expires =
-                    tokens.expires_at.map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
-                Ok((Credentials::Bearer(tokens.access_token), expires))
+            AuthMethod::OAuth { .. } => {
+                self.oauth_credentials(account.sign_in_account(), &account.auth, SecretKind::OAuthTokens).await
             }
         }
+    }
+
+    /// A bearer token from the keychain entry `kind`, refreshed and stored
+    /// again shortly before it expires.
+    pub(crate) async fn oauth_credentials(
+        &self,
+        owner: AccountId,
+        auth: &AuthMethod,
+        kind: SecretKind,
+    ) -> Result<(Credentials, Option<SystemTime>)> {
+        let AuthMethod::OAuth { client_id, token_endpoint, client_secret, .. } = auth else {
+            return Err(Error::Unauthorized);
+        };
+        let stored = self.secrets.get(owner, kind)?.ok_or(Error::Unauthorized)?;
+        let mut tokens: Tokens = serde_json::from_str(&stored)?;
+        if tokens.needs_refresh(SystemTime::now()) {
+            let refresh_token = tokens.refresh_token.as_deref().ok_or(Error::Unauthorized)?;
+            tokens =
+                match oauth::refresh(&self.http, token_endpoint, client_id, client_secret.as_deref(), refresh_token)
+                    .await
+                {
+                    // A refresh token that was revoked or ran out: sign in again.
+                    Err(Error::OAuth(message)) if message.starts_with("invalid_grant") => {
+                        return Err(Error::Unauthorized);
+                    }
+                    other => other?,
+                };
+            self.secrets.set(owner, kind, &serde_json::to_string(&tokens)?)?;
+        }
+        let expires = tokens.expires_at.map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+        Ok((Credentials::Bearer(tokens.access_token), expires))
     }
 
     /// A connected client for the account. Sessions are reused for an hour,
@@ -977,7 +999,7 @@ impl Kastell {
             return Ok(false);
         }
         if !account.is_jmap() {
-            return self.sync_dav_contacts(account).await;
+            return self.sync_dav_contacts(account).await.map_err(|e| dav_sync::dav_error(account, e));
         }
         let mut client = self.connect(account).await?;
         if client.contacts_account_id().is_err() {
@@ -1201,7 +1223,7 @@ impl Kastell {
             return Ok(false);
         }
         if !account.is_jmap() {
-            return self.sync_dav_calendars(account).await;
+            return self.sync_dav_calendars(account).await.map_err(|e| dav_sync::dav_error(account, e));
         }
         let mut client = self.connect(account).await?;
         if client.calendars_account_id().is_err() {

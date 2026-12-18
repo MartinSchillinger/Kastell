@@ -55,6 +55,7 @@ pub fn error_text(error: &kastell_core::Error, cx: &App) -> SharedString {
     use kastell_core::Error;
     match error {
         Error::Unauthorized => t(cx, "error-unauthorized"),
+        Error::DavUnauthorized => t(cx, "error-dav-unauthorized"),
         Error::SecondFactorRequired => t(cx, "error-second-factor"),
         Error::Insecure(host) => t_args(cx, "error-insecure", &[("host", host)]),
         Error::Http(http) if http.is_connect() || http.is_timeout() => t(cx, "error-offline"),

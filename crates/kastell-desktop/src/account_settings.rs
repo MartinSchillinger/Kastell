@@ -14,6 +14,7 @@ use gpui_kit::{
 };
 use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
 use kastell_core::compose::parse_addresses;
+use kastell_core::google::{self, GoogleOAuth};
 use kastell_core::jmap::{Identity, Quota, format_addresses};
 use kastell_core::mcp::Access;
 
@@ -107,6 +108,19 @@ pub struct AccountSettingsView {
     /// The account's storage limits; `None` while loading or if the
     /// server could not tell.
     quotas: Option<Vec<Quota>>,
+    /// The sign-in to Google for calendars and contacts, while it runs or
+    /// after it failed.
+    google: GoogleSignIn,
+}
+
+/// Where the sign-in to Google for calendars and contacts stands.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum GoogleSignIn {
+    #[default]
+    Idle,
+    /// Waiting for the user in the browser, or for Google.
+    Waiting,
+    Failed(SharedString),
 }
 
 impl EventEmitter<SettingsEvent> for AccountSettingsView {}
@@ -131,6 +145,7 @@ impl AccountSettingsView {
             encryption: None,
             security: None,
             quotas: None,
+            google: GoogleSignIn::Idle,
         };
         this.load(window, cx);
         this.load_quotas(window, cx);
@@ -277,6 +292,140 @@ impl AccountSettingsView {
             )
             .children(setup.map(|setup| div().pt_4().border_t_1().border_color(border).child(setup)));
         settings_card("mcp-settings", t(cx, "mcp-card"), Some(t(cx, "mcp-intro")), content, cx).into_any_element()
+    }
+
+    pub fn google_sign_in(&self) -> &GoogleSignIn {
+        &self.google
+    }
+
+    /// Signs in to Google in the browser for the account's calendars and
+    /// contacts.
+    pub fn connect_google(&mut self, cx: &mut Context<Self>) {
+        let Some(google) = GoogleOAuth::configured() else { return };
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        self.google = GoogleSignIn::Waiting;
+        cx.notify();
+        let task = state.run(async move {
+            core.connect_google_dav(&account, &google, |url| {
+                if let Err(error) = open::that_detached(url.as_str()) {
+                    tracing::warn!(%error, "could not open the browser");
+                }
+            })
+            .await
+        });
+        self.await_google(task, cx);
+    }
+
+    /// Ends the sign-in to Google; the account's calendars and contacts
+    /// leave Kastell.
+    pub fn disconnect_google(&mut self, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        self.google = GoogleSignIn::Waiting;
+        cx.notify();
+        let task = state.run(async move { core.disconnect_dav(&account).await });
+        self.await_google(task, cx);
+    }
+
+    fn await_google(
+        &mut self,
+        task: impl std::future::Future<Output = kastell_core::Result<Account>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(account) => {
+                        this.google = GoogleSignIn::Idle;
+                        this.account = account.clone();
+                        cx.emit(SettingsEvent::AccountChanged(Box::new(account)));
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "Google sign-in for calendars and contacts failed");
+                        this.google = GoogleSignIn::Failed(toast::error_text(&error, cx));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The card for Google's calendars and contacts, for accounts whose
+    /// mail is at Google.
+    fn render_google(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !google::is_google(&self.account) {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let connected = self.account.dav.is_some();
+        let status = match (&self.google, connected) {
+            (GoogleSignIn::Waiting, _) => t(cx, "google-dav-waiting"),
+            (_, true) => t(cx, "google-dav-connected"),
+            (_, false) if GoogleOAuth::configured().is_none() => t(cx, "google-dav-unavailable"),
+            (_, false) => t(cx, "google-dav-not-connected"),
+        };
+        let button = if connected {
+            Button::new("google-dav-disconnect")
+                .outline()
+                .label(t(cx, "google-dav-disconnect"))
+                .disabled(self.google == GoogleSignIn::Waiting)
+                .on_click(cx.listener(|this, _, _, cx| this.disconnect_google(cx)))
+                .into_any_element()
+        } else {
+            Button::new("google-dav-connect")
+                .primary()
+                .label(t(cx, "google-dav-connect"))
+                .disabled(self.google == GoogleSignIn::Waiting || GoogleOAuth::configured().is_none())
+                .on_click(cx.listener(|this, _, _, cx| this.connect_google(cx)))
+                .into_any_element()
+        };
+        let error = match &self.google {
+            GoogleSignIn::Failed(text) => Some(
+                div()
+                    .id("google-dav-error")
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(text.clone())
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .child(text.clone()),
+            ),
+            _ => None,
+        };
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_4()
+                    .child(
+                        div()
+                            .id("google-dav-status")
+                            .test_support()
+                            .aria_label(status.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(status),
+                    )
+                    .child(button),
+            )
+            .children(error);
+        Some(
+            settings_card("google-dav", t(cx, "google-dav-title"), Some(t(cx, "google-dav-description")), content, cx)
+                .into_any_element(),
+        )
     }
 
     pub fn is_busy(&self) -> bool {
@@ -823,6 +972,7 @@ impl AccountSettingsView {
             .flex_col()
             .gap_6()
             .child(settings_card("account-details", t(cx, "settings-details"), None, details, cx))
+            .children(self.render_google(cx))
             .children(self.render_storage(cx))
             .child(settings_card("account-remove", t(cx, "settings-remove-title"), None, remove, cx))
             .into_any_element()

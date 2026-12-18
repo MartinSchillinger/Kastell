@@ -93,6 +93,10 @@ pub enum AuthMethod {
         token_endpoint: Url,
         #[serde(default)]
         revocation_endpoint: Option<Url>,
+        /// Sent with token requests where the provider wants one (Google).
+        /// Native apps ship it, so it is no secret.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_secret: Option<String>,
     },
 }
 
@@ -147,6 +151,24 @@ pub struct Account {
     /// parent account.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shared: Option<SharedMail>,
+    /// Calendars and contacts that need a sign-in of their own, such as
+    /// Google's: there the app password only opens IMAP and SMTP.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dav: Option<DavAccess>,
+}
+
+/// Where the calendars and contacts of an account are and how Kastell signs
+/// in to them, where that differs from the mail server. The tokens are in
+/// the keychain as [`crate::secrets::SecretKind::DavOAuthTokens`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DavAccess {
+    /// Where to look for the calendar home (a principal URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendars: Option<Url>,
+    /// Where to look for the address book home (a principal URL).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contacts: Option<Url>,
+    pub auth: AuthMethod,
 }
 
 /// Where the folders of a shared account come from.
@@ -171,6 +193,7 @@ impl Account {
             mail_server: None,
             app_password_id: None,
             shared: None,
+            dav: None,
         }
     }
 
@@ -238,6 +261,7 @@ mod tests {
                 client_id: "kastell".into(),
                 token_endpoint: Url::parse("https://mail.example.org/auth/token").unwrap(),
                 revocation_endpoint: None,
+                client_secret: None,
             },
         );
         let json = serde_json::to_string(&account).unwrap();

@@ -43,6 +43,16 @@ impl AppState {
         Self::with(store, Arc::new(MemoryStore::default()), &http).expect("state")
     }
 
+    /// An in-memory state with accounts saved as they are, without asking
+    /// any server, for tests.
+    pub fn in_memory_with_accounts(accounts: &[kastell_core::account::Account]) -> Self {
+        let store = Store::open_in_memory().expect("in-memory database");
+        for account in accounts {
+            store.save_account(account).expect("account saved");
+        }
+        Self::with(store, Arc::new(MemoryStore::default()), &HttpOptions::default()).expect("state")
+    }
+
     fn with(store: Store, secrets: Arc<dyn SecretStore>, http: &HttpOptions) -> kastell_core::Result<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
