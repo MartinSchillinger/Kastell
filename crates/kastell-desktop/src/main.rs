@@ -2,9 +2,12 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 use kastell_desktop::instance::{self, Claim, PendingRequests};
+use kastell_desktop::logging::{self, LogSettings};
 use kastell_desktop::state::AppState;
 
 fn main() {
+    let log_settings = LogSettings::load(LogSettings::default_path());
+    let log_guard = logging::init(&logging::default_dir(), log_settings.verbose);
     // A second start hands its arguments (a `mailto:` link) to the running
     // Kastell and ends here.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -19,7 +22,7 @@ fn main() {
             Some((sender, requests))
         }
         Some(Err(error)) => {
-            eprintln!("Kastell runs without single-instance check: {error}");
+            tracing::warn!(%error, "Kastell runs without single-instance check");
             None
         }
         None => None,
@@ -27,7 +30,9 @@ fn main() {
     let state = match AppState::load() {
         Ok(state) => state,
         Err(error) => {
+            tracing::error!(%error, "Kastell could not start");
             eprintln!("Kastell could not start: {error}");
+            drop(log_guard);
             std::process::exit(1);
         }
     };
@@ -39,9 +44,11 @@ fn main() {
         });
     }
     app.run(move |cx| {
+        cx.set_global(log_settings);
         kastell_desktop::init(cx, state);
         cx.set_global(PendingRequests(requests));
         kastell_desktop::start_tray(cx);
         kastell_desktop::open_main_window(cx);
+        kastell_desktop::announce_crashes(cx);
     });
 }

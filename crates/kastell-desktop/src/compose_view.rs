@@ -27,6 +27,7 @@ use crate::a11y::Pressable;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
 use crate::state::AppState;
+use crate::toast;
 
 /// Seconds the server holds a sent message, during which it can be undone.
 pub const UNDO_SECS: u32 = 10;
@@ -223,7 +224,7 @@ impl ComposeView {
                         this.start(window, cx);
                     }
                     Ok(_) => this.error = Some(t(cx, "error-no-identity")),
-                    Err(error) => this.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())])),
+                    Err(error) => this.error = Some(toast::load_failed(&error, cx)),
                 }
                 cx.notify();
             })
@@ -631,12 +632,13 @@ impl ComposeView {
                     }
                     Err(error) => {
                         this.status = Status::Editing;
+                        tracing::warn!(%error, ?error, "sending failed");
                         let details = match error {
                             kastell_core::Error::NotSent { draft_id, source } => {
                                 this.draft.saved_as = Some(draft_id);
-                                source.to_string()
+                                toast::error_text(&source, cx)
                             }
-                            other => other.to_string(),
+                            other => toast::error_text(&other, cx),
                         };
                         this.error = Some(t_args(cx, "error-send", &[("details", &details)]));
                     }
@@ -728,9 +730,7 @@ impl ComposeView {
                             this.draft.attachments.push(attachment);
                             this.changed(cx);
                         }
-                        Err(error) => {
-                            this.error = Some(t_args(cx, "error-generic", &[("details", &error.to_string())]))
-                        }
+                        Err(error) => toast::failed("error-generic", &error, cx),
                     }
                     cx.notify();
                 })

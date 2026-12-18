@@ -33,6 +33,7 @@ use crate::calendar_period::{lay_out_side_by_side, month_weeks, week_number};
 use crate::calendar_settings::{calendar_settings, update_calendar_settings};
 use crate::i18n::{I18n, t, t_args};
 use crate::state::AppState;
+use crate::toast;
 
 /// The weekday keys, Monday first.
 const WEEKDAYS: [&str; 7] =
@@ -510,7 +511,7 @@ impl CalendarView {
                     source.calendars = calendars;
                 }
             }
-            Err(error) => self.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())])),
+            Err(error) => self.error = Some(toast::load_failed(&error, cx)),
         }
         cx.notify();
     }
@@ -542,7 +543,7 @@ impl CalendarView {
                 match result {
                     Ok(_) => this.reload_account(id, cx),
                     Err(error) => {
-                        this.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())]));
+                        this.error = Some(toast::load_failed(&error, cx));
                     }
                 }
                 cx.notify();
@@ -568,7 +569,7 @@ impl CalendarView {
             this.update(cx, |this, cx| {
                 this.busy = false;
                 if let Err(error) = result {
-                    this.error = Some(t_args(cx, "calendar-error-manage", &[("details", &error.to_string())]));
+                    toast::failed("calendar-error-manage", &error, cx);
                 }
                 this.reload_account(account, cx);
             })
@@ -1170,9 +1171,10 @@ impl CalendarView {
                             this.focus = start.date();
                         }
                         this.reload_account(account_id, cx);
+                        toast::success(t(cx, "toast-saved"), cx);
                     }
                     Err(error) => {
-                        this.error = Some(t_args(cx, "calendar-error-save", &[("details", &error.to_string())]));
+                        toast::failed("calendar-error-save", &error, cx);
                     }
                 }
                 cx.notify();
@@ -1217,7 +1219,7 @@ impl CalendarView {
                         this.editor = None;
                     }
                     Err(error) => {
-                        this.error = Some(t_args(cx, "calendar-error-delete", &[("details", &error.to_string())]));
+                        toast::failed("calendar-error-delete", &error, cx);
                     }
                 }
                 cx.notify();

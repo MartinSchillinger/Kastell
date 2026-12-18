@@ -26,6 +26,7 @@ use crate::i18n::{t, t_args};
 use crate::main_window::avatar;
 use crate::state::AppState;
 use crate::theme;
+use crate::toast;
 
 /// Requests for the main window.
 #[derive(Debug, Clone)]
@@ -214,7 +215,7 @@ impl ContactsView {
                     self.selected = self.contacts.first().map(contact_key);
                 }
             }
-            Err(error) => self.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())])),
+            Err(error) => self.error = Some(toast::load_failed(&error, cx)),
         }
         cx.notify();
     }
@@ -232,7 +233,7 @@ impl ContactsView {
                 match result {
                     Ok(_) => this.reload_cached(cx),
                     Err(error) => {
-                        this.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())]));
+                        this.error = Some(toast::load_failed(&error, cx));
                         cx.notify();
                     }
                 }
@@ -392,9 +393,10 @@ impl ContactsView {
                         this.editor = None;
                         this.selected = Some(contact_key(&contact));
                         this.reload_cached(cx);
+                        toast::success(t(cx, "toast-saved"), cx);
                     }
                     Err(error) => {
-                        this.error = Some(t_args(cx, "contacts-error-save", &[("details", &error.to_string())]));
+                        toast::failed("contacts-error-save", &error, cx);
                     }
                 }
                 cx.notify();
@@ -439,7 +441,7 @@ impl ContactsView {
                             this.contacts.get(index.min(this.contacts.len().saturating_sub(1))).map(contact_key);
                     }
                     Err(error) => {
-                        this.error = Some(t_args(cx, "contacts-error-delete", &[("details", &error.to_string())]));
+                        toast::failed("contacts-error-delete", &error, cx);
                     }
                 }
                 cx.notify();

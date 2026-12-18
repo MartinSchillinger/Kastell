@@ -31,10 +31,12 @@ use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::i18n::{t, t_args};
 use crate::instance;
+use crate::logging;
 use crate::mail_view::{DraggedThreads, MailView, MailViewEvent};
 use crate::notifications;
 use crate::state::AppState;
 use crate::theme;
+use crate::toast;
 use crate::tray;
 use crate::update::{self, Available, InstallKind};
 
@@ -1123,6 +1125,7 @@ impl MainWindow {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let id = account.id;
+        let email = account.email.to_string();
         let task = state.run(async move { core.sync_mailboxes(&account).await });
         cx.spawn(async move |this, cx| match task.await {
             Ok(mailboxes) => {
@@ -1141,7 +1144,16 @@ impl MainWindow {
                 })
                 .ok();
             }
-            Err(error) => tracing::warn!(%error, account = %id, "mailbox sync failed"),
+            Err(error) => {
+                tracing::warn!(%error, account = %id, "mailbox sync failed");
+                // A sign-in problem does not go away by itself: say what to do.
+                if matches!(error, kastell_core::Error::Unauthorized | kastell_core::Error::SecondFactorRequired) {
+                    cx.update(|cx| {
+                        let details = toast::error_text(&error, cx);
+                        toast::error(t_args(cx, "error-account", &[("account", &email), ("details", &details)]), cx);
+                    });
+                }
+            }
         })
         .detach();
     }
@@ -1466,7 +1478,7 @@ impl MainWindow {
                     Err(error) => {
                         if let Some(dialog) = &mut this.folder_dialog {
                             dialog.busy = false;
-                            dialog.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())]));
+                            dialog.error = Some(toast::load_failed(&error, cx));
                         }
                     }
                 }
@@ -2034,8 +2046,51 @@ impl MainWindow {
                             .on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
                     })),
             );
-        let card = settings_card("about-settings", t(cx, "about-card"), Some(t(cx, "about-hint")), content, cx);
-        settings_page("about-page", t(cx, "about-title"), t(cx, "about-title"), None, vec![card.into_any_element()], cx)
+        let card = settings_card("about-settings", t(cx, "about-card"), Some(t(cx, "about-hint")), content, cx)
+            .into_any_element();
+        let log_card = Self::render_log_card(cx);
+        settings_page("about-page", t(cx, "about-title"), t(cx, "about-title"), None, vec![card, log_card], cx)
+    }
+
+    /// The log level and a way to the log files, to send along with a bug report.
+    fn render_log_card(cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let dir = logging::default_dir();
+        let folder = t_args(cx, "log-folder", &[("path", &dir.display().to_string())]);
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                Checkbox::new("log-verbose")
+                    .label(t(cx, "log-verbose"))
+                    .checked(logging::verbose(cx))
+                    .on_click(|checked, _, cx| logging::set_verbose(*checked, cx)),
+            )
+            .child(
+                div()
+                    .id("log-folder")
+                    .role(Role::Paragraph)
+                    .test_support()
+                    .aria_label(folder.clone())
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(folder),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(Button::new("log-export").label(t(cx, "log-export")).on_click(|_, _, cx| export_report(cx)))
+                    .child(Button::new("log-open-folder").label(t(cx, "log-open-folder")).on_click(move |_, _, cx| {
+                        let opened = std::fs::create_dir_all(&dir).and_then(|()| open::that_detached(&dir));
+                        if let Err(error) = opened {
+                            let text = t_args(cx, "log-open-failed", &[("details", &error.to_string())]);
+                            toast::error(text, cx);
+                        }
+                    })),
+            );
+        settings_card("log-settings", t(cx, "log-card"), Some(t(cx, "log-hint")), content, cx).into_any_element()
     }
 
     fn render_appearance_page(cx: &mut Context<Self>) -> AnyElement {
@@ -2438,4 +2493,22 @@ fn account_row(account: &Account, cx: &App) -> impl IntoElement {
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(account.display_name.clone()))
                 .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(email)),
         )
+}
+
+/// Asks where to save a bug report and writes it there.
+fn export_report(cx: &mut App) {
+    let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
+    let chosen = cx.prompt_for_new_path(&folder, Some(&logging::report_file_name()));
+    cx.spawn(async move |cx| {
+        let Ok(Ok(Some(path))) = chosen.await else { return };
+        let written = logging::export_report(&logging::default_dir(), &path);
+        cx.update(|cx| match written {
+            Ok(()) => {
+                let name = path.display().to_string();
+                toast::success(t_args(cx, "log-exported", &[("name", &name)]), cx);
+            }
+            Err(error) => toast::error(t_args(cx, "log-export-failed", &[("details", &error.to_string())]), cx),
+        });
+    })
+    .detach();
 }

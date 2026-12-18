@@ -263,7 +263,7 @@ impl<R: SrvResolver> Discoverer<R> {
             // A JMAP server that requires authentication for the session.
             Vec::new()
         } else {
-            return Err(Error::HttpStatus { status: status.as_u16(), url: session_url.to_string() });
+            return Err(Error::from_status(status.as_u16(), session_url.to_string()));
         };
         let origin = Url::parse(&session_url.origin().ascii_serialization())?;
         let oauth = oauth::fetch_metadata(&self.http, &origin).await?;

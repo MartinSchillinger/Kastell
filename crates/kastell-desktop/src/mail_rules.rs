@@ -22,6 +22,7 @@ use crate::account_settings::settings_card;
 use crate::calendar_view::{format_date, parse_date};
 use crate::i18n::{I18n, t, t_args};
 use crate::state::AppState;
+use crate::toast;
 
 /// Where a page stands with the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -35,7 +36,8 @@ pub enum Status {
 }
 
 fn error_text(error: &Error, cx: &App) -> SharedString {
-    t_args(cx, "error-generic", &[("details", &error.to_string())])
+    tracing::warn!(%error, ?error, "loading mail rules failed");
+    t_args(cx, "error-generic", &[("details", &toast::error_text(error, cx))])
 }
 
 fn message(id: &'static str, text: SharedString, danger: bool, cx: &App) -> AnyElement {
@@ -214,10 +216,13 @@ impl VacationView {
             let result = task.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(()) => this.status = Status::Saved,
+                    Ok(()) => {
+                        this.status = Status::Saved;
+                        toast::success(t(cx, "toast-saved"), cx);
+                    }
                     Err(error) => {
                         this.status = Status::Ready;
-                        this.error = Some(error_text(&error, cx));
+                        toast::failed("error-generic", &error, cx);
                     }
                 }
                 cx.notify();
@@ -497,10 +502,11 @@ impl FiltersView {
                     Ok(()) => {
                         this.status = Status::Saved;
                         this.other_active = None;
+                        toast::success(t(cx, "toast-saved"), cx);
                     }
                     Err(error) => {
                         this.status = Status::Ready;
-                        this.error = Some(error_text(&error, cx));
+                        toast::failed("error-generic", &error, cx);
                     }
                 }
                 cx.notify();

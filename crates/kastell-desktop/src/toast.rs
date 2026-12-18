@@ -1,0 +1,78 @@
+//! Short messages in the corner of the window: errors and confirmations.
+//!
+//! Every view reports through here, so they all look the same and every
+//! error also ends up in the log file. A message goes to the active Kastell
+//! window, or to the main window when no Kastell window is active. Errors
+//! stay until they are closed; confirmations go away on their own.
+
+use gpui_kit::component::WindowExt;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{App, SharedString};
+
+use crate::i18n::{t, t_args};
+
+/// Groups equal messages, so the same error is shown once.
+struct ToastKey;
+
+/// Shows an error and logs it.
+pub fn error(text: impl Into<SharedString>, cx: &mut App) {
+    let text = text.into();
+    tracing::warn!(message = %text, "error shown to the user");
+    push(Notification::error(text.clone()).id1::<ToastKey>(text).autohide(false), cx);
+}
+
+/// Shows a core error in the user's language and logs it with details.
+pub fn core_error(context: &str, error: &kastell_core::Error, cx: &mut App) {
+    tracing::warn!(%error, ?error, context, "operation failed");
+    let text = error_text(error, cx);
+    push(Notification::error(text.clone()).id1::<ToastKey>(text).autohide(false), cx);
+}
+
+/// Confirms that something worked.
+pub fn success(text: impl Into<SharedString>, cx: &mut App) {
+    let text = text.into();
+    tracing::info!(message = %text, "success shown to the user");
+    push(Notification::success(text), cx);
+}
+
+/// Waits until the current update is over, since the window may be busy
+/// with it, and shows the message there.
+fn push(note: Notification, cx: &mut App) {
+    cx.defer(move |cx| {
+        let main = cx.try_global::<crate::MainWindowHandle>().and_then(|h| h.0.as_ref().map(|(handle, _)| *handle));
+        let Some(handle) = cx.active_window().or(main).or_else(|| cx.windows().first().copied()) else {
+            tracing::debug!("no window for a toast");
+            return;
+        };
+        if handle.update(cx, |_, window, cx| window.push_notification(note, cx)).is_err() {
+            tracing::debug!("the window for a toast is gone");
+        }
+    });
+}
+
+/// A core error in words the user can act on.
+pub fn error_text(error: &kastell_core::Error, cx: &App) -> SharedString {
+    use kastell_core::Error;
+    match error {
+        Error::Unauthorized => t(cx, "error-unauthorized"),
+        Error::SecondFactorRequired => t(cx, "error-second-factor"),
+        Error::Http(http) if http.is_connect() || http.is_timeout() => t(cx, "error-offline"),
+        Error::NotSent { source, .. } => t_args(cx, "error-send", &[("details", &error_text(source, cx))]),
+        other => t_args(cx, "error-generic", &[("details", &other.to_string())]),
+    }
+}
+
+/// Shows that `key` failed, with the error in the user's words, and logs it.
+/// `key` is a translation with a `details` argument.
+pub fn failed(key: &str, error: &kastell_core::Error, cx: &mut App) {
+    tracing::warn!(%error, ?error, key, "operation failed");
+    let details = error_text(error, cx);
+    let text = t_args(cx, key, &[("details", &details)]);
+    push(Notification::error(text.clone()).id1::<ToastKey>(text).autohide(false), cx);
+}
+
+/// The text for a banner where something could not be loaded; logs the error.
+pub fn load_failed(error: &kastell_core::Error, cx: &App) -> SharedString {
+    tracing::warn!(%error, ?error, "loading failed");
+    t_args(cx, "error-load", &[("details", &error_text(error, cx))])
+}

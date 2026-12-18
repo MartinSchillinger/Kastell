@@ -1806,6 +1806,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn second_factor_is_reported_as_such() {
+        // Stalwart answers 402 when the account has two-factor
+        // authentication and the client sent the password without a code.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/jmap/session"))
+            .respond_with(ResponseTemplate::new(402))
+            .mount(&server)
+            .await;
+        let (kastell, _) = service();
+        let session_url = Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
+        let password = uuid::Uuid::new_v4().to_string();
+        let result = kastell.add_password_account(email(), session_url, "martin".into(), password).await;
+        assert!(matches!(result, Err(Error::SecondFactorRequired)));
+    }
+
+    #[tokio::test]
     async fn oauth_account_refreshes_expired_tokens() {
         let server = jmap_server("Bearer fresh").await;
         Mock::given(method("POST"))

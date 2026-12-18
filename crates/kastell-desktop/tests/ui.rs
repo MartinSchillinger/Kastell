@@ -3653,3 +3653,45 @@ fn encrypts_stored_mail_with_the_own_key(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, |cx| storage(cx) == Some(StorageEncryption::Disabled));
 }
+
+/// Errors and confirmations from any view end up as toasts in the window.
+#[gpui_kit::test]
+fn toasts_show_errors_and_confirmations(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    let (window, _) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx)).unwrap();
+    cx.update(|cx| {
+        kastell_desktop::toast::success("Gespeichert.", cx);
+        let error = kastell_core::Error::SecondFactorRequired;
+        kastell_desktop::toast::failed("error-generic", &error, cx);
+        // The same error twice is shown once.
+        kastell_desktop::toast::failed("error-generic", &error, cx);
+    });
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        let notes = window.notifications(cx);
+        assert_eq!(notes.len(), 2);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let text = kastell_desktop::toast::error_text(&kastell_core::Error::SecondFactorRequired, cx);
+        assert!(text.contains("App-Passwort"), "{text}");
+    });
+}
+
+/// The settings let the user turn on the detailed log and find the files.
+#[gpui_kit::test]
+fn log_settings_on_the_about_page(cx: &mut TestAppContext) {
+    use kastell_desktop::main_window::SettingsPage;
+    let (window, main) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.show_settings(SettingsPage::About, window, cx));
+        window.render_frame(cx);
+        assert!(window.find("log-folder").label().unwrap().starts_with("Ordner: "));
+        assert!(window.find("log-open-folder").visible());
+        assert!(!kastell_desktop::logging::verbose(cx));
+        window.click("log-verbose", cx);
+        assert!(kastell_desktop::logging::verbose(cx));
+    })
+    .unwrap();
+}

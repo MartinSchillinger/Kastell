@@ -123,6 +123,20 @@ cargo run -p kastell-desktop --release
 Supported platforms: Windows 10 and 11, macOS 13 or newer, current Linux
 distributions; each on x86_64 and ARM64.
 
+## Logs and bug reports
+
+Kastell writes a daily log file to the `logs` folder next to its database
+(Linux `~/.local/share/Kastell/logs`, Windows `%LOCALAPPDATA%\Kastell\logs`,
+macOS `~/Library/Application Support/Kastell/logs`) and keeps seven days.
+Passwords and tokens are filtered out of every line. A crash is also written
+as a crash report to `logs/crashes`, and Kastell mentions it on the next
+start.
+
+Settings › About Kastell turns on detailed logging, opens the log folder and
+exports a bug report: one text file with version, system, the latest crash
+reports and the end of the log, to attach to an issue. `KASTELL_LOG`
+(e.g. `KASTELL_LOG=debug`) overrides the level.
+
 ## Install and update
 
 Each release on GitHub has installers:
@@ -218,7 +232,7 @@ scripts/stalwart-test-server.sh stop
 ```
 
 GitHub Actions runs formatting, Clippy and all tests on Linux and Windows for
-every push. Pushing a tag such as `v0.6.0` builds Kastell for the Linux and
+every push. Pushing a tag such as `v0.6.1` builds Kastell for the Linux and
 Windows targets and publishes them as a GitHub pre-release (see above).
 
 macOS remains a supported platform, and code must keep building there. Only
