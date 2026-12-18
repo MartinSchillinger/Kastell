@@ -31,6 +31,7 @@ use crate::main_window::avatar;
 use crate::reader::{self, Body, MessageView};
 use crate::state::AppState;
 use crate::theme;
+use crate::toast;
 
 /// How many conversations are loaded per mailbox.
 pub const PAGE_SIZE: usize = 100;
@@ -546,7 +547,7 @@ impl MailView {
                         this.listing = listing;
                         this.error = None;
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(load_error("search", &error, cx)),
                 }
                 cx.notify();
             })
@@ -727,7 +728,7 @@ impl MailView {
             let result = task.await;
             this.update(cx, |this, cx| {
                 if let Err(error) = result {
-                    this.error = Some(error.to_string());
+                    toast::core_error("mail action", &error, cx);
                 }
                 this.refresh(cx);
                 cx.emit(MailViewEvent::Changed);
@@ -783,7 +784,7 @@ impl MailView {
                         }
                         cx.emit(MailViewEvent::Changed);
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => toast::core_error("set keyword", &error, cx),
                 }
                 cx.notify();
             })
@@ -1211,7 +1212,7 @@ impl MailView {
                         this.listing = listing;
                         this.error = None;
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(load_error("mail list", &error, cx)),
                 }
                 cx.notify();
             })
@@ -1257,7 +1258,7 @@ impl MailView {
                         }
                         this.error = None;
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => this.error = Some(load_error("conversation", &error, cx)),
                 }
                 cx.notify();
             })
@@ -1601,7 +1602,7 @@ impl MailView {
                         this.error = None;
                         cx.emit(MailViewEvent::CalendarChanged);
                     }
-                    Err(error) => this.error = Some(error.to_string()),
+                    Err(error) => toast::core_error("answer invitation", &error, cx),
                 }
                 cx.notify();
             })
@@ -1642,7 +1643,7 @@ impl MailView {
             this.update(cx, |this, cx| match result {
                 Ok(bytes) => done(this, name, bytes, cx),
                 Err(error) => {
-                    this.error = Some(error.to_string());
+                    toast::core_error("download attachment", &error, cx);
                     cx.notify();
                 }
             })
@@ -1667,7 +1668,7 @@ impl MailView {
                     cx.open_with_system(&path);
                     this.last_attachment = Some(path);
                 }
-                Err(error) => this.error = Some(error.to_string()),
+                Err(error) => toast::error(t_args(cx, "error-generic", &[("details", &error.to_string())]), cx),
             }
             cx.notify();
         });
@@ -1695,8 +1696,12 @@ impl MailView {
     ) {
         self.download_attachment(message, index, cx, move |this, _, bytes, cx| {
             match std::fs::write(&path, bytes) {
-                Ok(()) => this.last_attachment = Some(path),
-                Err(error) => this.error = Some(error.to_string()),
+                Ok(()) => {
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    toast::success(t_args(cx, "toast-attachment-saved", &[("name", &name)]), cx);
+                    this.last_attachment = Some(path);
+                }
+                Err(error) => toast::error(t_args(cx, "error-generic", &[("details", &error.to_string())]), cx),
             }
             cx.notify();
         });
@@ -2452,6 +2457,12 @@ impl MailView {
             )
             .into_any_element()
     }
+}
+
+/// A load error for the inline banner, in the user's words; logged with details.
+fn load_error(what: &str, error: &kastell_core::Error, cx: &App) -> String {
+    tracing::warn!(%error, what, "loading failed");
+    toast::error_text(error, cx).to_string()
 }
 
 impl Render for MailView {

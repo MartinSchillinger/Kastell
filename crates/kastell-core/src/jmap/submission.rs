@@ -121,7 +121,7 @@ impl JmapClient {
             return Err(Error::Unauthorized);
         }
         if !status.is_success() {
-            return Err(Error::HttpStatus { status: status.as_u16(), url: url.to_string() });
+            return Err(Error::from_status(status.as_u16(), url.to_string()));
         }
         Ok(response.bytes().await?.to_vec())
     }
@@ -136,7 +136,7 @@ impl JmapClient {
             return Err(Error::Unauthorized);
         }
         if !status.is_success() {
-            return Err(Error::HttpStatus { status: status.as_u16(), url: url.to_string() });
+            return Err(Error::from_status(status.as_u16(), url.to_string()));
         }
         Ok(response.json().await?)
     }

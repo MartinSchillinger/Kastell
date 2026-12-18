@@ -155,7 +155,7 @@ impl JmapClient {
             return Err(Error::Unauthorized);
         }
         if !status.is_success() {
-            return Err(Error::HttpStatus { status: status.as_u16(), url: url.to_string() });
+            return Err(Error::from_status(status.as_u16(), url.to_string()));
         }
         let mut parser = SseParser::default();
         // A missed ping means the connection is dead.

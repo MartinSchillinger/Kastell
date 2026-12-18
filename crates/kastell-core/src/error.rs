@@ -12,6 +12,12 @@ pub enum Error {
     #[error("authentication failed")]
     Unauthorized,
 
+    /// The server wants a one-time code on top of the password (HTTP 402,
+    /// Stalwart with two-factor authentication). Mail clients sign in with
+    /// an app password instead.
+    #[error("the server asks for a one-time code (two-factor authentication); use an app password")]
+    SecondFactorRequired,
+
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
 
@@ -59,6 +65,18 @@ pub enum Error {
 
     #[error("CalDAV/CardDAV error: {0}")]
     Dav(String),
+}
+
+impl Error {
+    /// The error for an unexpected HTTP status of a request to `url`.
+    pub fn from_status(status: u16, url: impl Into<String>) -> Self {
+        let url = url.into();
+        tracing::warn!(status, %url, "unexpected HTTP status");
+        match status {
+            402 => Self::SecondFactorRequired,
+            _ => Self::HttpStatus { status, url },
+        }
+    }
 }
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

@@ -12,8 +12,12 @@ use url::Url;
 pub enum FlowError {
     InvalidEmail,
     InvalidServer,
-    ServerNotFound { domain: String },
+    ServerNotFound {
+        domain: String,
+    },
     Unauthorized,
+    /// Two-factor authentication is on: an app password is needed.
+    SecondFactor,
     Other(String),
 }
 
@@ -24,6 +28,7 @@ impl FlowError {
             Self::InvalidServer => "error-invalid-server",
             Self::ServerNotFound { .. } => "error-server-not-found",
             Self::Unauthorized => "error-unauthorized",
+            Self::SecondFactor => "error-second-factor",
             Self::Other(_) => "error-generic",
         }
     }
@@ -31,6 +36,7 @@ impl FlowError {
     pub fn from_core(error: &kastell_core::Error, email: &EmailAddress) -> Self {
         match error {
             kastell_core::Error::Unauthorized => Self::Unauthorized,
+            kastell_core::Error::SecondFactorRequired => Self::SecondFactor,
             kastell_core::Error::ServerNotFound(_) => Self::ServerNotFound { domain: email.domain().to_owned() },
             other => Self::Other(other.to_string()),
         }

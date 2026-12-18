@@ -21,6 +21,7 @@ pub mod format;
 pub mod i18n;
 pub mod instance;
 pub mod list_settings;
+pub mod logging;
 pub mod mail_rules;
 pub mod mail_view;
 pub mod main_window;
@@ -28,6 +29,7 @@ pub mod notifications;
 pub mod reader;
 pub mod state;
 pub mod theme;
+pub mod toast;
 pub mod tray;
 pub mod update;
 
@@ -49,6 +51,9 @@ pub fn init(cx: &mut App, state: state::AppState) {
     cx.set_global(theme::AppearanceSetting::load(theme::AppearanceSetting::default_path()));
     cx.set_global(list_settings::ListSettings::load(list_settings::ListSettings::default_path()));
     cx.set_global(calendar_settings::CalendarSettings::load(calendar_settings::CalendarSettings::default_path()));
+    if !cx.has_global::<logging::LogSettings>() {
+        cx.set_global(logging::LogSettings::load(logging::LogSettings::default_path()));
+    }
     cx.set_global(i18n::I18n::from_system());
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");
@@ -102,6 +107,19 @@ fn open_main_window_then(
         handle.update(cx, |_, window, cx| view.update(cx, |main, cx| then(main, window, cx)))
     })
     .detach_and_log_err(cx);
+}
+
+/// Says so once when Kastell crashed last time, after the window is open.
+pub fn announce_crashes(cx: &mut App) {
+    if logging::new_crashes(&logging::default_dir()).is_empty() {
+        return;
+    }
+    let timer = cx.background_executor().timer(std::time::Duration::from_secs(1));
+    cx.spawn(async move |cx| {
+        timer.await;
+        cx.update(|cx| toast::error(i18n::t(cx, "crash-last-time"), cx));
+    })
+    .detach();
 }
 
 /// Puts Kastell into the tray, where the desktop has one. From then on,

@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/kastell-core", "crates/kastell-desktop", "crates/kastell-mcp"]
 
 [workspace.package]
-version = "0.6.0"
+version = "0.6.1"
 edition = "2024"
 license = "GPL-3.0-only"
 repository = "https://github.com/MartinSchillinger/Kastell"
@@ -57,6 +57,9 @@ tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
 tracing = "0.1"
+tracing-appender = "0.2"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "std", "registry", "tracing-log"] }
+regex = "1"
 percent-encoding = "2"
 pgp = { version = "0.22", default-features = false }
 mail-builder = "2"

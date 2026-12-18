@@ -247,7 +247,7 @@ impl DavClient {
     ) -> Result<(Vec<Response>, Option<String>)> {
         let (status, text) = self.request(method, url, Some(depth), body).await?;
         if status != StatusCode::MULTI_STATUS {
-            return Err(Error::HttpStatus { status: status.as_u16(), url: url.to_string() });
+            return Err(Error::from_status(status.as_u16(), url.to_string()));
         }
         parse_multistatus(&text)
     }
@@ -399,7 +399,7 @@ impl DavClient {
         match status {
             StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
             s if s.is_success() => Ok(()),
-            s => Err(Error::HttpStatus { status: s.as_u16(), url: url.to_string() }),
+            s => Err(Error::from_status(s.as_u16(), url.to_string())),
         }
     }
 
@@ -409,7 +409,7 @@ impl DavClient {
         match status {
             StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
             s if s.is_success() || s == StatusCode::NOT_FOUND => Ok(()),
-            s => Err(Error::HttpStatus { status: s.as_u16(), url: url.to_string() }),
+            s => Err(Error::from_status(s.as_u16(), url.to_string())),
         }
     }
 

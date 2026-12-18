@@ -167,7 +167,7 @@ impl JmapClient {
                     kind: kind.to_owned(),
                     description: body["detail"].as_str().unwrap_or_default().to_owned(),
                 }),
-                None => Err(Error::HttpStatus { status: status.as_u16(), url }),
+                None => Err(Error::from_status(status.as_u16(), url)),
             };
         }
         let response: Response = response.json().await?;
@@ -541,7 +541,7 @@ pub(crate) async fn fetch_session(
         return Err(Error::Unauthorized);
     }
     if !status.is_success() {
-        return Err(Error::HttpStatus { status: status.as_u16(), url: response.url().to_string() });
+        return Err(Error::from_status(status.as_u16(), response.url().to_string()));
     }
     Ok(response.json().await?)
 }

@@ -20,6 +20,7 @@ use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
 use crate::mail_rules::{FiltersView, VacationView};
 use crate::state::AppState;
+use crate::toast;
 
 #[derive(Debug, Clone)]
 pub enum SettingsEvent {
@@ -176,7 +177,7 @@ impl AccountSettingsView {
     pub fn set_mcp_access(&mut self, access: Access, cx: &mut Context<Self>) {
         match cx.global::<AppState>().core.set_mcp_access(self.account.id, access) {
             Ok(()) => self.mcp_access = access,
-            Err(error) => self.error = Some(t_args(cx, "error-generic", &[("details", &error.to_string())])),
+            Err(error) => toast::failed("error-generic", &error, cx),
         }
         cx.notify();
     }
@@ -265,7 +266,7 @@ impl AccountSettingsView {
                     Ok(identities) => {
                         this.rows = identities.into_iter().map(|i| Self::row(i, window, cx)).collect();
                     }
-                    Err(error) => this.error = Some(t_args(cx, "error-load", &[("details", &error.to_string())])),
+                    Err(error) => this.error = Some(toast::load_failed(&error, cx)),
                 }
                 cx.notify();
             })
@@ -333,10 +334,9 @@ impl AccountSettingsView {
                             row.identity = identity;
                             row.saved = true;
                             this.error = None;
+                            toast::success(t(cx, "toast-saved"), cx);
                         }
-                        Err(error) => {
-                            this.error = Some(t_args(cx, "error-generic", &[("details", &error.to_string())]))
-                        }
+                        Err(error) => toast::failed("error-generic", &error, cx),
                     }
                 }
                 cx.notify();
@@ -380,7 +380,7 @@ impl AccountSettingsView {
                         this.new_email.update(cx, |state, cx| state.set_value("", window, cx));
                         this.error = None;
                     }
-                    Err(error) => this.error = Some(t_args(cx, "error-generic", &[("details", &error.to_string())])),
+                    Err(error) => toast::failed("error-generic", &error, cx),
                 }
                 cx.notify();
             })
@@ -410,7 +410,7 @@ impl AccountSettingsView {
                         if let Some(row) = this.rows.iter_mut().find(|r| r.identity.id == id) {
                             row.busy = false;
                         }
-                        this.error = Some(t_args(cx, "error-generic", &[("details", &error.to_string())]));
+                        toast::failed("error-generic", &error, cx);
                     }
                 }
                 cx.notify();
