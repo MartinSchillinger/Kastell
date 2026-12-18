@@ -521,6 +521,9 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
             window.find("account-settings").label(),
             Some(format!("Einstellungen für {}", account.email).as_str())
         );
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.)));
+        window.scroll("account-settings", down, cx);
+        window.render_frame(cx);
         window.click("new-identity-email", cx);
         window.input(&account.email.to_string(), cx);
         window.click("add-identity", cx);
@@ -537,6 +540,11 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
     let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.)));
+        window.scroll("account-settings", down, cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("identity-reply-to-{new}")), cx);
+        window.input("Team <team@kastell.test>", cx);
         window.click(gpui_kit::SharedString::from(format!("identity-signature-{new}")), cx);
         window.input(&format!("Gruß {tag}"), cx);
         window.click(gpui_kit::SharedString::from(format!("identity-save-{new}")), cx);
@@ -554,6 +562,8 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
     };
     let saved = server_identities().into_iter().find(|i| i.id == identity_id).expect("identity on the server");
     assert_eq!(saved.text_signature.as_deref(), Some(format!("Gruß {tag}").as_str()));
+    let reply_to = saved.reply_to.unwrap_or_default();
+    assert_eq!(reply_to.iter().map(|a| a.email.as_str()).collect::<Vec<_>>(), ["team@kastell.test"]);
 
     cx.update_window(window.into(), |_, window, cx| {
         window.click(gpui_kit::SharedString::from(format!("identity-delete-{new}")), cx);
@@ -3694,4 +3704,120 @@ fn log_settings_on_the_about_page(cx: &mut TestAppContext) {
         assert!(kastell_desktop::logging::verbose(cx));
     })
     .unwrap();
+}
+
+/// The security page turns two-factor sign-in on with a code from the QR
+/// code's secret (Kastell moving to an app password of its own), creates and
+/// revokes an app password, and turns two-factor off again. Runs on a user
+/// of its own: meanwhile its password alone is refused.
+#[gpui_kit::test]
+fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
+    use kastell_core::totp::now;
+    use kastell_desktop::security_settings::TwoFactor;
+    let Some((state, account)) = stalwart_account_of("KASTELL_TEST_GUARD_EMAIL") else { return };
+    let password = std::env::var("KASTELL_TEST_PASSWORD").unwrap();
+    let core = state.core.clone();
+    let runner = state.clone();
+    let (window, main) = open_main_window_with(cx, state);
+    let security = |main: &Entity<MainWindow>, cx: &gpui_kit::App| {
+        main.read(cx).settings_view().unwrap().read(cx).security_view().cloned().unwrap()
+    };
+    let two_factor = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let view = security(&main, cx);
+            let view = view.read(cx);
+            (!view.is_busy()).then(|| view.two_factor().clone())
+        })
+    };
+    let replace = |window: &mut Window, cx: &mut gpui_kit::App, id: &'static str, text: &str| {
+        window.click(id, cx);
+        window.press("ctrl-a", cx);
+        window.press("cmd-a", cx);
+        window.press("backspace", cx);
+        window.input(text, cx);
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-security", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| two_factor(cx) == Some(TwoFactor::Off));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("security-sign-in").is_some(), "a password account can replace its password");
+        window.click("two-factor-setup", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("two-factor-qr").is_some());
+    })
+    .unwrap();
+    let Some(TwoFactor::SettingUp(secret)) = two_factor(cx) else { panic!("setting up") };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("two-factor-secret").label(), Some(secret.grouped().as_str()));
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.)));
+        window.scroll("account-settings", down, cx);
+        window.render_frame(cx);
+        replace(window, cx, "two-factor-password", &password);
+        replace(window, cx, "two-factor-code", &secret.code_at(now()));
+        window.click("two-factor-enable", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| two_factor(cx) == Some(TwoFactor::On));
+    let own = cx.update(|cx| {
+        let entry = main.read(cx).settings_view().unwrap().read(cx).account().clone();
+        entry.app_password_id.expect("Kastell signs in with its own app password")
+    });
+
+    // An app password for the phone: shown once, then revoked.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("two-factor-on").is_some());
+        replace(window, cx, "app-password-description", "Handy");
+        window.click("app-password-create", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = security(&main, cx);
+            let view = view.read(cx);
+            view.new_secret().is_some() && view.app_passwords().iter().any(|p| p.description == "Handy")
+        })
+    });
+    let phone = cx.update(|cx| {
+        security(&main, cx).read(cx).app_passwords().iter().find(|p| p.description == "Handy").unwrap().id.clone()
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("app-password-new").is_some());
+        assert!(
+            window.try_find(gpui_kit::SharedString::from(format!("app-password-delete-{own}"))).is_none(),
+            "Kastell's own cannot be revoked here"
+        );
+        window.click("app-password-done", cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("app-password-delete-{phone}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = security(&main, cx);
+            let view = view.read(cx);
+            !view.is_busy() && view.app_passwords().iter().all(|p| p.id != phone)
+        })
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        replace(window, cx, "two-factor-password", &password);
+        replace(window, cx, "two-factor-code", &secret.code_at(now() + 30));
+        window.click("two-factor-disable", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| two_factor(cx) == Some(TwoFactor::Off));
+    // Leave the user as it was: without Kastell's app password.
+    let cleanup = account.clone();
+    futures_block_on(runner.run(async move { core.delete_app_password(&cleanup, &own).await })).unwrap();
 }

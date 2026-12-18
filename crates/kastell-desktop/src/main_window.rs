@@ -536,13 +536,20 @@ impl MainWindow {
                 let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
                 let account = entry.account.clone();
                 let view = cx.new(|cx| AccountSettingsView::new(account, account_page, window, cx));
-                let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| {
-                    let SettingsEvent::RemoveAccount(id) = event;
-                    // Back to mail, or to the welcome screen if it was the last account.
-                    this.settings = None;
-                    this.settings_page = None;
-                    this.remove_account(*id, cx);
-                    cx.notify();
+                let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| match event {
+                    SettingsEvent::RemoveAccount(id) => {
+                        // Back to mail, or to the welcome screen if it was the last account.
+                        this.settings = None;
+                        this.settings_page = None;
+                        this.remove_account(*id, cx);
+                        cx.notify();
+                    }
+                    SettingsEvent::AccountChanged(account) => {
+                        if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == account.id) {
+                            entry.account = (**account).clone();
+                        }
+                        cx.notify();
+                    }
                 });
                 self.settings = Some((view, subscription));
             }
@@ -1935,6 +1942,7 @@ impl MainWindow {
             for page in AccountPage::ALL {
                 let (icon, key) = match page {
                     AccountPage::Identities => (IconName::Signature, "settings-identities"),
+                    AccountPage::Security => (IconName::ShieldCheck, "security-title"),
                     AccountPage::Vacation => (IconName::TreePalm, "vacation-title"),
                     AccountPage::Filters => (IconName::Funnel, "filters-title"),
                     AccountPage::Encryption => (IconName::Lock, "crypto-title"),

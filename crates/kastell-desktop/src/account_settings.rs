@@ -20,12 +20,15 @@ use kastell_core::mcp::Access;
 use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
 use crate::mail_rules::{FiltersView, VacationView};
+use crate::security_settings::{AccountChanged, SecurityView};
 use crate::state::AppState;
 use crate::toast;
 
 #[derive(Debug, Clone)]
 pub enum SettingsEvent {
     RemoveAccount(AccountId),
+    /// The account was changed and saved, for example its sign-in.
+    AccountChanged(Box<Account>),
 }
 
 /// The pages of an account's settings, as the settings menu lists them.
@@ -33,6 +36,8 @@ pub enum SettingsEvent {
 pub enum AccountPage {
     /// Sender addresses and signatures.
     Identities,
+    /// Kastell's sign-in, two-factor sign-in and app passwords.
+    Security,
     /// The automatic reply while away.
     Vacation,
     /// Rules the server applies to incoming mail.
@@ -46,8 +51,9 @@ pub enum AccountPage {
 }
 
 impl AccountPage {
-    pub const ALL: [AccountPage; 6] = [
+    pub const ALL: [AccountPage; 7] = [
         AccountPage::Identities,
+        AccountPage::Security,
         AccountPage::Vacation,
         AccountPage::Filters,
         AccountPage::Encryption,
@@ -58,6 +64,7 @@ impl AccountPage {
     pub fn id(self) -> &'static str {
         match self {
             AccountPage::Identities => "identities",
+            AccountPage::Security => "security",
             AccountPage::Vacation => "vacation",
             AccountPage::Filters => "filters",
             AccountPage::Encryption => "encryption",
@@ -90,6 +97,7 @@ pub struct AccountSettingsView {
     vacation: Option<Entity<VacationView>>,
     filters: Option<Entity<FiltersView>>,
     encryption: Option<Entity<EncryptionView>>,
+    security: Option<(Entity<SecurityView>, gpui_kit::Subscription)>,
     /// The account's storage limits; `None` while loading or if the
     /// server could not tell.
     quotas: Option<Vec<Quota>>,
@@ -115,6 +123,7 @@ impl AccountSettingsView {
             vacation: None,
             filters: None,
             encryption: None,
+            security: None,
             quotas: None,
         };
         this.load(window, cx);
@@ -151,8 +160,20 @@ impl AccountSettingsView {
             AccountPage::Encryption if self.encryption.is_none() => {
                 self.encryption = Some(cx.new(|cx| EncryptionView::new(account, window, cx)));
             }
+            AccountPage::Security if self.security.is_none() => {
+                let view = cx.new(|cx| SecurityView::new(account, window, cx));
+                let subscription = cx.subscribe(&view, |this, _, AccountChanged(account), cx| {
+                    this.account = account.clone();
+                    cx.emit(SettingsEvent::AccountChanged(Box::new(account.clone())));
+                });
+                self.security = Some((view, subscription));
+            }
             _ => {}
         }
+    }
+
+    pub fn security_view(&self) -> Option<&Entity<SecurityView>> {
+        self.security.as_ref().map(|(view, _)| view)
     }
 
     pub fn vacation_view(&self) -> Option<&Entity<VacationView>> {
@@ -813,6 +834,10 @@ impl Render for AccountSettingsView {
         });
         let (title, card) = match self.page {
             AccountPage::Identities => (t(cx, "settings-identities"), self.render_identities(cx)),
+            AccountPage::Security => (
+                t(cx, "security-title"),
+                self.security.as_ref().map_or_else(|| div().into_any_element(), |(v, _)| v.clone().into_any_element()),
+            ),
             AccountPage::Vacation => (
                 t(cx, "vacation-title"),
                 self.vacation.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),

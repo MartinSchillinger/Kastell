@@ -27,6 +27,7 @@ pub mod mail_view;
 pub mod main_window;
 pub mod notifications;
 pub mod reader;
+pub mod security_settings;
 pub mod state;
 pub mod theme;
 pub mod toast;
