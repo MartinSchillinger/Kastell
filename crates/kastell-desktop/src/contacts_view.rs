@@ -10,7 +10,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, Textar
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
-    Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
+    Pixels, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
 };
 use kastell_core::account::Account;
 use std::collections::HashMap;
@@ -761,11 +761,12 @@ impl ContactsView {
         list
     }
 
-    fn render_list_column(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_list_column(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let count = self.contacts.len().to_string();
-        div()
-            .w(theme::LIST_WIDTH)
+        let column = div()
+            .id("contact-list-column")
+            .w(width)
             .flex_none()
             .h_full()
             .flex()
@@ -833,7 +834,8 @@ impl ContactsView {
                         .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground)),
                 ),
             )
-            .child(self.render_list(cx))
+            .child(self.render_list(cx));
+        crate::layout::resizable(column, crate::layout::Pane::List, cx)
     }
 
     fn render_error(&self, cx: &App) -> Option<AnyElement> {
@@ -1175,12 +1177,13 @@ impl ContactsView {
 }
 
 impl Render for ContactsView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list_width = crate::layout::list_width(window, cx);
         div()
             .id("contacts")
             .size_full()
             .flex()
-            .child(self.render_list_column(cx))
+            .child(self.render_list_column(list_width, cx))
             .child(div().flex_1().min_w_0().h_full().child(self.render_detail(cx)))
     }
 }

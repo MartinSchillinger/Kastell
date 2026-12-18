@@ -17,10 +17,6 @@ use gpui_kit::{App, Global, Hsla, Image, ImageFormat, Pixels, Subscription, Wind
 
 /// Width of the navigation bar on the far left.
 pub const RAIL_WIDTH: Pixels = px(56.);
-/// Width of the sidebar with folders and accounts.
-pub const SIDEBAR_WIDTH: Pixels = px(248.);
-/// Width of the message list.
-pub const LIST_WIDTH: Pixels = px(372.);
 /// Diameter of the sender avatars in the message list and reader.
 pub const AVATAR_SIZE: Pixels = px(36.);
 /// Width of the accent stripe that marks the selected conversation.

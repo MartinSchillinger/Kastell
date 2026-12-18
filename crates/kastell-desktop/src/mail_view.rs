@@ -2579,7 +2579,8 @@ fn load_error(what: &str, error: &kastell_core::Error, cx: &App) -> String {
 }
 
 impl Render for MailView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let list_width = crate::layout::list_width(window, cx);
         let theme = cx.theme();
         let (border, danger, sidebar) = (theme.border, theme.danger, theme.background);
         let error = self.error.clone().map(|details| {
@@ -2598,9 +2599,10 @@ impl Render for MailView {
         div()
             .size_full()
             .flex()
-            .child(
+            .child(crate::layout::resizable(
                 div()
-                    .w(theme::LIST_WIDTH)
+                    .id("message-list-column")
+                    .w(list_width)
                     .flex_none()
                     .h_full()
                     .flex()
@@ -2613,7 +2615,9 @@ impl Render for MailView {
                     .children(self.render_list_controls(cx))
                     .children(error)
                     .child(self.render_list(cx)),
-            )
+                crate::layout::Pane::List,
+                cx,
+            ))
             .child(div().flex_1().min_w_0().h_full().child(self.render_reader(cx)))
     }
 }

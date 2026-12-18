@@ -20,6 +20,7 @@ pub mod flow;
 pub mod format;
 pub mod i18n;
 pub mod instance;
+pub mod layout;
 pub mod list_settings;
 pub mod loading;
 pub mod logging;
@@ -54,6 +55,7 @@ pub fn init(cx: &mut App, state: state::AppState) {
     gpui_kit::init(cx);
     cx.set_global(theme::AppearanceSetting::load(theme::AppearanceSetting::default_path()));
     cx.set_global(list_settings::ListSettings::load(list_settings::ListSettings::default_path()));
+    cx.set_global(layout::PaneWidths::load(layout::PaneWidths::default_path()));
     cx.set_global(sidebar_settings::SidebarSettings::load(sidebar_settings::SidebarSettings::default_path()));
     cx.set_global(calendar_settings::CalendarSettings::load(calendar_settings::CalendarSettings::default_path()));
     if !cx.has_global::<logging::LogSettings>() {
@@ -97,9 +99,10 @@ fn open_main_window_then(
     cx: &mut App,
     then: impl FnOnce(&mut MainWindow, &mut Window, &mut Context<MainWindow>) + 'static,
 ) {
-    let bounds = Bounds::centered(None, size(px(1280.), px(800.)), cx);
+    let bounds = Bounds::centered(None, size(px(1440.), px(880.)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: layout::min_window_size(),
         titlebar: Some(gpui_kit::TitlebarOptions { title: Some(i18n::t(cx, "app-title")), ..Default::default() }),
         // Matches the installed `kastell.desktop`, so Linux desktops show the
         // Kastell icon for the window.
