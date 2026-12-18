@@ -321,6 +321,22 @@ struct FolderState {
 type SyncState = BTreeMap<String, FolderState>;
 
 impl Connection {
+    /// The result of a command on one of several folders, `None` if the
+    /// server refused it (the folder was deleted since it was listed, for
+    /// example elsewhere or on the other connection): the folder is
+    /// skipped and the folder list asked for again next time.
+    fn skip_gone<T>(&mut self, result: Result<T>) -> Result<Option<T>> {
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(Error::Imap(error)) if !self.is_broken() => {
+                tracing::debug!(%error, "skipping a folder the server refused");
+                self.forget_folders();
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     /// All folders with their message counts.
     async fn mailboxes(&mut self) -> Result<Vec<Mailbox>> {
         // Folders may have been changed on the other connection.
@@ -474,7 +490,8 @@ impl Connection {
             if !name.selectable || folders.as_ref().is_some_and(|f| !f.contains(&name.name)) {
                 continue;
             }
-            let uids = self.search(&name.name, &criteria).await?;
+            let searched = self.search(&name.name, &criteria).await;
+            let Some(uids) = self.skip_gone(searched)? else { continue };
             if !uids.is_empty() {
                 found.push((name.name, uids));
             }
@@ -531,7 +548,8 @@ impl Connection {
             if !name.selectable || folders.is_some_and(|f| !f.contains(&name.name)) {
                 continue;
             }
-            let selected = self.select(&name.name).await?;
+            let selected = self.select(&name.name).await;
+            let Some(selected) = self.skip_gone(selected)? else { continue };
             let index = self.threads.entry(name.name.clone()).or_default();
             if index.uid_validity != selected.uid_validity {
                 *index =
@@ -815,7 +833,8 @@ impl MailBackend for ImapBackend {
                     if !name.selectable || skipped {
                         continue;
                     }
-                    let page = c.page(&name.name, &criteria, limit, false).await?;
+                    let page = c.page(&name.name, &criteria, limit, false).await;
+                    let Some(page) = c.skip_gone(page)? else { continue };
                     total += page.total.unwrap_or_default();
                     found.extend(page.emails);
                 }
