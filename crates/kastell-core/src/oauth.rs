@@ -117,6 +117,9 @@ pub struct AuthorizationRequest {
     pub pkce: Pkce,
     pub redirect_uri: Url,
     pub client_id: String,
+    /// Sent along with the code, for providers that want one even from a
+    /// native app (Google). It is no secret there: it ships with the app.
+    pub client_secret: Option<String>,
 }
 
 /// Builds the authorization URL.
@@ -126,9 +129,29 @@ pub fn authorization_request(
     redirect_uri: &Url,
     login_hint: Option<&str>,
 ) -> AuthorizationRequest {
+    authorization_request_for(
+        &metadata.authorization_endpoint,
+        client_id,
+        redirect_uri,
+        &metadata.scopes(),
+        &[],
+        login_hint,
+    )
+}
+
+/// Builds the authorization URL for given scopes, with extra parameters a
+/// provider needs (Google: `access_type=offline` for a refresh token).
+pub fn authorization_request_for(
+    authorization_endpoint: &Url,
+    client_id: &str,
+    redirect_uri: &Url,
+    scopes: &[&str],
+    extra: &[(&str, &str)],
+    login_hint: Option<&str>,
+) -> AuthorizationRequest {
     let pkce = Pkce::generate();
     let state = random_token();
-    let mut url = metadata.authorization_endpoint.clone();
+    let mut url = authorization_endpoint.clone();
     {
         let mut query = url.query_pairs_mut();
         query
@@ -138,15 +161,24 @@ pub fn authorization_request(
             .append_pair("state", &state)
             .append_pair("code_challenge", &pkce.challenge)
             .append_pair("code_challenge_method", "S256");
-        let scopes = metadata.scopes();
         if !scopes.is_empty() {
             query.append_pair("scope", &scopes.join(" "));
+        }
+        for (name, value) in extra {
+            query.append_pair(name, value);
         }
         if let Some(hint) = login_hint {
             query.append_pair("login_hint", hint);
         }
     }
-    AuthorizationRequest { url, state, pkce, redirect_uri: redirect_uri.clone(), client_id: client_id.into() }
+    AuthorizationRequest {
+        url,
+        state,
+        pkce,
+        redirect_uri: redirect_uri.clone(),
+        client_id: client_id.into(),
+        client_secret: None,
+    }
 }
 
 /// Registers Kastell as a public native client (RFC 7591).
@@ -251,18 +283,17 @@ pub async fn exchange_code(
     request: &AuthorizationRequest,
     code: &str,
 ) -> Result<Tokens> {
-    token_request(
-        http,
-        token_endpoint,
-        &[
-            ("grant_type", "authorization_code"),
-            ("code", code),
-            ("redirect_uri", request.redirect_uri.as_str()),
-            ("client_id", &request.client_id),
-            ("code_verifier", &request.pkce.verifier),
-        ],
-    )
-    .await
+    let mut form = vec![
+        ("grant_type", "authorization_code"),
+        ("code", code),
+        ("redirect_uri", request.redirect_uri.as_str()),
+        ("client_id", &request.client_id),
+        ("code_verifier", &request.pkce.verifier),
+    ];
+    if let Some(secret) = &request.client_secret {
+        form.push(("client_secret", secret));
+    }
+    token_request(http, token_endpoint, &form).await
 }
 
 /// Gets a new access token. Keeps the old refresh token if the server does
@@ -271,14 +302,14 @@ pub async fn refresh(
     http: &reqwest::Client,
     token_endpoint: &Url,
     client_id: &str,
+    client_secret: Option<&str>,
     refresh_token: &str,
 ) -> Result<Tokens> {
-    let mut tokens = token_request(
-        http,
-        token_endpoint,
-        &[("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", client_id)],
-    )
-    .await?;
+    let mut form = vec![("grant_type", "refresh_token"), ("refresh_token", refresh_token), ("client_id", client_id)];
+    if let Some(secret) = client_secret {
+        form.push(("client_secret", secret));
+    }
+    let mut tokens = token_request(http, token_endpoint, &form).await?;
     tokens.refresh_token.get_or_insert_with(|| refresh_token.to_owned());
     Ok(tokens)
 }
@@ -537,7 +568,7 @@ mod tests {
             assert_eq!(tokens.refresh_token.as_deref(), Some("rt-1"));
             assert!(!tokens.needs_refresh(SystemTime::now()));
 
-            let refreshed = refresh(&http, &metadata.token_endpoint, &client_id, "rt-1").await.unwrap();
+            let refreshed = refresh(&http, &metadata.token_endpoint, &client_id, None, "rt-1").await.unwrap();
             assert_eq!(refreshed.access_token, "at-2");
             assert_eq!(refreshed.refresh_token.as_deref(), Some("rt-1"), "old refresh token is kept");
         }
@@ -553,7 +584,7 @@ mod tests {
                 .mount(&server)
                 .await;
             let endpoint = Url::parse(&server.uri()).unwrap().join("/auth/token").unwrap();
-            let err = refresh(&reqwest::Client::new(), &endpoint, "c", "r").await.unwrap_err();
+            let err = refresh(&reqwest::Client::new(), &endpoint, "c", None, "r").await.unwrap_err();
             assert!(matches!(err, Error::OAuth(m) if m.contains("invalid_grant")));
         }
     }

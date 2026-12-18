@@ -21,6 +21,7 @@ pub mod crypto;
 pub mod dav;
 pub mod discovery;
 pub mod error;
+pub mod google;
 pub mod html;
 pub mod http;
 pub mod jmap;

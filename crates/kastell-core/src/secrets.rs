@@ -12,6 +12,9 @@ pub enum SecretKind {
     Password,
     /// JSON-serialised [`crate::oauth::Tokens`].
     OAuthTokens,
+    /// JSON-serialised [`crate::oauth::Tokens`] for the calendars and
+    /// contacts of an account with its own sign-in for them (Google).
+    DavOAuthTokens,
     /// The passphrase that locks the account's OpenPGP secret keys.
     OpenPgpPassphrase,
 }
@@ -21,6 +24,7 @@ impl SecretKind {
         match self {
             Self::Password => "password",
             Self::OAuthTokens => "oauth-tokens",
+            Self::DavOAuthTokens => "dav-oauth-tokens",
             Self::OpenPgpPassphrase => "openpgp-passphrase",
         }
     }
@@ -34,7 +38,9 @@ pub trait SecretStore: Send + Sync {
 
     /// Deletes every secret of an account.
     fn delete_all(&self, account: AccountId) -> Result<()> {
-        for kind in [SecretKind::Password, SecretKind::OAuthTokens, SecretKind::OpenPgpPassphrase] {
+        for kind in
+            [SecretKind::Password, SecretKind::OAuthTokens, SecretKind::DavOAuthTokens, SecretKind::OpenPgpPassphrase]
+        {
             self.delete(account, kind)?;
         }
         Ok(())

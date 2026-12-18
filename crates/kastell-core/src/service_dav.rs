@@ -7,13 +7,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use url::Url;
 
-use super::Kastell;
-use crate::account::{Account, MailServer};
+use super::{Kastell, OAUTH_TIMEOUT};
+use crate::account::{Account, DavAccess, MailServer};
 use crate::dav::{self, Changes, Collection, DavClient, Kind};
+use crate::google::{self, GoogleOAuth};
 use crate::jmap::{
     AddressBook, AddressBookRights, Calendar, CalendarRights, Contact, ContactDraft, Event, EventDraft,
     default_address_book, default_calendar,
 };
+use crate::oauth::{self, LoopbackRedirect, Tokens};
+use crate::secrets::SecretKind;
 use crate::{Error, Result};
 
 /// How long to wait before looking for a DAV server again where none was found.
@@ -34,8 +37,16 @@ fn now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or_default()
 }
 
-/// Where to look for the DAV server: the mail domain, then the IMAP host.
-fn starts(account: &Account) -> Vec<Url> {
+/// Where to look for the DAV server: where the account's own DAV sign-in
+/// says, else the mail domain, then the IMAP host.
+fn starts(account: &Account, kind: Kind) -> Vec<Url> {
+    if let Some(access) = &account.dav {
+        let start = match kind {
+            Kind::Calendars => &access.calendars,
+            Kind::Contacts => &access.contacts,
+        };
+        return start.iter().cloned().collect();
+    }
     let mut hosts = vec![account.email.domain().to_owned()];
     if let Some(MailServer::Imap { imap, .. }) = &account.mail_server
         && !hosts.contains(&imap.host)
@@ -43,6 +54,15 @@ fn starts(account: &Account) -> Vec<Url> {
         hosts.push(imap.host.clone());
     }
     hosts.iter().filter_map(|host| Url::parse(&format!("https://{host}/")).ok()).collect()
+}
+
+/// A failed sign-in to calendars and contacts of their own is told apart
+/// from one to the mail server.
+pub(super) fn dav_error(account: &Account, error: Error) -> Error {
+    match error {
+        Error::Unauthorized if account.dav.is_some() => Error::DavUnauthorized,
+        other => other,
+    }
 }
 
 /// Whether a resource id belongs to the resource at `url` (a resource with
@@ -53,7 +73,111 @@ fn of_resource(id: &str, url: &str) -> bool {
 
 impl Kastell {
     async fn dav_client(&self, account: &Account) -> Result<DavClient> {
-        Ok(DavClient::new(self.http.clone(), self.credentials(account).await?))
+        match &account.dav {
+            Some(access) => {
+                let (credentials, _) = self
+                    .oauth_credentials(account.id, &access.auth, SecretKind::DavOAuthTokens)
+                    .await
+                    .map_err(|e| dav_error(account, e))?;
+                // Google takes no `If-None-Match` (only `If-Match`).
+                Ok(DavClient::new(self.http.clone(), credentials).without_create_guard())
+            }
+            None => Ok(DavClient::new(self.http.clone(), self.credentials(account).await?)),
+        }
+    }
+
+    /// Whether Kastell can sign in to Google for the account's calendars
+    /// and contacts: its mail is at Google and this build has a client.
+    pub fn offers_google_dav(&self, account: &Account) -> bool {
+        google::is_google(account) && GoogleOAuth::configured().is_some()
+    }
+
+    /// Signs in to Google in the browser for the calendars and contacts of
+    /// an account whose mail is at Google, and saves the account with that
+    /// sign-in. `open_browser` gets the URL the user must visit.
+    pub async fn connect_google_dav(
+        &self,
+        account: &Account,
+        google: &GoogleOAuth,
+        open_browser: impl FnOnce(&Url),
+    ) -> Result<Account> {
+        let redirect = LoopbackRedirect::bind().await?;
+        let mut request = oauth::authorization_request_for(
+            &google.authorization_endpoint,
+            &google.client_id,
+            redirect.redirect_uri(),
+            google::SCOPES,
+            // A refresh token, and a new one even after an earlier sign-in.
+            &[("access_type", "offline"), ("prompt", "consent")],
+            Some(&account.email.to_string()),
+        );
+        request.client_secret = google.client_secret.clone();
+        open_browser(&request.url);
+        let code = tokio::time::timeout(OAUTH_TIMEOUT, redirect.wait_for_code(&request.state))
+            .await
+            .map_err(|_| Error::OAuth("no sign-in within 10 minutes".into()))??;
+        let tokens = oauth::exchange_code(&self.http, &google.token_endpoint, &request, &code).await?;
+        if tokens.refresh_token.is_none() {
+            return Err(Error::OAuth("Google gave no refresh token".into()));
+        }
+        self.finish_dav_sign_in(account, google.access(account), tokens)
+    }
+
+    /// Saves the DAV sign-in of an account once tokens are known. Split
+    /// from [`Self::connect_google_dav`] so it can be tested without a
+    /// browser.
+    pub fn finish_dav_sign_in(&self, account: &Account, access: DavAccess, tokens: Tokens) -> Result<Account> {
+        let mut account = account.clone();
+        account.dav = Some(access);
+        self.secrets.set(account.id, SecretKind::DavOAuthTokens, &serde_json::to_string(&tokens)?)?;
+        self.forget_dav(&account)?;
+        self.store().save_account(&account)?;
+        Ok(account)
+    }
+
+    /// Signs out of the account's own DAV sign-in: revokes the tokens where
+    /// the provider allows it, and forgets its calendars and contacts.
+    pub async fn disconnect_dav(&self, account: &Account) -> Result<Account> {
+        let Some(access) = &account.dav else { return Ok(account.clone()) };
+        if let crate::account::AuthMethod::OAuth { revocation_endpoint: Some(endpoint), .. } = &access.auth
+            && let Some(stored) = self.secrets.get(account.id, SecretKind::DavOAuthTokens)?
+            && let Ok(tokens) = serde_json::from_str::<Tokens>(&stored)
+        {
+            let token = tokens.refresh_token.unwrap_or(tokens.access_token);
+            if let Err(error) = self.http.post(endpoint.clone()).form(&[("token", token)]).send().await {
+                tracing::warn!(%error, "could not revoke the calendar and contacts sign-in");
+            }
+        }
+        let mut account = account.clone();
+        account.dav = None;
+        self.secrets.delete(account.id, SecretKind::DavOAuthTokens)?;
+        self.forget_dav(&account)?;
+        self.store().save_account(&account)?;
+        Ok(account)
+    }
+
+    /// Forgets where the account's calendars and contacts were and what
+    /// was cached from there, so the next sync starts over.
+    fn forget_dav(&self, account: &Account) -> Result<()> {
+        let store = self.store();
+        for collection in store
+            .calendars(account.id)?
+            .iter()
+            .map(|c| c.id.clone())
+            .chain(store.address_books(account.id)?.iter().map(|b| b.id.clone()))
+        {
+            store.set_sync_state(account.id, &state_key(&collection), None)?;
+        }
+        let events: Vec<String> = store.events(account.id)?.into_iter().map(|e| e.id).collect();
+        store.delete_events(account.id, "", &events)?;
+        let contacts: Vec<String> = store.contacts(account.id)?.into_iter().map(|c| c.id).collect();
+        store.delete_contacts(account.id, "", &contacts)?;
+        store.replace_calendars(account.id, "", &[])?;
+        store.replace_address_books(account.id, "", &[])?;
+        for kind in [Kind::Calendars, Kind::Contacts] {
+            store.set_sync_state(account.id, home_key(kind), None)?;
+        }
+        Ok(())
     }
 
     /// The account's calendar or address book home, found once and then
@@ -70,7 +194,7 @@ impl Kastell {
                 return Ok(Some(Url::parse(known)?));
             }
         }
-        for start in starts(account) {
+        for start in starts(account, kind) {
             match client.home(&start, kind).await {
                 Ok(home) => {
                     self.store().set_sync_state(account.id, key, Some(home.as_str()))?;
@@ -394,5 +518,243 @@ mod tests {
         assert!(of_resource("https://d/cal/a.ics", "https://d/cal/a.ics"));
         assert!(of_resource("https://d/cal/a.ics#1", "https://d/cal/a.ics"));
         assert!(!of_resource("https://d/cal/a.ics2", "https://d/cal/a.ics"));
+    }
+
+    mod google_sign_in {
+        use std::sync::Arc;
+
+        use serde_json::json;
+        use wiremock::matchers::{body_string_contains, header, method, path};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+
+        use super::*;
+        use crate::account::{AuthMethod, EmailAddress, Endpoint, Security};
+        use crate::secrets::{MemoryStore, SecretStore};
+        use crate::store::Store;
+
+        const EMAIL: &str = "martin@gmail.com";
+
+        fn gmail_account() -> Account {
+            let endpoint = |host: &str, port| Endpoint { host: host.into(), port, security: Security::Tls };
+            let mut account = Account::new(
+                EmailAddress::parse(EMAIL).unwrap(),
+                Url::parse("https://imap.gmail.com/").unwrap(),
+                AuthMethod::Password { username: EMAIL.into() },
+            );
+            account.mail_server =
+                Some(MailServer::Imap { imap: endpoint("imap.gmail.com", 993), smtp: endpoint("smtp.gmail.com", 465) });
+            account
+        }
+
+        fn multistatus(body: String) -> ResponseTemplate {
+            ResponseTemplate::new(207).set_body_raw(
+                format!(
+                    r#"<?xml version="1.0"?><d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="urn:ietf:params:xml:ns:carddav">{body}</d:multistatus>"#
+                ),
+                "application/xml",
+            )
+        }
+
+        fn entry(href: &str, props: &str) -> String {
+            format!(
+                "<d:response><d:href>{href}</d:href><d:propstat><d:prop>{props}</d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat></d:response>"
+            )
+        }
+
+        /// Google's token endpoint and CalDAV/CardDAV servers, as far as
+        /// Kastell uses them. Only the token `at-2` opens them.
+        async fn google_server() -> MockServer {
+            let server = MockServer::start().await;
+            let bearer = || header("authorization", "Bearer at-2");
+            Mock::given(method("POST"))
+                .and(path("/token"))
+                .and(body_string_contains("grant_type=refresh_token"))
+                .and(body_string_contains("client_secret=the-secret"))
+                .respond_with(
+                    ResponseTemplate::new(200).set_body_json(json!({"access_token": "at-2", "expires_in": 3600})),
+                )
+                .mount(&server)
+                .await;
+            Mock::given(method("POST"))
+                .and(path("/revoke"))
+                .respond_with(ResponseTemplate::new(200))
+                .mount(&server)
+                .await;
+            let cal = format!("/caldav/v2/{EMAIL}");
+            let card = format!("/carddav/v1/principals/{EMAIL}");
+            Mock::given(method("PROPFIND"))
+                .and(path(format!("{cal}/user")))
+                .and(bearer())
+                .respond_with(multistatus(entry(
+                    &format!("{cal}/user"),
+                    &format!("<c:calendar-home-set><d:href>{cal}/</d:href></c:calendar-home-set>"),
+                )))
+                .mount(&server)
+                .await;
+            Mock::given(method("PROPFIND"))
+                .and(path(format!("{cal}/")))
+                .and(bearer())
+                .respond_with(multistatus(
+                    entry(&format!("{cal}/"), "<d:resourcetype><d:collection/></d:resourcetype>")
+                        + &entry(
+                            &format!("{cal}/events/"),
+                            "<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>Martin</d:displayname>",
+                        ),
+                ))
+                .mount(&server)
+                .await;
+            Mock::given(method("REPORT"))
+                .and(path(format!("{cal}/events/")))
+                .and(body_string_contains("sync-collection"))
+                .and(bearer())
+                .respond_with(multistatus(
+                    entry(&format!("{cal}/events/e1.ics"), "<d:getetag>\"1\"</d:getetag>")
+                        + "<d:sync-token>t1</d:sync-token>",
+                ))
+                .mount(&server)
+                .await;
+            Mock::given(method("REPORT"))
+                .and(path(format!("{cal}/events/")))
+                .and(body_string_contains("calendar-multiget"))
+                .and(bearer())
+                .respond_with(multistatus(entry(
+                    &format!("{cal}/events/e1.ics"),
+                    "<d:getetag>\"1\"</d:getetag><c:calendar-data>BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Google//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261201T000000Z\r\nDTSTART:20261220T100000Z\r\nDTEND:20261220T110000Z\r\nSUMMARY:Zahnarzt\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n</c:calendar-data>",
+                )))
+                .mount(&server)
+                .await;
+            Mock::given(method("PROPFIND"))
+                .and(path(card.clone()))
+                .and(bearer())
+                .respond_with(multistatus(entry(
+                    &card,
+                    &format!("<a:addressbook-home-set><d:href>{card}/lists/</d:href></a:addressbook-home-set>"),
+                )))
+                .mount(&server)
+                .await;
+            Mock::given(method("PROPFIND"))
+                .and(path(format!("{card}/lists/")))
+                .and(bearer())
+                .respond_with(multistatus(
+                    entry(&format!("{card}/lists/"), "<d:resourcetype><d:collection/></d:resourcetype>")
+                        + &entry(
+                            &format!("{card}/lists/default/"),
+                            "<d:resourcetype><d:collection/><a:addressbook/></d:resourcetype><d:displayname>Address Book</d:displayname>",
+                        ),
+                ))
+                .mount(&server)
+                .await;
+            Mock::given(method("REPORT"))
+                .and(path(format!("{card}/lists/default/")))
+                .and(body_string_contains("sync-collection"))
+                .and(bearer())
+                .respond_with(multistatus(
+                    entry(&format!("{card}/lists/default/c1"), "<d:getetag>\"1\"</d:getetag>")
+                        + "<d:sync-token>t1</d:sync-token>",
+                ))
+                .mount(&server)
+                .await;
+            Mock::given(method("REPORT"))
+                .and(path(format!("{card}/lists/default/")))
+                .and(body_string_contains("addressbook-multiget"))
+                .and(bearer())
+                .respond_with(multistatus(entry(
+                    &format!("{card}/lists/default/c1"),
+                    "<d:getetag>\"1\"</d:getetag><a:address-data>BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:Bea Beispiel\r\nEMAIL:bea@example.org\r\nEND:VCARD\r\n</a:address-data>",
+                )))
+                .mount(&server)
+                .await;
+            server
+        }
+
+        fn google_at(server: &MockServer) -> GoogleOAuth {
+            let base = Url::parse(&server.uri()).unwrap();
+            let mut google = GoogleOAuth::new("the-client", Some("the-secret".into()));
+            google.authorization_endpoint = base.join("/auth").unwrap();
+            google.token_endpoint = base.join("/token").unwrap();
+            google.revocation_endpoint = base.join("/revoke").unwrap();
+            google.caldav = base.join("/caldav/v2/").unwrap();
+            google.carddav = base.join("/carddav/v1/principals/").unwrap();
+            google
+        }
+
+        /// Tokens whose access token ran out, so the first sync refreshes.
+        fn expired_tokens() -> Tokens {
+            Tokens { access_token: "at-1".into(), refresh_token: Some("rt-1".into()), expires_at: Some(1) }
+        }
+
+        fn kastell(account: &Account) -> (Kastell, Arc<MemoryStore>) {
+            let store = Store::open_in_memory().unwrap();
+            store.save_account(account).unwrap();
+            let secrets = Arc::new(MemoryStore::default());
+            (Kastell::new(reqwest::Client::new(), store, secrets.clone()), secrets)
+        }
+
+        #[tokio::test]
+        async fn syncs_google_calendars_and_contacts_with_their_own_sign_in() {
+            let server = google_server().await;
+            let google = google_at(&server);
+            let account = gmail_account();
+            let (kastell, secrets) = kastell(&account);
+            // Before the sign-in, Kastell finds nothing at gmail.com and
+            // remembers that; the sign-in must make it look again.
+            kastell
+                .store()
+                .set_sync_state(account.id, home_key(Kind::Calendars), Some(&format!("none:{}", now())))
+                .unwrap();
+
+            let account = kastell.finish_dav_sign_in(&account, google.access(&account), expired_tokens()).unwrap();
+            assert!(account.dav.is_some());
+            assert_eq!(kastell.store().account(account.id).unwrap().unwrap().dav, account.dav, "saved");
+
+            assert!(kastell.sync_calendars(&account).await.unwrap());
+            let calendars = kastell.store().calendars(account.id).unwrap();
+            assert_eq!(calendars.len(), 1);
+            assert_eq!(calendars[0].name, "Martin");
+            let events = kastell.store().events(account.id).unwrap();
+            assert_eq!(events.len(), 1);
+            assert_eq!(events[0].data.get("title").and_then(|t| t.as_str()), Some("Zahnarzt"));
+
+            assert!(kastell.sync_contacts(&account).await.unwrap());
+            let contacts = kastell.store().contacts(account.id).unwrap();
+            assert_eq!(contacts.len(), 1);
+
+            let stored: Tokens =
+                serde_json::from_str(&secrets.get(account.id, SecretKind::DavOAuthTokens).unwrap().unwrap()).unwrap();
+            assert_eq!(stored.access_token, "at-2", "refreshed tokens are kept");
+            assert_eq!(stored.refresh_token.as_deref(), Some("rt-1"));
+            assert_eq!(secrets.get(account.id, SecretKind::OAuthTokens).unwrap(), None, "mail sign-in untouched");
+
+            let account = kastell.disconnect_dav(&account).await.unwrap();
+            assert!(account.dav.is_none());
+            assert_eq!(secrets.get(account.id, SecretKind::DavOAuthTokens).unwrap(), None);
+            assert!(kastell.store().calendars(account.id).unwrap().is_empty());
+            assert!(kastell.store().events(account.id).unwrap().is_empty());
+            assert!(kastell.store().contacts(account.id).unwrap().is_empty());
+            let revoked = server.received_requests().await.unwrap();
+            assert!(
+                revoked
+                    .iter()
+                    .any(|r| r.url.path() == "/revoke" && String::from_utf8_lossy(&r.body).contains("token=rt-1"))
+            );
+        }
+
+        #[tokio::test]
+        async fn a_revoked_google_sign_in_asks_to_sign_in_again() {
+            let server = MockServer::start().await;
+            Mock::given(method("POST"))
+                .and(path("/token"))
+                .respond_with(ResponseTemplate::new(400).set_body_json(json!({
+                    "error": "invalid_grant", "error_description": "Token has been expired or revoked."
+                })))
+                .mount(&server)
+                .await;
+            let google = google_at(&server);
+            let account = gmail_account();
+            let (kastell, _) = kastell(&account);
+            let account = kastell.finish_dav_sign_in(&account, google.access(&account), expired_tokens()).unwrap();
+            assert!(matches!(kastell.sync_calendars(&account).await, Err(Error::DavUnauthorized)));
+            assert!(matches!(kastell.sync_contacts(&account).await, Err(Error::DavUnauthorized)));
+        }
     }
 }

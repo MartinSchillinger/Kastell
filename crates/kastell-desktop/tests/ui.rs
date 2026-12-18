@@ -601,6 +601,93 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(main.read(cx).accounts().is_empty()));
 }
 
+/// A Gmail account on port 9, where nothing listens: mail, calendar and
+/// sign-out requests fail at once instead of reaching Google.
+fn offline_gmail_account() -> kastell_core::account::Account {
+    use kastell_core::account::{Account, AuthMethod, EmailAddress, Endpoint, MailServer, Security};
+    let endpoint = |port| Endpoint { host: "127.0.0.1".into(), port, security: Security::Tls };
+    let mut account = Account::new(
+        EmailAddress::parse("kastell.test@gmail.com").unwrap(),
+        url::Url::parse("imap://127.0.0.1:9").unwrap(),
+        AuthMethod::Password { username: "kastell.test@gmail.com".into() },
+    );
+    account.mail_server = Some(MailServer::Imap { imap: endpoint(9), smtp: endpoint(9) });
+    account
+}
+
+fn open_account_page(window: WindowHandle<Root>, account: &kastell_core::account::Account, cx: &mut TestAppContext) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-account", account.id)), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+/// A Gmail account offers to sign in to Google for its calendars and
+/// contacts, on the account page of its settings.
+#[gpui_kit::test]
+fn gmail_accounts_offer_google_calendars_and_contacts(cx: &mut TestAppContext) {
+    use kastell_core::google::GoogleOAuth;
+    let account = offline_gmail_account();
+    let state = AppState::in_memory_with_accounts(std::slice::from_ref(&account));
+    let (window, _) = open_main_window_with(cx, state);
+    open_account_page(window, &account, cx);
+    cx.update_window(window.into(), |_, window, _| {
+        assert_eq!(window.find("google-dav").label(), Some("Google-Kalender und -Kontakte"));
+        let status = window.find("google-dav-status").label().unwrap_or_default().to_owned();
+        if GoogleOAuth::configured().is_some() {
+            assert!(status.starts_with("Nicht verbunden"), "{status}");
+        } else {
+            assert_eq!(status, "Diese Version von Kastell hat keinen Zugang zu Google.");
+        }
+        assert!(window.find("google-dav-connect").visible());
+        assert!(window.try_find("google-dav-disconnect").is_none());
+    })
+    .unwrap();
+}
+
+/// A Gmail account signed in to Google for calendars and contacts can be
+/// disconnected again.
+#[gpui_kit::test]
+fn gmail_accounts_disconnect_google_calendars_and_contacts(cx: &mut TestAppContext) {
+    use kastell_core::google::GoogleOAuth;
+    let account = offline_gmail_account();
+    let state = AppState::in_memory_with_accounts(std::slice::from_ref(&account));
+    // As after the sign-in in the browser.
+    let mut google = GoogleOAuth::new("test-client", None);
+    let nowhere = url::Url::parse("https://127.0.0.1:9/").unwrap();
+    google.revocation_endpoint = nowhere.join("revoke").unwrap();
+    google.caldav = nowhere.join("caldav/").unwrap();
+    google.carddav = nowhere.join("carddav/").unwrap();
+    let tokens =
+        kastell_core::oauth::Tokens { access_token: "at".into(), refresh_token: Some("rt".into()), expires_at: None };
+    let account = state.core.finish_dav_sign_in(&account, google.access(&account), tokens).unwrap();
+
+    let (window, main) = open_main_window_with(cx, state.clone());
+    open_account_page(window, &account, cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        assert_eq!(
+            window.find("google-dav-status").label(),
+            Some("Verbunden. Kalender und Kontakte werden abgeglichen.")
+        );
+        window.click("google-dav-disconnect", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| main.read(cx).accounts().iter().any(|e| e.account.id == account.id && e.account.dav.is_none()))
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("google-dav-connect").visible());
+        assert!(window.try_find("google-dav-error").is_none());
+    })
+    .unwrap();
+    assert!(state.core.accounts().unwrap()[0].dav.is_none(), "saved without the sign-in");
+}
+
 /// Opens the account to AI assistants in the settings and copies the setup
 /// for Claude Desktop.
 #[gpui_kit::test]

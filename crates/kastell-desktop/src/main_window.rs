@@ -558,8 +558,19 @@ impl MainWindow {
                         cx.notify();
                     }
                     SettingsEvent::AccountChanged(account) => {
+                        let dav_changed = this
+                            .accounts
+                            .iter()
+                            .find(|e| e.account.id == account.id)
+                            .is_some_and(|e| e.account.dav != account.dav);
                         if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == account.id) {
                             entry.account = (**account).clone();
+                        }
+                        // Calendars and contacts with a sign-in of their own
+                        // (Google) arrive or leave now.
+                        if dav_changed {
+                            this.sync_contacts((**account).clone(), cx);
+                            this.sync_calendars((**account).clone(), cx);
                         }
                         cx.notify();
                     }
@@ -1041,10 +1052,12 @@ impl MainWindow {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let id = account.id;
+        let email = account.email.to_string();
         let task = state.run(async move { core.sync_calendars(&account).await });
-        cx.spawn(async move |_, _| {
+        cx.spawn(async move |_, cx| {
             if let Err(error) = task.await {
                 tracing::warn!(%error, account = %id, "calendar sync failed");
+                tell_dav_sign_in_expired(&error, &email, cx);
             }
         })
         .detach();
@@ -2690,4 +2703,15 @@ fn export_report(cx: &mut App) {
         });
     })
     .detach();
+}
+
+/// Says when the separate sign-in for an account's calendars and contacts
+/// (Google) ran out: it does not come back by itself.
+fn tell_dav_sign_in_expired(error: &kastell_core::Error, email: &str, cx: &mut gpui_kit::AsyncApp) {
+    if matches!(error, kastell_core::Error::DavUnauthorized) {
+        cx.update(|cx| {
+            let details = toast::error_text(error, cx);
+            toast::error(t_args(cx, "error-account", &[("account", email), ("details", &details)]), cx);
+        });
+    }
 }

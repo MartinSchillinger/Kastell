@@ -11,6 +11,13 @@ name: Release
 # CARGO_PACKAGER_SIGN_PRIVATE_KEY and CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD.
 # Kastell only installs updates signed with that key
 # (crates/kastell-desktop/update-key.pub holds the public half).
+#
+# Google calendars and contacts need Kastell's OAuth client at Google: a
+# "Desktop app" client of a Google Cloud project with the CalDAV and
+# CardDAV APIs on. Its id and secret come from the secrets
+# KASTELL_GOOGLE_CLIENT_ID and KASTELL_GOOGLE_CLIENT_SECRET and are built
+# into the app (Google treats a desktop client's secret as public). Without
+# them, the app says it has no access to Google.
 on:
   push:
     tags: ["v*"]
@@ -28,6 +35,8 @@ env:
   CARGO_TERM_COLOR: always
   MACOSX_DEPLOYMENT_TARGET: "13.0"
   PACKAGER_VERSION: "0.11.8"
+  KASTELL_GOOGLE_CLIENT_ID: ${{ secrets.KASTELL_GOOGLE_CLIENT_ID }}
+  KASTELL_GOOGLE_CLIENT_SECRET: ${{ secrets.KASTELL_GOOGLE_CLIENT_SECRET }}
 
 jobs:
   # macOS builds are off for now: GitHub's macOS runners often queue for a

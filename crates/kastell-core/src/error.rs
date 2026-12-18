@@ -12,6 +12,11 @@ pub enum Error {
     #[error("authentication failed")]
     Unauthorized,
 
+    /// The separate sign-in for calendars and contacts (Google) no longer
+    /// works: it was revoked or ran out. The user signs in again.
+    #[error("the sign-in for calendars and contacts has expired")]
+    DavUnauthorized,
+
     /// The server wants a one-time code on top of the password (HTTP 402,
     /// Stalwart with two-factor authentication). Mail clients sign in with
     /// an app password instead.

@@ -112,6 +112,8 @@ pub struct Changes {
 pub struct DavClient {
     http: reqwest::Client,
     credentials: Credentials,
+    /// Send `If-None-Match: *` when creating a resource.
+    create_guard: bool,
 }
 
 /// One `<response>` of a multistatus answer.
@@ -215,7 +217,14 @@ fn escape(text: &str) -> String {
 
 impl DavClient {
     pub fn new(http: reqwest::Client, credentials: Credentials) -> Self {
-        Self { http, credentials }
+        Self { http, credentials, create_guard: true }
+    }
+
+    /// For servers that refuse `If-None-Match` (Google). New resources get
+    /// random names, so overwriting another one is not a real risk.
+    pub fn without_create_guard(mut self) -> Self {
+        self.create_guard = false;
+        self
     }
 
     async fn request(
@@ -394,7 +403,7 @@ impl DavClient {
             Kind::Contacts => "text/vcard; charset=utf-8",
         };
         let mut request = self.http.put(url.clone()).header("Content-Type", content_type).body(data);
-        if create {
+        if create && self.create_guard {
             request = request.header("If-None-Match", "*");
         }
         require_secure(url)?;
