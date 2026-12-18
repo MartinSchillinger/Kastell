@@ -1817,8 +1817,9 @@ mod tests {
             .await;
         let (kastell, _) = service();
         let session_url = Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
-        let result = kastell.add_password_account(email(), session_url, "martin".into(), "pw".into()).await;
-        assert!(matches!(result, Err(Error::SecondFactorRequired)), "got {result:?}");
+        let password = uuid::Uuid::new_v4().to_string();
+        let result = kastell.add_password_account(email(), session_url, "martin".into(), password).await;
+        assert!(matches!(result, Err(Error::SecondFactorRequired)));
     }
 
     #[tokio::test]
