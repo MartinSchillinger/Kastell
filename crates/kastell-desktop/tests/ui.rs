@@ -986,34 +986,73 @@ fn appearance_can_be_pinned(cx: &mut TestAppContext) {
     cx.update(|cx| assert_eq!(theme::appearance(cx), Appearance::System));
 }
 
-/// The account switcher at the top lists the accounts and opens one; the
-/// navigation bar holds mail and the settings.
+/// The sidebar lists every account with its folders below it; there is no
+/// account switcher any more. A folder starred on hover appears among the
+/// favorites at the top and opens from there; an account folds away.
 #[gpui_kit::test]
-fn switches_accounts_from_the_sidebar(cx: &mut TestAppContext) {
+fn sidebar_shows_accounts_with_folders_and_favorites(cx: &mut TestAppContext) {
     let Some((state, account)) = stalwart_account() else { return };
     let (window, main) = open_main_window_with(cx, state);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some()));
+    let inbox = cx.update(|cx| {
+        let entry = main.read(cx).accounts().iter().find(|e| e.account.id == account.id).unwrap().clone();
+        entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)).unwrap().clone()
+    });
+    let id = |name: String| gpui_kit::SharedString::from(name);
+    let row = id(format!("mailbox-{}-{}", account.id, inbox.id));
+    let favorite = id(format!("favorite-{}-{}", account.id, inbox.id));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("navigation").role(), Some(Role::Navigation));
-        assert!(window.find(gpui_kit::SharedString::from(format!("account-settings-{}", account.id))).visible());
-        assert!(window.try_find("account-menu").is_none());
-        window.click("account-switcher", cx);
-        window.render_frame(cx);
-        assert_eq!(window.find("account-menu").role(), Some(Role::Menu));
-        assert!(window.try_find("menu-add-account").is_none(), "accounts are added in the settings");
-        window.click(gpui_kit::SharedString::from(format!("switch-account-{}", account.id)), cx);
-        window.render_frame(cx);
-        assert!(window.try_find("account-menu").is_none(), "choosing an account closes the menu");
+        assert!(window.find(id(format!("account-settings-{}", account.id))).visible());
+        assert!(window.try_find("account-switcher").is_none(), "the account switcher is gone");
         assert_eq!(
-            window.find(gpui_kit::SharedString::from(format!("account-{}", account.id))).label(),
+            window.find(id(format!("account-{}", account.id))).label(),
             Some(account.email.to_string().as_str())
         );
+        assert!(window.try_find(row.clone()).is_some(), "the folders sit under their account");
+        assert!(window.try_find("favorites-empty").is_some(), "no favorites yet");
+        let star = id(format!("mailbox-star-{}-{}", account.id, inbox.id));
+        assert!(window.try_find(star.clone()).is_none(), "the star shows on hover only");
+        window.hover(row.clone(), cx);
+        window.render_frame(cx);
+        window.click(star, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("favorites-empty").is_none());
+        assert_eq!(window.find("favorites").role(), Some(Role::List));
+        assert!(window.try_find(favorite.clone()).is_some(), "the starred folder is a favorite");
     })
     .unwrap();
     cx.update(|cx| {
-        assert!(!main.read(cx).is_account_menu_open());
-        assert!(main.read(cx).mail_view().is_some(), "the inbox of the account opens");
+        assert!(kastell_desktop::sidebar_settings::sidebar_settings(cx).is_favorite(account.id, &inbox.id));
     });
+    // A click on the favorite opens the folder; the star there takes it out.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click(favorite.clone(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let view = main.read(cx).mail_view().expect("a folder is open").read(cx);
+        assert_eq!(view.mailbox_id(), inbox.id);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.hover(favorite.clone(), cx);
+        window.render_frame(cx);
+        window.click(id(format!("favorite-star-{}-{}", account.id, inbox.id)), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(favorite.clone()).is_none());
+        assert!(window.try_find("favorites-empty").is_some());
+        // The account folds its folders away and shows them again.
+        let header = id(format!("account-{}", account.id));
+        window.click(header.clone(), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(row.clone()).is_none(), "folded away");
+        window.click(header, cx);
+        window.render_frame(cx);
+        assert!(window.try_find(row.clone()).is_some(), "shown again");
+    })
+    .unwrap();
 }
 
 /// Contacts: create, find, edit, write to, complete as recipient, delete.
