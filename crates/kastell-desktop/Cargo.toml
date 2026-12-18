@@ -32,6 +32,7 @@ tracing-subscriber.workspace = true
 regex.workspace = true
 unic-langid.workspace = true
 url.workspace = true
+uuid.workspace = true
 cargo-packager-updater = "0.2.3"
 png = "0.18"
 

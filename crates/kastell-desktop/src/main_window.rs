@@ -13,7 +13,7 @@ use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
     IntoElement, MouseButton, ParentElement, Pixels, Render, Role, SharedString, Stateful, Styled, Subscription, Task,
-    TestSupportExt, Window, deferred, div, img, prelude::*, px,
+    TestSupportExt, Window, div, img, prelude::*, px,
 };
 use kastell_core::account::{Account, AccountId};
 use kastell_core::compose::Draft;
@@ -35,6 +35,7 @@ use crate::logging;
 use crate::mail_view::{DraggedThreads, MailView, MailViewEvent};
 use crate::notifications;
 use crate::share_folder::{ShareFolderEvent, ShareFolderView};
+use crate::sidebar_settings::{sidebar_settings, update_sidebar_settings};
 use crate::state::AppState;
 use crate::theme;
 use crate::toast;
@@ -100,7 +101,8 @@ pub struct Toast {
 pub struct MainWindow {
     accounts: Vec<AccountEntry>,
     selected: Option<(AccountId, String)>,
-    account_menu_open: bool,
+    /// The sidebar folder under the pointer, which shows its star.
+    hovered_folder: Option<SharedString>,
     mail_view: Option<(Entity<MailView>, Subscription)>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
     folder_dialog: Option<FolderDialog>,
@@ -233,7 +235,7 @@ impl MainWindow {
             _requests: requests.flatten(),
             accounts: Vec::new(),
             selected: None,
-            account_menu_open: false,
+            hovered_folder: None,
             mail_view: None,
             add_account: None,
             folder_dialog: None,
@@ -565,7 +567,6 @@ impl MainWindow {
             }
         }
         self.compose = None;
-        self.account_menu_open = false;
         self.settings_page = Some(page);
         cx.notify();
     }
@@ -576,6 +577,7 @@ impl MainWindow {
             tracing::error!(%error, "could not remove account");
         }
         tray::forget(id, cx);
+        update_sidebar_settings(cx, |settings| settings.forget_account(id));
         if self.selected.as_ref().is_some_and(|(account, _)| *account == id) {
             self.selected = None;
             self.mail_view = None;
@@ -1087,7 +1089,6 @@ impl MainWindow {
         self.section = Section::Calendar;
         self.settings_page = None;
         self.compose = None;
-        self.account_menu_open = false;
         let accounts: Vec<Account> = self.accounts.iter().map(|entry| entry.account.clone()).collect();
         let ids: Vec<AccountId> = accounts.iter().map(|a| a.id).collect();
         match &self.calendar {
@@ -1136,7 +1137,6 @@ impl MainWindow {
         self.section = Section::Contacts;
         self.settings_page = None;
         self.compose = None;
-        self.account_menu_open = false;
         let current = self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == account.id);
         if !current {
             let view = cx.new(|cx| ContactsView::new(account, window, cx));
@@ -1260,15 +1260,6 @@ impl MainWindow {
         self.accounts.iter().find(|e| Some(e.account.id) == selected).or_else(|| self.accounts.first())
     }
 
-    pub fn is_account_menu_open(&self) -> bool {
-        self.account_menu_open
-    }
-
-    pub fn toggle_account_menu(&mut self, cx: &mut Context<Self>) {
-        self.account_menu_open = !self.account_menu_open;
-        cx.notify();
-    }
-
     /// The inbox of an account, else its first folder.
     fn default_mailbox(&self, account_id: AccountId) -> Option<String> {
         let entry = self.accounts.iter().find(|e| e.account.id == account_id)?;
@@ -1299,7 +1290,6 @@ impl MainWindow {
 
     /// Shows the inbox (or first folder) of another account.
     pub fn switch_account(&mut self, account_id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        self.account_menu_open = false;
         let section = self.section;
         match self.default_mailbox(account_id) {
             Some(mailbox) => self.select_mailbox(account_id, mailbox, window, cx),
@@ -1380,92 +1370,224 @@ impl MainWindow {
             .child(settings)
     }
 
+    /// The folders of one account as a tree, under the account's heading.
     fn render_folders(&self, entry: &AccountEntry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
         let account_id = entry.account.id;
         let mut list = div()
-            .id("folders")
+            .id(SharedString::from(format!("folders-{account_id}")))
             .role(Role::Tree)
             .test_support()
-            .aria_label(t(cx, "sidebar-folders"))
+            .aria_label(t_args(cx, "sidebar-folders-of", &[("account", &entry.account.display_name)]))
             .flex()
             .flex_col()
             .gap_0p5();
-        let weak = cx.entity().downgrade();
         for (mailbox, depth) in kastell_core::jmap::mailbox_tree(&entry.mailboxes) {
-            let selected = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
-            let has_children = entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(mailbox.id.as_str()));
-            // Folders can be shared over JMAP, not from folders that are shared already.
-            let shareable = entry.account.is_jmap() && !entry.account.is_shared() && mailbox.may_share();
-            let menu_mailbox = (mailbox.id.clone(), mailbox.name.clone(), mailbox.role, has_children, shareable);
-            let mailbox_id = mailbox.id.clone();
-            // Folders that only hold others, such as IMAP's "Shared Folders",
-            // cannot be opened.
-            let readable = mailbox.may_read();
-            let unread = (mailbox.unread_emails > 0).then(|| {
-                let count = mailbox.unread_emails.to_string();
-                div()
-                    .id(SharedString::from(format!("unread-{account_id}-{}", mailbox.id)))
-                    .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
-                    .min_w(px(22.))
-                    .px_1p5()
-                    .rounded_full()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .flex()
-                    .justify_center()
-                    .when(selected, |el| el.bg(theme.background).text_color(theme.sidebar_accent_foreground))
-                    .when(!selected, |el| el.bg(theme.secondary).text_color(theme.muted_foreground))
-                    .child(count)
-            });
-            let icon_color = if selected { theme.sidebar_accent_foreground } else { theme.muted_foreground };
-            let drop_bg = theme.list_active;
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("mailbox-{account_id}-{}", mailbox.id)))
-                    .pressable(cx)
-                    .role(Role::TreeItem)
-                    .test_support()
-                    .aria_label(SharedString::from(mailbox.name.clone()))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .h(px(36.))
-                    .px_3()
-                    .rounded(theme.radius)
-                    .when(readable, |el| el.cursor_pointer())
-                    .when(!readable, |el| el.text_color(theme.muted_foreground))
-                    .when(selected, |el| {
-                        el.bg(theme.sidebar_accent)
-                            .text_color(theme.sidebar_accent_foreground)
-                            .font_weight(FontWeight::MEDIUM)
-                    })
-                    .when(!selected, |el| el.hover(|el| el.bg(theme.secondary)))
-                    .child(Icon::new(mailbox_icon(mailbox.role)).small().text_color(icon_color))
-                    .child(div().flex_1().min_w_0().truncate().child(mailbox.name.clone()))
-                    .children(unread)
-                    .drag_over::<DraggedThreads>(
-                        move |style, dragged, _, _| {
-                            if dragged.account == account_id { style.bg(drop_bg) } else { style }
-                        },
-                    )
-                    .on_drop(cx.listener({
-                        let mailbox_id = mailbox.id.clone();
-                        move |this, dragged: &DraggedThreads, _, cx| this.drop_threads(dragged, mailbox_id.clone(), cx)
-                    }))
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if readable {
-                            this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
-                        }
-                    }))
-                    .pl(px(12. + 16. * depth as f32))
-                    .context_menu({
-                        let weak = weak.clone();
-                        move |menu, _, cx| folder_menu(menu, &weak, account_id, &menu_mailbox, cx)
-                    }),
-            );
+            list = list.child(self.render_folder_row(entry, mailbox, Some(depth), cx));
         }
         list
+    }
+
+    /// The starred folders of all accounts, in the order they were starred.
+    /// Folders that are gone (or whose account is) are left out.
+    fn render_favorites(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let favorites = sidebar_settings(cx).favorites;
+        let rows: Vec<AnyElement> = favorites
+            .iter()
+            .filter_map(|favorite| {
+                let entry = self.accounts.iter().find(|e| e.account.id == favorite.account)?;
+                let mailbox = entry.mailboxes.iter().find(|m| m.id == favorite.mailbox)?;
+                Some(self.render_folder_row(entry, mailbox, None, cx))
+            })
+            .collect();
+        let content = if rows.is_empty() {
+            div()
+                .id("favorites-empty")
+                .test_support()
+                .role(Role::Paragraph)
+                .aria_label(t(cx, "sidebar-favorites-empty"))
+                .px_3()
+                .py_1()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(t(cx, "sidebar-favorites-empty"))
+                .into_any_element()
+        } else {
+            div()
+                .id("favorites")
+                .role(Role::List)
+                .test_support()
+                .aria_label(t(cx, "sidebar-favorites"))
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .children(rows)
+                .into_any_element()
+        };
+        div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-favorites"), cx)).child(content)
+    }
+
+    /// One folder in the sidebar: in the account's tree (with its depth) or
+    /// among the favorites. Hovering shows the star that adds the folder to
+    /// the favorites or takes it out again; mail can be dropped on it.
+    fn render_folder_row(
+        &self,
+        entry: &AccountEntry,
+        mailbox: &Mailbox,
+        depth: Option<usize>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let account_id = entry.account.id;
+        let in_favorites = depth.is_none();
+        let prefix = if in_favorites { "favorite" } else { "mailbox" };
+        let row_id = SharedString::from(format!("{prefix}-{account_id}-{}", mailbox.id));
+        let selected = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
+        let favorite = sidebar_settings(cx).is_favorite(account_id, &mailbox.id);
+        let hovered = self.hovered_folder.as_ref() == Some(&row_id);
+        let has_children = entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(mailbox.id.as_str()));
+        // Folders can be shared over JMAP, not from folders that are shared already.
+        let shareable = entry.account.is_jmap() && !entry.account.is_shared() && mailbox.may_share();
+        let menu_mailbox = FolderMenu {
+            id: mailbox.id.clone(),
+            name: mailbox.name.clone(),
+            role: mailbox.role,
+            has_children,
+            shareable,
+            favorite,
+        };
+        let mailbox_id = mailbox.id.clone();
+        // Folders that only hold others, such as IMAP's "Shared Folders",
+        // cannot be opened.
+        let readable = mailbox.may_read();
+        let unread = (mailbox.unread_emails > 0).then(|| {
+            let count = mailbox.unread_emails.to_string();
+            div()
+                .id(SharedString::from(format!("{prefix}-unread-{account_id}-{}", mailbox.id)))
+                .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
+                .min_w(px(22.))
+                .px_1p5()
+                .rounded_full()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .flex()
+                .justify_center()
+                .when(selected, |el| el.bg(theme.background).text_color(theme.sidebar_accent_foreground))
+                .when(!selected, |el| el.bg(theme.secondary).text_color(theme.muted_foreground))
+                .child(count)
+        });
+        // The star shows while the pointer is on the folder; in the tree a
+        // favorite keeps its filled star, so it can be told apart.
+        let star = (hovered || (favorite && !in_favorites)).then(|| {
+            let key = if favorite { "sidebar-favorite-remove" } else { "sidebar-favorite-add" };
+            let label = t_args(cx, key, &[("folder", &mailbox.name)]);
+            let (icon, color) =
+                if favorite { (IconName::StarFill, theme.warning) } else { (IconName::Star, theme.muted_foreground) };
+            let toggle_id = mailbox.id.clone();
+            div()
+                .id(SharedString::from(format!("{prefix}-star-{account_id}-{}", mailbox.id)))
+                .pressable(cx)
+                .role(Role::Button)
+                .test_support()
+                .aria_label(label.clone())
+                .flex_none()
+                .size(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.background))
+                .child(Icon::new(icon).small().text_color(color))
+                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_favorite(account_id, &toggle_id, cx);
+                }))
+        });
+        // Among the favorites the account is named when there are several.
+        let account_name = (in_favorites && self.accounts.len() > 1).then(|| {
+            div()
+                .flex_none()
+                .max_w(px(80.))
+                .truncate()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(entry.account.display_name.clone())
+        });
+        let label = if in_favorites {
+            t_args(cx, "sidebar-favorite-label", &[("folder", &mailbox.name), ("account", &entry.account.display_name)])
+        } else {
+            SharedString::from(mailbox.name.clone())
+        };
+        let icon_color = if selected { theme.sidebar_accent_foreground } else { theme.muted_foreground };
+        let drop_bg = theme.list_active;
+        let weak = cx.entity().downgrade();
+        let hover_key = row_id.clone();
+        div()
+            .id(row_id)
+            .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover_folder(&hover_key, *hovered, cx)))
+            .pressable(cx)
+            .role(if in_favorites { Role::ListItem } else { Role::TreeItem })
+            .test_support()
+            .aria_label(label)
+            .flex()
+            .items_center()
+            .gap_2()
+            .h(px(34.))
+            // In the tree the folders sit under the account's name.
+            .pl(px(depth.map_or(12., |depth| 28. + 16. * depth as f32)))
+            .pr_2()
+            .rounded(theme.radius)
+            .when(readable, |el| el.cursor_pointer())
+            .when(!readable, |el| el.text_color(theme.muted_foreground))
+            .when(selected, |el| {
+                el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground).font_weight(FontWeight::MEDIUM)
+            })
+            .when(!selected, |el| el.hover(|el| el.bg(theme.secondary)))
+            .child(Icon::new(mailbox_icon(mailbox.role)).small().text_color(icon_color))
+            .child(div().flex_1().min_w_0().truncate().child(mailbox.name.clone()))
+            .children(account_name)
+            .children(star)
+            .children(unread)
+            .drag_over::<DraggedThreads>(
+                move |style, dragged, _, _| {
+                    if dragged.account == account_id { style.bg(drop_bg) } else { style }
+                },
+            )
+            .on_drop(cx.listener({
+                let mailbox_id = mailbox.id.clone();
+                move |this, dragged: &DraggedThreads, _, cx| this.drop_threads(dragged, mailbox_id.clone(), cx)
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if readable {
+                    this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
+                }
+            }))
+            .context_menu(move |menu, _, cx| folder_menu(menu, &weak, account_id, &menu_mailbox, cx))
+            .into_any_element()
+    }
+
+    /// Remembers which sidebar folder the pointer is on, for its star.
+    pub fn hover_folder(&mut self, row: &SharedString, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.hovered_folder = Some(row.clone());
+        } else if self.hovered_folder.as_ref() == Some(row) {
+            self.hovered_folder = None;
+        }
+        cx.notify();
+    }
+
+    /// Adds a folder to the favorites at the top of the sidebar, or takes it out.
+    pub fn toggle_favorite(&mut self, account: AccountId, mailbox: &str, cx: &mut Context<Self>) {
+        update_sidebar_settings(cx, |settings| settings.toggle_favorite(account, mailbox));
+        cx.notify();
+    }
+
+    /// Shows or hides the folders of an account in the sidebar.
+    pub fn toggle_account_folders(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        update_sidebar_settings(cx, |settings| settings.toggle_collapsed(account));
+        cx.notify();
     }
 
     pub fn folder_dialog(&self) -> Option<&FolderDialog> {
@@ -1774,88 +1896,11 @@ impl MainWindow {
             .child(switcher)
     }
 
-    fn render_account_menu(&self, current: AccountId, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme();
-        let mut menu = div()
-            .id("account-menu")
-            .role(Role::Menu)
-            .test_support()
-            .aria_label(t(cx, "sidebar-switch-account"))
-            .flex()
-            .flex_col()
-            .gap_0p5()
-            .p_1()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .shadow_lg()
-            // A click anywhere else closes the menu.
-            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
-                this.account_menu_open = false;
-                cx.notify();
-            }));
-        for entry in &self.accounts {
-            let id = entry.account.id;
-            menu = menu.child(
-                div()
-                    .id(SharedString::from(format!("switch-account-{id}")))
-                    .pressable(cx)
-                    .role(Role::MenuItem)
-                    .test_support()
-                    .aria_label(account_label(&entry.account, cx))
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.accent))
-                    .when(id == current, |el| el.bg(theme.accent))
-                    .child(account_row(&entry.account, cx))
-                    .on_click(cx.listener(move |this, _, window, cx| this.switch_account(id, window, cx))),
-            );
-        }
-        menu
-    }
-
-    /// The button at the top of the sidebar that shows the current account
-    /// and opens the list of all accounts.
-    fn render_account_switcher(&self, entry: &AccountEntry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let theme = cx.theme().clone();
-        let menu = self.account_menu_open.then(|| self.render_account_menu(entry.account.id, cx));
-        div()
-            .relative()
-            .child(
-                div()
-                    .id("account-switcher")
-                    .pressable(cx)
-                    .role(Role::Button)
-                    .test_support()
-                    .aria_label(t(cx, "sidebar-switch-account"))
-                    .aria_expanded(self.account_menu_open)
-                    .rounded(theme.radius_lg)
-                    .border_1()
-                    .border_color(theme.border)
-                    .bg(theme.background)
-                    .cursor_pointer()
-                    .hover(|el| el.bg(theme.secondary))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .child(div().flex_1().min_w_0().child(account_row(&entry.account, cx)))
-                            .child(
-                                Icon::new(IconName::ChevronsUpDown).small().text_color(theme.muted_foreground).mr_2(),
-                            ),
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_account_menu(cx))),
-            )
-            .children(menu.map(|menu| deferred(div().absolute().top_full().left_0().right_0().mt_1().child(menu))))
-    }
-
-    /// The accounts with their unread count. Accounts are added in the
-    /// settings (or on the welcome page).
+    /// Every account with its folders below it. A click on the account folds
+    /// its folders away or shows them again.
     fn render_accounts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
-        let current = self.current_entry().map(|e| e.account.id);
+        let settings = sidebar_settings(cx);
         let mut list = div()
             .id("accounts")
             .role(Role::List)
@@ -1863,54 +1908,54 @@ impl MainWindow {
             .aria_label(t(cx, "sidebar-accounts"))
             .flex()
             .flex_col()
-            .gap_0p5();
+            .gap_1();
         for entry in &self.accounts {
             let id = entry.account.id;
             let email = account_label(&entry.account, cx).to_string();
-            let unread = entry
-                .mailboxes
-                .iter()
-                .find(|m| m.role == Some(MailboxRole::Inbox))
+            let expanded = !settings.is_collapsed(id);
+            // Folded away, the account shows the unread mail of its inbox.
+            let unread = (!expanded)
+                .then(|| entry.mailboxes.iter().find(|m| m.role == Some(MailboxRole::Inbox)))
+                .flatten()
                 .map(|m| m.unread_emails)
                 .filter(|n| *n > 0)
                 .map(|n| div().text_xs().text_color(theme.muted_foreground).child(n.to_string()));
-            let selected = current == Some(id);
-            list = list.child(
-                div()
-                    .id(SharedString::from(format!("account-{id}")))
-                    .pressable(cx)
-                    .role(Role::ListItem)
-                    .test_support()
-                    .aria_label(SharedString::from(email.clone()))
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .h(px(32.))
-                    .px_3()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .when(selected, |el| el.font_weight(FontWeight::MEDIUM))
-                    .hover(|el| el.bg(theme.secondary))
-                    .child(div().size(px(8.)).flex_none().rounded_full().bg(theme::avatar_color(&theme, &email)))
-                    .child(div().flex_1().min_w_0().truncate().child(entry.account.display_name.clone()))
-                    .children(unread)
-                    .on_click(cx.listener(move |this, _, window, cx| this.switch_account(id, window, cx))),
-            );
+            let chevron = if expanded { IconName::ChevronDown } else { IconName::ChevronRight };
+            let header = div()
+                .id(SharedString::from(format!("account-{id}")))
+                .pressable(cx)
+                .role(Role::Button)
+                .test_support()
+                .aria_label(SharedString::from(email.clone()))
+                .aria_expanded(expanded)
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(30.))
+                .px_2()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .font_weight(FontWeight::SEMIBOLD)
+                .hover(|el| el.bg(theme.secondary))
+                .child(Icon::new(chevron).small().text_color(theme.muted_foreground))
+                .child(div().size(px(8.)).flex_none().rounded_full().bg(theme::avatar_color(&theme, &email)))
+                .child(div().flex_1().min_w_0().truncate().child(entry.account.display_name.clone()))
+                .children(unread)
+                .tooltip({
+                    let email = SharedString::from(email.clone());
+                    move |window, cx| gpui_kit::component::tooltip::Tooltip::new(email.clone()).build(window, cx)
+                })
+                .on_click(cx.listener(move |this, _, _, cx| this.toggle_account_folders(id, cx)));
+            let folders = expanded.then(|| self.render_folders(entry, cx));
+            list = list.child(div().flex().flex_col().gap_0p5().child(header).children(folders));
         }
         div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(list)
     }
 
+    /// The mail sidebar: "New message", the favorite folders, and every
+    /// account with its folders.
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let current = self.current_entry().cloned();
-        let switcher = current.as_ref().map(|entry| self.render_account_switcher(entry, cx));
-        let folders = current.as_ref().map(|entry| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(section_label(t(cx, "sidebar-folders"), cx))
-                .child(self.render_folders(entry, cx))
-        });
+        let favorites = (!self.accounts.is_empty()).then(|| self.render_favorites(cx));
         let accounts = (!self.accounts.is_empty()).then(|| self.render_accounts(cx));
         let appearance = Self::render_appearance(cx);
         let theme = cx.theme().clone();
@@ -1929,7 +1974,6 @@ impl MainWindow {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .child(div().px_2().pt_1().text_lg().font_weight(FontWeight::BOLD).child(t(cx, "app-title")))
-            .children(switcher)
             .child(
                 Button::new("compose-button")
                     .primary()
@@ -1949,7 +1993,7 @@ impl MainWindow {
                     .flex()
                     .flex_col()
                     .gap_5()
-                    .children(folders)
+                    .children(favorites)
                     .children(accounts),
             )
             .child(div().pt_3().border_t_1().border_color(theme.sidebar_border).child(appearance))
@@ -2453,6 +2497,16 @@ pub struct FolderDialog {
     _subscription: Option<Subscription>,
 }
 
+/// What the context menu of a folder needs to know about it.
+struct FolderMenu {
+    id: String,
+    name: String,
+    role: Option<MailboxRole>,
+    has_children: bool,
+    shareable: bool,
+    favorite: bool,
+}
+
 /// The context menu of a folder in the sidebar. Folders with a role
 /// (inbox, trash, …) cannot be renamed or deleted; a folder with
 /// subfolders cannot be deleted.
@@ -2460,9 +2514,18 @@ fn folder_menu(
     menu: PopupMenu,
     view: &gpui_kit::WeakEntity<MainWindow>,
     account: AccountId,
-    (id, name, role, has_children, shareable): &(String, String, Option<MailboxRole>, bool, bool),
+    folder: &FolderMenu,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
+    let FolderMenu { id, name, role, has_children, shareable, favorite } = folder;
+    let star = {
+        let (view, id) = (view.clone(), id.clone());
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| this.toggle_favorite(account, &id, cx)).ok();
+        }
+    };
+    let (star_key, star_icon) =
+        if *favorite { ("folder-favorite-remove", IconName::StarOff) } else { ("folder-favorite-add", IconName::Star) };
     let share = {
         let (view, id) = (view.clone(), id.clone());
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -2503,6 +2566,7 @@ fn folder_menu(
             menu.item(PopupMenuItem::new(t(cx, "folder-share")).icon(Icon::new(IconName::Users)).on_click(share))
         })
         .separator()
+        .item(PopupMenuItem::new(t(cx, star_key)).icon(Icon::new(star_icon)).on_click(star))
         .item(PopupMenuItem::new(t(cx, "folder-mark-read")).icon(Icon::new(IconName::MailOpen)).on_click(read))
         .separator()
         .item(
@@ -2594,27 +2658,6 @@ pub fn avatar(name: &str, key: &str, size: Pixels, cx: &App) -> Div {
         .text_size(size * 0.38)
         .font_weight(FontWeight::SEMIBOLD)
         .child(theme::initials(name))
-}
-
-/// Avatar, name and address of an account.
-fn account_row(account: &Account, cx: &App) -> impl IntoElement {
-    let theme = cx.theme();
-    let email = account_label(account, cx);
-    div()
-        .flex()
-        .items_center()
-        .gap_2()
-        .p_1p5()
-        .min_w_0()
-        .child(avatar(&account.display_name, &email, px(32.), cx))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .min_w_0()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).truncate().child(account.display_name.clone()))
-                .child(div().text_xs().text_color(theme.muted_foreground).truncate().child(email)),
-        )
 }
 
 /// How an account is named where its address would be: folders someone

@@ -29,6 +29,7 @@ pub mod notifications;
 pub mod reader;
 pub mod security_settings;
 pub mod share_folder;
+pub mod sidebar_settings;
 pub mod state;
 pub mod theme;
 pub mod toast;
@@ -52,6 +53,7 @@ pub fn init(cx: &mut App, state: state::AppState) {
     gpui_kit::init(cx);
     cx.set_global(theme::AppearanceSetting::load(theme::AppearanceSetting::default_path()));
     cx.set_global(list_settings::ListSettings::load(list_settings::ListSettings::default_path()));
+    cx.set_global(sidebar_settings::SidebarSettings::load(sidebar_settings::SidebarSettings::default_path()));
     cx.set_global(calendar_settings::CalendarSettings::load(calendar_settings::CalendarSettings::default_path()));
     if !cx.has_global::<logging::LogSettings>() {
         cx.set_global(logging::LogSettings::load(logging::LogSettings::default_path()));
