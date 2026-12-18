@@ -2884,6 +2884,90 @@ fn list_view_options_filter_and_regroup(cx: &mut TestAppContext) {
     });
 }
 
+/// A long folder shows its first page, and the next one below once the
+/// end of the list is reached.
+#[gpui_kit::test]
+fn loads_older_conversations_at_the_end_of_the_list(cx: &mut TestAppContext) {
+    use kastell_desktop::mail_view::{Older, PAGE_SIZE};
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let core = state.core.clone();
+    let count = PAGE_SIZE + 5;
+    let folder = futures_block_on(state.run({
+        let (account, tag) = (account.clone(), tag.clone());
+        async move {
+            let client = core.connect(&account).await.unwrap();
+            let mail = client.mail_account_id().unwrap().to_owned();
+            let caps = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"];
+            let create = serde_json::json!({"accountId": mail, "create": {"m": {"name": format!("Lang {tag}")}}});
+            let call = kastell_core::jmap::MethodCall("Mailbox/set".into(), create, "m".into());
+            let responses = client.call(&caps, &[call]).await.unwrap();
+            let folder = responses[0].1["created"]["m"]["id"].as_str().unwrap().to_owned();
+            let start = jiff::Timestamp::now();
+            let emails: serde_json::Map<String, serde_json::Value> = (0..count)
+                .map(|i| {
+                    let received = start - jiff::SignedDuration::from_mins(i as i64);
+                    (
+                        format!("e{i}"),
+                        serde_json::json!({
+                            "mailboxIds": {folder.clone(): true},
+                            "from": [{"email": "alt@kastell.test"}],
+                            "subject": format!("Nummer {i} {tag}"),
+                            "receivedAt": received.to_string(),
+                            "bodyStructure": {"type": "text/plain", "partId": "1"},
+                            "bodyValues": {"1": {"value": "alt"}}
+                        }),
+                    )
+                })
+                .collect();
+            let call = kastell_core::jmap::MethodCall(
+                "Email/set".into(),
+                serde_json::json!({"accountId": mail, "create": emails}),
+                "c".into(),
+            );
+            client.call(&caps, &[call]).await.unwrap();
+            core.sync_mailboxes(&account).await.unwrap();
+            folder
+        }
+    }));
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{folder}", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).is_loading()));
+    let first = cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        assert_eq!(view.listing().len(), PAGE_SIZE);
+        assert_eq!(view.older(), Older::Maybe);
+        gpui_kit::SharedString::from(format!("thread-{}", view.listing()[0].email.thread_id))
+    });
+
+    // Scrolled to the end, the list loads the next page by itself.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(gpui_kit::px(0.), gpui_kit::px(-100_000.)));
+        window.scroll(first.clone(), down, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("list-older").role(), Some(Role::Button));
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).older() == Older::None));
+    cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        assert_eq!(view.listing().len(), count, "the older ones come below");
+        assert_eq!(view.older(), Older::None);
+        let last = view.listing().last().unwrap().email.subject.clone().unwrap_or_default();
+        assert_eq!(last, format!("Nummer {} {tag}", count - 1), "newest first, the oldest at the end");
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("list-older").is_none(), "nothing more to load");
+    })
+    .unwrap();
+}
+
 /// Attachments in the reader: open writes a temporary copy for the system
 /// app, save writes the chosen file; both are buttons with a label.
 #[gpui_kit::test]

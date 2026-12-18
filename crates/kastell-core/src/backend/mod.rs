@@ -73,6 +73,24 @@ pub trait MailBackend: Send + Sync {
         limit: usize,
     ) -> BoxFuture<'a, Result<EmailPage>>;
 
+    /// Like [`Self::list`], from `position` on: the next page of a list
+    /// that is scrolled further down.
+    fn list_from<'a>(
+        &'a self,
+        mailbox_id: &'a str,
+        options: &'a ListOptions,
+        position: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<EmailPage>> {
+        Box::pin(async move {
+            let mut page = self.list(mailbox_id, options, position + limit).await?;
+            page.emails.drain(..position.min(page.emails.len()));
+            page.thread_sizes.retain(|thread, _| page.emails.iter().any(|e| &e.thread_id == thread));
+            page.position = position as u64;
+            Ok(page)
+        })
+    }
+
     /// Searches the whole account, newest conversations first.
     fn search<'a>(&'a self, text: &'a str, limit: usize) -> BoxFuture<'a, Result<EmailPage>>;
 
@@ -81,6 +99,13 @@ pub trait MailBackend: Send + Sync {
 
     /// Messages with their bodies. Missing ones are left out.
     fn emails_with_bodies<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Email>>>;
+
+    /// Messages for the local search index, each with whether it came
+    /// whole. Backends may leave large messages incomplete (attachments),
+    /// as long as their text is there. Missing ones are left out.
+    fn emails_for_index<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<Vec<(Email, bool)>>> {
+        Box::pin(async move { Ok(self.emails_with_bodies(ids).await?.into_iter().map(|e| (e, true)).collect()) })
+    }
 
     /// The messages of conversations, as summaries, oldest first.
     fn thread_members<'a>(&'a self, thread_ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Email>>>;

@@ -464,6 +464,41 @@ impl Kastell {
             .collect())
     }
 
+    /// The cached conversation with all its bodies, for showing it at once
+    /// while [`Self::open_thread`] asks the server. Empty if any message of
+    /// it is only known by its summary.
+    pub fn cached_thread(&self, account: AccountId, thread_id: &str) -> Result<Vec<Email>> {
+        self.store().thread(account, thread_id)
+    }
+
+    /// The next page of a mailbox listing, from `position` on, for a list
+    /// scrolled to its end. The default listing keeps it in the cache.
+    pub async fn list_more(
+        &self,
+        account: &Account,
+        mailbox_id: &str,
+        options: crate::list_view::ListOptions,
+        position: usize,
+        limit: usize,
+    ) -> Result<Vec<ListingEntry>> {
+        let page = self.mail(account).await?.list_from(mailbox_id, &options, position, limit).await?;
+        let store = self.store();
+        if options.is_default() {
+            store.save_page(account.id, mailbox_id, &page)?;
+        } else {
+            store.save_emails(account.id, &page.emails, false)?;
+        }
+        Ok(page
+            .emails
+            .into_iter()
+            .map(|email| {
+                let thread_size =
+                    if options.grouped { page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1) } else { 1 };
+                ListingEntry { email, thread_size }
+            })
+            .collect())
+    }
+
     /// Loads a conversation with bodies. Falls back to the cache when the
     /// server cannot be reached.
     pub async fn open_thread(&self, account: &Account, thread_id: &str) -> Result<Vec<Email>> {
@@ -701,9 +736,14 @@ impl Kastell {
                 if ids.is_empty() {
                     break;
                 }
-                let emails = mail.emails_with_bodies(&ids).await?;
+                let fetched = mail.emails_for_index(&ids).await?;
+                let (whole, partial): (Vec<_>, Vec<_>) = fetched.into_iter().partition(|(_, whole)| *whole);
+                let whole: Vec<Email> = whole.into_iter().map(|(email, _)| email).collect();
+                let partial: Vec<Email> = partial.into_iter().map(|(email, _)| email).collect();
                 let store = self.store();
-                store.save_emails(account.id, &emails, true)?;
+                store.save_emails(account.id, &whole, true)?;
+                store.save_indexed_emails(account.id, &partial)?;
+                let emails: Vec<&Email> = whole.iter().chain(&partial).collect();
                 // Messages gone from the server do not come back: forget them,
                 // or they would be asked for again and again.
                 let missing: Vec<String> =

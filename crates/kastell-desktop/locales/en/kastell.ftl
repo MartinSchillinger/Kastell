@@ -47,6 +47,8 @@ error-account = { $account }: { $details }
 error-offline = The server cannot be reached. Please check your internet connection.
 
 list-loading = Loading messages …
+list-older = Load older messages
+list-older-loading = Loading older messages …
 list-empty = No messages in this folder.
 list-no-subject = (No subject)
 list-thread-count = { $count } messages

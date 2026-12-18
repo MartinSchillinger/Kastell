@@ -1,7 +1,10 @@
 //! IMAP as a [`MailBackend`] (RFC 9051 / RFC 3501 with CONDSTORE, MOVE,
 //! UIDPLUS and SPECIAL-USE where the server offers them).
 //!
-//! One connection per account, used for one command at a time. Ids are
+//! Two connections per account, each used for one command at a time: one
+//! for what the user waits for (lists, conversations, actions) and one for
+//! background work (folder counts, sync, the search index), so that a click
+//! never queues behind a long background fetch. Ids are
 //! made from folder, UIDVALIDITY and UID ([`convert::MessageRef`]);
 //! conversations are grouped by the first message id in `References`.
 //! Sending goes over SMTP ([`smtp`]); the copy for the sent folder is
@@ -24,7 +27,7 @@ use serde::{Deserialize, Serialize};
 
 use connection::{Connection, Fetched};
 pub use connection::{ImapAuth, ImapConfig};
-use convert::{MessageRef, email_from_raw, parse_blob_id, part_content, quote, uid_set};
+use convert::{MessageRef, email_from_raw, keyword_for_flag, parse_blob_id, part_content, quote, uid_set};
 
 use super::{Capabilities, MailBackend};
 use crate::compose::Draft;
@@ -33,9 +36,17 @@ use crate::jmap::{Address, Email, EmailChanges, EmailPage, Identity, Mailbox, Ma
 use crate::list_view::{ListOptions, QuickFilter};
 use crate::{Error, Result};
 
-/// How much of a message is fetched for list entries: enough for the
-/// headers and a preview.
-const SUMMARY_BYTES: u32 = 16 * 1024;
+/// How much of the text is fetched for list entries, besides the header
+/// fields they need: enough for the preview.
+const PREVIEW_BYTES: u32 = 4 * 1024;
+
+/// How much of a message the search index fetches. Smaller messages come
+/// whole (and can be shown from the cache); of larger ones, mostly made
+/// of attachments, the beginning holds the text.
+const INDEX_BYTES: u32 = 256 * 1024;
+
+/// The most summaries a connection keeps per folder.
+const MAX_SUMMARIES: usize = 20_000;
 
 /// After this long without a command, the connection is checked first.
 const IDLE_CHECK: std::time::Duration = std::time::Duration::from_secs(120);
@@ -51,6 +62,9 @@ pub struct ImapBackend {
     /// The connection, opened on first use and again after errors. Shared
     /// with sends that are held back.
     connection: Arc<tokio::sync::Mutex<Option<Connection>>>,
+    /// The connection for background work: sync, folder counts, the
+    /// search index.
+    background: tokio::sync::Mutex<Option<Connection>>,
     /// Attachments uploaded for drafts, until the draft is saved or sent:
     /// IMAP has no place for loose files. Kept for this session only.
     uploads: std::sync::Mutex<HashMap<String, Vec<u8>>>,
@@ -77,6 +91,7 @@ impl ImapBackend {
         Self {
             config,
             connection: Arc::new(tokio::sync::Mutex::new(None)),
+            background: tokio::sync::Mutex::new(None),
             uploads: std::sync::Mutex::new(HashMap::new()),
             pending: Arc::default(),
         }
@@ -97,6 +112,10 @@ impl ImapBackend {
 
     async fn connection(&self) -> Result<tokio::sync::MutexGuard<'_, Option<Connection>>> {
         lock_connection(&self.connection, &self.config).await
+    }
+
+    async fn background_connection(&self) -> Result<tokio::sync::MutexGuard<'_, Option<Connection>>> {
+        lock_connection(&self.background, &self.config).await
     }
 
     /// The files of a draft's attachments.
@@ -260,8 +279,11 @@ impl Delivery {
 /// it broke, so the next call opens a new one.
 macro_rules! on_connection {
     ($self:ident, $c:ident => $body:expr) => {
+        on_connection!($self.connection(), $c => $body)
+    };
+    ($connection:expr, $c:ident => $body:expr) => {
         async move {
-            let mut guard = $self.connection().await?;
+            let mut guard = $connection.await?;
             let $c = guard.as_mut().expect("connected");
             let result = $body.await;
             if $c.is_broken() {
@@ -270,6 +292,13 @@ macro_rules! on_connection {
             result
         }
         .boxed()
+    };
+}
+
+/// Like [`on_connection`], on the connection for background work.
+macro_rules! on_background {
+    ($self:ident, $c:ident => $body:expr) => {
+        on_connection!($self.background_connection(), $c => $body)
     };
 }
 
@@ -294,6 +323,8 @@ type SyncState = BTreeMap<String, FolderState>;
 impl Connection {
     /// All folders with their message counts.
     async fn mailboxes(&mut self) -> Result<Vec<Mailbox>> {
+        // Folders may have been changed on the other connection.
+        self.forget_folders();
         let names = self.list().await?;
         let known: BTreeSet<&str> = names.iter().map(|n| n.name.as_str()).collect();
         let mut mailboxes = Vec::new();
@@ -329,22 +360,65 @@ impl Connection {
         Ok(mailboxes)
     }
 
-    /// Summaries (or whole messages) of some UIDs of the selected folder.
+    /// Summaries (or whole messages) of some UIDs of a folder. Summaries
+    /// fetched before are only brought up to date with their flags.
     async fn fetch_emails(&mut self, mailbox: &str, uids: &[u32], bodies: bool) -> Result<Vec<Email>> {
         if uids.is_empty() {
             return Ok(Vec::new());
         }
         let selected = self.select(mailbox).await?;
-        let fetched =
-            self.fetch(&uid_set(uids.iter().copied()), if bodies { None } else { Some(SUMMARY_BYTES) }).await?;
-        Ok(fetched
-            .into_iter()
-            .map(|f| {
-                let message =
-                    MessageRef { mailbox: mailbox.to_owned(), uid_validity: selected.uid_validity, uid: f.uid };
-                email_from_raw(&message, &f.raw, &f.meta(), bodies)
-            })
-            .collect())
+        let message = |uid: u32| MessageRef { mailbox: mailbox.to_owned(), uid_validity: selected.uid_validity, uid };
+        if bodies {
+            let fetched = self.fetch(&uid_set(uids.iter().copied()), None).await?;
+            return Ok(fetched.into_iter().map(|f| email_from_raw(&message(f.uid), &f.raw, &f.meta(), true)).collect());
+        }
+        let cache = self.summaries.entry(mailbox.to_owned()).or_default();
+        if cache.uid_validity != selected.uid_validity || cache.emails.len() > MAX_SUMMARIES {
+            *cache = connection::Summaries { uid_validity: selected.uid_validity, ..Default::default() };
+        }
+        let (known, missing): (Vec<u32>, Vec<u32>) = uids.iter().partition(|uid| cache.emails.contains_key(uid));
+        let mut emails = Vec::with_capacity(uids.len());
+        if !known.is_empty() {
+            let flags = self.fetch_flags(&uid_set(known.iter().copied())).await?;
+            let cache = self.summaries.entry(mailbox.to_owned()).or_default();
+            let present: BTreeSet<u32> = flags.iter().map(|(uid, _)| *uid).collect();
+            for (uid, flags) in flags {
+                if let Some(email) = cache.emails.get_mut(&uid) {
+                    email.keywords = flags.iter().filter_map(|f| keyword_for_flag(f)).map(|k| (k, true)).collect();
+                    emails.push(email.clone());
+                }
+            }
+            // Gone from the server meanwhile.
+            for uid in known.iter().filter(|uid| !present.contains(uid)) {
+                cache.emails.remove(uid);
+            }
+        }
+        if !missing.is_empty() {
+            let fetched = self.fetch_summaries(&uid_set(missing.iter().copied()), PREVIEW_BYTES).await?;
+            let cache = self.summaries.entry(mailbox.to_owned()).or_default();
+            for f in fetched {
+                let email = email_from_raw(&message(f.uid), &f.raw, &f.meta(), false);
+                cache.emails.insert(f.uid, email.clone());
+                emails.push(email);
+            }
+        }
+        Ok(emails)
+    }
+
+    /// Messages for the search index: whole if they are small, otherwise
+    /// their beginning, which holds the text. Each comes with whether it
+    /// is whole.
+    async fn fetch_for_index(&mut self, ids: &[String]) -> Result<Vec<(Email, bool)>> {
+        let mut emails = Vec::new();
+        for (mailbox, uids) in by_folder(ids) {
+            let selected = self.select(&mailbox).await?;
+            for f in self.fetch(&uid_set(uids.iter().copied()), Some(INDEX_BYTES)).await? {
+                let message = MessageRef { mailbox: mailbox.clone(), uid_validity: selected.uid_validity, uid: f.uid };
+                let whole = f.raw.len() as u64 >= f.size;
+                emails.push((email_from_raw(&message, &f.raw, &f.meta(), true), whole));
+            }
+        }
+        Ok(emails)
     }
 
     /// Stores a message in a folder and returns its id. The new UID is
@@ -380,9 +454,24 @@ impl Connection {
     async fn conversation(&mut self, root: &str, bodies: bool) -> Result<Vec<Email>> {
         let id = quote(root);
         let criteria = format!("OR HEADER Message-ID {id} HEADER References {id}");
+        let names = self.list().await?;
+        // Gmail: look only in the folders (labels) the conversation has,
+        // instead of in each of the many labels.
+        let folders = match self.gmail_folders(&names, root, &criteria).await {
+            Ok(folders) => folders,
+            Err(error) => {
+                tracing::debug!(%error, "Gmail labels not available, searching every folder");
+                None
+            }
+        };
+        // Gmail's own search finds the message by its id more reliably.
+        let criteria = match &folders {
+            Some(_) => format!("OR X-GM-RAW {} {criteria}", quote(&format!("rfc822msgid:{root}"))),
+            None => criteria,
+        };
         let mut found = Vec::new();
-        for name in self.list().await? {
-            if !name.selectable {
+        for name in names {
+            if !name.selectable || folders.as_ref().is_some_and(|f| !f.contains(&name.name)) {
                 continue;
             }
             let uids = self.search(&name.name, &criteria).await?;
@@ -394,7 +483,7 @@ impl Connection {
         // A conversation someone opens has messages, so nothing found
         // means looking through the headers here.
         if found.is_empty() {
-            found = self.indexed_conversation(root).await?;
+            found = self.indexed_conversation(root, folders.as_ref()).await?;
         }
         let mut emails = Vec::new();
         for (mailbox, uids) in found {
@@ -404,12 +493,42 @@ impl Connection {
         Ok(emails)
     }
 
+    /// The folders that hold messages of a conversation on Gmail, from the
+    /// labels of its messages in "All Mail": `None` if the server is not
+    /// Gmail or the conversation isn't found there.
+    async fn gmail_folders(
+        &mut self,
+        names: &[connection::Name],
+        root: &str,
+        criteria: &str,
+    ) -> Result<Option<BTreeSet<String>>> {
+        if !self.has("X-GM-EXT-1") {
+            return Ok(None);
+        }
+        let Some(all) = names.iter().find(|n| n.role == Some(MailboxRole::All) && n.selectable) else {
+            return Ok(None);
+        };
+        let all = all.name.clone();
+        let raw = quote(&format!("rfc822msgid:{root}"));
+        let uids = self.search(&all, &format!("OR X-GM-RAW {raw} {criteria}")).await?;
+        if uids.is_empty() {
+            return Ok(None);
+        }
+        let labels = self.gmail_labels(&uid_set(uids)).await?;
+        Ok(Some(gmail_label_folders(names, &all, &labels)))
+    }
+
     /// The messages of a conversation per folder, from the thread index,
     /// which is first brought up to date with the messages added since.
-    async fn indexed_conversation(&mut self, root: &str) -> Result<Vec<(String, Vec<u32>)>> {
+    /// Only `folders` are looked through, if given.
+    async fn indexed_conversation(
+        &mut self,
+        root: &str,
+        folders: Option<&BTreeSet<String>>,
+    ) -> Result<Vec<(String, Vec<u32>)>> {
         let mut found = Vec::new();
         for name in self.list().await? {
-            if !name.selectable {
+            if !name.selectable || folders.is_some_and(|f| !f.contains(&name.name)) {
                 continue;
             }
             let selected = self.select(&name.name).await?;
@@ -453,7 +572,7 @@ impl Connection {
         let mut uids = self.search(mailbox, criteria).await?;
         let total = uids.len() as u64;
         uids.sort_unstable_by(|a, b| b.cmp(a));
-        let window = if grouped { (limit * 3).min(1000) } else { limit };
+        let window = if grouped { (limit * 3).min(3000) } else { limit };
         uids.truncate(window);
         let mut emails = self.fetch_emails(mailbox, &uids, false).await?;
         emails.sort_by(|a, b| b.received_at.cmp(&a.received_at));
@@ -571,6 +690,31 @@ fn group(emails: Vec<Email>, limit: usize, grouped: bool, total: u64) -> EmailPa
     EmailPage { emails: listed, thread_sizes, position: 0, total: Some(total), query_state: String::new() }
 }
 
+/// The folders of Gmail labels: "All Mail" and those of the labels, such
+/// as the inbox for `\\Inbox` or a folder named like a label of the user.
+fn gmail_label_folders(names: &[connection::Name], all: &str, labels: &[String]) -> BTreeSet<String> {
+    let mut folders = BTreeSet::from([all.to_owned()]);
+    for label in labels {
+        let role = match label.to_ascii_lowercase().as_str() {
+            "\\inbox" => Some(MailboxRole::Inbox),
+            "\\sent" => Some(MailboxRole::Sent),
+            "\\draft" | "\\drafts" => Some(MailboxRole::Drafts),
+            "\\starred" | "\\flagged" => Some(MailboxRole::Flagged),
+            _ => None,
+        };
+        let important = label.eq_ignore_ascii_case("\\Important");
+        let folder = names.iter().find(|n| match role {
+            Some(role) => n.role == Some(role),
+            None if important => n.important,
+            None => n.name == *label,
+        });
+        if let Some(folder) = folder {
+            folders.insert(folder.name.clone());
+        }
+    }
+    folders
+}
+
 /// The messages among `ids`, grouped by folder.
 fn by_folder<'a>(ids: impl IntoIterator<Item = &'a String>) -> HashMap<String, Vec<u32>> {
     let mut folders: HashMap<String, Vec<u32>> = HashMap::new();
@@ -593,7 +737,7 @@ impl MailBackend for ImapBackend {
     }
 
     fn mailboxes(&self) -> BoxFuture<'_, Result<Vec<Mailbox>>> {
-        on_connection!(self, c => c.mailboxes())
+        on_background!(self, c => c.mailboxes())
     }
 
     fn create_mailbox<'a>(&'a self, name: &'a str, parent_id: Option<&'a str>) -> BoxFuture<'a, Result<String>> {
@@ -694,6 +838,10 @@ impl MailBackend for ImapBackend {
         })
     }
 
+    fn emails_for_index<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<Vec<(Email, bool)>>> {
+        on_background!(self, c => c.fetch_for_index(ids))
+    }
+
     fn thread_members<'a>(&'a self, thread_ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Email>>> {
         on_connection!(self, c => async {
                 let mut emails = Vec::new();
@@ -764,11 +912,11 @@ impl MailBackend for ImapBackend {
     }
 
     fn mail_state(&self) -> BoxFuture<'_, Result<String>> {
-        on_connection!(self, c => async { Ok(serde_json::to_string(&c.sync_state().await?)?) })
+        on_background!(self, c => async { Ok(serde_json::to_string(&c.sync_state().await?)?) })
     }
 
     fn mail_changes<'a>(&'a self, state: &'a str, max: u64) -> BoxFuture<'a, Result<Option<EmailChanges>>> {
-        on_connection!(self, c => async {
+        on_background!(self, c => async {
                 let Ok(since) = serde_json::from_str::<SyncState>(state) else { return Ok(None) };
                 c.changes(&since, max).await
         })
@@ -921,6 +1069,29 @@ mod tests {
         let flat = group(emails, 2, false, 3);
         assert_eq!(flat.emails.len(), 2);
         assert!(flat.thread_sizes.is_empty());
+    }
+
+    fn name(name: &str, role: Option<MailboxRole>, important: bool) -> connection::Name {
+        connection::Name { name: name.into(), delimiter: Some("/".into()), role, selectable: true, important }
+    }
+
+    #[test]
+    fn gmail_labels_name_the_folders_to_search() {
+        let names = [
+            name("INBOX", Some(MailboxRole::Inbox), false),
+            name("[Gmail]/All Mail", Some(MailboxRole::All), false),
+            name("[Gmail]/Sent Mail", Some(MailboxRole::Sent), false),
+            name("[Gmail]/Important", None, true),
+            name("[Gmail]/Starred", Some(MailboxRole::Flagged), false),
+            name("Arbeit/Projekte", None, false),
+            name("Privat", None, false),
+        ];
+        let labels = ["\\Inbox", "\\Important", "\\Sent", "Arbeit/Projekte", "\\Unknown", "Weg"].map(String::from);
+        let folders = gmail_label_folders(&names, "[Gmail]/All Mail", &labels);
+        assert_eq!(
+            folders.into_iter().collect::<Vec<_>>(),
+            ["Arbeit/Projekte", "INBOX", "[Gmail]/All Mail", "[Gmail]/Important", "[Gmail]/Sent Mail"]
+        );
     }
 
     #[test]
