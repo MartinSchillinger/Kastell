@@ -29,6 +29,7 @@ pub mod mail_settings;
 pub mod mailto;
 pub mod mcp;
 pub mod oauth;
+pub mod search;
 pub mod secrets;
 pub mod service;
 pub mod store;

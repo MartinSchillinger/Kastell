@@ -15,7 +15,7 @@ use gpui_kit::{
 use jiff::{Timestamp, tz::TimeZone};
 use std::collections::HashMap;
 
-use kastell_core::account::Account;
+use kastell_core::account::{Account, AccountId};
 use kastell_core::crypto::pgp_mime::Opened;
 use kastell_core::html::RemoteImages;
 use kastell_core::jmap::{Address, Contact, Email, Invitation, Mailbox, MailboxRole, Method, Reply, keyword};
@@ -92,6 +92,11 @@ pub enum MailViewEvent {
     ShowContact(Address),
     /// An invitation was answered: the calendar changed.
     CalendarChanged,
+    /// Search another account for the same text.
+    SearchIn {
+        account: AccountId,
+        text: String,
+    },
 }
 
 /// The cached listing of a mailbox, narrowed to the quick filter, for
@@ -334,6 +339,9 @@ pub struct MailView {
     search: Entity<InputState>,
     /// The search shown instead of the mailbox, if any.
     searching: Option<String>,
+    /// Matches of the search in the local index of the other accounts:
+    /// account, its name, conversations found.
+    elsewhere: Vec<(AccountId, String, usize)>,
     choosing_folder: bool,
     /// The account's contacts, for the details over a sender.
     contacts: Vec<Contact>,
@@ -387,6 +395,7 @@ impl MailView {
             thread: None,
             search,
             searching: None,
+            elsewhere: Vec::new(),
             choosing_folder: false,
             contacts,
             options: settings.options,
@@ -519,7 +528,8 @@ impl MailView {
         self.searching.is_some()
     }
 
-    /// Searches the account for the text in the search field.
+    /// Searches the account for the text in the search field: the local
+    /// index answers at once, the server completes it.
     pub fn run_search(&mut self, cx: &mut Context<Self>) {
         let text = self.search.read(cx).value().trim().to_owned();
         if text.is_empty() {
@@ -528,9 +538,20 @@ impl MailView {
         }
         self.searching = Some(text.clone());
         self.loading = true;
-        self.listing.clear();
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
+        self.listing = core.search_local(self.account.id, &text, PAGE_SIZE).unwrap_or_else(|error| {
+            tracing::warn!(%error, "local search failed");
+            Vec::new()
+        });
+        let names: Vec<(AccountId, String)> =
+            core.accounts().unwrap_or_default().into_iter().map(|a| (a.id, a.display_name)).collect();
+        self.elsewhere = core
+            .search_elsewhere(self.account.id, &text)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|(id, count)| names.iter().find(|(n, _)| *n == id).map(|(_, name)| (id, name.clone(), count)))
+            .collect();
         let account = self.account.clone();
         let query = text.clone();
         let task = state.run(async move { core.search(&account, &query, PAGE_SIZE).await });
@@ -557,6 +578,17 @@ impl MailView {
         cx.notify();
     }
 
+    /// Puts `text` into the search field and searches for it.
+    pub fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| state.set_value(text.to_owned(), window, cx));
+        self.run_search(cx);
+    }
+
+    /// The other accounts whose local index has matches for the search.
+    pub fn matches_elsewhere(&self) -> &[(AccountId, String, usize)] {
+        &self.elsewhere
+    }
+
     pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |state, cx| state.set_value("", window, cx));
         self.clear_search_results(cx);
@@ -564,6 +596,7 @@ impl MailView {
 
     fn clear_search_results(&mut self, cx: &mut Context<Self>) {
         self.searching = None;
+        self.elsewhere.clear();
         let core = cx.global::<AppState>().core.clone();
         self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options);
         self.refresh(cx);
@@ -1961,7 +1994,58 @@ impl MailView {
                     }),
             );
         }
-        list
+        list.children(self.render_elsewhere(cx))
+    }
+
+    /// Below the results of a search: the other accounts with matches in
+    /// their local index, each a button that searches there.
+    fn render_elsewhere(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.searching.clone()?;
+        if self.elsewhere.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let mut section = div()
+            .id("search-elsewhere")
+            .role(Role::Group)
+            .test_support()
+            .aria_label(t(cx, "search-elsewhere"))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_4()
+            .py_3()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(div().text_xs().text_color(theme.muted_foreground).child(t(cx, "search-elsewhere")));
+        for (account, name, count) in &self.elsewhere {
+            let label = t_args(cx, "search-elsewhere-account", &[("account", name), ("count", &count.to_string())]);
+            let (account, text) = (*account, text.clone());
+            section =
+                section.child(
+                    div()
+                        .id(SharedString::from(format!("search-in-{account}")))
+                        .pressable(cx)
+                        .role(Role::Button)
+                        .test_support()
+                        .aria_label(label.clone())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(theme.radius)
+                        .text_sm()
+                        .cursor_pointer()
+                        .hover(|el| el.bg(theme.list_hover))
+                        .child(Icon::new(IconName::Search).small().text_color(theme.muted_foreground))
+                        .child(label)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(MailViewEvent::SearchIn { account, text: text.clone() })
+                        })),
+                );
+        }
+        Some(section.into_any_element())
     }
 
     fn render_actions(email: &Email, index: usize, cx: &mut Context<Self>) -> AnyElement {

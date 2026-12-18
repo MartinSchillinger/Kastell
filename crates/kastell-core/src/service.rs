@@ -64,6 +64,8 @@ pub struct Kastell {
     clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
     /// The IMAP backends of IMAP accounts, each with its connection.
     imap: Mutex<std::collections::HashMap<AccountId, Arc<ImapBackend>>>,
+    /// Accounts whose search index is being filled right now.
+    indexing: Mutex<std::collections::HashSet<AccountId>>,
     /// Accept invalid TLS certificates on IMAP and SMTP connections. Only
     /// for local test servers.
     accept_invalid_certs: bool,
@@ -75,6 +77,10 @@ struct CachedClient {
     /// When the access token expires, for OAuth accounts.
     expires: Option<SystemTime>,
 }
+
+/// How far back the search index fetches message bodies for accounts
+/// whose server search is not used offline (IMAP).
+pub const SEARCH_INDEX_DAYS: i64 = 365;
 
 /// How long a fetched session is reused before it is fetched again.
 const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
@@ -92,6 +98,7 @@ impl Kastell {
             secrets,
             clients: Mutex::new(Default::default()),
             imap: Mutex::new(Default::default()),
+            indexing: Mutex::new(Default::default()),
             accept_invalid_certs: false,
         }
     }
@@ -548,18 +555,125 @@ impl Kastell {
         self.mail(account).await?.cancel_send(sent, &drafts, &sent_box).await
     }
 
-    /// Searches the whole account. Results are not cached.
+    /// Searches the local index of an account: instant and offline, but
+    /// only mail Kastell has cached. Conversations come newest first.
+    pub fn search_local(&self, account: AccountId, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let query = crate::search::Query::parse(text);
+        // Several messages of one conversation may match; ask for more rows.
+        let hits = self.store().search_emails(&query, Some(&[account]), limit.saturating_mul(4))?;
+        let store = self.store();
+        let mut entries: Vec<ListingEntry> = Vec::new();
+        for hit in hits {
+            if entries.len() == limit {
+                break;
+            }
+            if entries.iter().any(|e| e.email.thread_id == hit.email.thread_id) {
+                continue;
+            }
+            let thread_size = store.thread_size(account, &hit.email.thread_id)?.max(1);
+            entries.push(ListingEntry { email: hit.email, thread_size });
+        }
+        Ok(entries)
+    }
+
+    /// Searches the whole account: the local index, completed by the
+    /// server with mail Kastell has not cached yet. Without a connection
+    /// the local results are all there is. Conversations come newest first.
     pub async fn search(&self, account: &Account, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
-        let page = self.mail(account).await?.search(text, limit).await?;
+        let query = crate::search::Query::parse(text);
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let local = self.search_local(account.id, text, limit)?;
+        // The server gets the words without the field prefixes.
+        let server_text = query.terms.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ");
+        let server = match self.mail(account).await {
+            Ok(mail) => mail.search(&server_text, limit).await,
+            Err(error) => Err(error),
+        };
+        let mut entries: Vec<ListingEntry> = Vec::new();
+        let page = match server {
+            Ok(page) => page,
+            Err(error) if local.is_empty() => return Err(error),
+            Err(error) => {
+                tracing::warn!(%error, "server search failed, showing local results only");
+                return Ok(local);
+            }
+        };
         self.store().save_emails(account.id, &page.emails, false)?;
-        Ok(page
-            .emails
-            .into_iter()
-            .map(|email| {
-                let thread_size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
-                ListingEntry { email, thread_size }
-            })
-            .collect())
+        for email in page.emails {
+            let thread_size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
+            entries.push(ListingEntry { email, thread_size });
+        }
+        // What only the local index found (parts of words, say) may be gone
+        // from the server since the last sync: check it, and forget it if so.
+        let local_only: Vec<ListingEntry> =
+            local.into_iter().filter(|l| !entries.iter().any(|e| e.email.thread_id == l.email.thread_id)).collect();
+        if !local_only.is_empty() {
+            let ids: Vec<String> = local_only.iter().map(|e| e.email.id.clone()).collect();
+            let present = self.mail(account).await?.emails_with_bodies(&ids).await?;
+            let store = self.store();
+            store.save_emails(account.id, &present, true)?;
+            let gone: Vec<String> = ids.into_iter().filter(|id| !present.iter().any(|e| &e.id == id)).collect();
+            store.delete_emails(account.id, &gone)?;
+            entries.extend(local_only.into_iter().filter(|e| !gone.contains(&e.email.id)));
+        }
+        entries.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
+        entries.truncate(limit);
+        Ok(entries)
+    }
+
+    /// Fetches the bodies of cached messages from the last year that the
+    /// search index only knows by their summary, so that their text can be
+    /// found offline. JMAP accounts are left alone: there the server search
+    /// finds what is not cached. At most `max` messages per call; returns
+    /// how many were indexed. Does nothing while a call for the account runs.
+    pub async fn fill_search_index(&self, account: &Account, max: usize) -> Result<usize> {
+        const BATCH: usize = 25;
+        if account.is_jmap() || !self.indexing.lock().expect("indexing mutex poisoned").insert(account.id) {
+            return Ok(0);
+        }
+        let result = async {
+            let since = jiff::Timestamp::now()
+                .checked_sub(jiff::SignedDuration::from_hours(24 * SEARCH_INDEX_DAYS))
+                .map(|t| t.to_string())
+                .unwrap_or_default();
+            let mail = self.mail(account).await?;
+            let mut done = 0;
+            while done < max {
+                let ids = self.store().emails_without_body(account.id, &since, BATCH.min(max - done))?;
+                if ids.is_empty() {
+                    break;
+                }
+                let emails = mail.emails_with_bodies(&ids).await?;
+                let store = self.store();
+                store.save_emails(account.id, &emails, true)?;
+                // Messages gone from the server do not come back: forget them,
+                // or they would be asked for again and again.
+                let missing: Vec<String> =
+                    ids.iter().filter(|id| !emails.iter().any(|e| &e.id == *id)).cloned().collect();
+                store.delete_emails(account.id, &missing)?;
+                done += ids.len();
+            }
+            Ok(done)
+        }
+        .await;
+        self.indexing.lock().expect("indexing mutex poisoned").remove(&account.id);
+        result
+    }
+
+    /// How many conversations in the local index of the other accounts
+    /// match `text`, by account, in sidebar order. Accounts without hits
+    /// are left out.
+    pub fn search_elsewhere(&self, except: AccountId, text: &str) -> Result<Vec<(AccountId, usize)>> {
+        let query = crate::search::Query::parse(text);
+        let others: Vec<AccountId> = self.accounts()?.into_iter().map(|a| a.id).filter(|id| *id != except).collect();
+        let hits = self.store().search_emails(&query, Some(&others), 5000)?;
+        let mut threads: BTreeMap<AccountId, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for hit in hits {
+            threads.entry(hit.account).or_default().insert(hit.email.thread_id);
+        }
+        Ok(others.into_iter().filter_map(|id| threads.get(&id).map(|t| (id, t.len()))).collect())
     }
 
     /// Moves the messages of conversations that are in `from` to `to`.
@@ -1729,6 +1843,52 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn searches_the_local_index_offline_and_counts_other_accounts() {
+        let store = Store::open_in_memory().unwrap();
+        // Nothing listens there: the server part of the search fails.
+        let offline = |email: &str| {
+            Account::new(
+                EmailAddress::parse(email).unwrap(),
+                Url::parse("https://127.0.0.1:9/.well-known/jmap").unwrap(),
+                AuthMethod::Password { username: email.into() },
+            )
+        };
+        let (work, home, empty) = (offline("a@example.org"), offline("b@example.org"), offline("c@example.org"));
+        let email = |id: &str, thread: &str, received: &str, subject: &str| -> Email {
+            serde_json::from_value(json!({"id": id, "threadId": thread, "receivedAt": received, "subject": subject}))
+                .unwrap()
+        };
+        for account in [&work, &home, &empty] {
+            store.save_account(account).unwrap();
+        }
+        store
+            .save_emails(
+                work.id,
+                &[
+                    email("1", "t1", "2026-01-01T00:00:00Z", "Steuererklärung 2025"),
+                    email("2", "t1", "2026-01-02T00:00:00Z", "Re: Steuererklärung 2025"),
+                    email("3", "t2", "2026-01-03T00:00:00Z", "Erklärung zur Steuer"),
+                ],
+                false,
+            )
+            .unwrap();
+        store.save_emails(home.id, &[email("4", "t9", "2026-02-01T00:00:00Z", "Ihre Erklärung")], false).unwrap();
+        let secrets = Arc::new(MemoryStore::default());
+        secrets.set(work.id, SecretKind::Password, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let kastell = Kastell::new(reqwest::Client::new(), store, secrets);
+
+        let local = kastell.search_local(work.id, "erklärung", 10).unwrap();
+        let found: Vec<_> = local.iter().map(|e| (e.email.id.as_str(), e.thread_size)).collect();
+        assert_eq!(found, [("3", 1), ("2", 2)], "one entry per conversation, newest first");
+        assert_eq!(kastell.search_elsewhere(work.id, "erklärung").unwrap(), [(home.id, 1)]);
+        assert!(kastell.search_elsewhere(work.id, "nirgends").unwrap().is_empty());
+
+        let merged = kastell.search(&work, "erklärung", 10).await.unwrap();
+        assert_eq!(merged, local, "without the server, the local results are shown");
+        assert!(kastell.search(&work, "nirgends", 10).await.is_err(), "nothing local and no server is an error");
+    }
 
     async fn jmap_server(auth_header: &str) -> MockServer {
         let server = MockServer::start().await;

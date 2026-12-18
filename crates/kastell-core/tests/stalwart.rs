@@ -399,6 +399,12 @@ mod mail {
         assert!(members[0].is_in(&trash) && !members[0].is_in(&inbox));
         kastell.delete_threads(&account, &thread, &trash).await.unwrap();
         assert!(client.thread_members(&thread).await.unwrap().is_empty(), "destroyed in the trash");
+        assert!(kastell.search_local(account.id, &word, 20).unwrap().len() <= 1);
+        assert!(
+            kastell.search(&account, &word, 20).await.map(|f| f.is_empty()).unwrap_or(true),
+            "mail deleted on the server is not offered by the local index"
+        );
+        assert!(kastell.search_local(account.id, &word, 20).unwrap().is_empty(), "and leaves it");
     }
 
     #[tokio::test]
@@ -533,6 +539,13 @@ mod mail {
         assert_eq!(grouped.len(), 1, "one entry per conversation: {grouped:?}");
         assert_eq!(grouped[0].thread_size, 2);
         assert_eq!(list(false).await.len(), 2);
+
+        // The search index fetches the texts of the listed mail once, and
+        // then finds the conversation without the server.
+        assert!(kastell.fill_search_index(&account, 100).await.unwrap() >= 2);
+        assert_eq!(kastell.fill_search_index(&account, 100).await.unwrap(), 0);
+        let local = kastell.search_local(account.id, &format!("zwei IMAP {tag}"), 20).unwrap();
+        assert_eq!(local.len(), 1, "offline search finds the conversation by its text");
 
         let thread = kastell.open_thread(&account, &grouped[0].email.thread_id).await.unwrap();
         let texts: Vec<_> = thread.iter().map(|e| e.text().unwrap_or_default()).collect();

@@ -43,6 +43,10 @@ use crate::update::{self, Available, InstallKind};
 /// How often the window looks for requests from AI assistants.
 pub const MCP_POLL: Duration = Duration::from_secs(2);
 
+/// How many messages of an IMAP account get their text fetched for the
+/// search index per sync.
+const SEARCH_INDEX_BATCH: usize = 500;
+
 /// A newer version of Kastell, as the bar at the top shows it.
 #[derive(Debug, Clone)]
 pub enum UpdateStatus {
@@ -935,6 +939,12 @@ impl MainWindow {
                         view.update(cx, |view, cx| view.show_address(address, window, cx));
                     }
                 }
+                MailViewEvent::SearchIn { account, text } => {
+                    this.switch_account(*account, window, cx);
+                    if let Some((view, _)) = &this.mail_view {
+                        view.update(cx, |view, cx| view.search_for(text, window, cx));
+                    }
+                }
             });
         self.mail_view = Some((view, subscription));
         self.compose = None;
@@ -1126,7 +1136,22 @@ impl MainWindow {
         let core = state.core.clone();
         let id = account.id;
         let email = account.email.to_string();
-        let task = state.run(async move { core.sync_mailboxes(&account).await });
+        let task = state.run(async move {
+            let mailboxes = core.sync_mailboxes(&account).await;
+            if mailboxes.is_ok() && !account.is_jmap() {
+                // IMAP: fetch the texts of cached mail for the search index,
+                // in the background and a little at a time.
+                let core = core.clone();
+                tokio::spawn(async move {
+                    match core.fill_search_index(&account, SEARCH_INDEX_BATCH).await {
+                        Ok(0) => {}
+                        Ok(count) => tracing::debug!(count, "search index filled"),
+                        Err(error) => tracing::warn!(%error, "filling the search index failed"),
+                    }
+                });
+            }
+            mailboxes
+        });
         cx.spawn(async move |this, cx| match task.await {
             Ok(mailboxes) => {
                 this.update(cx, |this, cx| {

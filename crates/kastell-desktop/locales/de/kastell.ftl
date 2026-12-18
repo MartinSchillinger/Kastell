@@ -117,6 +117,11 @@ search-label = Suchen
 search-placeholder = Alle Nachrichten durchsuchen …
 search-clear = Suche beenden
 search-empty = Keine Treffer.
+search-elsewhere = Treffer in anderen Konten
+search-elsewhere-account = { $account }: { $count ->
+    [one] 1 Unterhaltung
+   *[other] { $count } Unterhaltungen
+}
 action-archive = Archivieren
 action-delete = Löschen
 action-unread = Als ungelesen markieren

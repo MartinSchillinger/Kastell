@@ -117,6 +117,11 @@ search-label = Search
 search-placeholder = Search all messages …
 search-clear = End search
 search-empty = No results.
+search-elsewhere = Matches in other accounts
+search-elsewhere-account = { $account }: { $count ->
+    [one] 1 conversation
+   *[other] { $count } conversations
+}
 action-archive = Archive
 action-delete = Delete
 action-unread = Mark as unread
