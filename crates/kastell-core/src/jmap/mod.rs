@@ -21,6 +21,7 @@ pub use calendar::{
     Calendar, CalendarChange, CalendarRights, Event, EventChanges, EventDraft, Occurrence, Repeat, ShareRights,
     default_calendar, parse_local,
 };
+pub(crate) use client::require_secure;
 pub use client::{Credentials, EmailChanges, JmapClient, MethodCall, MethodResponse};
 pub use contact::{
     AddressBook, AddressBookRights, Contact, ContactChanges, ContactDraft, ContactEmail, ContactPhone, Label,

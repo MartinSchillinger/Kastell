@@ -27,6 +27,22 @@ impl std::fmt::Debug for Credentials {
     }
 }
 
+/// Checks that credentials may go to `url`: only over TLS, except to the
+/// same machine (test servers, local proxies).
+pub(crate) fn require_secure(url: &Url) -> Result<()> {
+    let local = match url.host() {
+        Some(url::Host::Domain(host)) => host.eq_ignore_ascii_case("localhost"),
+        Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+        None => false,
+    };
+    if matches!(url.scheme(), "https" | "wss") || local {
+        Ok(())
+    } else {
+        Err(Error::Insecure(url.host_str().unwrap_or_default().to_owned()))
+    }
+}
+
 impl Credentials {
     pub(crate) fn apply(&self, request: reqwest::RequestBuilder) -> reqwest::RequestBuilder {
         match self {
@@ -548,6 +564,9 @@ pub(crate) async fn fetch_session(
     session_url: &Url,
     credentials: Option<&Credentials>,
 ) -> Result<Session> {
+    if credentials.is_some() {
+        require_secure(session_url)?;
+    }
     let response = send_with_retry(|| {
         let request = http.get(session_url.clone()).header("Accept", "application/json");
         match credentials {
@@ -596,8 +615,11 @@ fn retry_delay(header: Option<&reqwest::header::HeaderValue>, attempt: u32) -> s
 ///
 /// Relative URLs are allowed by RFC 8620. Absolute URLs pointing to a
 /// different host are kept, because some servers run the API elsewhere.
+/// A URL the session announces, which is always called with credentials.
 fn resolve_server_url(session_url: &Url, announced: &str) -> Result<Url> {
-    Ok(session_url.join(announced)?)
+    let url = session_url.join(announced)?;
+    require_secure(&url)?;
+    Ok(url)
 }
 
 #[cfg(test)]
@@ -612,6 +634,28 @@ mod tests {
         assert!(printed.contains("martin"));
         assert!(!printed.contains("hunter2"));
         assert!(!printed.contains("tok3n"));
+    }
+
+    #[test]
+    fn credentials_only_go_over_tls_or_to_this_machine() {
+        let check = |url: &str| require_secure(&Url::parse(url).unwrap()).is_ok();
+        assert!(check("https://mail.example.org/jmap"));
+        assert!(check("wss://mail.example.org/jmap/ws"));
+        assert!(check("http://localhost:8080/jmap"));
+        assert!(check("http://127.0.0.1:8080/jmap"));
+        assert!(check("http://[::1]/jmap"));
+        assert!(!check("http://mail.example.org/jmap"));
+        assert!(!check("ws://mail.example.org/jmap/ws"));
+        let session = Url::parse("https://mail.example.org/.well-known/jmap").unwrap();
+        assert!(matches!(resolve_server_url(&session, "http://api.example.org/jmap/"), Err(Error::Insecure(_))));
+    }
+
+    #[tokio::test]
+    async fn does_not_send_a_password_over_plain_http() {
+        let credentials = Credentials::Basic { username: "martin".into(), password: uuid::Uuid::new_v4().to_string() };
+        let url = Url::parse("http://mail.example.org/.well-known/jmap").unwrap();
+        let result = fetch_session(&reqwest::Client::new(), &url, Some(&credentials)).await;
+        assert!(matches!(result, Err(Error::Insecure(host)) if host == "mail.example.org"));
     }
 
     #[test]

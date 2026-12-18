@@ -647,3 +647,4 @@ folder-share-write = May edit
 folder-share-add-read = Share to read
 folder-share-add-write = Share to edit
 folder-share-done = Done
+error-insecure = Kastell only sends passwords encrypted. { $host } can only be reached unencrypted (http); please enter the server's https address.

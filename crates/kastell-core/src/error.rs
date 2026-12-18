@@ -69,6 +69,10 @@ pub enum Error {
 
     #[error("CalDAV/CardDAV error: {0}")]
     Dav(String),
+
+    /// Passwords and tokens only go over encrypted connections.
+    #[error("refusing to send credentials over an unencrypted connection to {0}")]
+    Insecure(String),
 }
 
 impl Error {

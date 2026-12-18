@@ -647,3 +647,4 @@ folder-share-write = Darf bearbeiten
 folder-share-add-read = Zum Lesen freigeben
 folder-share-add-write = Zum Bearbeiten freigeben
 folder-share-done = Fertig
+error-insecure = Kastell schickt Passwörter nur verschlüsselt. { $host } ist nur unverschlüsselt (http) erreichbar, bitte die https-Adresse des Servers eintragen.
