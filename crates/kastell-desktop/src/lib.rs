@@ -28,6 +28,7 @@ pub mod main_window;
 pub mod notifications;
 pub mod reader;
 pub mod security_settings;
+pub mod share_folder;
 pub mod state;
 pub mod theme;
 pub mod toast;

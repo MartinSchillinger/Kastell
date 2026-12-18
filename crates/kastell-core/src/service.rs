@@ -17,8 +17,9 @@ use crate::crypto::smime::SmimeCertificate;
 use crate::discovery::Discovery;
 use crate::jmap::{
     Address, AddressBook, AppPassword, Calendar, CalendarChange, Contact, ContactDraft, Credentials, Email, Event,
-    EventDraft, Filters, Identity, Invitation, JmapClient, Mailbox, MailboxRole, NewAppPassword, Quota, Reply, Rule,
-    SentMessage, ShareRights, StorageEncryption, Vacation, capability, default_address_book, default_calendar, keyword,
+    EventDraft, Filters, Identity, Invitation, JmapClient, Mailbox, MailboxRole, MailboxShare, NewAppPassword, Quota,
+    Reply, Rule, SentMessage, ShareRights, StorageEncryption, Vacation, capability, default_address_book,
+    default_calendar, keyword,
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
@@ -225,16 +226,18 @@ impl Kastell {
     async fn credentials_until(&self, account: &Account) -> Result<(Credentials, Option<SystemTime>)> {
         match &account.auth {
             AuthMethod::Password { username } => {
-                let password = self.secrets.get(account.id, SecretKind::Password)?.ok_or(Error::Unauthorized)?;
+                let password =
+                    self.secrets.get(account.sign_in_account(), SecretKind::Password)?.ok_or(Error::Unauthorized)?;
                 Ok((Credentials::Basic { username: username.clone(), password }, None))
             }
             AuthMethod::OAuth { client_id, token_endpoint, .. } => {
-                let stored = self.secrets.get(account.id, SecretKind::OAuthTokens)?.ok_or(Error::Unauthorized)?;
+                let owner = account.sign_in_account();
+                let stored = self.secrets.get(owner, SecretKind::OAuthTokens)?.ok_or(Error::Unauthorized)?;
                 let mut tokens: Tokens = serde_json::from_str(&stored)?;
                 if tokens.needs_refresh(SystemTime::now()) {
                     let refresh_token = tokens.refresh_token.as_deref().ok_or(Error::Unauthorized)?;
                     tokens = oauth::refresh(&self.http, token_endpoint, client_id, refresh_token).await?;
-                    self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
+                    self.secrets.set(owner, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
                 }
                 let expires =
                     tokens.expires_at.map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
@@ -259,6 +262,10 @@ impl Kastell {
         }
         let (credentials, expires) = self.credentials_until(account).await?;
         let client = JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+        let client = match &account.shared {
+            Some(shared) => client.owned_by(&shared.account_id),
+            None => client,
+        };
         let cached = CachedClient { client: client.clone(), connected: std::time::Instant::now(), expires };
         self.clients.lock().expect("clients mutex").insert(account.id, cached);
         Ok(client)
@@ -498,6 +505,11 @@ impl Kastell {
     /// starting with one for the account's address; whether the SMTP server
     /// accepts another address as sender is up to it.
     pub async fn identities(&self, account: &Account) -> Result<Vec<Identity>> {
+        if let Some(shared) = &account.shared {
+            // Mail from someone else's folders is written as the user.
+            let parent = self.store().account(shared.parent)?.ok_or(Error::Unauthorized)?;
+            return Box::pin(self.identities(&parent)).await;
+        }
         if account.is_jmap() {
             return self.mail(account).await?.identities().await;
         }
@@ -959,6 +971,11 @@ impl Kastell {
     /// card; later ones fetch only what changed. Returns whether anything
     /// changed. Servers without contacts have none, which is no error.
     pub async fn sync_contacts(&self, account: &Account) -> Result<bool> {
+        if account.is_shared() {
+            // Shared folders are mail only; their owner's calendars and
+            // contacts come through the parent account, if shared.
+            return Ok(false);
+        }
         if !account.is_jmap() {
             return self.sync_dav_contacts(account).await;
         }
@@ -1178,6 +1195,11 @@ impl Kastell {
     /// Brings the calendar cache up to date, like [`Self::sync_contacts`]:
     /// the user's own calendars and those other users share with them.
     pub async fn sync_calendars(&self, account: &Account) -> Result<bool> {
+        if account.is_shared() {
+            // Shared folders are mail only; their owner's calendars and
+            // contacts come through the parent account, if shared.
+            return Ok(false);
+        }
         if !account.is_jmap() {
             return self.sync_dav_calendars(account).await;
         }
@@ -1520,6 +1542,35 @@ impl Kastell {
     ) -> Result<()> {
         self.connect(account).await?.share_calendar(id, principal, rights).await?;
         self.sync_calendars(account).await.map(drop)
+    }
+
+    /// Shares a folder of the account with the user who has the address
+    /// `email` (`None` stops sharing), and returns the folders as they are now.
+    pub async fn share_mailbox(
+        &self,
+        account: &Account,
+        id: &str,
+        email: &str,
+        rights: Option<MailboxShare>,
+    ) -> Result<Vec<Mailbox>> {
+        let principal = self.connect(account).await?.find_principal(email).await?;
+        self.set_mailbox_share(account, id, &principal, rights).await
+    }
+
+    /// Like [`Self::share_mailbox`], for a principal known by id, for
+    /// example to change or end a share in the list of shares.
+    pub async fn set_mailbox_share(
+        &self,
+        account: &Account,
+        id: &str,
+        principal: &str,
+        rights: Option<MailboxShare>,
+    ) -> Result<Vec<Mailbox>> {
+        if account.is_shared() {
+            return Err(Error::Jmap { kind: "forbidden".into(), description: "another user's folder".into() });
+        }
+        self.connect(account).await?.share_mailbox(id, principal, rights).await?;
+        self.sync_mailboxes(account).await
     }
 
     /// The names of principals, for showing whom a calendar is shared with.
@@ -1895,10 +1946,48 @@ impl Kastell {
 
     /// Removes an account, its cache and its secrets.
     pub fn remove_account(&self, id: AccountId) -> Result<()> {
-        self.clients.lock().expect("clients mutex").remove(&id);
-        self.imap.lock().expect("imap mutex").remove(&id);
+        // The folders others share with the account go with it.
+        for shared in self.accounts()?.into_iter().filter(|a| a.shared.as_ref().is_some_and(|s| s.parent == id)) {
+            self.forget_connections(shared.id);
+            self.store().delete_account(shared.id)?;
+        }
+        self.forget_connections(id);
         self.store().delete_account(id)?;
         self.secrets.delete_all(id)
+    }
+
+    /// Brings the accounts for folders other users share with `parent` in
+    /// line with its server: one per sharing user, added after the
+    /// accounts there are, removed when nothing is shared any more.
+    /// Returns whether anything changed.
+    pub async fn sync_shared_accounts(&self, parent: &Account) -> Result<bool> {
+        if !parent.is_jmap() || parent.is_shared() {
+            return Ok(false);
+        }
+        let session = self.connect(parent).await?.session().clone();
+        let offered = session.shared_accounts(capability::MAIL);
+        let existing: Vec<Account> =
+            self.accounts()?.into_iter().filter(|a| a.shared.as_ref().is_some_and(|s| s.parent == parent.id)).collect();
+        let mut changed = false;
+        for old in &existing {
+            let shared = old.shared.as_ref().expect("filtered");
+            if !offered.iter().any(|(id, _)| *id == shared.account_id) {
+                self.forget_connections(old.id);
+                self.store().delete_account(old.id)?;
+                changed = true;
+            }
+        }
+        for (account_id, owner) in offered {
+            if existing.iter().any(|a| a.shared.as_ref().is_some_and(|s| s.account_id == account_id)) {
+                continue;
+            }
+            let mut account = Account::new(parent.email.clone(), parent.session_url.clone(), parent.auth.clone());
+            account.display_name = owner.clone();
+            account.shared = Some(crate::account::SharedMail { parent: parent.id, account_id, owner });
+            self.store().save_account(&account)?;
+            changed = true;
+        }
+        Ok(changed)
     }
 }
 

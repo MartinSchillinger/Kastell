@@ -142,6 +142,22 @@ pub struct Account {
     /// one for itself when two-factor sign-in was turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub app_password_id: Option<String>,
+    /// Set for the folders another user shares with the owner of `parent`:
+    /// Kastell shows them like an account of their own, signed in as the
+    /// parent account.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shared: Option<SharedMail>,
+}
+
+/// Where the folders of a shared account come from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SharedMail {
+    /// The account that signs in and sees the shared folders.
+    pub parent: AccountId,
+    /// The JMAP account id of the user who shares them.
+    pub account_id: String,
+    /// That user's name, as the server gives it (usually the address).
+    pub owner: String,
 }
 
 impl Account {
@@ -154,6 +170,7 @@ impl Account {
             auth,
             mail_server: None,
             app_password_id: None,
+            shared: None,
         }
     }
 
@@ -161,6 +178,16 @@ impl Account {
     /// push work the JMAP way.
     pub fn is_jmap(&self) -> bool {
         self.mail_server.is_none()
+    }
+
+    /// Whether these are folders another user shares (see [`SharedMail`]).
+    pub fn is_shared(&self) -> bool {
+        self.shared.is_some()
+    }
+
+    /// The account whose keychain entries and server sign-in this one uses.
+    pub fn sign_in_account(&self) -> AccountId {
+        self.shared.as_ref().map_or(self.id, |s| s.parent)
     }
 }
 

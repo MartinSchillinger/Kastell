@@ -32,7 +32,7 @@ pub use filters::{
     script_with,
 };
 pub use invitation::{Invitation, Method, Reply, invitation_part};
-pub use mailbox::{Mailbox, MailboxRole, sort_for_display, tree as mailbox_tree};
+pub use mailbox::{Mailbox, MailboxRole, MailboxShare, sort_for_display, tree as mailbox_tree};
 pub use push::{PushTransport, SseEvent, SseParser, StateChange};
 pub use security::{AppPassword, NewAppPassword};
 pub use session::{Session, SessionAccount};
@@ -43,6 +43,8 @@ pub use submission::{Identity, SentMessage, UploadedBlob};
 pub mod capability {
     pub const CORE: &str = "urn:ietf:params:jmap:core";
     pub const MAIL: &str = "urn:ietf:params:jmap:mail";
+    /// Sharing mailboxes with other users (RFC 9670).
+    pub const MAIL_SHARE: &str = "urn:ietf:params:jmap:mail:share";
     pub const SUBMISSION: &str = "urn:ietf:params:jmap:submission";
     pub const CALENDARS: &str = "urn:ietf:params:jmap:calendars";
     pub const CALENDARS_PARSE: &str = "urn:ietf:params:jmap:calendars:parse";

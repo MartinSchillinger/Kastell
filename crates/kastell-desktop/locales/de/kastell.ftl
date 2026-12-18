@@ -634,3 +634,16 @@ security-app-new = Das App-Passwort für „{ $name }“. Kopiere es jetzt, es w
 security-app-copy = Kopieren
 security-app-copied = Kopiert
 security-app-done = Fertig
+
+shared-account-label = Geteilt von { $owner }
+shared-owner = Geteilt von
+shared-account-hint = Diese Ordner teilt jemand anderes mit dir. Kastell zeigt sie, solange die Freigabe besteht, und schreibt Mails daraus mit deinem eigenen Konto.
+folder-share = Freigeben …
+folder-share-title = „{ $name }“ freigeben
+folder-share-hint = Andere Konten auf diesem Server sehen den Ordner dann in ihrem Mailprogramm. Wer bearbeiten darf, kann auch Mails ablegen, verschieben und löschen.
+folder-share-none = Noch mit niemandem geteilt.
+folder-share-read = Darf lesen
+folder-share-write = Darf bearbeiten
+folder-share-add-read = Zum Lesen freigeben
+folder-share-add-write = Zum Bearbeiten freigeben
+folder-share-done = Fertig

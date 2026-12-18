@@ -1746,6 +1746,118 @@ fn shares_a_calendar_with_another_user(cx: &mut TestAppContext) {
     futures_block_on(state.run(async move { core.delete_calendar(&account, &calendar_id).await.unwrap() }));
 }
 
+/// Mail folders: one account shares a folder from its menu; the other
+/// gets it as an account of its own, "Shared by", with only a few settings.
+#[gpui_kit::test]
+fn shares_a_mail_folder_with_another_user(cx: &mut TestAppContext) {
+    use kastell_desktop::account_settings::AccountPage;
+    use kastell_desktop::main_window::SettingsPage;
+    let _sharing = sharing_lock();
+    let Some((state, account)) = stalwart_account() else { return };
+    let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+    let core = state.core.clone();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let name = format!("Projekt {tag}");
+    let url = url::Url::parse(&std::env::var("KASTELL_TEST_JMAP_URL").unwrap()).unwrap();
+    let password = std::env::var("KASTELL_TEST_PASSWORD").unwrap();
+    let peer = futures_block_on(state.run({
+        let (core, peer_email) = (core.clone(), peer_email.clone());
+        async move {
+            let address = kastell_core::account::EmailAddress::parse(&peer_email).unwrap();
+            core.add_password_account(address, url, peer_email, password).await.unwrap()
+        }
+    }));
+    let folder = futures_block_on(state.run({
+        let (core, account, name) = (core.clone(), account.clone(), name.clone());
+        async move { core.create_mailbox(&account, &name, None).await.unwrap().0 }
+    }));
+
+    let (window, main) = open_main_window_with(cx, state.clone());
+    let dialog = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).share_folder().cloned().unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| main.read(cx).accounts().iter().any(|e| e.mailboxes.iter().any(|m| m.id == folder)))
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.open_share_folder(account.id, &folder, window, cx));
+        window.render_frame(cx);
+        assert_eq!(window.find("folder-share-dialog").label(), Some(format!("„{name}“ freigeben").as_str()));
+        window.click("folder-share-email", cx);
+        window.input(&peer_email, cx);
+        window.click("folder-share-add-write", cx);
+    })
+    .unwrap();
+    let settled = |cx: &mut TestAppContext, count: usize| {
+        cx.update(|cx| {
+            let view = dialog(&main, cx);
+            let view = view.read(cx);
+            !view.is_busy() && (view.mailbox().shares().len() == count || view.error().is_some())
+        })
+    };
+    wait_until(cx, |cx| settled(cx, 1));
+    cx.update(|cx| assert_eq!(dialog(&main, cx).read(cx).error(), None, "sharing failed"));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("folder-share-rights-0").label(), Some("Darf bearbeiten"));
+        assert!(window.find("folder-share-0").label().is_some_and(|l| l.contains("bea")));
+        window.click("folder-share-rights-0", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        settled(cx, 1)
+            && cx.update(|cx| {
+                dialog(&main, cx).read(cx).mailbox().shares()[0].1 == kastell_core::jmap::MailboxShare::Read
+            })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("folder-share-close", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("folder-share-dialog").is_none());
+    })
+    .unwrap();
+
+    // The other account gets the folder as an account of its own.
+    cx.update(|cx| main.update(cx, |main, cx| main.sync_all(cx)));
+    let shared = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            main.read(cx)
+                .accounts()
+                .iter()
+                .find(|e| {
+                    e.account.shared.as_ref().is_some_and(|s| s.parent == peer.id)
+                        && e.mailboxes.iter().any(|m| m.name == name)
+                })
+                .map(|e| e.account.clone())
+        })
+    };
+    wait_until(cx, |cx| shared(cx).is_some());
+    let theirs = shared(cx).unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let label = format!("Geteilt von {}", account.email);
+        assert_eq!(
+            window.find(gpui_kit::SharedString::from(format!("account-{}", theirs.id))).label(),
+            Some(label.as_str())
+        );
+        main.update(cx, |main, cx| {
+            main.show_settings(SettingsPage::Account(theirs.id, AccountPage::Account), window, cx)
+        });
+        window.render_frame(cx);
+        let nav = |page: &str| gpui_kit::SharedString::from(format!("settings-nav-{}-{page}", theirs.id));
+        assert!(window.try_find(nav("account")).is_some());
+        assert!(window.try_find(nav("identities")).is_none(), "written as the user's own account");
+        assert!(window.try_find(nav("vacation")).is_none());
+        assert!(window.try_find("remove-account").is_none(), "it goes when sharing ends");
+    })
+    .unwrap();
+    futures_block_on(state.run(async move { core.delete_mailbox(&account, &folder).await.unwrap() }));
+}
+
 /// Contacts: an address book is shared from the panel next to "New",
 /// switched to editing and shared no more.
 #[gpui_kit::test]

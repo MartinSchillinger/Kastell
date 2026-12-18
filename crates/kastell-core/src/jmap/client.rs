@@ -207,6 +207,9 @@ impl JmapClient {
 
     /// The id of the primary mail account.
     pub fn mail_account_id(&self) -> Result<String> {
+        if let Some(owner) = &self.shared_owner {
+            return Ok(owner.clone());
+        }
         self.session
             .primary_account(capability::MAIL)
             .map(str::to_owned)
@@ -216,8 +219,13 @@ impl JmapClient {
     /// All mailboxes of the primary mail account, sorted for display.
     pub async fn mailboxes(&self) -> Result<Vec<Mailbox>> {
         let account_id = self.mail_account_id()?;
-        let mut list: Vec<Mailbox> =
-            self.get_all(&[capability::CORE, capability::MAIL], "Mailbox/get", &account_id).await?;
+        // With the sharing capability the server also says whom folders are shared with.
+        let using: &[&str] = if self.session.has_capability(capability::MAIL_SHARE) {
+            &[capability::CORE, capability::MAIL, capability::MAIL_SHARE]
+        } else {
+            &[capability::CORE, capability::MAIL]
+        };
+        let mut list: Vec<Mailbox> = self.get_all(using, "Mailbox/get", &account_id).await?;
         sort_for_display(&mut list);
         Ok(list)
     }
@@ -469,6 +477,18 @@ impl JmapClient {
         let responses = self
             .call(&[capability::CORE, capability::MAIL], &[MethodCall("Mailbox/set".into(), update, "m".into())])
             .await?;
+        check_set_errors(response_args(&responses, "m")?, "notUpdated")
+    }
+
+    /// Shares a folder with a principal, changes their rights, or stops
+    /// sharing with `None` (RFC 9670).
+    pub async fn share_mailbox(&self, id: &str, principal: &str, rights: Option<super::MailboxShare>) -> Result<()> {
+        let account = self.mail_account_id()?;
+        let value = rights.map_or(Value::Null, super::MailboxShare::to_json);
+        let path = format!("shareWith/{}", principal.replace('~', "~0").replace('/', "~1"));
+        let update = json!({"accountId": account, "update": {id: {path: value}}});
+        let using = [capability::CORE, capability::MAIL, capability::MAIL_SHARE];
+        let responses = self.call(&using, &[MethodCall("Mailbox/set".into(), update, "m".into())]).await?;
         check_set_errors(response_args(&responses, "m")?, "notUpdated")
     }
 

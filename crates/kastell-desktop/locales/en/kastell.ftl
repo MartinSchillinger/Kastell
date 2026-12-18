@@ -634,3 +634,16 @@ security-app-new = The app password for "{ $name }". Copy it now, it is shown on
 security-app-copy = Copy
 security-app-copied = Copied
 security-app-done = Done
+
+shared-account-label = Shared by { $owner }
+shared-owner = Shared by
+shared-account-hint = Someone else shares these folders with you. Kastell shows them as long as the share lasts, and mail you write from them goes out from your own account.
+folder-share = Share …
+folder-share-title = Share “{ $name }”
+folder-share-hint = Other accounts on this server then see the folder in their mail program. Whoever may edit can also file, move and delete mail.
+folder-share-none = Not shared with anyone yet.
+folder-share-read = May read
+folder-share-write = May edit
+folder-share-add-read = Share to read
+folder-share-add-write = Share to edit
+folder-share-done = Done

@@ -1,4 +1,7 @@
+use std::collections::BTreeMap;
+
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 
 /// The role of a special mailbox (RFC 8621, section 2, IANA registry).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -56,6 +59,68 @@ pub struct Mailbox {
     pub unread_threads: u64,
     #[serde(default)]
     pub is_subscribed: bool,
+    /// Whom the folder is shared with: rights by principal id (RFC 9670).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub share_with: Option<BTreeMap<String, Value>>,
+    /// What the user may do here; only folders the user may share can be
+    /// shared. Missing means everything (the server did not say).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub my_rights: Option<Value>,
+}
+
+impl Mailbox {
+    /// Whether the folder can be opened: IMAP folders that only hold
+    /// others (`\Noselect`) cannot.
+    pub fn may_read(&self) -> bool {
+        self.my_rights.as_ref().is_none_or(|r| r["mayReadItems"].as_bool().unwrap_or(true))
+    }
+
+    /// Whether the user may share this folder with others.
+    pub fn may_share(&self) -> bool {
+        self.my_rights.as_ref().is_none_or(|r| r["mayShare"].as_bool().unwrap_or(false))
+    }
+
+    /// The people the folder is shared with and what they may do.
+    pub fn shares(&self) -> Vec<(String, MailboxShare)> {
+        self.share_with
+            .iter()
+            .flatten()
+            .map(|(principal, rights)| (principal.clone(), MailboxShare::from_json(rights)))
+            .collect()
+    }
+}
+
+/// What someone a folder is shared with may do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MailboxShare {
+    /// Read the messages and mark them read.
+    Read,
+    /// Also file messages in, move them out, flag and delete them.
+    Write,
+}
+
+impl MailboxShare {
+    /// The JMAP `MailboxRights` object for `shareWith` (RFC 8621, 2.).
+    pub fn to_json(self) -> Value {
+        let write = self == MailboxShare::Write;
+        json!({
+            "mayReadItems": true,
+            "maySetSeen": true,
+            "mayAddItems": write,
+            "mayRemoveItems": write,
+            "maySetKeywords": write,
+            "mayCreateChild": false,
+            "mayRename": false,
+            "mayDelete": false,
+            "maySubmit": false,
+            "mayShare": false,
+        })
+    }
+
+    /// Reads rights from `shareWith`: writing counts once messages may be added.
+    pub fn from_json(value: &Value) -> Self {
+        if value["mayAddItems"].as_bool().unwrap_or(false) { MailboxShare::Write } else { MailboxShare::Read }
+    }
 }
 
 /// Sorts mailboxes for display: special roles first in a fixed order, then
@@ -118,6 +183,8 @@ mod tests {
             total_threads: 0,
             unread_threads: 0,
             is_subscribed: true,
+            share_with: None,
+            my_rights: None,
         }
     }
 

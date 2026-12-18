@@ -61,6 +61,12 @@ impl AccountPage {
         AccountPage::Account,
     ];
 
+    /// The pages an account has. Folders someone else shares are read and
+    /// written as the user, so only a few settings apply to them.
+    pub fn of(account: &Account) -> &'static [AccountPage] {
+        if account.is_shared() { &[AccountPage::Assistants, AccountPage::Account] } else { &Self::ALL }
+    }
+
     pub fn id(self) -> &'static str {
         match self {
             AccountPage::Identities => "identities",
@@ -750,7 +756,13 @@ impl AccountSettingsView {
             .child(row(t(cx, "settings-address"), self.account.email.to_string()))
             .child(row(t(cx, "settings-server"), self.account.session_url.host_str().unwrap_or_default().to_owned()))
             .child(row(t(cx, "settings-sign-in"), sign_in.to_string()));
-        let remove = if self.confirm_remove {
+        let details = match &self.account.shared {
+            Some(shared) => details.child(row(t(cx, "shared-owner"), shared.owner.clone())),
+            None => details,
+        };
+        let remove = if self.account.is_shared() {
+            div().text_sm().text_color(theme.muted_foreground).child(t(cx, "shared-account-hint")).into_any_element()
+        } else if self.confirm_remove {
             div()
                 .flex()
                 .flex_col()

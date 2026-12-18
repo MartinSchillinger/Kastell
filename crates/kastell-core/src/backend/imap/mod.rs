@@ -322,6 +322,8 @@ impl Connection {
                 total_threads: total.into(),
                 unread_threads: unread.into(),
                 is_subscribed: true,
+                share_with: None,
+                my_rights: (!name.selectable).then(|| serde_json::json!({"mayReadItems": false})),
             });
         }
         Ok(mailboxes)
