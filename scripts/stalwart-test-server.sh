@@ -16,6 +16,9 @@ PEER_NAME=bea
 # Stores its mail encrypted in the encryption-at-rest tests, so that the
 # others can keep reading theirs.
 VAULT_NAME=cleo
+# Turns on two-factor sign-in in the account security tests, which locks
+# its password out of IMAP and Basic sign-in meanwhile.
+GUARD_NAME=dora
 DOMAIN=kastell.test
 
 if [[ "${1:-start}" == "stop" ]]; then
@@ -59,7 +62,7 @@ domain_id=$(jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:j
 
 # The second user organizes meetings in the invitation tests. The quotas
 # (bytes) give the storage display something to show.
-for user in "$USER_NAME:1073741824" "$PEER_NAME:0" "$VAULT_NAME:52428800"; do
+for user in "$USER_NAME:1073741824" "$PEER_NAME:0" "$VAULT_NAME:52428800" "$GUARD_NAME:0"; do
   name=${user%%:*} quota=${user#*:}
   jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
     "methodCalls":[["x:Account/set",{"create":{"u":{"@type":"User","name":"'"$name"'",
@@ -99,6 +102,7 @@ KASTELL_TEST_EMAIL=$USER_NAME@$DOMAIN
 KASTELL_TEST_PASSWORD=$USER_PW
 KASTELL_TEST_PEER_EMAIL=$PEER_NAME@$DOMAIN
 KASTELL_TEST_VAULT_EMAIL=$VAULT_NAME@$DOMAIN
+KASTELL_TEST_GUARD_EMAIL=$GUARD_NAME@$DOMAIN
 KASTELL_TEST_IMAP=localhost:993
 KASTELL_TEST_SMTP=localhost:465
 KASTELL_TEST_SIEVE=localhost:4190

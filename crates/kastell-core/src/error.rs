@@ -18,6 +18,10 @@ pub enum Error {
     #[error("the server asks for a one-time code (two-factor authentication); use an app password")]
     SecondFactorRequired,
 
+    /// A one-time code did not match the secret it was checked against.
+    #[error("the one-time code is not right")]
+    InvalidCode,
+
     #[error("HTTP request failed: {0}")]
     Http(#[from] reqwest::Error),
 

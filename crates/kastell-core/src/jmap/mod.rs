@@ -12,6 +12,7 @@ mod filters;
 mod invitation;
 mod mailbox;
 mod push;
+mod security;
 mod session;
 mod storage;
 mod submission;
@@ -33,6 +34,7 @@ pub use filters::{
 pub use invitation::{Invitation, Method, Reply, invitation_part};
 pub use mailbox::{Mailbox, MailboxRole, sort_for_display, tree as mailbox_tree};
 pub use push::{PushTransport, SseEvent, SseParser, StateChange};
+pub use security::{AppPassword, NewAppPassword};
 pub use session::{Session, SessionAccount};
 pub use storage::{NEARLY_FULL, Quota, StorageEncryption};
 pub use submission::{Identity, SentMessage, UploadedBlob};

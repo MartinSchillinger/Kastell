@@ -138,11 +138,23 @@ pub struct Account {
     /// before Kastell spoke IMAP have none, which means JMAP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mail_server: Option<MailServer>,
+    /// The server id of the app password Kastell signs in with, if it made
+    /// one for itself when two-factor sign-in was turned on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_password_id: Option<String>,
 }
 
 impl Account {
     pub fn new(email: EmailAddress, session_url: Url, auth: AuthMethod) -> Self {
-        Self { id: AccountId::new(), display_name: email.to_string(), email, session_url, auth, mail_server: None }
+        Self {
+            id: AccountId::new(),
+            display_name: email.to_string(),
+            email,
+            session_url,
+            auth,
+            mail_server: None,
+            app_password_id: None,
+        }
     }
 
     /// Whether the account speaks JMAP, so calendars, contacts, filters and

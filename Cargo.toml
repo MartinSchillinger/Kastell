@@ -53,6 +53,9 @@ serde_json = "1"
 schemars = "1"
 sha2 = "0.11"
 sha1 = { version = "0.10", features = ["oid"] }
+hmac = "0.12"
+data-encoding = "2"
+qrcodegen = "1.8"
 tempfile = "3"
 thiserror = "2"
 tokio = { version = "1", features = ["fs", "rt-multi-thread", "macros", "net", "io-util", "time", "sync"] }
