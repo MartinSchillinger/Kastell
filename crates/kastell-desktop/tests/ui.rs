@@ -3972,3 +3972,63 @@ fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
     let cleanup = account.clone();
     futures_block_on(runner.run(async move { core.delete_app_password(&cleanup, &own).await })).unwrap();
 }
+
+/// While a conversation comes from the server, the reader shows a
+/// placeholder in its shape and the row is marked at once; then the
+/// conversation replaces it.
+#[gpui_kit::test]
+fn shows_a_placeholder_while_a_conversation_loads(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let account = account.clone();
+        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+    }));
+    let subject = format!("Skelett {tag}");
+    deliver(&state, &account, &inbox, &subject);
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    let thread = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            let found = view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject.as_str()));
+            if let Some(entry) = found {
+                *thread.borrow_mut() = entry.email.thread_id.clone();
+            }
+            found.is_some()
+        })
+    });
+    let thread = thread.into_inner();
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread(thread.clone(), cx)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("reader-loading").label(), Some("Lade Nachricht …"));
+        assert!(window.try_find("reader").is_none(), "no old conversation under the placeholder");
+    })
+    .unwrap();
+    assert_eq!(cx.update(|cx| mail_view(&main, cx).read(cx).opening().map(str::to_owned)), Some(thread.clone()));
+
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("reader-loading").is_none());
+        assert_eq!(window.find("reader").label(), Some(subject.as_str()));
+    })
+    .unwrap();
+    assert!(cx.update(|cx| mail_view(&main, cx).read(cx).opening().is_none()));
+
+    // Loading the open conversation again keeps it on screen.
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread(thread, cx)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("reader-loading").is_none());
+        assert!(window.try_find("reader").is_some());
+    })
+    .unwrap();
+}

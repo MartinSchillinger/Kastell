@@ -52,6 +52,7 @@ list-no-subject = (Kein Betreff)
 list-thread-count = { $count } Nachrichten
 
 reader-empty = Wähle eine Nachricht aus.
+reader-loading = Lade Nachricht …
 reader-from = Von
 reader-to = An
 reader-cc = Kopie

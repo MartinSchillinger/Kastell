@@ -21,6 +21,7 @@ pub mod format;
 pub mod i18n;
 pub mod instance;
 pub mod list_settings;
+pub mod loading;
 pub mod logging;
 pub mod mail_rules;
 pub mod mail_view;
