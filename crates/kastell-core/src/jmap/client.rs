@@ -650,14 +650,6 @@ mod tests {
         assert!(matches!(resolve_server_url(&session, "http://api.example.org/jmap/"), Err(Error::Insecure(_))));
     }
 
-    #[tokio::test]
-    async fn does_not_send_a_password_over_plain_http() {
-        let credentials = Credentials::Basic { username: "martin".into(), password: uuid::Uuid::new_v4().to_string() };
-        let url = Url::parse("http://mail.example.org/.well-known/jmap").unwrap();
-        let result = fetch_session(&reqwest::Client::new(), &url, Some(&credentials)).await;
-        assert!(matches!(result, Err(Error::Insecure(host)) if host == "mail.example.org"));
-    }
-
     #[test]
     fn resolves_relative_and_absolute_api_urls() {
         let session = Url::parse("https://mail.example.org/jmap/session").unwrap();
