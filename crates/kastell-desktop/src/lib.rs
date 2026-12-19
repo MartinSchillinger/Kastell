@@ -38,6 +38,7 @@ pub mod state;
 pub mod theme;
 pub mod theme_settings;
 pub mod themes;
+pub mod title_bar;
 pub mod toast;
 pub mod tray;
 pub mod update;
@@ -112,11 +113,11 @@ fn open_main_window_then(
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         window_min_size: layout::min_window_size(),
-        titlebar: Some(gpui_kit::TitlebarOptions { title: Some(i18n::t(cx, "app-title")), ..Default::default() }),
         // Matches the installed `kastell.desktop`, so Linux desktops show the
         // Kastell icon for the window.
         app_id: Some(APP_ID.into()),
-        ..Default::default()
+        // Kastell draws the title bar itself, in the colors of the theme.
+        ..title_bar::window_options(i18n::t(cx, "app-title"))
     };
     let opening = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainWindow::new(window, cx)));
     cx.spawn(async move |cx| {

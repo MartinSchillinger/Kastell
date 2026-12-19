@@ -2589,12 +2589,12 @@ impl Render for MainWindow {
         });
         let palette = self.render_palette(cx);
         let root = div().id("main-window").track_focus(&self.focus_handle).key_context(commands::CONTEXT);
-        self.register_commands(root, cx)
-            .size_full()
-            .relative()
+        let title_bar = crate::title_bar::render(window, cx);
+        let body = div()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .flex()
-            .bg(background)
-            .text_color(foreground)
             .child(self.render_rail(cx))
             // The mail sidebar belongs to mail; contacts, the calendar and the
             // settings use the whole width next to the navigation bar.
@@ -2616,7 +2616,16 @@ impl Render for MainWindow {
                     .children(update_banner)
                     .children(mcp_request)
                     .child(div().flex_1().min_h_0().child(content)),
-            )
+            );
+        self.register_commands(root, cx)
+            .size_full()
+            .relative()
+            .flex()
+            .flex_col()
+            .bg(background)
+            .text_color(foreground)
+            .children(title_bar)
+            .child(body)
             .children(toast)
             .children(dialog)
             .children(folder_dialog)

@@ -61,6 +61,24 @@ fn first_start_shows_welcome_and_add_account(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(main.read(cx).is_adding_account()));
 }
 
+/// Kastell draws the title bar in the theme's colors where the window
+/// lets it (Windows, macOS, Linux with client-side decorations); otherwise
+/// the system's bar stays and there is no second one.
+#[gpui_kit::test]
+fn the_title_bar_follows_the_theme(cx: &mut TestAppContext) {
+    let (window, _) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let drawn = kastell_desktop::title_bar::is_drawn(window);
+        assert_eq!(window.try_find("window-title").is_some(), drawn);
+        if drawn {
+            assert_eq!(window.find("window-title").label(), Some("Kastell"));
+            assert!(window.find("title-bar").visible());
+        }
+    })
+    .unwrap();
+}
+
 #[gpui_kit::test]
 fn invalid_email_shows_translated_error(cx: &mut TestAppContext) {
     let (window, _) = open_main_window(cx);

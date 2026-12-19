@@ -835,6 +835,7 @@ theme-color-sidebar-foreground = Schrift
 theme-color-sidebar-accent-background = Gewählter Ordner
 theme-color-sidebar-accent-foreground = Schrift des gewählten Ordners
 theme-color-sidebar-border = Trennlinie
+theme-color-title_bar-background = Fensterleiste ganz oben
 theme-color-list-hover-background = Zeile unter der Maus
 theme-color-list-active-background = Gewählte Nachricht
 theme-color-list-active-border = Streifen der gewählten Nachricht
