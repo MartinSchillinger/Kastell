@@ -451,6 +451,81 @@ mod mail {
         watcher.abort();
     }
 
+    /// The sync engine catches up quietly on start, announces mail that
+    /// arrives by push, and runs a round on request.
+    #[tokio::test]
+    async fn sync_engine_follows_push_and_syncs_on_request() {
+        use kastell_core::sync::{SyncEngine, SyncEvent, SyncReason};
+        let Some(server) = server() else { return };
+        let kastell =
+            Arc::new(Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default())));
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        let engine = SyncEngine::new(kastell.clone(), tokio::runtime::Handle::current());
+        let mut events = engine.subscribe();
+        let next_finished = async |events: &mut tokio::sync::broadcast::Receiver<SyncEvent>| {
+            let mut mail = None;
+            loop {
+                match events.recv().await.unwrap() {
+                    SyncEvent::Mail { created, announce, mailboxes, .. } => mail = Some((created, announce, mailboxes)),
+                    SyncEvent::Finished { reason, errors, .. } => return (reason, errors, mail),
+                    _ => {}
+                }
+            }
+        };
+        let wait = std::time::Duration::from_secs(20);
+
+        engine.start(&account);
+        let (reason, errors, mail) = tokio::time::timeout(wait, next_finished(&mut events)).await.unwrap();
+        assert_eq!(reason, SyncReason::Start);
+        assert!(errors.is_empty(), "{errors:?}");
+        let (_, announce, mailboxes) = mail.expect("mail was synced");
+        assert!(!announce, "the first round catches up quietly");
+        assert!(mailboxes.iter().any(|m| m.role == Some(MailboxRole::Inbox)));
+        let status = engine.status(account.id);
+        assert!(!status.running && status.last_synced.is_some() && status.error.is_none());
+
+        // Let the push connection come up, then deliver a message.
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        let inbox = kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+        let client = client(&server).await;
+        let tag = uuid_like();
+        let id = create_email(&client, &inbox, &format!("Engine {tag}"), "neu", &format!("<{tag}@k>"), None).await;
+        let found = tokio::time::timeout(wait, async {
+            loop {
+                let (_, _, mail) = next_finished(&mut events).await;
+                if let Some((created, announce, _)) = mail
+                    && created.iter().any(|e| e.id == id)
+                {
+                    return announce;
+                }
+            }
+        })
+        .await
+        .expect("push brought the new message");
+        assert!(found, "mail arriving by push is announced");
+
+        engine.sync_now(account.id);
+        let reason = tokio::time::timeout(wait, async {
+            loop {
+                let (reason, _, _) = next_finished(&mut events).await;
+                if reason == SyncReason::Manual {
+                    return reason;
+                }
+            }
+        })
+        .await
+        .expect("sync now runs a round");
+        assert_eq!(reason, SyncReason::Manual);
+
+        engine.stop(account.id);
+        assert!(engine.running().is_empty());
+        client.destroy_emails(std::slice::from_ref(&id)).await.unwrap();
+    }
+
     /// Both transports report a new message: the WebSocket Stalwart offers
     /// and the event source Kastell falls back to.
     #[tokio::test]

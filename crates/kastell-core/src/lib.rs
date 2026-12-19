@@ -12,6 +12,8 @@
 //! * [`jmap`] is a small typed JMAP client (RFC 8620, RFC 8621).
 //! * [`account`] and [`store`] hold the configured accounts and the local cache.
 //! * [`crypto`] signs, encrypts and decrypts mail with OpenPGP.
+//! * [`sync`] keeps every account in step with its server and reports what
+//!   changed.
 //! * [`secrets`] keeps passwords and tokens in the operating system keychain.
 
 pub mod account;
@@ -36,6 +38,7 @@ pub mod search;
 pub mod secrets;
 pub mod service;
 pub mod store;
+pub mod sync;
 pub mod totp;
 
 pub use error::{Error, Result};

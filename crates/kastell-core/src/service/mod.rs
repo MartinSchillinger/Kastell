@@ -177,7 +177,7 @@ impl Kastell {
         &self.http
     }
 
-    fn store(&self) -> MutexGuard<'_, Store> {
+    pub(crate) fn store(&self) -> MutexGuard<'_, Store> {
         self.store.lock().expect("store mutex poisoned")
     }
 
@@ -464,6 +464,12 @@ impl Kastell {
             return Err(e);
         }
         Ok(account)
+    }
+
+    /// Makes [`Self::watch`] drop the account's push connection and start
+    /// over, then report the account once.
+    pub fn restart_watch(&self, id: AccountId) {
+        let _ = self.restarts.send(id);
     }
 
     /// Saves settings that need no check with the server: the account's

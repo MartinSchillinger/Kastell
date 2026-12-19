@@ -1,0 +1,394 @@
+//! The sync engine keeps every account in step with its server.
+//!
+//! One task per account listens for push (or polls, as the account's
+//! [`SyncSettings`](crate::account::SyncSettings) say), and runs a sync
+//! round whenever something changed, the user asked for it with
+//! [`SyncEngine::sync_now`], or a local change wants the server's view.
+//! A round brings mail, folders, calendars and contacts up to date and
+//! reports each part as a [`SyncEvent`]. User interfaces subscribe to the
+//! events instead of driving syncs themselves, so that the window and the
+//! tray share one set of connections.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
+
+use tokio::sync::{broadcast, mpsc};
+
+use crate::Error;
+use crate::account::{Account, AccountId};
+use crate::model::{Email, Mailbox};
+use crate::service::Kastell;
+
+/// How many message bodies one round fetches for the search index of
+/// accounts whose server search is not used (IMAP).
+const SEARCH_INDEX_BATCH: usize = 200;
+
+/// How many events wait for a slow listener before it misses some.
+const EVENT_BUFFER: usize = 1024;
+
+/// Why a round runs. A later reason wins over an earlier one when several
+/// arrive together.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum SyncReason {
+    /// The account was just started: catch up without announcing mail
+    /// that arrived while Kastell was not running.
+    Start,
+    /// Kastell changed something itself and wants the server's view.
+    Request,
+    /// The server said something changed, or the poll interval passed.
+    Remote,
+    /// The user asked for it ("Sync now", F5).
+    Manual,
+}
+
+/// A part of an account a round brings up to date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SyncPart {
+    Mail,
+    Calendars,
+    Contacts,
+}
+
+/// Which parts a round brings up to date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Parts {
+    mail: bool,
+    calendars: bool,
+    contacts: bool,
+}
+
+impl Parts {
+    const ALL: Self = Self { mail: true, calendars: true, contacts: true };
+
+    fn only(part: SyncPart) -> Self {
+        Self {
+            mail: part == SyncPart::Mail,
+            calendars: part == SyncPart::Calendars,
+            contacts: part == SyncPart::Contacts,
+        }
+    }
+
+    fn union(self, other: Self) -> Self {
+        Self {
+            mail: self.mail || other.mail,
+            calendars: self.calendars || other.calendars,
+            contacts: self.contacts || other.contacts,
+        }
+    }
+}
+
+/// What a round found out, as it happens.
+#[derive(Debug, Clone)]
+pub enum SyncEvent {
+    /// A round began.
+    Started { account: AccountId, reason: SyncReason },
+    /// Mail and folders are up to date.
+    Mail {
+        account: AccountId,
+        mailboxes: Vec<Mailbox>,
+        /// New messages since the last round, for notifications.
+        created: Vec<Email>,
+        /// Whether `created` is worth announcing: not on the first round
+        /// after start.
+        announce: bool,
+        /// The cache could not follow the changes one by one: reload
+        /// listings.
+        reset: bool,
+        /// Folders other users share appeared or went away.
+        shared_changed: bool,
+    },
+    /// The calendars are up to date; `changed` if anything differs.
+    Calendars { account: AccountId, changed: bool },
+    /// The address books are up to date; `changed` if anything differs.
+    Contacts { account: AccountId, changed: bool },
+    /// A round ended. `errors` names the parts that failed.
+    Finished { account: AccountId, reason: SyncReason, errors: Vec<(SyncPart, Arc<Error>)> },
+}
+
+impl SyncEvent {
+    pub fn account(&self) -> AccountId {
+        match self {
+            Self::Started { account, .. }
+            | Self::Mail { account, .. }
+            | Self::Calendars { account, .. }
+            | Self::Contacts { account, .. }
+            | Self::Finished { account, .. } => *account,
+        }
+    }
+}
+
+/// Where an account's sync stands, for a status line or a spinning button.
+#[derive(Debug, Clone, Default)]
+pub struct SyncStatus {
+    /// A round is running now.
+    pub running: bool,
+    /// When the last round ended without errors.
+    pub last_synced: Option<SystemTime>,
+    /// The first error of the last round, if it had one.
+    pub error: Option<Arc<Error>>,
+}
+
+/// Keeps accounts in sync. One per app instance; cheap to share.
+pub struct SyncEngine {
+    core: Arc<Kastell>,
+    runtime: tokio::runtime::Handle,
+    events: broadcast::Sender<SyncEvent>,
+    accounts: Mutex<HashMap<AccountId, Running>>,
+}
+
+struct Running {
+    triggers: mpsc::UnboundedSender<(SyncReason, Parts)>,
+    status: Arc<Mutex<SyncStatus>>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        // Ending the task drops the push receiver, which ends the watcher.
+        self.task.abort();
+    }
+}
+
+impl SyncEngine {
+    /// An engine that runs its tasks on `runtime`.
+    pub fn new(core: Arc<Kastell>, runtime: tokio::runtime::Handle) -> Arc<Self> {
+        Arc::new(Self {
+            core,
+            runtime,
+            events: broadcast::channel(EVENT_BUFFER).0,
+            accounts: Mutex::new(HashMap::new()),
+        })
+    }
+
+    /// Events of every account from now on.
+    pub fn subscribe(&self) -> broadcast::Receiver<SyncEvent> {
+        self.events.subscribe()
+    }
+
+    /// Starts keeping an account in sync, with a first round that catches
+    /// up quietly. Does nothing if it runs already.
+    pub fn start(&self, account: &Account) {
+        let mut accounts = self.accounts.lock().expect("sync accounts");
+        if accounts.get(&account.id).is_some_and(|r| !r.task.is_finished()) {
+            return;
+        }
+        let (triggers, receiver) = mpsc::unbounded_channel();
+        let _ = triggers.send((SyncReason::Start, Parts::ALL));
+        let status = Arc::new(Mutex::new(SyncStatus::default()));
+        let task =
+            self.runtime.spawn(run(self.core.clone(), account.clone(), receiver, self.events.clone(), status.clone()));
+        accounts.insert(account.id, Running { triggers, status, task });
+    }
+
+    /// Stops an account, for example after it was removed.
+    pub fn stop(&self, id: AccountId) {
+        self.accounts.lock().expect("sync accounts").remove(&id);
+    }
+
+    /// The accounts the engine keeps in sync.
+    pub fn running(&self) -> Vec<AccountId> {
+        self.accounts.lock().expect("sync accounts").keys().copied().collect()
+    }
+
+    /// Asks for one part of an account soon, after Kastell changed
+    /// something there itself.
+    pub fn request(&self, id: AccountId, part: SyncPart) {
+        self.trigger(id, SyncReason::Request, Parts::only(part));
+    }
+
+    /// Syncs an account now, as the user asked: the push connection starts
+    /// over too, in case it broke without anyone noticing (after standby,
+    /// say).
+    pub fn sync_now(&self, id: AccountId) {
+        self.core.restart_watch(id);
+        self.trigger(id, SyncReason::Manual, Parts::ALL);
+    }
+
+    /// [`Self::sync_now`] for every running account.
+    pub fn sync_all_now(&self) {
+        for id in self.running() {
+            self.sync_now(id);
+        }
+    }
+
+    /// Where an account's sync stands.
+    pub fn status(&self, id: AccountId) -> SyncStatus {
+        self.accounts
+            .lock()
+            .expect("sync accounts")
+            .get(&id)
+            .map(|r| r.status.lock().expect("sync status").clone())
+            .unwrap_or_default()
+    }
+
+    fn trigger(&self, id: AccountId, reason: SyncReason, parts: Parts) {
+        if let Some(running) = self.accounts.lock().expect("sync accounts").get(&id) {
+            let _ = running.triggers.send((reason, parts));
+        }
+    }
+}
+
+/// The task of one account: listens for changes and runs rounds.
+async fn run(
+    core: Arc<Kastell>,
+    account: Account,
+    mut triggers: mpsc::UnboundedReceiver<(SyncReason, Parts)>,
+    events: broadcast::Sender<SyncEvent>,
+    status: Arc<Mutex<SyncStatus>>,
+) {
+    let id = account.id;
+    let (push, mut pushes) = mpsc::unbounded_channel::<AccountId>();
+    let watcher = tokio::spawn({
+        let core = core.clone();
+        async move { core.watch(account, push).await }
+    });
+    let _watcher = AbortOnDrop(watcher);
+    loop {
+        let (mut reason, mut parts) = tokio::select! {
+            trigger = triggers.recv() => match trigger {
+                Some(trigger) => trigger,
+                None => return,
+            },
+            Some(_) = pushes.recv() => (SyncReason::Remote, Parts::ALL),
+        };
+        // Several triggers often arrive together: one round for all.
+        while let Ok((next, more)) = triggers.try_recv() {
+            reason = reason.max(next);
+            parts = parts.union(more);
+        }
+        while pushes.try_recv().is_ok() {
+            reason = reason.max(SyncReason::Remote);
+            parts = Parts::ALL;
+        }
+        // Settings may have changed since the account was started.
+        let Ok(Some(account)) = core.store().account(id) else { return };
+        round(&core, &account, reason, parts, &events, &status).await;
+    }
+}
+
+/// One round: mail, calendars and contacts side by side.
+async fn round(
+    core: &Arc<Kastell>,
+    account: &Account,
+    reason: SyncReason,
+    parts: Parts,
+    events: &broadcast::Sender<SyncEvent>,
+    status: &Mutex<SyncStatus>,
+) {
+    let id = account.id;
+    status.lock().expect("sync status").running = true;
+    let _ = events.send(SyncEvent::Started { account: id, reason });
+    let features = account.features();
+    let mail = async {
+        if !features.mail || !parts.mail {
+            return Ok(());
+        }
+        let changes = core.sync_changes(account).await?;
+        let mailboxes = core.sync_mailboxes(account).await?;
+        if !features.server_search {
+            tokio::spawn(fill_search_index(core.clone(), account.clone()));
+        }
+        let shared_changed = if features.folder_sharing {
+            core.sync_shared_accounts(account).await.unwrap_or_else(|error| {
+                tracing::warn!(%error, account = %id, "could not look for shared folders");
+                false
+            })
+        } else {
+            false
+        };
+        let _ = events.send(SyncEvent::Mail {
+            account: id,
+            mailboxes,
+            created: changes.created,
+            announce: reason != SyncReason::Start,
+            reset: changes.reset,
+            shared_changed,
+        });
+        Ok(())
+    };
+    let calendars = async {
+        if !features.calendars || !parts.calendars {
+            return Ok(());
+        }
+        let changed = core.sync_calendars(account).await?;
+        let _ = events.send(SyncEvent::Calendars { account: id, changed });
+        Ok(())
+    };
+    let contacts = async {
+        if !features.contacts || !parts.contacts {
+            return Ok(());
+        }
+        let changed = core.sync_contacts(account).await?;
+        let _ = events.send(SyncEvent::Contacts { account: id, changed });
+        Ok(())
+    };
+    let (mail, calendars, contacts): (crate::Result<()>, crate::Result<()>, crate::Result<()>) =
+        tokio::join!(mail, calendars, contacts);
+    let errors: Vec<(SyncPart, Arc<Error>)> =
+        [(SyncPart::Mail, mail), (SyncPart::Calendars, calendars), (SyncPart::Contacts, contacts)]
+            .into_iter()
+            .filter_map(|(part, result)| result.err().map(|error| (part, Arc::new(error))))
+            .collect();
+    for (part, error) in &errors {
+        tracing::warn!(%error, account = %id, ?part, ?reason, "sync failed");
+    }
+    {
+        let mut status = status.lock().expect("sync status");
+        status.running = false;
+        status.error = errors.first().map(|(_, error)| error.clone());
+        if errors.is_empty() {
+            status.last_synced = Some(SystemTime::now());
+        }
+    }
+    let _ = events.send(SyncEvent::Finished { account: id, reason, errors });
+}
+
+/// Fetches the texts of cached mail for the search index, a little at a
+/// time and without holding up the round.
+async fn fill_search_index(core: Arc<Kastell>, account: Account) {
+    match core.fill_search_index(&account, SEARCH_INDEX_BATCH).await {
+        Ok(0) => {}
+        Ok(count) => tracing::debug!(count, "search index filled"),
+        Err(error) => tracing::warn!(%error, "filling the search index failed"),
+    }
+}
+
+struct AbortOnDrop(tokio::task::JoinHandle<()>);
+
+impl Drop for AbortOnDrop {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn later_reasons_win() {
+        assert!(SyncReason::Manual > SyncReason::Remote);
+        assert!(SyncReason::Remote > SyncReason::Request);
+        assert!(SyncReason::Request > SyncReason::Start);
+    }
+
+    #[test]
+    fn parts_add_up() {
+        let both = Parts::only(SyncPart::Mail).union(Parts::only(SyncPart::Contacts));
+        assert_eq!(both, Parts { mail: true, calendars: false, contacts: true });
+        assert_eq!(both.union(Parts::ALL), Parts::ALL);
+    }
+
+    #[tokio::test]
+    async fn unknown_accounts_have_no_status() {
+        let store = crate::store::Store::open_in_memory().unwrap();
+        let core = Kastell::new(reqwest::Client::new(), store, Arc::new(crate::secrets::MemoryStore::default()));
+        let engine = SyncEngine::new(Arc::new(core), tokio::runtime::Handle::current());
+        let id = AccountId::new();
+        engine.sync_now(id);
+        let status = engine.status(id);
+        assert!(!status.running && status.last_synced.is_none() && status.error.is_none());
+        assert!(engine.running().is_empty());
+    }
+}

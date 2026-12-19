@@ -1,0 +1,613 @@
+//! The settings: navigation, pages, the about page and updates.
+
+use super::*;
+
+impl MainWindow {
+    /// Opens the settings of an account at its first page.
+    pub fn open_settings(&mut self, account_id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        let first = self
+            .accounts
+            .iter()
+            .find(|e| e.account.id == account_id)
+            .and_then(|e| AccountPage::of(&e.account).first().copied())
+            .unwrap_or(AccountPage::Identities);
+        self.show_settings(SettingsPage::Account(account_id, first), window, cx);
+    }
+
+    /// Shows a settings page: the settings menu takes the place of the
+    /// sidebar and the page fills the rest of the window.
+    pub fn show_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        if let SettingsPage::Account(account_id, account_page) = page {
+            let current = self.settings.as_ref().filter(|(view, _)| view.read(cx).account().id == account_id);
+            if let Some((view, _)) = current {
+                view.update(cx, |view, cx| view.set_page(account_page, window, cx));
+            } else {
+                let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
+                let account = entry.account.clone();
+                let view = cx.new(|cx| AccountSettingsView::new(account, account_page, window, cx));
+                let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| match event {
+                    SettingsEvent::RemoveAccount(id) => {
+                        // Back to mail, or to the welcome screen if it was the last account.
+                        this.settings = None;
+                        this.settings_page = None;
+                        this.remove_account(*id, cx);
+                        cx.notify();
+                    }
+                    SettingsEvent::AccountChanged(account) => {
+                        let old = this.accounts.iter().find(|e| e.account.id == account.id).map(|e| &e.account);
+                        let dav_changed = old.is_some_and(|old| old.dav != account.dav);
+                        let switched = old.is_some_and(|old| {
+                            std::mem::discriminant(&old.server) != std::mem::discriminant(&account.server)
+                        });
+                        if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == account.id) {
+                            entry.account = (**account).clone();
+                        }
+                        if switched {
+                            this.protocol_switched((**account).clone(), cx);
+                            return;
+                        }
+                        // Calendars and contacts with a sign-in of their own
+                        // (Google) arrive or leave now.
+                        if dav_changed {
+                            this.request_sync(account.id, SyncPart::Contacts, cx);
+                            this.request_sync(account.id, SyncPart::Calendars, cx);
+                        }
+                        cx.notify();
+                    }
+                });
+                self.settings = Some((view, subscription));
+            }
+        }
+        if page == SettingsPage::Themes && self.themes.is_none() {
+            self.themes = Some(cx.new(|_| ThemesView::new()));
+        }
+        self.compose = None;
+        self.settings_page = Some(page);
+        cx.notify();
+    }
+
+    /// An account moved to another protocol and its cache was emptied:
+    /// forget what came from the old one and load everything again.
+    pub(super) fn protocol_switched(&mut self, account: Account, cx: &mut Context<Self>) {
+        let id = account.id;
+        if let Some(entry) = self.accounts.iter_mut().find(|e| e.account.id == id) {
+            entry.mailboxes.clear();
+        }
+        tray::set_mailboxes(id, &[], cx);
+        // Folder ids belong to the protocol.
+        update_sidebar_settings(cx, |settings| settings.favorites.retain(|f| f.account != id));
+        if self.selected.as_ref().is_some_and(|(selected, _)| *selected == id) {
+            self.selected = Some((id, String::new()));
+            self.mail_view = None;
+        }
+        if self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == id) {
+            self.contacts = None;
+        }
+        // The calendar view is made again with the accounts' new state.
+        self.calendar = None;
+        if self.files.as_ref().is_some_and(|view| view.read(cx).account().id == id) {
+            self.files = None;
+        }
+        self.file_accounts.remove(&id);
+        self.storage.remove(&id);
+        // Start over with the new protocol: the first round catches up quietly.
+        let sync = &cx.global::<AppState>().sync;
+        sync.stop(id);
+        sync.start(&account);
+        cx.notify();
+    }
+
+    /// Removes an account and everything Kastell stored for it.
+    pub fn remove_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        cx.global::<AppState>().sync.stop(id);
+        if let Err(error) = cx.global::<AppState>().core.remove_account(id) {
+            tracing::error!(%error, "could not remove account");
+        }
+        tray::forget(id, cx);
+        update_sidebar_settings(cx, |settings| settings.forget_account(id));
+        if self.selected.as_ref().is_some_and(|(account, _)| *account == id) {
+            self.selected = None;
+            self.mail_view = None;
+        }
+        if self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == id) {
+            self.contacts = None;
+            self.section = Section::Mail;
+        }
+        if self.calendar.as_ref().is_some_and(|view| view.read(cx).has_account(id)) {
+            self.calendar = None;
+            self.section = Section::Mail;
+        }
+        self.load_cached(cx);
+        cx.notify();
+    }
+
+    pub fn update_check(&self) -> &UpdateCheck {
+        &self.update_check
+    }
+
+    /// Looks for a newer version now, as the button in the settings asks.
+    /// A version the user put off with "Later" is offered again.
+    pub fn check_for_updates(&mut self, cx: &mut Context<Self>) {
+        let Some(source) = cx.global::<AppState>().updates.clone() else { return };
+        if self.update_check == UpdateCheck::Checking {
+            return;
+        }
+        let state = cx.global::<AppState>().clone();
+        self.update_check = UpdateCheck::Checking;
+        self._manual_check = Some(cx.spawn(async move |this, cx| {
+            let found = fetch_update(&state, source).await;
+            this.update(cx, |this, cx| {
+                this.update_check = match found {
+                    Ok(Some(found)) => {
+                        this.update_dismissed = None;
+                        this.update_found(found, InstallKind::detect(), cx);
+                        UpdateCheck::Idle
+                    }
+                    Ok(None) => UpdateCheck::UpToDate,
+                    Err(error) => UpdateCheck::Failed(error.into()),
+                };
+                cx.notify();
+            })
+            .ok();
+        }));
+        cx.notify();
+    }
+
+    pub fn update_status(&self) -> Option<&UpdateStatus> {
+        self.update.as_ref()
+    }
+
+    /// A check found a newer version.
+    pub fn update_found(&mut self, found: Available, kind: InstallKind, cx: &mut Context<Self>) {
+        if self.update_dismissed.as_deref() == Some(found.version.as_str())
+            || matches!(self.update, Some(UpdateStatus::Installing { .. }))
+        {
+            return;
+        }
+        self.update = Some(UpdateStatus::Available { update: found, kind });
+        cx.notify();
+    }
+
+    /// Hides the bar until a newer version comes out.
+    pub fn dismiss_update(&mut self, cx: &mut Context<Self>) {
+        if let Some(UpdateStatus::Available { update, .. } | UpdateStatus::Failed { update, .. }) = self.update.take() {
+            self.update_dismissed = Some(update.version);
+        }
+        cx.notify();
+    }
+
+    /// Downloads, verifies and installs the update, then restarts Kastell.
+    /// Copies that cannot update themselves open the download page instead.
+    pub fn install_update(&mut self, cx: &mut Context<Self>) {
+        let (found, kind) = match &self.update {
+            Some(UpdateStatus::Available { update, kind } | UpdateStatus::Failed { update, kind, .. }) => {
+                (update.clone(), *kind)
+            }
+            _ => return,
+        };
+        if kind == InstallKind::Manual {
+            if let Err(error) = open::that_detached(update::RELEASES_URL) {
+                tracing::warn!(%error, "could not open the download page");
+            }
+            return;
+        }
+        self.update = Some(UpdateStatus::Installing { version: found.version.clone() });
+        let state = cx.global::<AppState>().clone();
+        let task = state.run({
+            let found = found.clone();
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let package = update::download(&found)?;
+                    update::install(&found, package)
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()))
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                // On Windows the setup has already taken over.
+                Ok(()) => cx.restart(),
+                Err(error) => {
+                    tracing::warn!(%error, "update failed");
+                    this.update = Some(UpdateStatus::Failed { update: found, kind, error: error.into() });
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn render_update(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let status = self.update.as_ref()?;
+        let (message, actions) = match status {
+            UpdateStatus::Installing { version } => (t_args(cx, "update-installing", &[("version", version)]), false),
+            UpdateStatus::Available { update, .. } => {
+                (t_args(cx, "update-available", &[("version", &update.version)]), true)
+            }
+            UpdateStatus::Failed { error, .. } => (t_args(cx, "update-failed", &[("details", error)]), true),
+        };
+        let install_label = match status {
+            UpdateStatus::Available { kind: InstallKind::Manual, .. }
+            | UpdateStatus::Failed { kind: InstallKind::Manual, .. } => t(cx, "update-download"),
+            UpdateStatus::Failed { .. } => t(cx, "update-retry"),
+            _ => t(cx, "update-install"),
+        };
+        let theme = cx.theme();
+        let buttons = actions.then(|| {
+            div()
+                .flex()
+                .gap_2()
+                .child(
+                    Button::new("update-later")
+                        .ghost()
+                        .label(t(cx, "update-later"))
+                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_update(cx))),
+                )
+                .child(
+                    Button::new("update-install")
+                        .primary()
+                        .label(install_label)
+                        .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
+                )
+        });
+        Some(
+            div()
+                .id("update-banner")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(message.clone())
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .bg(theme.info)
+                .text_color(theme.info_foreground)
+                .child(div().flex_1().min_w_0().child(message))
+                .children(buttons)
+                .into_any_element(),
+        )
+    }
+
+    /// The settings menu, in place of the sidebar while the settings are open.
+    pub(super) fn render_settings_nav(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let current = self.settings_page;
+        let item =
+            |id: SharedString, icon: IconName, label: SharedString, page: SettingsPage, cx: &mut Context<Self>| {
+                let active = current == Some(page);
+                div()
+                    .id(id)
+                    .role(Role::Tab)
+                    .pressable(cx)
+                    .test_support()
+                    .aria_label(label.clone())
+                    .aria_selected(active)
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(36.))
+                    .px_3()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .when(active, |el| {
+                        el.bg(theme.sidebar_accent)
+                            .text_color(theme.sidebar_accent_foreground)
+                            .font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!active, |el| el.hover(|el| el.bg(theme.secondary)))
+                    .child(Icon::new(icon).small().text_color(if active {
+                        theme.sidebar_accent_foreground
+                    } else {
+                        theme.muted_foreground
+                    }))
+                    .child(div().flex_1().min_w_0().truncate().child(label))
+                    .on_click(cx.listener(move |this, _, window, cx| this.show_settings(page, window, cx)))
+            };
+        let general = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_label(t(cx, "settings-general"), cx))
+            .child(item(
+                "settings-nav-appearance".into(),
+                IconName::Palette,
+                t(cx, "appearance-label"),
+                SettingsPage::Appearance,
+                cx,
+            ))
+            .child(item(
+                "settings-nav-themes".into(),
+                IconName::SwatchBook,
+                t(cx, "themes-title"),
+                SettingsPage::Themes,
+                cx,
+            ))
+            .child(item(
+                "settings-nav-window".into(),
+                IconName::Bell,
+                t(cx, "window-settings-title"),
+                SettingsPage::Window,
+                cx,
+            ))
+            .child(item("settings-nav-about".into(), IconName::Info, t(cx, "about-title"), SettingsPage::About, cx));
+        let mut accounts = Vec::new();
+        for entry in &self.accounts {
+            let id = entry.account.id;
+            let mut group = div().flex().flex_col().gap_1().child(
+                div()
+                    .px_3()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .truncate()
+                    .child(entry.account.display_name.clone()),
+            );
+            for page in AccountPage::of(&entry.account) {
+                let (icon, key) = match page {
+                    AccountPage::Identities => (IconName::Signature, "settings-identities"),
+                    AccountPage::Connection => (IconName::SlidersHorizontal, "connection-title"),
+                    AccountPage::Security => (IconName::ShieldCheck, "security-title"),
+                    AccountPage::Vacation => (IconName::TreePalm, "vacation-title"),
+                    AccountPage::Filters => (IconName::Funnel, "filters-title"),
+                    AccountPage::Encryption => (IconName::Lock, "crypto-title"),
+                    AccountPage::Assistants => (IconName::Bot, "mcp-title"),
+                    AccountPage::Account => (IconName::UserCog, "settings-account"),
+                };
+                group = group.child(item(
+                    SharedString::from(format!("settings-nav-{id}-{}", page.id())),
+                    icon,
+                    t(cx, key),
+                    SettingsPage::Account(id, page),
+                    cx,
+                ));
+            }
+            accounts.push(group);
+        }
+        let add_label = t(cx, "sidebar-add-account");
+        let add_account = div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(
+            div()
+                .id("add-account-button")
+                .pressable(cx)
+                .role(Role::Button)
+                .test_support()
+                .aria_label(add_label.clone())
+                .flex()
+                .items_center()
+                .gap_3()
+                .h(px(36.))
+                .px_3()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.secondary))
+                .child(Icon::new(IconName::UserPlus).small().text_color(theme.muted_foreground))
+                .child(div().flex_1().min_w_0().truncate().child(add_label))
+                .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx))),
+        );
+        div()
+            .id("settings-nav")
+            .role(Role::TabList)
+            .test_support()
+            .aria_label(t(cx, "settings-heading"))
+            .w(width)
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap_5()
+            .p_3()
+            .bg(theme.sidebar)
+            .text_color(theme.sidebar_foreground)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .child(div().px_2().pt_1().text_lg().font_weight(FontWeight::BOLD).child(t(cx, "settings-heading")))
+            .child(
+                div()
+                    .id("settings-nav-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .child(general)
+                    .children(accounts)
+                    .child(add_account),
+            )
+    }
+
+    /// The appearance page of the settings: three cards to choose from.
+    pub(super) fn render_about_page(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let source = cx.global::<AppState>().updates.clone();
+        let version = source.as_ref().map_or_else(update::current_version, |s| s.current_version.clone()).to_string();
+        let checking = self.update_check == UpdateCheck::Checking;
+        let status = match (&self.update, &self.update_check) {
+            (_, UpdateCheck::Checking) => Some(t(cx, "about-checking")),
+            (Some(UpdateStatus::Available { update, .. }), _) => {
+                Some(t_args(cx, "update-available", &[("version", &update.version)]))
+            }
+            (Some(UpdateStatus::Installing { version }), _) => {
+                Some(t_args(cx, "update-installing", &[("version", version)]))
+            }
+            (Some(UpdateStatus::Failed { error, .. }), _) => Some(t_args(cx, "update-failed", &[("details", error)])),
+            (None, UpdateCheck::UpToDate) => Some(t(cx, "about-up-to-date")),
+            (None, UpdateCheck::Failed(error)) => Some(t_args(cx, "about-check-failed", &[("details", error)])),
+            (None, UpdateCheck::Idle) if source.is_none() => Some(t(cx, "about-no-updates")),
+            (None, UpdateCheck::Idle) => None,
+        };
+        let can_install = matches!(self.update, Some(UpdateStatus::Available { .. } | UpdateStatus::Failed { .. }));
+        let install_label = match &self.update {
+            Some(
+                UpdateStatus::Available { kind: InstallKind::Manual, .. }
+                | UpdateStatus::Failed { kind: InstallKind::Manual, .. },
+            ) => t(cx, "update-download"),
+            _ => t(cx, "update-install"),
+        };
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                div()
+                    .id("about-version")
+                    .role(Role::Paragraph)
+                    .test_support()
+                    .aria_label(t_args(cx, "about-version", &[("version", &version)]))
+                    .child(t_args(cx, "about-version", &[("version", &version)])),
+            )
+            .children(status.map(|status| {
+                div()
+                    .id("update-check-status")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(status.clone())
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(status)
+            }))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(
+                        Button::new("check-updates")
+                            .label(t(cx, "about-check"))
+                            .loading(checking)
+                            .disabled(source.is_none() || checking)
+                            .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx))),
+                    )
+                    .children(can_install.then(|| {
+                        Button::new("about-install")
+                            .primary()
+                            .label(install_label)
+                            .on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
+                    })),
+            );
+        let card = settings_card("about-settings", t(cx, "about-card"), Some(t(cx, "about-hint")), content, cx)
+            .into_any_element();
+        let log_card = Self::render_log_card(cx);
+        settings_page("about-page", t(cx, "about-title"), t(cx, "about-title"), None, vec![card, log_card], cx)
+    }
+
+    /// The log level and a way to the log files, to send along with a bug report.
+    pub(super) fn render_log_card(cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let dir = logging::default_dir();
+        let folder = t_args(cx, "log-folder", &[("path", &dir.display().to_string())]);
+        let content = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                Checkbox::new("log-verbose")
+                    .label(t(cx, "log-verbose"))
+                    .checked(logging::verbose(cx))
+                    .on_click(|checked, _, cx| logging::set_verbose(*checked, cx)),
+            )
+            .child(
+                div()
+                    .id("log-folder")
+                    .role(Role::Paragraph)
+                    .test_support()
+                    .aria_label(folder.clone())
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(folder),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .child(Button::new("log-export").label(t(cx, "log-export")).on_click(|_, _, cx| export_report(cx)))
+                    .child(Button::new("log-open-folder").label(t(cx, "log-open-folder")).on_click(move |_, _, cx| {
+                        let opened = std::fs::create_dir_all(&dir).and_then(|()| open::that_detached(&dir));
+                        if let Err(error) = opened {
+                            let text = t_args(cx, "log-open-failed", &[("details", &error.to_string())]);
+                            toast::error(text, cx);
+                        }
+                    })),
+            );
+        settings_card("log-settings", t(cx, "log-card"), Some(t(cx, "log-hint")), content, cx).into_any_element()
+    }
+
+    pub(super) fn render_appearance_page(cx: &mut Context<Self>) -> AnyElement {
+        let current = theme::appearance(cx);
+        let theme = cx.theme().clone();
+        let options = theme::Appearance::ALL.map(|appearance| {
+            let (icon, key, hint) = match appearance {
+                theme::Appearance::System => (IconName::Monitor, "appearance-system", "appearance-system-hint"),
+                theme::Appearance::Light => (IconName::Sun, "appearance-light", "appearance-light-hint"),
+                theme::Appearance::Dark => (IconName::Moon, "appearance-dark", "appearance-dark-hint"),
+            };
+            let active = current == appearance;
+            div()
+                .id(SharedString::from(format!("appearance-option-{}", appearance.as_str())))
+                .pressable(cx)
+                .role(Role::RadioButton)
+                .test_support()
+                .aria_label(t(cx, key))
+                .aria_selected(active)
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_4()
+                .rounded(theme.radius_lg)
+                .border_1()
+                .cursor_pointer()
+                .when(active, |el| el.border_color(theme.primary).bg(theme.accent))
+                .when(!active, |el| el.border_color(theme.border).hover(|el| el.bg(theme.secondary)))
+                .child(Icon::new(icon).text_color(if active { theme.primary } else { theme.muted_foreground }))
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(t(cx, key)))
+                .child(div().text_sm().text_color(theme.muted_foreground).child(t(cx, hint)))
+                .on_click(move |_, window, cx| theme::set_appearance(appearance, window, cx))
+        });
+        let card = settings_card(
+            "appearance-settings",
+            t(cx, "appearance-card"),
+            Some(t(cx, "appearance-hint")),
+            div().w_full().flex().gap_3().children(options),
+            cx,
+        );
+        let chosen = crate::list_settings::list_settings(cx).quick_actions;
+        let actions = crate::list_settings::QuickAction::ALL.map(|action| {
+            let key = match action {
+                crate::list_settings::QuickAction::Reply => "reader-reply",
+                crate::list_settings::QuickAction::ReplyAll => "reader-reply-all",
+                crate::list_settings::QuickAction::Read => "quick-action-read",
+                crate::list_settings::QuickAction::Flag => "action-flag",
+                crate::list_settings::QuickAction::Archive => "action-archive",
+                crate::list_settings::QuickAction::Junk => "action-junk",
+                crate::list_settings::QuickAction::Delete => "action-delete",
+            };
+            Checkbox::new(SharedString::from(format!("quick-action-option-{}", action.as_str())))
+                .label(t(cx, key))
+                .checked(chosen.contains(action))
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    crate::list_settings::update_list_settings(cx, |settings| settings.quick_actions.toggle(action));
+                    cx.notify();
+                }))
+        });
+        let quick = settings_card(
+            "quick-actions-settings",
+            t(cx, "quick-actions-card"),
+            Some(t(cx, "quick-actions-hint")),
+            div().flex().flex_col().gap_2().children(actions),
+            cx,
+        );
+        settings_page(
+            "appearance-page",
+            t(cx, "appearance-label"),
+            t(cx, "appearance-label"),
+            None,
+            vec![card.into_any_element(), quick.into_any_element()],
+            cx,
+        )
+    }
+}
