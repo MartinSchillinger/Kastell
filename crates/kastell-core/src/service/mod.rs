@@ -631,6 +631,18 @@ mod tests {
         assert!(kastell.search(&work, "nirgends", 10).await.is_err(), "nothing local and no server is an error");
     }
 
+    /// A password made up per test run, so that no password is written
+    /// into the code.
+    fn test_password() -> String {
+        uuid::Uuid::new_v4().to_string()
+    }
+
+    /// The `Authorization` header for Basic sign-in as `martin`.
+    fn basic_auth(password: &str) -> String {
+        use base64::Engine as _;
+        format!("Basic {}", base64::engine::general_purpose::STANDARD.encode(format!("martin:{password}")))
+    }
+
     async fn jmap_server(auth_header: &str) -> MockServer {
         let server = MockServer::start().await;
         Mock::given(method("GET"))
@@ -679,13 +691,15 @@ mod tests {
     #[tokio::test]
     async fn adds_password_account_and_caches_mailboxes() {
         // "martin:pw" in Basic auth.
-        let server = jmap_server("Basic bWFydGluOnB3").await;
+        let password = test_password();
+        let server = jmap_server(&basic_auth(&password)).await;
         let (kastell, secrets) = service();
         let session_url = Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
 
-        let account = kastell.add_password_account(email(), session_url, "martin".into(), "pw".into()).await.unwrap();
+        let account =
+            kastell.add_password_account(email(), session_url, "martin".into(), password.clone()).await.unwrap();
         assert_eq!(kastell.accounts().unwrap(), vec![account.clone()]);
-        assert_eq!(secrets.get(account.id, SecretKind::Password).unwrap().as_deref(), Some("pw"));
+        assert_eq!(secrets.get(account.id, SecretKind::Password).unwrap().as_deref(), Some(password.as_str()));
         let names: Vec<_> = kastell.cached_mailboxes(account.id).unwrap().into_iter().map(|m| m.name).collect();
         assert_eq!(names, ["Posteingang", "Archiv"]);
 
@@ -770,10 +784,10 @@ mod tests {
 
     #[tokio::test]
     async fn wrong_password_saves_nothing() {
-        let server = jmap_server("Basic bWFydGluOnB3").await;
+        let server = jmap_server(&basic_auth(&test_password())).await;
         let (kastell, _) = service();
         let session_url = Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
-        let result = kastell.add_password_account(email(), session_url, "martin".into(), "wrong".into()).await;
+        let result = kastell.add_password_account(email(), session_url, "martin".into(), test_password()).await;
         assert!(matches!(result, Err(Error::Unauthorized)));
         assert!(kastell.accounts().unwrap().is_empty());
     }
