@@ -78,6 +78,16 @@ impl MailBackend for JmapClient {
         self.query_page_with(options.query_filter(mailbox_id), 0, limit as u64, options.grouped).boxed()
     }
 
+    fn list_from<'a>(
+        &'a self,
+        mailbox_id: &'a str,
+        options: &'a ListOptions,
+        position: usize,
+        limit: usize,
+    ) -> BoxFuture<'a, Result<EmailPage>> {
+        self.query_page_with(options.query_filter(mailbox_id), position as u64, limit as u64, options.grouped).boxed()
+    }
+
     fn search<'a>(&'a self, text: &'a str, limit: usize) -> BoxFuture<'a, Result<EmailPage>> {
         self.search_page(text, None, limit as u64).boxed()
     }

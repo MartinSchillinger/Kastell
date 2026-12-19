@@ -542,6 +542,10 @@ mod mail {
         let grouped = list(true).await;
         assert_eq!(grouped.len(), 1, "one entry per conversation: {grouped:?}");
         assert_eq!(grouped[0].thread_size, 2);
+        let expected =
+            if grouped[0].email.subject.as_deref().is_some_and(|s| s.starts_with("Re:")) { "Zwei" } else { "Eins" };
+        assert_eq!(grouped[0].email.preview, expected, "the preview comes from the start of the text");
+        assert!(grouped[0].email.is_unread());
         assert_eq!(list(false).await.len(), 2);
 
         // The search index fetches the texts of the listed mail once, and
@@ -550,6 +554,10 @@ mod mail {
         assert_eq!(kastell.fill_search_index(&account, 100).await.unwrap(), 0);
         let local = kastell.search_local(account.id, &format!("zwei IMAP {tag}"), 20).unwrap();
         assert_eq!(local.len(), 1, "offline search finds the conversation by its text");
+        // Small messages come whole, so the conversation opens from the cache.
+        let cached = kastell.cached_thread(account.id, &grouped[0].email.thread_id).unwrap();
+        let texts: Vec<_> = cached.iter().map(|e| e.text().unwrap_or_default()).collect();
+        assert_eq!(texts, ["Eins", "Zwei"]);
 
         let thread = kastell.open_thread(&account, &grouped[0].email.thread_id).await.unwrap();
         let texts: Vec<_> = thread.iter().map(|e| e.text().unwrap_or_default()).collect();
@@ -563,6 +571,8 @@ mod mail {
             !client.emails_with_bodies(std::slice::from_ref(&first)).await.unwrap()[0].is_unread(),
             "seen over JMAP"
         );
+        // Known messages are refreshed by their flags alone.
+        assert!(!list(true).await[0].email.is_unread(), "the list shows them read");
 
         let found = kastell.search(&account, &format!("IMAP {tag}"), 20).await.unwrap();
         assert!(!found.is_empty(), "search finds the conversation");

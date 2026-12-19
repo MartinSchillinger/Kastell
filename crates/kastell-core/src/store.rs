@@ -167,6 +167,13 @@ pub struct Store {
     conn: Connection,
 }
 
+/// What `emails.has_body` says: only the summary is cached …
+const BODY_NONE: i64 = 0;
+/// … the whole message, as the reader shows it …
+const BODY_WHOLE: i64 = 1;
+/// … or its text for the search index, perhaps without all its parts.
+const BODY_TEXT: i64 = 2;
+
 /// Where Kastell keeps its database. The desktop app and the MCP server
 /// use the same file.
 pub fn default_path() -> std::path::PathBuf {
@@ -287,18 +294,31 @@ impl Store {
     /// Stores emails. Bodies already cached are kept when the new copy is
     /// only a summary, so list refreshes do not throw away opened messages.
     pub fn save_emails(&self, account: AccountId, emails: &[Email], with_body: bool) -> Result<()> {
+        self.save_emails_as(account, emails, if with_body { BODY_WHOLE } else { BODY_NONE })
+    }
+
+    /// Stores emails whose text is there for the search index, but which
+    /// may lack parts (large attachments): searchable, but not shown from
+    /// the cache.
+    pub fn save_indexed_emails(&self, account: AccountId, emails: &[Email]) -> Result<()> {
+        self.save_emails_as(account, emails, BODY_TEXT)
+    }
+
+    fn save_emails_as(&self, account: AccountId, emails: &[Email], level: i64) -> Result<()> {
         let tx = self.conn.unchecked_transaction()?;
         for email in emails {
             let mut email = email.clone();
-            if !with_body {
-                let cached: Option<String> = tx
+            let mut level = level;
+            if level == BODY_NONE {
+                let cached: Option<(String, i64)> = tx
                     .query_row(
-                        "SELECT data FROM emails WHERE account_id = ?1 AND id = ?2 AND has_body = 1",
+                        "SELECT data, has_body FROM emails WHERE account_id = ?1 AND id = ?2 AND has_body <> 0",
                         params![account.to_string(), email.id],
-                        |row| row.get(0),
+                        |row| Ok((row.get(0)?, row.get(1)?)),
                     )
                     .optional()?;
-                if let Some(cached) = cached {
+                if let Some((cached, cached_level)) = cached {
+                    level = cached_level;
                     let cached: Email = serde_json::from_str(&cached)?;
                     email.bcc = cached.bcc;
                     email.text_body = cached.text_body;
@@ -307,7 +327,7 @@ impl Store {
                     email.body_values = cached.body_values;
                 }
             }
-            let has_body = with_body || !email.body_values.is_empty();
+            let has_body = if level == BODY_NONE && !email.body_values.is_empty() { BODY_WHOLE } else { level };
             let rowid: i64 = tx.query_row(
                 "INSERT INTO emails (account_id, id, thread_id, received_at, has_body, data)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -521,8 +541,8 @@ impl Store {
             stmt.query_map(params![account.to_string(), thread_id], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?;
         let mut emails = Vec::new();
         for row in rows {
-            let (data, has_body): (String, bool) = row?;
-            if !has_body {
+            let (data, has_body): (String, i64) = row?;
+            if has_body != BODY_WHOLE {
                 return Ok(Vec::new());
             }
             emails.push(serde_json::from_str(&data)?);
@@ -542,7 +562,7 @@ impl Store {
 
     /// Updates a cached email in place, for example after marking it read.
     pub fn update_email(&self, account: AccountId, email_id: &str, update: impl FnOnce(&mut Email)) -> Result<()> {
-        let data: Option<(String, bool)> = self
+        let data: Option<(String, i64)> = self
             .conn
             .query_row(
                 "SELECT data, has_body FROM emails WHERE account_id = ?1 AND id = ?2",
@@ -553,7 +573,7 @@ impl Store {
         if let Some((data, has_body)) = data {
             let mut email: Email = serde_json::from_str(&data)?;
             update(&mut email);
-            self.save_emails(account, &[email], has_body)?;
+            self.save_emails_as(account, &[email], has_body)?;
         }
         Ok(())
     }
@@ -1319,6 +1339,32 @@ mod tests {
 
         store.update_email(acc.id, "e2", |e| e.subject = Some("neu".into())).unwrap();
         assert_eq!(store.thread(acc.id, "t").unwrap()[1].subject.as_deref(), Some("neu"));
+    }
+
+    #[test]
+    fn indexed_texts_are_searchable_but_not_shown_from_the_cache() {
+        let store = Store::open_in_memory().unwrap();
+        let acc = account("a@example.org");
+        store.save_account(&acc).unwrap();
+        store.save_emails(acc.id, &[email("e1", "t", "2026-01-02T00:00:00Z", None)], false).unwrap();
+        assert_eq!(store.emails_without_body(acc.id, "2026-01-01T00:00:00Z", 10).unwrap(), ["e1"]);
+
+        store.save_indexed_emails(acc.id, &[email("e1", "t", "2026-01-02T00:00:00Z", Some("Rechnung"))]).unwrap();
+        assert!(store.emails_without_body(acc.id, "2026-01-01T00:00:00Z", 10).unwrap().is_empty(), "fetched once");
+        assert!(store.thread(acc.id, "t").unwrap().is_empty(), "perhaps without its attachments");
+        let query = crate::search::Query::parse("rechnung");
+        assert_eq!(store.search_emails(&query, None, 10).unwrap().len(), 1);
+
+        // A list refresh keeps the text, and so does a changed flag.
+        store.save_emails(acc.id, &[email("e1", "t", "2026-01-02T00:00:00Z", None)], false).unwrap();
+        store.update_email(acc.id, "e1", |e| e.subject = Some("neu".into())).unwrap();
+        assert!(store.emails_without_body(acc.id, "2026-01-01T00:00:00Z", 10).unwrap().is_empty());
+        assert!(store.thread(acc.id, "t").unwrap().is_empty());
+        assert_eq!(store.search_emails(&query, None, 10).unwrap().len(), 1);
+
+        // Opened, it comes whole.
+        store.save_emails(acc.id, &[email("e1", "t", "2026-01-02T00:00:00Z", Some("Rechnung"))], true).unwrap();
+        assert_eq!(store.thread(acc.id, "t").unwrap().len(), 1);
     }
 
     fn contact(id: &str, given: &str, surname: &str) -> Contact {

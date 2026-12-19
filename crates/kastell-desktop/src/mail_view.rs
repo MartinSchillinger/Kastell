@@ -35,8 +35,23 @@ use crate::state::AppState;
 use crate::theme;
 use crate::toast;
 
-/// How many conversations are loaded per mailbox.
+/// How many conversations are loaded per mailbox, and how many more each
+/// time the list is scrolled to its end.
 pub const PAGE_SIZE: usize = 100;
+
+/// The most conversations a refresh of the list asks for, however far it
+/// was scrolled (JMAP servers cap how many objects one call returns).
+const MAX_REFRESH: usize = 500;
+
+/// Whether older conversations can be loaded below the list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Older {
+    /// Perhaps: the last load was a full page.
+    Maybe,
+    Loading,
+    /// The list shows all there is.
+    None,
+}
 
 /// An open conversation.
 pub struct OpenThread {
@@ -108,10 +123,16 @@ fn cached_listing(
     account: &Account,
     mailbox_id: &str,
     options: ListOptions,
+    limit: usize,
 ) -> Vec<ListingEntry> {
-    let mut listing = core.cached_listing(account.id, mailbox_id, PAGE_SIZE).unwrap_or_default();
+    let mut listing = core.cached_listing(account.id, mailbox_id, limit).unwrap_or_default();
     listing.retain(|e| options.matches(&e.email));
     listing
+}
+
+/// Whether two loads of a conversation hold the same messages.
+fn same_messages(a: &[Email], b: &[Email]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.id == b.id)
 }
 
 /// What the reply items of the context menu write.
@@ -336,6 +357,10 @@ pub struct MailView {
     mailboxes: Vec<Mailbox>,
     listing: Vec<ListingEntry>,
     loading: bool,
+    /// How many conversations the list asks for: a page more each time it
+    /// is scrolled to its end.
+    limit: usize,
+    older: Older,
     error: Option<String>,
     thread: Option<OpenThread>,
     /// The conversation being loaded from the server; the reader shows a
@@ -380,7 +405,7 @@ impl MailView {
     pub fn new(account: Account, mailbox_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let core = cx.global::<AppState>().core.clone();
         let settings = list_settings(cx);
-        let listing = cached_listing(&core, &account, &mailbox_id, settings.options);
+        let listing = cached_listing(&core, &account, &mailbox_id, settings.options, PAGE_SIZE);
         let mailboxes = core.cached_mailboxes(account.id).unwrap_or_default();
         let contacts = core.cached_contacts(account.id).unwrap_or_default();
         let placeholder = t(cx, "search-placeholder");
@@ -395,7 +420,9 @@ impl MailView {
             mailbox_id,
             mailboxes,
             loading: listing.is_empty(),
+            older: if listing.len() >= PAGE_SIZE { Older::Maybe } else { Older::None },
             listing,
+            limit: PAGE_SIZE,
             error: None,
             thread: None,
             opening: None,
@@ -604,7 +631,8 @@ impl MailView {
         self.searching = None;
         self.elsewhere.clear();
         let core = cx.global::<AppState>().core.clone();
-        self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options);
+        self.limit = PAGE_SIZE;
+        self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options, self.limit);
         self.refresh(cx);
     }
 
@@ -636,7 +664,8 @@ impl MailView {
         update_list_settings(cx, |settings| settings.options = options);
         if self.searching.is_none() {
             let core = cx.global::<AppState>().core.clone();
-            self.listing = cached_listing(&core, &self.account, &self.mailbox_id, options);
+            self.limit = PAGE_SIZE;
+            self.listing = cached_listing(&core, &self.account, &self.mailbox_id, options, self.limit);
             self.loading = true;
             self.refresh(cx);
         }
@@ -1237,7 +1266,8 @@ impl MailView {
         let core = state.core.clone();
         let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
         let options = self.options;
-        let task = state.run(async move { core.list_mailbox(&account, &mailbox, options, PAGE_SIZE).await });
+        let limit = self.limit.min(MAX_REFRESH);
+        let task = state.run(async move { core.list_mailbox(&account, &mailbox, options, limit).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -1248,6 +1278,8 @@ impl MailView {
                 this.loading = false;
                 match result {
                     Ok(listing) => {
+                        this.older = if listing.len() >= limit { Older::Maybe } else { Older::None };
+                        this.limit = limit.max(PAGE_SIZE);
                         this.listing = listing;
                         this.error = None;
                     }
@@ -1260,14 +1292,80 @@ impl MailView {
         .detach();
     }
 
-    /// Opens a conversation and marks its unread messages as read.
-    pub fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
-        // Reloading the open conversation keeps it on screen.
-        let reopening = self.thread.as_ref().is_some_and(|t| t.thread_id == thread_id);
-        self.opening = (!reopening).then(|| thread_id.clone());
+    /// Whether older conversations can be loaded below the list.
+    pub fn older(&self) -> Older {
+        self.older
+    }
+
+    /// Loads the next page of older conversations below the list, once
+    /// it is scrolled to its end.
+    pub fn load_older(&mut self, cx: &mut Context<Self>) {
+        if self.older != Older::Maybe || self.loading || self.searching.is_some() {
+            return;
+        }
+        self.older = Older::Loading;
         cx.notify();
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
+        let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
+        let (options, position) = (self.options, self.listing.len());
+        let task = state.run(async move { core.list_more(&account, &mailbox, options, position, PAGE_SIZE).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                // The list changed meanwhile (search, other options, refresh).
+                if this.older != Older::Loading || this.options != options || this.searching.is_some() {
+                    return;
+                }
+                match result {
+                    Ok(page) => {
+                        this.older = if page.len() >= PAGE_SIZE { Older::Maybe } else { Older::None };
+                        let single = !options.grouped;
+                        for entry in page {
+                            let known = this.listing.iter().any(|e| {
+                                if single {
+                                    e.email.id == entry.email.id
+                                } else {
+                                    e.email.thread_id == entry.email.thread_id
+                                }
+                            });
+                            if !known {
+                                this.listing.push(entry);
+                            }
+                        }
+                        this.limit = this.listing.len().max(PAGE_SIZE);
+                    }
+                    Err(error) => {
+                        this.older = Older::Maybe;
+                        this.error = Some(load_error("mail list", &error, cx));
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens a conversation and marks its unread messages as read. A
+    /// conversation whose messages are all cached shows at once and is
+    /// brought up to date from the server afterwards.
+    pub fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        // Reloading the open conversation keeps it on screen.
+        let reopening = self.thread.as_ref().is_some_and(|t| t.thread_id == thread_id);
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let cached =
+            if reopening { Vec::new() } else { core.cached_thread(self.account.id, &thread_id).unwrap_or_default() };
+        self.opening = (!reopening && cached.is_empty()).then(|| thread_id.clone());
+        let from_cache = !cached.is_empty();
+        if from_cache {
+            self.thread = Some(OpenThread::new(thread_id.clone(), cached));
+            self.open_protected(cx);
+            self.read_invitations(cx);
+            self.error = None;
+        }
+        cx.notify();
         let account = self.account.clone();
         let id = thread_id.clone();
         let task = state.run(async move {
@@ -1285,7 +1383,11 @@ impl MailView {
             let result: kastell_core::Result<(Vec<Email>, Vec<String>)> = task.await;
             this.update(cx, |this, cx| {
                 // Another conversation was chosen in the meantime.
-                if this.opening.as_ref().is_some_and(|opening| *opening != thread_id) {
+                let current = match &this.opening {
+                    Some(opening) => *opening == thread_id,
+                    None => this.thread.as_ref().is_some_and(|t| t.thread_id == thread_id),
+                };
+                if !current {
                     return;
                 }
                 this.opening = None;
@@ -1298,9 +1400,16 @@ impl MailView {
                             entry.email.keywords.insert(kastell_core::jmap::keyword::SEEN.into(), true);
                         }
                         let pending = this.pending_reply.take_if(|(id, _)| *id == thread_id).map(|(_, kind)| kind);
-                        this.thread = Some(OpenThread::new(thread_id, emails));
-                        this.open_protected(cx);
-                        this.read_invitations(cx);
+                        match this.thread.as_mut().filter(|t| t.thread_id == thread_id) {
+                            // Shown from the cache with the same messages: what
+                            // was opened (decrypted, invitations) stays.
+                            Some(shown) if from_cache && same_messages(&shown.emails, &emails) => shown.emails = emails,
+                            _ => {
+                                this.thread = Some(OpenThread::new(thread_id, emails));
+                                this.open_protected(cx);
+                                this.read_invitations(cx);
+                            }
+                        }
                         if let Some(kind) = pending {
                             this.answer(kind, cx);
                         }
@@ -2020,11 +2129,63 @@ impl MailView {
             );
         }
         // The scrollbar shows where in the list the view is.
-        div().size_full().child(list.children(self.render_elsewhere(cx))).overflow_y_scrollbar().id("message-scroll")
+        div()
+            .size_full()
+            .child(list.children(self.render_older(cx)).children(self.render_elsewhere(cx)))
+            .overflow_y_scrollbar()
+            .id("message-scroll")
     }
 
     /// Below the results of a search: the other accounts with matches in
     /// their local index, each a button that searches there.
+    /// The end of the list while there may be older conversations: loads
+    /// them as soon as it scrolls into view, or when pressed.
+    fn render_older(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.older == Older::None || self.searching.is_some() || self.listing.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let label = t(cx, if self.older == Older::Loading { "list-older-loading" } else { "list-older" });
+        let view = cx.entity().downgrade();
+        // Seen inside the scrolled area: load the next page.
+        let watcher = gpui_kit::canvas(
+            move |bounds, window, cx| {
+                if window.content_mask().bounds.intersects(&bounds) {
+                    cx.defer(move |cx| {
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |view, cx| view.load_older(cx));
+                        }
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        Some(
+            div()
+                .id("list-older")
+                .pressable(cx)
+                .role(Role::Button)
+                .test_support()
+                .aria_label(label.clone())
+                .relative()
+                .px_4()
+                .py_3()
+                .text_sm()
+                .text_center()
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.list_hover))
+                .child(label)
+                .child(watcher)
+                .on_click(cx.listener(|this, _, _, cx| this.load_older(cx)))
+                .into_any_element(),
+        )
+    }
+
     fn render_elsewhere(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let text = self.searching.clone()?;
         if self.elsewhere.is_empty() {

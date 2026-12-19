@@ -63,6 +63,9 @@ pub struct Name {
     pub delimiter: Option<String>,
     pub role: Option<MailboxRole>,
     pub selectable: bool,
+    /// Gmail's "Important" folder (`\Important`), a view of messages
+    /// that live in other folders too.
+    pub important: bool,
 }
 
 /// What SELECT reported.
@@ -87,14 +90,26 @@ pub struct Fetched {
     pub raw: Vec<u8>,
     flags: Vec<String>,
     internal_date: Option<String>,
-    size: u64,
+    pub size: u64,
+    /// Whether BODYSTRUCTURE shows attachments, if it was fetched.
+    has_attachment: Option<bool>,
 }
 
 impl Fetched {
     pub fn meta(&self) -> FetchMeta {
-        FetchMeta { flags: self.flags.clone(), internal_date: self.internal_date.clone(), size: self.size }
+        FetchMeta {
+            flags: self.flags.clone(),
+            internal_date: self.internal_date.clone(),
+            size: self.size,
+            has_attachment: self.has_attachment,
+        }
     }
 }
+
+/// The header fields fetched for list entries: those [`super::convert::email_from_raw`]
+/// reads, and those needed to read the start of the text.
+const SUMMARY_HEADERS: &str = "FROM TO CC BCC REPLY-TO SUBJECT DATE MESSAGE-ID IN-REPLY-TO REFERENCES \
+                               MIME-VERSION CONTENT-TYPE CONTENT-TRANSFER-ENCODING";
 
 /// The thread roots of a folder's messages, filled from the lowest UID
 /// not yet seen.
@@ -103,6 +118,13 @@ pub struct ThreadIndex {
     pub uid_validity: u32,
     pub next_uid: u32,
     pub roots: HashMap<u32, String>,
+}
+
+/// The summaries of a folder's messages known to a connection.
+#[derive(Debug, Default)]
+pub struct Summaries {
+    pub uid_validity: u32,
+    pub emails: HashMap<u32, crate::jmap::Email>,
 }
 
 /// How long one IDLE lasts before it is renewed: servers may end it after
@@ -120,6 +142,9 @@ pub struct Connection {
     /// Thread roots per folder, for servers whose SEARCH can't look into
     /// `Message-ID` and `References`.
     pub threads: HashMap<String, ThreadIndex>,
+    /// Summaries of messages fetched before, per folder, so that a list
+    /// refresh only asks for the flags of messages it knows.
+    pub summaries: HashMap<String, Summaries>,
     broken: bool,
     last_used: std::time::Instant,
 }
@@ -169,6 +194,7 @@ impl Connection {
             selected: None,
             names: None,
             threads: HashMap::new(),
+            summaries: HashMap::new(),
             broken: false,
             last_used: std::time::Instant::now(),
         })
@@ -212,6 +238,11 @@ impl Connection {
         }
     }
 
+    /// Forgets the cached folder list, so that the next call asks the server.
+    pub fn forget_folders(&mut self) {
+        self.names = None;
+    }
+
     /// The folders, cached until a command changes them.
     pub async fn list(&mut self) -> Result<Vec<Name>> {
         if let Some(names) = &self.names {
@@ -235,6 +266,9 @@ impl Connection {
                     delimiter: name.delimiter().map(str::to_owned),
                     role,
                     selectable: !attributes.iter().any(|a| matches!(a, NameAttribute::NoSelect)),
+                    important: attributes
+                        .iter()
+                        .any(|a| matches!(a, NameAttribute::Extension(e) if e.eq_ignore_ascii_case("\\Important"))),
                 }
             })
             .collect();
@@ -322,20 +356,64 @@ impl Connection {
             Some(bytes) => format!("BODY.PEEK[]<0.{bytes}>"),
             None => "BODY.PEEK[]".into(),
         };
-        let query = format!("(UID FLAGS INTERNALDATE RFC822.SIZE {body})");
+        self.fetch_query(uids, &format!("(UID FLAGS INTERNALDATE RFC822.SIZE {body})")).await
+    }
+
+    /// Summaries of messages of the selected folder: the headers a list
+    /// entry needs, the start of the text for the preview and whether
+    /// there are attachments (from BODYSTRUCTURE). Much less than the
+    /// first bytes of the whole message, whose header alone can be long.
+    pub async fn fetch_summaries(&mut self, uids: &str, text_bytes: u32) -> Result<Vec<Fetched>> {
+        let query = format!(
+            "(UID FLAGS INTERNALDATE RFC822.SIZE BODYSTRUCTURE BODY.PEEK[HEADER.FIELDS ({SUMMARY_HEADERS})] \
+             BODY.PEEK[TEXT]<0.{text_bytes}>)"
+        );
+        self.fetch_query(uids, &query).await
+    }
+
+    /// The flags of messages of the selected folder.
+    pub async fn fetch_flags(&mut self, uids: &str) -> Result<Vec<(u32, Vec<String>)>> {
+        self.last_used = std::time::Instant::now();
         let session = &mut self.session;
         let result: std::result::Result<Vec<_>, _> =
-            async { session.uid_fetch(uids, &query).await?.try_collect().await }.await;
+            async { session.uid_fetch(uids, "(UID FLAGS)").await?.try_collect().await }.await;
+        let fetches = result.map_err(|error| self.fail(error))?;
+        Ok(fetches.iter().filter_map(|f| Some((f.uid?, f.flags().map(|flag| flag_name(&flag)).collect()))).collect())
+    }
+
+    /// Gmail's labels of messages of the selected folder (X-GM-LABELS),
+    /// as folder names or system labels such as `\\Inbox`.
+    pub async fn gmail_labels(&mut self, uids: &str) -> Result<Vec<String>> {
+        self.last_used = std::time::Instant::now();
+        let session = &mut self.session;
+        let result: std::result::Result<Vec<_>, _> =
+            async { session.uid_fetch(uids, "(UID X-GM-LABELS)").await?.try_collect().await }.await;
+        let fetches = result.map_err(|error| self.fail(error))?;
+        Ok(fetches.iter().filter_map(|f| f.gmail_labels()).flatten().map(|l| l.to_string()).collect())
+    }
+
+    async fn fetch_query(&mut self, uids: &str, query: &str) -> Result<Vec<Fetched>> {
+        self.last_used = std::time::Instant::now();
+        let session = &mut self.session;
+        let result: std::result::Result<Vec<_>, _> =
+            async { session.uid_fetch(uids, query).await?.try_collect().await }.await;
         let fetches = result.map_err(|error| self.fail(error))?;
         Ok(fetches
             .iter()
             .filter_map(|f| {
+                let raw = match (f.body(), f.header()) {
+                    (Some(body), _) => body.to_vec(),
+                    // A summary: the header fields, then the start of the text.
+                    (None, Some(header)) => [header, f.text().unwrap_or_default()].concat(),
+                    (None, None) => Vec::new(),
+                };
                 Some(Fetched {
                     uid: f.uid?,
-                    raw: f.body().unwrap_or_default().to_vec(),
+                    raw,
                     flags: f.flags().map(|flag| flag_name(&flag)).collect(),
                     internal_date: f.internal_date().map(|d| d.to_rfc3339()),
                     size: f.size.unwrap_or_default().into(),
+                    has_attachment: f.bodystructure().map(super::convert::has_attachment),
                 })
             })
             .collect())

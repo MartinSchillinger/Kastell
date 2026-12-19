@@ -104,6 +104,30 @@ pub struct FetchMeta {
     /// RFC 3339.
     pub internal_date: Option<String>,
     pub size: u64,
+    /// Whether the message has attachments, from BODYSTRUCTURE, when only
+    /// its beginning was fetched.
+    pub has_attachment: Option<bool>,
+}
+
+/// Whether a message has attachments, by its BODYSTRUCTURE: a part marked
+/// as attachment, or a part with a file name that isn't shown inline.
+pub fn has_attachment(structure: &async_imap::imap_proto::BodyStructure<'_>) -> bool {
+    use async_imap::imap_proto::BodyStructure;
+    let (common, named) = match structure {
+        BodyStructure::Multipart { bodies, .. } => return bodies.iter().any(has_attachment),
+        BodyStructure::Basic { common, .. } => (common, true),
+        BodyStructure::Text { common, .. } | BodyStructure::Message { common, .. } => (common, false),
+    };
+    let has_param = |params: &async_imap::imap_proto::BodyParams<'_>, key: &str| {
+        params.iter().flatten().any(|(k, _)| k.eq_ignore_ascii_case(key))
+    };
+    match &common.disposition {
+        Some(d) if d.ty.eq_ignore_ascii_case("attachment") => true,
+        Some(d) if d.ty.eq_ignore_ascii_case("inline") => false,
+        // Without a disposition, a file name (or any non-text part)
+        // makes it an attachment, as mail-parser counts them.
+        _ => named || has_param(&common.ty.params, "name"),
+    }
 }
 
 /// An [`Email`] from a message as fetched. `raw` may be the whole message
@@ -167,7 +191,10 @@ pub fn email_from_raw(message: &MessageRef, raw: &[u8], meta: &FetchMeta, bodies
     email.in_reply_to = (!in_reply_to.is_empty()).then_some(in_reply_to);
     email.references = (!references.is_empty()).then_some(references);
     email.preview = parsed.body_preview(256).map(|p| p.trim().to_owned()).unwrap_or_default();
-    email.has_attachment = parsed.attachments().len() > 0;
+    email.has_attachment = match (bodies, meta.has_attachment) {
+        (false, Some(known)) => known,
+        _ => parsed.attachments().len() > 0,
+    };
     if email.received_at.is_empty() {
         email.received_at = email.sent_at.clone().unwrap_or_default();
     }
@@ -379,6 +406,31 @@ mod tests {
         assert_eq!(thread_root_of_headers(b"Message-ID: <a@x>\r\n\r\n").as_deref(), Some("a@x"));
     }
 
+    fn structure_has_attachment(response: &[u8]) -> bool {
+        let (_, parsed) = async_imap::imap_proto::Response::parse(response).unwrap();
+        let async_imap::imap_proto::Response::Fetch(_, attributes) = parsed else { panic!("not a FETCH") };
+        attributes
+            .iter()
+            .find_map(|a| match a {
+                async_imap::imap_proto::AttributeValue::BodyStructure(s) => Some(has_attachment(s)),
+                _ => None,
+            })
+            .unwrap()
+    }
+
+    #[test]
+    fn body_structures_tell_attachments() {
+        let plain = b"* 1 FETCH (BODYSTRUCTURE (\"text\" \"plain\" (\"charset\" \"utf-8\") NIL NIL \"7bit\" 5 1 NIL NIL NIL NIL))\r\n";
+        assert!(!structure_has_attachment(plain));
+        let alternative = b"* 1 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" NIL NIL NIL \"7bit\" 5 1 NIL NIL NIL NIL)\
+(\"text\" \"html\" NIL NIL NIL \"7bit\" 9 1 NIL NIL NIL NIL) \"alternative\" (\"boundary\" \"a\") NIL NIL NIL))\r\n";
+        assert!(!structure_has_attachment(alternative));
+        let mixed = b"* 1 FETCH (BODYSTRUCTURE ((\"text\" \"plain\" NIL NIL NIL \"7bit\" 5 1 NIL NIL NIL NIL)\
+(\"application\" \"pdf\" (\"name\" \"a.pdf\") NIL NIL \"base64\" 8 NIL (\"attachment\" (\"filename\" \"a.pdf\")) NIL NIL) \
+\"mixed\" (\"boundary\" \"b\") NIL NIL NIL))\r\n";
+        assert!(structure_has_attachment(mixed));
+    }
+
     #[test]
     fn quoted_strings_escape_quotes() {
         assert_eq!(quote(r#"say "hi" \ bye"#), r#""say \"hi\" \\ bye""#);
@@ -397,6 +449,7 @@ Content-Transfer-Encoding: base64\r\n\r\nJVBERg==\r\n--b--\r\n";
             flags: vec!["\\Seen".into(), "\\Recent".into()],
             internal_date: Some("2026-12-17T19:00:01+00:00".into()),
             size: raw.len() as u64,
+            has_attachment: None,
         };
         let summary = email_from_raw(&message, raw, &meta, false);
         assert_eq!(summary.id, "5.1.INBOX");
