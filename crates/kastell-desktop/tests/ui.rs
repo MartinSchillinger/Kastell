@@ -1216,6 +1216,8 @@ fn manages_contacts_and_suggests_them_as_recipients(cx: &mut TestAppContext) {
         window.click("contact-new", cx);
         window.render_frame(cx);
         assert_eq!(window.find("contact-editor").label(), Some("Neuer Kontakt"));
+        // The form opens as a dialog over the contacts, as for events.
+        assert_eq!(window.find("contact-editor-dialog").role(), Some(Role::Dialog));
 
         // An empty form is not saved.
         window.click("contact-save", cx);

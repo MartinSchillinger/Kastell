@@ -7,6 +7,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
@@ -691,10 +692,7 @@ impl ContactsView {
             .test_support()
             .aria_label(t(cx, "nav-contacts"))
             .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll();
+            .flex_col();
         if visible.is_empty() {
             let key = if self.loading {
                 "contacts-loading"
@@ -758,7 +756,8 @@ impl ContactsView {
                     .on_click(cx.listener(move |this, _, _, cx| this.select(&id, cx))),
             );
         }
-        list
+        // The scrollbar shows where in the list the view is, as in the mail list.
+        div().flex_1().min_h_0().child(div().size_full().child(list).overflow_y_scrollbar().id("contact-scroll"))
     }
 
     fn render_list_column(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
@@ -857,7 +856,10 @@ impl ContactsView {
         let name = contact.display_name();
         let section = |label: SharedString, rows: Vec<AnyElement>| {
             (!rows.is_empty()).then(|| {
+                // Sections share the width side by side and wrap when narrow.
                 div()
+                    .flex_1()
+                    .min_w(px(320.))
                     .flex()
                     .flex_col()
                     .gap_2()
@@ -970,51 +972,71 @@ impl ContactsView {
             .test_support()
             .aria_label(SharedString::from(display.clone()))
             .size_full()
-            .overflow_y_scroll()
             .child(
                 div()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .px_8()
-                    .py_6()
-                    .max_w(px(720.))
+                    .size_full()
                     .child(
                         div()
                             .flex()
-                            .items_center()
-                            .gap_4()
-                            .child(avatar(&display, &contact.id, px(64.), cx))
+                            .flex_col()
+                            .gap_6()
+                            .px_8()
+                            .py_6()
+                            .w_full()
                             .child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
                                     .flex()
-                                    .flex_col()
-                                    .child(div().text_2xl().font_weight(FontWeight::BOLD).truncate().child(display))
-                                    .children(
-                                        contact
-                                            .organization()
-                                            .map(|org| div().text_color(theme.muted_foreground).truncate().child(org)),
-                                    ),
+                                    .items_center()
+                                    .gap_4()
+                                    .child(avatar(&display, &contact.id, px(64.), cx))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .flex_col()
+                                            .child(
+                                                div()
+                                                    .text_2xl()
+                                                    .font_weight(FontWeight::BOLD)
+                                                    .truncate()
+                                                    .child(display),
+                                            )
+                                            .children(contact.organization().map(|org| {
+                                                div().text_color(theme.muted_foreground).truncate().child(org)
+                                            })),
+                                    )
+                                    .when(editable, |el| {
+                                        el.child(
+                                            Button::new("contact-edit")
+                                                .outline()
+                                                .small()
+                                                .icon(Icon::new(IconName::Pencil))
+                                                .label(t(cx, "contacts-edit"))
+                                                .on_click(
+                                                    cx.listener(|this, _, window, cx| this.edit_selected(window, cx)),
+                                                ),
+                                        )
+                                    }),
                             )
+                            .children(shared_by)
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_wrap()
+                                    .gap_x_8()
+                                    .gap_y_6()
+                                    .children(section(t(cx, "contacts-emails"), emails))
+                                    .children(section(t(cx, "contacts-phones"), phones)),
+                            )
+                            .children(section(t(cx, "contacts-note"), notes))
+                            .children(self.editor.is_none().then(|| self.render_error(cx)).flatten())
                             .when(editable, |el| {
-                                el.child(
-                                    Button::new("contact-edit")
-                                        .outline()
-                                        .small()
-                                        .icon(Icon::new(IconName::Pencil))
-                                        .label(t(cx, "contacts-edit"))
-                                        .on_click(cx.listener(|this, _, window, cx| this.edit_selected(window, cx))),
-                                )
+                                el.child(div().pt_4().border_t_1().border_color(theme.border).child(delete))
                             }),
                     )
-                    .children(shared_by)
-                    .children(section(t(cx, "contacts-emails"), emails))
-                    .children(section(t(cx, "contacts-phones"), phones))
-                    .children(section(t(cx, "contacts-note"), notes))
-                    .children(self.render_error(cx))
-                    .when(editable, |el| el.child(div().pt_4().border_t_1().border_color(theme.border).child(delete))),
+                    .overflow_y_scrollbar()
+                    .id("contact-card-scroll"),
             )
             .into_any_element()
     }
@@ -1089,22 +1111,23 @@ impl ContactsView {
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, key)))
                 .child(Input::new(input).id(id).aria_label(t(cx, key)))
         };
-        div()
+        let theme = cx.theme().clone();
+        let form = div()
             .id("contact-editor")
             .role(Role::Form)
             .test_support()
             .aria_label(title.clone())
-            .size_full()
+            .flex_1()
+            .min_h_0()
             .overflow_y_scroll()
             .child(
                 div()
                     .flex()
                     .flex_col()
                     .gap_5()
-                    .px_8()
-                    .py_6()
-                    .max_w(px(720.))
-                    .child(div().text_2xl().font_weight(FontWeight::BOLD).child(title))
+                    .px_6()
+                    .pt_2()
+                    .pb_6()
                     .child(
                         div()
                             .flex()
@@ -1149,14 +1172,65 @@ impl ContactsView {
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
                             ),
                     ),
+            );
+        // A dialog over the contacts, as for calendar events, closed with
+        // its button or Escape.
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .bg(theme.overlay)
+            .occlude()
+            .child(
+                div()
+                    .id("contact-editor-dialog")
+                    .role(Role::Dialog)
+                    .test_support()
+                    .aria_label(title.clone())
+                    .w(px(640.))
+                    .max_w_full()
+                    .max_h_full()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .bg(theme.popover)
+                    .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.cancel_edit(cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .px_6()
+                            .pt_5()
+                            .pb_3()
+                            .child(div().text_xl().font_weight(FontWeight::BOLD).child(title))
+                            .child(
+                                Button::new("contact-editor-close")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Close))
+                                    .tooltip(t(cx, "calendar-editor-close"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+                            ),
+                    )
+                    .child(form),
             )
             .into_any_element()
     }
 
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
-        if let Some(editor) = &self.editor {
-            return self.render_editor(editor, cx);
-        }
         if let Some(contact) = self.selected().cloned() {
             return self.render_card(&contact, cx);
         }
@@ -1171,7 +1245,7 @@ impl ContactsView {
             .text_color(theme.muted_foreground)
             .child(Icon::new(IconName::Users).large())
             .child(t(cx, "contacts-pick"))
-            .children(self.render_error(cx))
+            .children(self.editor.is_none().then(|| self.render_error(cx)).flatten())
             .into_any_element()
     }
 }
@@ -1179,11 +1253,14 @@ impl ContactsView {
 impl Render for ContactsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list_width = crate::layout::list_width(window, cx);
+        let editor = self.editor.as_ref().map(|editor| self.render_editor(editor, cx));
         div()
             .id("contacts")
+            .relative()
             .size_full()
             .flex()
             .child(self.render_list_column(list_width, cx))
             .child(div().flex_1().min_w_0().h_full().child(self.render_detail(cx)))
+            .children(editor)
     }
 }
