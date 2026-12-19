@@ -30,7 +30,6 @@ use crate::commands;
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::i18n::{t, t_args};
-use crate::instance;
 use crate::layout::{self, Pane};
 use crate::logging;
 use crate::mail_view::{DraggedThreads, MailView, MailViewEvent};
@@ -63,6 +62,8 @@ pub enum UpdateStatus {
 pub enum SettingsPage {
     /// Light, dark or like the system.
     Appearance,
+    /// What closing the window does, and a test notification.
+    Window,
     /// The version, and a button to look for updates.
     About,
     Account(AccountId, AccountPage),
@@ -131,12 +132,12 @@ pub struct MainWindow {
     _appearance: Subscription,
     /// The window this view fills, to tell whether it is in front.
     window: AnyWindowHandle,
-    /// Later starts of Kastell, for example from `mailto:` links.
-    _requests: Option<Task<()>>,
     /// Where keyboard shortcuts arrive when no field has the focus.
     focus_handle: FocusHandle,
     palette: Option<(Entity<CommandState>, FocusHandle)>,
     _focus_lost: Subscription,
+    /// The question whether to quit or keep running in the tray.
+    pub close_prompt: Option<crate::closing::ClosePrompt>,
 }
 
 impl Focusable for MainWindow {
@@ -201,22 +202,14 @@ impl MainWindow {
                 }
             })
         });
-        let requests = cx.try_global::<instance::PendingRequests>().is_some().then(|| {
-            let receiver = cx.global_mut::<instance::PendingRequests>().0.take();
-            receiver.map(|mut receiver| {
-                cx.spawn_in(window, async move |this, cx| {
-                    while let Some(args) = receiver.recv().await {
-                        if this.update_in(cx, |this, window, cx| this.handle_launch(&args, window, cx)).is_err() {
-                            return;
-                        }
-                    }
-                })
-            })
-        });
         // The window takes over from Kastell's background work, and is where
         // tray, notifications and later starts come to.
         background::stop(cx);
         cx.set_global(crate::MainWindowHandle(Some((window.window_handle(), cx.entity().downgrade()))));
+        let weak = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            weak.update(cx, |this, cx| crate::closing::should_close(this, window, cx)).unwrap_or(true)
+        });
         cx.on_system_notification_response(move |response, cx| {
             crate::with_main_window(cx, move |this, window, cx| this.open_notification(&response.tag, window, cx));
         });
@@ -231,9 +224,9 @@ impl MainWindow {
         let mut this = Self {
             focus_handle,
             _focus_lost: focus_lost,
+            close_prompt: None,
             palette: None,
             window: window.window_handle(),
-            _requests: requests.flatten(),
             accounts: Vec::new(),
             selected: None,
             hovered_folder: None,
@@ -466,8 +459,11 @@ impl MainWindow {
                 }
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| {
-                this.sync_all(cx);
-                this.refresh_mail_view(cx);
+                // Like a push: mail that came in meanwhile is announced
+                // rather than taken in silently.
+                for id in this.accounts.iter().map(|e| e.account.id).collect::<Vec<_>>() {
+                    this.on_remote_change(id, cx);
+                }
             }))
             .on_action(cx.listener(|this, _: &ShowMail, _, cx| this.show_mail(cx)))
             .on_action(cx.listener(|this, _: &ShowContacts, window, cx| this.show_contacts(window, cx)))
@@ -2167,6 +2163,13 @@ impl MainWindow {
                 SettingsPage::Appearance,
                 cx,
             ))
+            .child(item(
+                "settings-nav-window".into(),
+                IconName::Bell,
+                t(cx, "window-settings-title"),
+                SettingsPage::Window,
+                cx,
+            ))
             .child(item("settings-nav-about".into(), IconName::Info, t(cx, "about-title"), SettingsPage::About, cx));
         let mut accounts = Vec::new();
         for entry in &self.accounts {
@@ -2448,6 +2451,7 @@ impl MainWindow {
         match self.settings_page {
             Some(SettingsPage::Appearance) => return Self::render_appearance_page(cx),
             Some(SettingsPage::About) => return self.render_about_page(cx),
+            Some(SettingsPage::Window) => return crate::closing::render_page(cx),
             Some(SettingsPage::Account(..)) => {
                 if let Some((view, _)) = &self.settings {
                     return view.clone().into_any_element();
@@ -2523,6 +2527,7 @@ impl Render for MainWindow {
         let mcp_request = self.render_mcp_request(cx);
         let update_banner = self.render_update(cx);
         let folder_dialog = self.render_folder_dialog(cx);
+        let close_prompt = crate::closing::render_prompt(self, cx);
         let share_folder = self.share_folder.as_ref().map(|(view, _)| {
             div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
         });
@@ -2591,6 +2596,7 @@ impl Render for MainWindow {
             .children(folder_dialog)
             .children(share_folder)
             .children(palette)
+            .children(close_prompt)
     }
 }
 

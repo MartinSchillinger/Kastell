@@ -67,6 +67,9 @@ pub struct Kastell {
     imap: Mutex<std::collections::HashMap<AccountId, Arc<ImapBackend>>>,
     /// Accounts whose search index is being filled right now.
     indexing: Mutex<std::collections::HashSet<AccountId>>,
+    /// One delta sync per account at a time, so that two callers (a push
+    /// and F5, say) do not both report the same new mail.
+    syncing: Mutex<std::collections::HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>,
     /// Accept invalid TLS certificates on IMAP and SMTP connections. Only
     /// for local test servers.
     accept_invalid_certs: bool,
@@ -126,6 +129,7 @@ impl Kastell {
             clients: Mutex::new(Default::default()),
             imap: Mutex::new(Default::default()),
             indexing: Mutex::new(Default::default()),
+            syncing: Mutex::new(Default::default()),
             accept_invalid_certs: false,
             restarts: tokio::sync::broadcast::channel(16).0,
         }
@@ -977,6 +981,12 @@ impl Kastell {
     /// when the server cannot calculate the changes, only the current state
     /// is recorded and `reset` is set: callers then reload their listings.
     pub async fn sync_changes(&self, account: &Account) -> Result<SyncOutcome> {
+        let lock = self.syncing.lock().expect("sync locks").entry(account.id).or_default().clone();
+        let _turn = lock.lock().await;
+        self.sync_changes_now(account).await
+    }
+
+    async fn sync_changes_now(&self, account: &Account) -> Result<SyncOutcome> {
         let mail = self.mail(account).await?;
         let mut outcome = SyncOutcome::default();
         let Some(mut state) = self.store().sync_state(account.id, "Email")? else {
@@ -988,7 +998,7 @@ impl Kastell {
         loop {
             let Some(changes) = mail.mail_changes(&state, 500).await? else {
                 self.store().set_sync_state(account.id, "Email", None)?;
-                return Box::pin(self.sync_changes(account)).await;
+                return Box::pin(self.sync_changes_now(account)).await;
             };
             let store = self.store();
             store.save_emails(account.id, &changes.changed, false)?;

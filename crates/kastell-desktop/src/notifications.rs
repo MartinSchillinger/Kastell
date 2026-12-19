@@ -13,16 +13,22 @@ use crate::i18n::{t, t_args};
 /// More new messages than this are announced together.
 pub const MAX_SINGLE: usize = 3;
 
-/// The new messages worth a notification: unread, in the inbox, no drafts.
 /// Shows system notifications for new unread mail in the account's inbox.
 pub fn announce(account: &Account, mailboxes: &[Mailbox], created: &[Email], cx: &mut App) {
     let Some(inbox) = mailboxes.iter().find(|m| m.role == Some(MailboxRole::Inbox)) else { return };
     let arrivals = arrivals(created, &inbox.id);
+    if arrivals.is_empty() {
+        return;
+    }
+    // Without these lines a log could not tell a notification the system
+    // swallowed from one Kastell never showed.
+    tracing::info!(account = %account.id, count = arrivals.len(), "announcing new mail");
     for notification in notifications(account, &arrivals, cx) {
         cx.show_system_notification(notification);
     }
 }
 
+/// The new messages worth a notification: unread, in the inbox, no drafts.
 pub fn arrivals<'a>(created: &'a [Email], inbox: &str) -> Vec<&'a Email> {
     created
         .iter()
@@ -30,6 +36,22 @@ pub fn arrivals<'a>(created: &'a [Email], inbox: &str) -> Vec<&'a Email> {
         .filter(|e| !e.keywords.get(keyword::SEEN).copied().unwrap_or(false))
         .filter(|e| !e.keywords.get(keyword::DRAFT).copied().unwrap_or(false))
         .collect()
+}
+
+/// The tag of the test notification from the settings.
+pub const TEST_TAG: &str = "test";
+
+/// A notification to try out whether the system shows Kastell's
+/// notifications at all.
+pub fn show_test(cx: &mut App) {
+    tracing::info!("showing a test notification");
+    let notification = SystemNotification {
+        tag: TEST_TAG.into(),
+        title: t(cx, "notify-test-title"),
+        body: t(cx, "notify-test-body"),
+        actions: Vec::new(),
+    };
+    cx.show_system_notification(notification);
 }
 
 /// The tag of a notification: which account, and which conversation (empty
