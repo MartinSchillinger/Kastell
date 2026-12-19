@@ -117,6 +117,11 @@ pub enum MailViewEvent {
         account: AccountId,
         text: String,
     },
+    /// Pick a folder of the file storage to save an attachment in.
+    SaveToFiles {
+        message: usize,
+        index: usize,
+    },
 }
 
 /// The cached listing of a mailbox, narrowed to the quick filter, for
@@ -306,6 +311,13 @@ pub fn safe_file_name(name: &str) -> String {
 }
 
 /// The name an attachment is saved under.
+/// What a message shows besides its header and body.
+struct MessageParts {
+    protection: Option<AnyElement>,
+    invitation: Option<AnyElement>,
+    attachments: Option<AnyElement>,
+}
+
 fn attachment_file_name(part: &kastell_core::model::BodyPart) -> String {
     safe_file_name(part.name.as_deref().unwrap_or_default())
 }
@@ -356,6 +368,8 @@ fn sender_tooltip(
 
 pub struct MailView {
     account: Account,
+    /// Whether the account keeps files on the server to save attachments in.
+    files: bool,
     mailbox_id: String,
     mailboxes: Vec<Mailbox>,
     listing: Vec<ListingEntry>,
@@ -439,6 +453,7 @@ impl MailView {
             view_menu_open: false,
             selected_email: None,
             last_attachment: None,
+            files: false,
             checked: Vec::new(),
             anchor: None,
             pending_reply: None,
@@ -1881,6 +1896,62 @@ impl MailView {
         });
     }
 
+    /// Shows "Save to files" on attachments when the account keeps files
+    /// on the server.
+    pub fn set_files(&mut self, files: bool, cx: &mut Context<Self>) {
+        self.files = files;
+        cx.notify();
+    }
+
+    pub fn has_files(&self) -> bool {
+        self.files
+    }
+
+    /// Stores an attachment in a folder of the account's file storage.
+    /// Attachments on the server are copied there without a download;
+    /// those of a decrypted message are uploaded.
+    pub fn save_attachment_to_files(
+        &mut self,
+        message: usize,
+        index: usize,
+        parent: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(part) = self.attachment(message, index) else { return };
+        let name = attachment_file_name(&part);
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let opened = self.opened_attachment(message, index);
+        if opened.is_none() && part.blob_id.is_none() {
+            return;
+        }
+        let attachment = kastell_core::compose::Attachment {
+            blob_id: part.blob_id.clone().unwrap_or_default(),
+            name,
+            media_type: part.media_type.clone(),
+            size: part.size,
+        };
+        let task = state.run(async move {
+            match opened {
+                Some(bytes) => {
+                    let on_exists = kastell_core::model::OnExists::Rename;
+                    core.upload_file(&account, parent.as_deref(), &attachment.name, bytes, on_exists).await
+                }
+                None => core.save_attachment_to_files(&account, &attachment, parent.as_deref()).await,
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |_, cx| match result {
+                Ok(file) => toast::success(t_args(cx, "toast-attachment-saved-files", &[("name", &file.name)]), cx),
+                Err(error) => toast::failed("files-error", &error, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Where the last opened or saved attachment was written.
     pub fn last_attachment(&self) -> Option<&std::path::Path> {
         self.last_attachment.as_deref()
@@ -2303,13 +2374,14 @@ impl MailView {
         .into_any_element()
     }
 
-    fn render_attachments(view: &MessageView, index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_attachments(view: &MessageView, index: usize, files: bool, cx: &mut Context<Self>) -> Option<AnyElement> {
         if view.attachments.is_empty() {
             return None;
         }
         let theme = cx.theme().clone();
         let language = cx.global::<I18n>().language();
         let (open_label, save_label) = (t(cx, "attachment-open"), t(cx, "attachment-save"));
+        let files_label = t(cx, "attachment-save-files");
         let cards: Vec<_> = view
             .attachments
             .iter()
@@ -2378,6 +2450,17 @@ impl MailView {
                             .tooltip(save_label.clone())
                             .on_click(cx.listener(move |this, _, _, cx| this.save_attachment(index, i, cx))),
                     )
+                    .children(files.then(|| {
+                        Button::new(SharedString::from(format!("attachment-files-{index}-{i}")))
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::FolderOpen))
+                            .accessibility_label(files_label.clone())
+                            .tooltip(files_label.clone())
+                            .on_click(cx.listener(move |_, _, _, cx| {
+                                cx.emit(MailViewEvent::SaveToFiles { message: index, index: i })
+                            }))
+                    }))
             })
             .collect();
         Some(
@@ -2541,13 +2624,12 @@ impl MailView {
         view: MessageView,
         email: &Email,
         contact: Option<Contact>,
-        protection: Option<AnyElement>,
-        invitation: Option<AnyElement>,
+        parts: MessageParts,
         index: usize,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let actions = Self::render_actions(email, index, cx);
-        let attachments = Self::render_attachments(&view, index, cx);
+        let MessageParts { protection, invitation, attachments } = parts;
         let theme = cx.theme().clone();
         let language = cx.global::<I18n>().language();
         let (sender, sender_email) =
@@ -2720,6 +2802,7 @@ impl MailView {
         let invitations: Vec<Option<Invitation>> =
             thread.emails.iter().map(|e| thread.invitations.get(&e.id).cloned()).collect();
         let answering = thread.answering.is_some();
+        let files = self.files;
         let emails = shown;
         let messages: Vec<AnyElement> = views
             .into_iter()
@@ -2730,7 +2813,9 @@ impl MailView {
                     contact_for(&self.contacts, email.sender().map(|a| a.email.as_str()).unwrap_or("")).cloned();
                 let protection = protections[i].as_ref().map(|p| Self::render_protection(p, i, cx));
                 let invitation = invitations[i].as_ref().map(|inv| Self::render_invitation(inv, i, answering, cx));
-                Self::render_message(view, email, contact, protection, invitation, i, cx)
+                let attachments = Self::render_attachments(&view, i, files, cx);
+                let parts = MessageParts { protection, invitation, attachments };
+                Self::render_message(view, email, contact, parts, i, cx)
             })
             .collect();
         div()

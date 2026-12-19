@@ -29,6 +29,7 @@ use crate::calendar_view::{CalendarMode, CalendarView};
 use crate::commands;
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
+use crate::file_picker::{FilePickerEvent, FilePickerView, PickFor};
 use crate::files_view::FilesView;
 use crate::i18n::{t, t_args};
 use crate::layout::{self, Pane};
@@ -140,6 +141,7 @@ pub struct MainWindow {
     folder_dialog: Option<FolderDialog>,
     /// The dialog that shares a folder with other users.
     share_folder: Option<(Entity<ShareFolderView>, Subscription)>,
+    file_picker: Option<(Entity<FilePickerView>, Subscription)>,
     compose: Option<(Entity<ComposeView>, Subscription)>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     settings_page: Option<SettingsPage>,
@@ -271,6 +273,7 @@ impl MainWindow {
             add_account: None,
             folder_dialog: None,
             share_folder: None,
+            file_picker: None,
             compose: None,
             settings: None,
             settings_page: None,
@@ -966,8 +969,23 @@ impl MainWindow {
         {
             account = parent;
         }
-        let view = cx.new(|cx| ComposeView::new(account, mode, window, cx));
+        let files = self.file_accounts.contains(&account.id);
+        let view = cx.new(|cx| {
+            let mut view = ComposeView::new(account, mode, window, cx);
+            view.set_files(files, cx);
+            view
+        });
         let subscription = cx.subscribe(&view, |this, view, event: &ComposeEvent, cx| {
+            if let ComposeEvent::PickFiles = event {
+                let account = view.read(cx).account().clone();
+                let compose = view.downgrade();
+                this.open_file_picker(account, PickFor::Attach, cx, move |_, event, cx| {
+                    if let FilePickerEvent::Files(files) = event {
+                        compose.update(cx, |view, cx| view.attach_files(files.clone(), cx)).ok();
+                    }
+                });
+                return;
+            }
             if let ComposeEvent::Sent { account, sent } = event {
                 let draft = view.read(cx).draft().clone();
                 let undo = Some(((**account).clone(), sent.clone(), draft));
@@ -1050,9 +1068,25 @@ impl MainWindow {
         let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
         let account = entry.account.clone();
         self.selected = Some((account_id, mailbox_id.clone()));
-        let view = cx.new(|cx| MailView::new(account.clone(), mailbox_id, window, cx));
+        let files = self.file_accounts.contains(&account_id);
+        let view = cx.new(|cx| {
+            let mut view = MailView::new(account.clone(), mailbox_id, window, cx);
+            view.set_files(files, cx);
+            view
+        });
         let subscription =
-            cx.subscribe_in(&view, window, move |this, _, event: &MailViewEvent, window, cx| match event {
+            cx.subscribe_in(&view, window, move |this, view, event: &MailViewEvent, window, cx| match event {
+                MailViewEvent::SaveToFiles { message, index } => {
+                    let (message, index, mail) = (*message, *index, view.downgrade());
+                    this.open_file_picker(account.clone(), PickFor::Save, cx, move |_, event, cx| {
+                        if let FilePickerEvent::Folder(parent) = event {
+                            mail.update(cx, |view, cx| {
+                                view.save_attachment_to_files(message, index, parent.clone(), cx)
+                            })
+                            .ok();
+                        }
+                    });
+                }
                 MailViewEvent::Compose(mode) => this.compose(mode.clone(), window, cx),
                 MailViewEvent::Changed => this.sync_account(account.clone(), cx),
                 MailViewEvent::CalendarChanged => this.sync_calendars(account.clone(), cx),
@@ -1395,6 +1429,18 @@ impl MainWindow {
                     this.file_accounts.insert(account.id);
                 } else {
                     this.file_accounts.remove(&account.id);
+                }
+                if let Some((view, _)) = &this.mail_view
+                    && view.read(cx).account().id == account.id
+                    && view.read(cx).has_files() != files
+                {
+                    view.update(cx, |view, cx| view.set_files(files, cx));
+                }
+                if let Some((view, _)) = &this.compose
+                    && view.read(cx).account().id == account.id
+                    && view.read(cx).has_files() != files
+                {
+                    view.update(cx, |view, cx| view.set_files(files, cx));
                 }
                 let label = account_label(&account, cx).to_string();
                 let Some(check) = this.storage.get_mut(&account.id) else { return };
@@ -1912,6 +1958,29 @@ impl MainWindow {
         });
         self.folder_dialog =
             Some(FolderDialog { account, action, name, error: None, busy: false, _subscription: subscription });
+        cx.notify();
+    }
+
+    pub fn file_picker(&self) -> Option<&Entity<FilePickerView>> {
+        self.file_picker.as_ref().map(|(view, _)| view)
+    }
+
+    /// Opens the dialog that picks from the account's file storage; `done`
+    /// gets what was picked, then the dialog closes.
+    pub fn open_file_picker(
+        &mut self,
+        account: Account,
+        purpose: PickFor,
+        cx: &mut Context<Self>,
+        done: impl Fn(&mut Self, &FilePickerEvent, &mut Context<Self>) + 'static,
+    ) {
+        let view = cx.new(|cx| FilePickerView::new(account, purpose, cx));
+        let subscription = cx.subscribe(&view, move |this, _, event: &FilePickerEvent, cx| {
+            done(this, event, cx);
+            this.file_picker = None;
+            cx.notify();
+        });
+        self.file_picker = Some((view, subscription));
         cx.notify();
     }
 
@@ -2767,6 +2836,9 @@ impl Render for MainWindow {
         let share_folder = self.share_folder.as_ref().map(|(view, _)| {
             div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
         });
+        let file_picker = self.file_picker.as_ref().map(|(view, _)| {
+            div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
+        });
         let dialog = self.add_account.as_ref().map(|(view, _)| {
             div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
         });
@@ -2840,6 +2912,7 @@ impl Render for MainWindow {
             .children(dialog)
             .children(folder_dialog)
             .children(share_folder)
+            .children(file_picker)
             .children(palette)
             .children(close_prompt)
     }

@@ -3461,6 +3461,8 @@ fn loads_older_conversations_at_the_end_of_the_list(cx: &mut TestAppContext) {
 
 /// Attachments in the reader: open writes a temporary copy for the system
 /// app, save writes the chosen file; both are buttons with a label.
+/// With a file storage on the server, an attachment goes into one of its
+/// folders, and from there into a new message without a new upload.
 #[gpui_kit::test]
 fn opens_and_saves_attachments(cx: &mut TestAppContext) {
     let Some((state, account)) = stalwart_account() else { return };
@@ -3491,7 +3493,7 @@ fn opens_and_saves_attachments(cx: &mut TestAppContext) {
             (inbox, id.to_owned())
         }
     }));
-    let (window, main) = open_main_window_with(cx, state);
+    let (window, main) = open_main_window_with(cx, state.clone());
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
@@ -3530,6 +3532,102 @@ fn opens_and_saves_attachments(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment() == Some(target.as_path())));
     assert_eq!(std::fs::read(&target).unwrap(), content);
     std::fs::remove_file(&target).ok();
+
+    // Into a folder of the file storage, then from there into a new message.
+    use kastell_desktop::file_picker::PickFor;
+    let folder = futures_block_on(state.run({
+        let (core, account, name) = (state.core.clone(), account.clone(), format!("Anhänge {tag}"));
+        async move { core.create_file_folder(&account, None, &name).await.unwrap() }
+    }));
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).has_files(account.id)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("attachment-files-0-0").label(), Some("In Dateien speichern"));
+        window.click("attachment-files-0-0", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let picker = main.read(cx).file_picker().cloned().expect("the picker is open");
+        assert_eq!(picker.read(cx).purpose(), PickFor::Save);
+        assert_eq!(window.find("file-picker").label(), Some("In Dateien speichern"));
+    })
+    .unwrap();
+    let picker_loaded = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            main.read(cx).file_picker().is_some_and(|p| p.read(cx).listed().iter().any(|f| f.id == folder.id))
+        })
+    };
+    wait_until(cx, picker_loaded);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("file-pick-{}", folder.id)), cx);
+        window.render_frame(cx);
+        let picker = main.read(cx).file_picker().cloned().unwrap();
+        assert_eq!(picker.read(cx).folder(), Some(folder.id.as_str()));
+        window.click("file-picker-confirm", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(main.read(cx).file_picker().is_none(), "closes after the choice");
+    })
+    .unwrap();
+    let saved = |_: &mut TestAppContext| {
+        let files = state.core.cached_files(account.id).unwrap();
+        files.into_iter().find(|f| f.parent_id.as_deref() == Some(folder.id.as_str()) && f.name == "_rechnung.txt")
+    };
+    wait_until(cx, |cx| saved(cx).is_some());
+    let saved = saved(cx).unwrap();
+    assert_eq!(saved.size, content.len() as u64);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.compose(compose_view::ComposeMode::New, window, cx));
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(main.read(cx).compose_view().unwrap().read(cx).has_files());
+        window.click("compose-attach-files", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let picker = main.read(cx).file_picker().cloned().expect("the picker is open");
+        assert_eq!(picker.read(cx).purpose(), PickFor::Attach);
+        assert_eq!(window.find("file-picker-confirm").disabled(), Some(true), "nothing chosen yet");
+    })
+    .unwrap();
+    wait_until(cx, picker_loaded);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("file-pick-{}", folder.id)), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("file-pick-{}", saved.id)), cx);
+        window.render_frame(cx);
+        let picker = main.read(cx).file_picker().cloned().unwrap();
+        assert_eq!(picker.read(cx).chosen(), vec![saved.id.clone()]);
+        window.click("file-picker-confirm", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let compose = main.read(cx).compose_view().cloned().unwrap();
+        let attachments = compose.read(cx).draft().attachments.clone();
+        assert_eq!(attachments.len(), 1);
+        assert_eq!(attachments[0].name, "_rechnung.txt");
+        assert_eq!(attachments[0].blob_id, saved.blob_id.clone().unwrap(), "no new upload");
+    })
+    .unwrap();
+    let core = state.core.clone();
+    futures_block_on(
+        state.run(async move { core.delete_files(&account, std::slice::from_ref(&folder.id)).await.unwrap() }),
+    );
 }
 
 /// Several conversations: Ctrl adds one, Shift a range; the panel moves them

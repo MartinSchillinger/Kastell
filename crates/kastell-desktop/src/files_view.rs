@@ -936,7 +936,7 @@ fn crumb(id: String, label: SharedString, folder: Option<String>, cx: &mut Conte
 }
 
 /// An icon by media type.
-fn file_icon(media_type: &str) -> IconName {
+pub(crate) fn file_icon(media_type: &str) -> IconName {
     match media_type.split('/').next().unwrap_or_default() {
         "image" => IconName::FileImage,
         "audio" => IconName::FileMusic,
