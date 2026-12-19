@@ -3227,6 +3227,19 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     .unwrap();
     audit(cx, "event editor");
 
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).current_account().is_some_and(|a| main.read(cx).has_files(a.id))));
+    cx.update_window(window.into(), |_, window, cx| window.press(&primary("4"), cx)).unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).files_view().is_some_and(|v| !v.read(cx).is_loading())));
+    audit(cx, "files");
+    cx.update_window(window.into(), |_, window, cx| {
+        let files = main.read(cx).files_view().unwrap().clone();
+        files.update(cx, |view, cx| view.ask_new_folder(window, cx));
+    })
+    .unwrap();
+    audit(cx, "new folder dialog");
+    cx.update_window(window.into(), |_, window, cx| window.press("escape", cx)).unwrap();
+    assert!(cx.update(|cx| main.read(cx).files_view().unwrap().read(cx).dialog().is_none()), "Escape closes it");
+
     for page in [SettingsPage::Appearance, SettingsPage::Themes, SettingsPage::Window, SettingsPage::About] {
         cx.update_window(window.into(), |_, window, cx| {
             main.update(cx, |main, cx| main.show_settings(page, window, cx));
@@ -4917,4 +4930,125 @@ fn close_behavior_is_chosen_in_the_settings(cx: &mut TestAppContext) {
     assert!(cx.shown_system_notifications().iter().any(|n| n.tag.as_ref() == kastell_desktop::notifications::TEST_TAG));
     let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
     assert!(visual.simulate_close(), "no tray: closing quits as before");
+}
+
+/// The file storage: the rail shows it for accounts whose server has one;
+/// folders are created, opened, renamed and deleted, files uploaded (with
+/// a question when the name is taken), and the server search finds them.
+#[gpui_kit::test]
+fn keeps_files_on_the_server(cx: &mut TestAppContext) {
+    use kastell_desktop::files_view::{Dialog, FilesView};
+    let Some((state, account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).has_files(account.id)));
+    let view = |main: &Entity<MainWindow>, cx: &gpui_kit::App| -> Entity<FilesView> {
+        main.read(cx).files_view().cloned().expect("the files view is open")
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-files", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| !view(&main, cx).read(cx).is_loading()));
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let folder_name = format!("UI {tag}");
+
+    // A new folder.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("files-new-folder", cx);
+        window.render_frame(cx);
+        let input = view(&main, cx).read(cx).dialog_input().cloned().unwrap();
+        input.update(cx, |input, cx| input.set_value(folder_name.clone(), window, cx));
+        window.click("files-dialog-confirm", cx);
+    })
+    .unwrap();
+    let folder = |cx: &mut TestAppContext| {
+        cx.update(|cx| view(&main, cx).read(cx).files().iter().find(|f| f.name == folder_name).map(|f| f.id.clone()))
+    };
+    wait_until(cx, |cx| folder(cx).is_some());
+    let folder_id = folder(cx).unwrap();
+
+    // Opened with a double click; empty.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let row = gpui_kit::SharedString::from(format!("file-row-{folder_id}"));
+        window.click(row.clone(), cx);
+        window.render_frame(cx);
+        view(&main, cx).update(cx, |view, cx| view.open(&folder_id, cx));
+        window.render_frame(cx);
+        assert_eq!(view(&main, cx).read(cx).folder(), Some(folder_id.as_str()));
+        assert!(window.find("files-empty").label().unwrap().contains("leer"));
+    })
+    .unwrap();
+
+    // Upload, then the same name again: asked, both kept.
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("plan.txt");
+    std::fs::write(&path, format!("Gesucht {tag}")).unwrap();
+    let in_folder = |cx: &mut TestAppContext| {
+        cx.update(|cx| view(&main, cx).read(cx).listed().into_iter().map(|f| f.name).collect::<Vec<_>>())
+    };
+    cx.update(|cx| view(&main, cx).update(cx, |view, cx| view.upload(vec![path.clone()], cx)));
+    wait_until(cx, |cx| in_folder(cx) == ["plan.txt"]);
+    cx.update(|cx| view(&main, cx).update(cx, |view, cx| view.upload(vec![path.clone()], cx)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(matches!(view(&main, cx).read(cx).dialog(), Some(Dialog::Clash { .. })));
+        assert!(window.find("files-dialog").label().unwrap().contains("plan.txt"));
+        window.click("files-clash-keep", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| in_folder(cx).len() == 2);
+
+    // Rename the second.
+    let second = cx.update(|cx| {
+        view(&main, cx).read(cx).listed().into_iter().find(|f| f.name != "plan.txt").map(|f| f.id).unwrap()
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("file-row-{second}")), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("files-actions").is_some());
+        window.click("files-rename", cx);
+        window.render_frame(cx);
+        let input = view(&main, cx).read(cx).dialog_input().cloned().unwrap();
+        input.update(cx, |input, cx| input.set_value("kopie.txt", window, cx));
+        window.click("files-dialog-confirm", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        let mut names = in_folder(cx);
+        names.sort();
+        names == ["kopie.txt", "plan.txt"]
+    });
+
+    // The server finds the content.
+    let found = |cx: &mut TestAppContext| {
+        cx.update(|cx| view(&main, cx).read(cx).results().is_some_and(|r| r.iter().any(|f| f.name == "plan.txt")))
+    };
+    for _ in 0..20 {
+        cx.update(|cx| view(&main, cx).update(cx, |view, cx| view.search(&tag, cx)));
+        wait_until(cx, |cx| cx.update(|cx| !view(&main, cx).read(cx).is_loading()));
+        if found(cx) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    }
+    assert!(found(cx), "the search finds the file by its content");
+
+    // Back to the top, delete the folder with what is in it.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("files-crumb-top", cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("file-row-{folder_id}")), cx);
+        window.render_frame(cx);
+        window.click("files-delete", cx);
+        window.render_frame(cx);
+        assert!(window.find("files-dialog").label().unwrap().contains("mit allem darin"));
+        window.click("files-dialog-confirm", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| folder(cx).is_none());
 }

@@ -29,6 +29,7 @@ use crate::calendar_view::{CalendarMode, CalendarView};
 use crate::commands;
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
+use crate::files_view::FilesView;
 use crate::i18n::{t, t_args};
 use crate::layout::{self, Pane};
 use crate::logging;
@@ -111,6 +112,8 @@ pub enum Section {
     Mail,
     Contacts,
     Calendar,
+    /// The file storage on the server, for accounts that have one.
+    Files,
 }
 
 /// An account with its mailboxes as shown in the sidebar.
@@ -145,6 +148,9 @@ pub struct MainWindow {
     themes: Option<Entity<ThemesView>>,
     section: Section,
     contacts: Option<(Entity<ContactsView>, Subscription)>,
+    files: Option<Entity<FilesView>>,
+    /// Accounts whose server keeps files for them.
+    file_accounts: std::collections::HashSet<AccountId>,
     calendar: Option<Entity<CalendarView>>,
     toast: Option<Toast>,
     mcp_requests: Vec<Request>,
@@ -272,6 +278,8 @@ impl MainWindow {
             section: Section::Mail,
             contacts: None,
             calendar: None,
+            files: None,
+            file_accounts: Default::default(),
             toast: None,
             mcp_requests: Vec::new(),
             _mcp_poll: mcp_poll,
@@ -323,6 +331,9 @@ impl MainWindow {
         });
         self.sync_contacts(account.clone(), cx);
         self.sync_calendars(account.clone(), cx);
+        if let Some(view) = self.files.as_ref().filter(|view| view.read(cx).account().id == id) {
+            view.update(cx, |view, cx| view.sync(cx));
+        }
         cx.spawn(async move |this, cx| {
             let created = match sync.await {
                 Ok(outcome) => outcome.created,
@@ -501,6 +512,7 @@ impl MainWindow {
             .on_action(cx.listener(|this, _: &ShowMail, _, cx| this.show_mail(cx)))
             .on_action(cx.listener(|this, _: &ShowContacts, window, cx| this.show_contacts(window, cx)))
             .on_action(cx.listener(|this, _: &ShowCalendar, _, cx| this.show_calendar(cx)))
+            .on_action(cx.listener(|this, _: &ShowFiles, window, cx| this.show_files(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 if let Some(account) = this.current_account() {
                     this.open_settings(account.id, window, cx);
@@ -934,7 +946,7 @@ impl MainWindow {
     }
 
     /// The account new messages are sent from: the selected one, else the first.
-    fn current_account(&self) -> Option<Account> {
+    pub fn current_account(&self) -> Option<Account> {
         let selected = self.selected.as_ref().map(|(id, _)| *id);
         self.accounts
             .iter()
@@ -1240,6 +1252,31 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub fn files_view(&self) -> Option<&Entity<FilesView>> {
+        self.files.as_ref()
+    }
+
+    /// Whether the account's server keeps files for it, as far as known.
+    pub fn has_files(&self, account: AccountId) -> bool {
+        self.file_accounts.contains(&account)
+    }
+
+    /// Shows the file storage of the current account.
+    pub fn show_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.current_account() else { return };
+        if !self.has_files(account.id) {
+            self.show_mail(cx);
+            return;
+        }
+        self.section = Section::Files;
+        self.settings_page = None;
+        self.compose = None;
+        if !self.files.as_ref().is_some_and(|view| view.read(cx).account().id == account.id) {
+            self.files = Some(cx.new(|cx| FilesView::new(account, window, cx)));
+        }
+        cx.notify();
+    }
+
     /// Back to the mail of the current account.
     pub fn show_mail(&mut self, cx: &mut Context<Self>) {
         self.section = Section::Mail;
@@ -1347,12 +1384,18 @@ impl MainWindow {
                 } else {
                     None
                 };
-                (quotas, encryption)
+                let files = core.has_files(&account).await.unwrap_or(false);
+                (quotas, encryption, files)
             }
         });
         cx.spawn(async move |this, cx| {
-            let (quotas, encryption) = task.await;
+            let (quotas, encryption, files) = task.await;
             this.update(cx, |this, cx| {
+                if files {
+                    this.file_accounts.insert(account.id);
+                } else {
+                    this.file_accounts.remove(&account.id);
+                }
                 let label = account_label(&account, cx).to_string();
                 let Some(check) = this.storage.get_mut(&account.id) else { return };
                 match quotas {
@@ -1471,6 +1514,7 @@ impl MainWindow {
         match section {
             Section::Contacts => self.show_contacts(window, cx),
             Section::Calendar => self.show_calendar(cx),
+            Section::Files => self.show_files(window, cx),
             Section::Mail => {}
         }
     }
@@ -1494,6 +1538,17 @@ impl MainWindow {
         let show_mail = cx.listener(|this, _, _, cx| this.show_mail(cx));
         let show_contacts = cx.listener(|this, _, window, cx| this.show_contacts(window, cx));
         let show_calendar = cx.listener(|this, _, _, cx| this.show_calendar(cx));
+        let files = self.current_account().filter(|a| self.has_files(a.id)).map(|_| {
+            let show_files = cx.listener(|this, _, window, cx| this.show_files(window, cx));
+            rail_item(
+                "nav-files".into(),
+                IconName::FolderOpen,
+                t(cx, "nav-files"),
+                !in_settings && self.section == Section::Files,
+                show_files,
+                cx,
+            )
+        });
         div()
             .id("navigation")
             .role(Role::Navigation)
@@ -1535,6 +1590,7 @@ impl MainWindow {
                 show_calendar,
                 cx,
             ))
+            .children(files)
             .child(div().flex_1())
             .child(settings)
     }
@@ -2675,6 +2731,11 @@ impl MainWindow {
         }
         if self.section == Section::Calendar
             && let Some(view) = &self.calendar
+        {
+            return view.clone().into_any_element();
+        }
+        if self.section == Section::Files
+            && let Some(view) = &self.files
         {
             return view.clone().into_any_element();
         }

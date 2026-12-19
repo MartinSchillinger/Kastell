@@ -264,7 +264,7 @@ pub struct DraggedThreads {
 }
 
 /// The small card that follows the pointer while dragging.
-pub struct DragPreview(SharedString);
+pub struct DragPreview(pub SharedString);
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

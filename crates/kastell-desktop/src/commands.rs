@@ -35,6 +35,7 @@ actions!(
         CheckForUpdates,
         ShowContacts,
         ShowCalendar,
+        ShowFiles,
         OpenSettings,
         NewContact,
         NewEvent,
@@ -80,6 +81,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(primary("cmd-1", "ctrl-1"), ShowMail, context),
         KeyBinding::new(primary("cmd-2", "ctrl-2"), ShowContacts, context),
         KeyBinding::new(primary("cmd-3", "ctrl-3"), ShowCalendar, context),
+        KeyBinding::new(primary("cmd-4", "ctrl-4"), ShowFiles, context),
         KeyBinding::new(primary("cmd-,", "ctrl-,"), OpenSettings, context),
         // Paging keys type nothing, so the calendar can use them bare.
         KeyBinding::new("pageup", CalendarPrevious, context),
@@ -118,6 +120,7 @@ pub fn palette_groups(cx: &App) -> Vec<CommandGroup> {
             item("nav-mail", IconName::Mail, ShowMail, &["posteingang", "inbox"], cx),
             item("nav-contacts", IconName::Users, ShowContacts, &["adressbuch", "address"], cx),
             item("nav-calendar", IconName::Calendar, ShowCalendar, &["termine", "events"], cx),
+            item("nav-files", IconName::FolderOpen, ShowFiles, &["dokumente", "documents", "ablage"], cx),
             item("cmd-settings", IconName::Settings, OpenSettings, &["einstellungen", "preferences"], cx),
             item("about-check", IconName::Info, CheckForUpdates, &["update", "version", "aktualisieren"], cx),
         ]),
