@@ -2359,6 +2359,120 @@ fn settings_replace_the_sidebar(cx: &mut TestAppContext) {
     cx.update(|cx| assert_eq!(main.read(cx).settings_page(), None));
 }
 
+/// Themes like in an IDE: a click picks one for its mode and shows it,
+/// "customize" makes an editable copy whose changes show at once, and theme
+/// files go in and out as JSON.
+#[gpui_kit::test]
+fn themes_can_be_picked_customized_imported_and_exported(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme;
+    use gpui_kit::component::theme::try_parse_color;
+    use kastell_desktop::main_window::SettingsPage;
+    use kastell_desktop::theme::{self, Appearance};
+    use kastell_desktop::themes;
+    // Tall enough that both galleries fit without scrolling.
+    let (window, main) = open_main_window_sized(cx, AppState::in_memory(), size(px(1280.), px(1600.)));
+    cx.update_window(window.into(), |_, window, cx| {
+        theme::set_appearance(Appearance::Dark, window, cx);
+        window.render_frame(cx);
+        window.click("nav-settings", cx);
+        window.render_frame(cx);
+        window.click("settings-nav-themes", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("themes-page").label(), Some("Themes"));
+        assert_eq!(window.find("themes-dark").role(), Some(Role::RadioGroup));
+        assert_eq!(window.find("theme-kastell-dark").label(), Some("Kastell Dark"));
+        assert_eq!(window.find("theme-monokai").label(), Some("Monokai"));
+        assert_eq!(window.find("theme-one-dark-pro").label(), Some("One Dark Pro"));
+        assert!(window.find("theme-github-light").visible());
+        window.click("theme-monokai", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("theme-monokai").selected(), Some(true));
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(main.read(cx).settings_page(), Some(SettingsPage::Themes));
+        assert_eq!(themes::library(cx).active(gpui_kit::component::theme::ThemeMode::Dark).id, "monokai");
+        assert_eq!(cx.theme().background, try_parse_color("#272822").unwrap());
+    });
+
+    // A light theme picked while Kastell is pinned to dark moves the pin.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("theme-github-light", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(theme::appearance(cx), Appearance::Light);
+        assert_eq!(cx.theme().background, try_parse_color("#ffffff").unwrap());
+    });
+
+    // Customizing a built-in theme edits a copy, live.
+    cx.update_window(window.into(), |_, window, cx| {
+        theme::set_appearance(Appearance::Dark, window, cx);
+        window.render_frame(cx);
+        window.click("theme-edit-monokai", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("theme-editor").label(), Some("Monokai (angepasst) bearbeiten"));
+        assert!(window.find("theme-colors-sidebar").visible());
+        let themes = main.read(cx).themes_view().unwrap().clone();
+        let id = themes.read(cx).editing().unwrap().clone();
+        assert_eq!(id, "monokai-angepasst");
+        themes
+            .update(cx, |view, cx| view.set_color(&id, "background", try_parse_color("#101010").unwrap(), window, cx));
+        window.click("theme-name", cx);
+        window.press("end", cx);
+        window.input(" Nacht", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let library = themes::library(cx);
+        let copy = library.get("monokai-angepasst").unwrap();
+        assert_eq!(copy.name(), "Monokai (angepasst) Nacht");
+        assert!(!copy.built_in);
+        assert_eq!(library.active(gpui_kit::component::theme::ThemeMode::Dark).id, "monokai-angepasst");
+        assert_eq!(cx.theme().background, try_parse_color("#101010").unwrap());
+        assert_eq!(library.get("monokai").unwrap().preview.background, try_parse_color("#272822").unwrap());
+    });
+
+    // Export the copy, import it again: it arrives under a new name.
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("nacht.json");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("theme-editor-done", cx);
+        window.render_frame(cx);
+        assert!(window.find("themes-page").visible());
+        let themes = main.read(cx).themes_view().unwrap().clone();
+        themes.update(cx, |view, cx| {
+            view.export_to("monokai-angepasst", &file, cx);
+            view.import_from(&file, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find("theme-monokai-angepasst-nacht-2").visible());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let imported = themes::library(cx).get("monokai-angepasst-nacht-2").unwrap();
+        assert_eq!(imported.name(), "Monokai (angepasst) Nacht 2");
+        assert_eq!(imported.preview.background, try_parse_color("#101010").unwrap());
+    });
+
+    // Deleting asks once more; the picked theme falls back to Kastell's own.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("theme-remove-monokai-angepasst", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("theme-remove-monokai-angepasst").label(), Some("Wirklich löschen?"));
+        window.click("theme-remove-monokai-angepasst", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("theme-monokai-angepasst").is_none());
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert_eq!(themes::library(cx).active(gpui_kit::component::theme::ThemeMode::Dark).id, themes::DEFAULT_DARK);
+        assert_eq!(cx.theme().primary, try_parse_color("#8fb0ec").unwrap());
+    });
+}
+
 /// Every account has its own pages in the settings menu.
 #[gpui_kit::test]
 fn settings_menu_lists_the_pages_of_each_account(cx: &mut TestAppContext) {
@@ -3070,13 +3184,20 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     .unwrap();
     audit(cx, "event editor");
 
-    for page in [SettingsPage::Appearance, SettingsPage::Window, SettingsPage::About] {
+    for page in [SettingsPage::Appearance, SettingsPage::Themes, SettingsPage::Window, SettingsPage::About] {
         cx.update_window(window.into(), |_, window, cx| {
             main.update(cx, |main, cx| main.show_settings(page, window, cx));
         })
         .unwrap();
         audit(cx, &format!("{page:?}"));
     }
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.show_settings(SettingsPage::Themes, window, cx));
+        let themes = main.read(cx).themes_view().unwrap().clone();
+        themes.update(cx, |view, cx| view.customize("nord", window, cx));
+    })
+    .unwrap();
+    audit(cx, "theme editor");
     cx.update_window(window.into(), |_, window, cx| window.press(&primary(","), cx)).unwrap();
     for page in kastell_desktop::account_settings::AccountPage::ALL {
         cx.update_window(window.into(), |_, window, cx| {

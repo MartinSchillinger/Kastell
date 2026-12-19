@@ -35,6 +35,11 @@ pub fn success(text: impl Into<SharedString>, cx: &mut App) {
     push(Notification::success(text), cx);
 }
 
+/// A hint that needs no action.
+pub fn info(text: impl Into<SharedString>, cx: &mut App) {
+    push(Notification::info(text.into()), cx);
+}
+
 /// Waits until the current update is over, since the window may be busy
 /// with it, and shows the message there.
 fn push(note: Notification, cx: &mut App) {

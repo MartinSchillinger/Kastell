@@ -99,6 +99,7 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   all, read/unread, archive and spam can be added under Appearance).
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
+- Themes like in a code editor: One Dark Pro, Monokai, Dracula, Nord, GitHub, Solarized and One Light built in; import, export and customize themes as JSON files (format of Zed and GPUI).
 - German and English user interface.
 - AI assistants such as Claude can use your mail, calendars and contacts through MCP (see below).
 - Installers for Windows, macOS and Linux, and automatic updates (see below).

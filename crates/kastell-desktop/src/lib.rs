@@ -36,6 +36,8 @@ pub mod share_folder;
 pub mod sidebar_settings;
 pub mod state;
 pub mod theme;
+pub mod theme_settings;
+pub mod themes;
 pub mod toast;
 pub mod tray;
 pub mod update;
@@ -56,6 +58,10 @@ pub const APP_ID: &str = "kastell";
 pub fn init(cx: &mut App, state: state::AppState) {
     gpui_kit::init(cx);
     cx.set_global(theme::AppearanceSetting::load(theme::AppearanceSetting::default_path()));
+    cx.set_global(themes::ThemeLibrary::load(
+        themes::ThemeLibrary::default_dir(),
+        themes::ThemeLibrary::default_choice_path(),
+    ));
     cx.set_global(list_settings::ListSettings::load(list_settings::ListSettings::default_path()));
     cx.set_global(layout::PaneWidths::load(layout::PaneWidths::default_path()));
     cx.set_global(sidebar_settings::SidebarSettings::load(sidebar_settings::SidebarSettings::default_path()));
