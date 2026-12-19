@@ -1883,6 +1883,124 @@ mod dav {
         assert!(!has_card(&kastell));
     }
 
+    /// An account with only calendars and contacts, on the test server's
+    /// CalDAV and CardDAV, without mail.
+    #[tokio::test]
+    async fn dav_only_accounts_sync_calendars_and_contacts() {
+        use kastell_core::account::DavServers;
+        let Some(server) = server() else { return };
+        let origin = Url::parse(&server.session_url.origin().ascii_serialization()).unwrap();
+        let servers = DavServers { calendars: Some(origin.clone()), contacts: Some(origin) };
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
+
+        let wrong = kastell
+            .add_dav_account(email.clone(), servers.clone(), server.email.clone(), "wrong-password".into())
+            .await;
+        assert!(matches!(wrong, Err(kastell_core::Error::Unauthorized)), "{wrong:?}");
+        assert!(kastell.accounts().unwrap().is_empty(), "nothing saved");
+
+        let account =
+            kastell.add_dav_account(email, servers, server.email.clone(), server.password.clone()).await.unwrap();
+        assert!(!account.has_mail());
+        assert_eq!(kastell.accounts().unwrap(), [account.clone()]);
+        let capabilities = kastell.capabilities(&account).await.unwrap();
+        assert!(capabilities.calendars && capabilities.contacts && !capabilities.push);
+
+        kastell.sync_calendars(&account).await.unwrap();
+        assert!(!kastell.cached_calendars(account.id).unwrap().is_empty());
+        kastell.sync_contacts(&account).await.unwrap();
+        assert!(!kastell.cached_address_books(account.id).unwrap().is_empty());
+
+        let tag =
+            format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        let draft = EventDraft {
+            title: format!("Nur-DAV {tag}"),
+            calendar_id: String::new(),
+            all_day: true,
+            start: "2026-12-24T00:00:00".parse().unwrap(),
+            end: "2026-12-25T00:00:00".parse().unwrap(),
+            time_zone: None,
+            location: String::new(),
+            description: String::new(),
+            repeat: Repeat::Never,
+        };
+        let event = kastell.save_event(&account, None, &draft).await.unwrap();
+        kastell.sync_calendars(&account).await.unwrap();
+        assert!(kastell.cached_events(account.id).unwrap().iter().any(|e| e.title() == draft.title));
+        kastell.delete_event(&account, &event.id).await.unwrap();
+
+        // Mail asks nothing of the server and finds nothing.
+        assert!(kastell.sync_mailboxes(&account).await.unwrap().is_empty());
+        assert_eq!(kastell.sync_changes(&account).await.unwrap(), Default::default());
+        assert!(kastell.identities(&account).await.unwrap().is_empty());
+        assert_eq!(kastell.quotas(&account).await.unwrap(), None);
+        assert!(kastell.filters(&account).await.is_err());
+    }
+
+    /// A JMAP account moves to IMAP and back without being added again;
+    /// its cache starts over each time.
+    #[tokio::test]
+    async fn accounts_switch_between_jmap_and_imap() {
+        use kastell_core::account::{DavServers, Server};
+        use kastell_core::service::ConnectionChange;
+        let Some(server) = server() else { return };
+        let Some(mail_server) = imap_server() else { return };
+        let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+            .accepting_invalid_certs(true);
+        let email = EmailAddress::parse(&server.email).unwrap();
+        let account = kastell
+            .add_password_account(email, server.session_url.clone(), server.email.clone(), server.password.clone())
+            .await
+            .unwrap();
+        let jmap_inbox = kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
+        kastell.sync_calendars(&account).await.unwrap();
+        assert!(!kastell.cached_calendars(account.id).unwrap().is_empty());
+
+        let change = |server: Server| ConnectionChange {
+            server: Some(server),
+            username: account_username(&account),
+            password: None,
+            extra: Default::default(),
+            smtp_password: None,
+            sync: account.sync,
+        };
+        // An account with mail can't lose it.
+        let dav = Server::Dav(DavServers { calendars: Some(server.session_url.clone()), contacts: None });
+        assert!(kastell.update_connection(&account, change(dav), true).await.is_err());
+
+        // A server that does not answer keeps the old protocol and cache.
+        let mut closed = mail_server.clone();
+        closed.imap.port = 9;
+        assert!(kastell.update_connection(&account, change(Server::Imap(closed)), true).await.is_err());
+        assert!(kastell.accounts().unwrap()[0].is_jmap());
+        assert!(!kastell.cached_mailboxes(account.id).unwrap().is_empty());
+
+        let imap = kastell.update_connection(&account, change(Server::Imap(mail_server)), true).await.unwrap();
+        assert_eq!(imap.id, account.id);
+        assert!(!imap.is_jmap());
+        assert_eq!(kastell.accounts().unwrap(), [imap.clone()]);
+        assert!(kastell.cached_mailboxes(account.id).unwrap().is_empty(), "the JMAP folders are gone");
+        assert!(kastell.cached_calendars(account.id).unwrap().is_empty(), "the JMAP calendars are gone");
+        let imap_inbox = kastell.mailbox_with_role(&imap, MailboxRole::Inbox).await.unwrap();
+        assert_ne!(imap_inbox, jmap_inbox, "IMAP names folders its own way");
+        kastell.sync_changes(&imap).await.unwrap();
+
+        let back = kastell
+            .update_connection(&imap, change(Server::Jmap { session_url: server.session_url.clone() }), true)
+            .await
+            .unwrap();
+        assert!(back.is_jmap());
+        assert_eq!(kastell.mailbox_with_role(&back, MailboxRole::Inbox).await.unwrap(), jmap_inbox);
+    }
+
+    fn account_username(account: &kastell_core::account::Account) -> String {
+        match &account.auth {
+            kastell_core::account::AuthMethod::Password { username } => username.clone(),
+            kastell_core::account::AuthMethod::OAuth { .. } => String::new(),
+        }
+    }
+
     #[tokio::test]
     async fn imap_accounts_write_events_and_contacts_over_dav() {
         let Some(server) = server() else { return };

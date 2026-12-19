@@ -260,6 +260,9 @@ pub struct AccountInfo {
     /// "read", or "draft" when drafts may be written and sending and
     /// deleting may be requested.
     pub access: String,
+    /// False for accounts with only calendars and contacts: the mail tools
+    /// do not apply to them.
+    pub mail: bool,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -422,7 +425,9 @@ impl KastellMcp {
         Self { core, confirm_timeout, tool_router: Self::tool_router() }
     }
 
-    #[tool(description = "List the mail accounts the user opened to assistants in Kastell.")]
+    #[tool(
+        description = "List the accounts the user opened to assistants in Kastell. Accounts with mail false have only calendars and contacts."
+    )]
     async fn list_accounts(&self) -> Result<Json<Accounts>, String> {
         let mut accounts = Vec::new();
         for account in self.core.accounts().map_err(error)? {
@@ -433,6 +438,7 @@ impl KastellMcp {
                     email: account.email.to_string(),
                     name: account.display_name.clone(),
                     access: access.as_str().to_owned(),
+                    mail: account.has_mail(),
                 });
             }
         }
