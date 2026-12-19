@@ -175,6 +175,9 @@ const SEARCH_INDEX_VERSION: usize = 11;
 
 pub struct Store {
     conn: Connection,
+    /// The database file, so that [`Store::reader`] can open a second
+    /// connection to it. `None` in memory.
+    path: Option<std::path::PathBuf>,
 }
 
 /// What `emails.has_body` says: only the summary is cached …
@@ -197,14 +200,29 @@ impl Store {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
-        Self::init(Connection::open(path)?)
+        Self::init(Connection::open(path)?, Some(path.to_owned()))
     }
 
     pub fn open_in_memory() -> Result<Self> {
-        Self::init(Connection::open_in_memory()?)
+        Self::init(Connection::open_in_memory()?, None)
     }
 
-    fn init(conn: Connection) -> Result<Self> {
+    /// A second, read-only connection to the same database file, for reads
+    /// that should not wait while a large sync writes (WAL lets readers
+    /// and one writer work at the same time). `None` for a database in
+    /// memory, which has nothing to share.
+    pub fn reader(&self) -> Result<Option<Self>> {
+        let Some(path) = &self.path else { return Ok(None) };
+        let conn = Connection::open_with_flags(
+            path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(5))?;
+        conn.pragma_update(None, "query_only", true)?;
+        Ok(Some(Self { conn, path: None }))
+    }
+
+    fn init(conn: Connection, path: Option<std::path::PathBuf>) -> Result<Self> {
         // The desktop app and the MCP server share the database file.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "foreign_keys", true)?;
@@ -217,7 +235,7 @@ impl Store {
             tx.pragma_update(None, "user_version", i64::try_from(index + 1).unwrap_or(i64::MAX))?;
             tx.commit()?;
         }
-        let store = Self { conn };
+        let store = Self { conn, path };
         if !fresh && usize::try_from(version).unwrap_or(0) < SEARCH_INDEX_VERSION {
             store.rebuild_search_index()?;
         }
@@ -1325,6 +1343,71 @@ mod tests {
             value["bodyValues"] = serde_json::json!({"1": {"value": body}});
         }
         serde_json::from_value(value).unwrap()
+    }
+
+    #[test]
+    fn the_reader_sees_saved_mail_and_does_not_wait_for_writes() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("kastell.db")).unwrap();
+        assert!(Store::open_in_memory().unwrap().reader().unwrap().is_none());
+        let reader = store.reader().unwrap().expect("a file database has a reader");
+        let acc = account("a@example.org");
+        store.save_account(&acc).unwrap();
+        store.save_page(acc.id, "inbox", &page(0, vec![email("e1", "t1", "1", None)])).unwrap();
+        assert_eq!(reader.listing(acc.id, "inbox", 10).unwrap().len(), 1);
+        assert_eq!(reader.accounts().unwrap().len(), 1);
+
+        // A write in progress (as during a large sync) does not hold up a read.
+        let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate).unwrap();
+        tx.execute("DELETE FROM mailbox_listing", []).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(reader.listing(acc.id, "inbox", 10).unwrap().len(), 1, "reads see the last commit");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1));
+        drop(tx);
+        assert!(reader.save_account(&acc).is_err(), "the reader cannot write");
+    }
+
+    /// How long the database is busy with a large mailbox: run with
+    /// `cargo test -p kastell-core --release measure_large_mailbox -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn measure_large_mailbox() {
+        use std::time::Instant;
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("kastell.db")).unwrap();
+        let acc = account("big@example.org");
+        store.save_account(&acc).unwrap();
+        let text = "Lorem ipsum dolor sit amet, consectetur adipiscing elit. ".repeat(40);
+        let total = 20_000;
+        let mut slowest = std::time::Duration::ZERO;
+        let started = Instant::now();
+        for batch in 0..total / 500 {
+            let emails: Vec<Email> = (0..500)
+                .map(|i| {
+                    let n = batch * 500 + i;
+                    email(
+                        &format!("e{n}"),
+                        &format!("t{}", n / 3),
+                        &format!("2026-01-01T00:{:02}:00Z", n % 60),
+                        Some(&text),
+                    )
+                })
+                .collect();
+            let at = Instant::now();
+            store.save_emails(acc.id, &emails, true).unwrap();
+            slowest = slowest.max(at.elapsed());
+        }
+        eprintln!("saved {total} emails with bodies in {:?}; slowest batch of 500: {slowest:?}", started.elapsed());
+        let at = Instant::now();
+        let emails: Vec<Email> = (0..100).map(|n| email(&format!("e{n}"), "t", "2026", None)).collect();
+        store.save_page(acc.id, "inbox", &page(0, emails)).unwrap();
+        eprintln!("one listing page of 100: {:?}", at.elapsed());
+        let at = Instant::now();
+        let listing = store.listing(acc.id, "inbox", 100).unwrap();
+        eprintln!("reading the listing ({}): {:?}", listing.len(), at.elapsed());
+        let at = Instant::now();
+        let found = store.search_emails(&crate::search::Query::parse("consectetur"), None, 100).unwrap();
+        eprintln!("local search ({} hits): {:?}", found.len(), at.elapsed());
     }
 
     fn page(position: u64, emails: Vec<Email>) -> EmailPage {
