@@ -9,7 +9,6 @@
 //! or dark instead; that choice is kept in a small file next to the database.
 
 use std::path::PathBuf;
-use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeSet};
@@ -139,12 +138,16 @@ pub fn mode_for(appearance: WindowAppearance) -> ThemeMode {
     }
 }
 
-/// Registers the Kastell themes; the next [`Theme::change`] loads them.
+/// Registers the themes picked for light and dark mode; the next
+/// [`Theme::change`] loads them.
 fn install(cx: &mut App) {
-    let (light, dark) = themes();
+    crate::themes::ensure_library(cx);
+    let library = crate::themes::library(cx);
+    let light = library.active(ThemeMode::Light).config.clone();
+    let dark = library.active(ThemeMode::Dark).config.clone();
     Theme::update(cx, |theme| {
-        theme.light_theme = Rc::new(light);
-        theme.dark_theme = Rc::new(dark);
+        theme.light_theme = light;
+        theme.dark_theme = dark;
     });
 }
 
@@ -172,6 +175,33 @@ pub fn set_appearance(appearance: Appearance, window: &mut Window, cx: &mut App)
     setting.save();
     cx.set_global(setting);
     apply(window, cx);
+}
+
+/// Shows the picked themes again, after a theme was picked or edited.
+pub fn refresh(window: &mut Window, cx: &mut App) {
+    install(cx);
+    apply(window, cx);
+}
+
+/// The mode Kastell shows right now.
+pub fn current_mode(window: &Window, cx: &App) -> ThemeMode {
+    appearance(cx).mode(window.appearance())
+}
+
+/// Picks a theme for its mode and shows it. If the user pinned the other
+/// mode, the pin moves along, since picking a theme means wanting to see it;
+/// while Kastell follows the system, it keeps doing so. Returns whether the
+/// theme shows now.
+pub fn pick_theme(id: &str, window: &mut Window, cx: &mut App) -> Result<bool, crate::themes::ThemeError> {
+    crate::themes::ensure_library(cx);
+    let mode = crate::themes::library(cx).get(id).ok_or(crate::themes::ThemeError::Unknown)?.mode();
+    cx.global_mut::<crate::themes::ThemeLibrary>().select(id)?;
+    let pinned = appearance(cx);
+    if pinned != Appearance::System && pinned.mode(window.appearance()).is_dark() != mode.is_dark() {
+        set_appearance(if mode.is_dark() { Appearance::Dark } else { Appearance::Light }, window, cx);
+    }
+    refresh(window, cx);
+    Ok(current_mode(window, cx).is_dark() == mode.is_dark())
 }
 
 /// A background color for a sender's avatar. The same sender always gets

@@ -145,6 +145,9 @@ mod tests {
         ("key", "OpenPGP"),
         ("fingerprint", "ABCD"),
         ("owner", "o@p.q"),
+        ("theme", "Monokai"),
+        ("value", "v"),
+        ("names", "Monokai"),
     ];
 
     #[test]

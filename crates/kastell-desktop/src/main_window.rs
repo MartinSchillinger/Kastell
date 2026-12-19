@@ -38,6 +38,7 @@ use crate::share_folder::{ShareFolderEvent, ShareFolderView};
 use crate::sidebar_settings::{sidebar_settings, update_sidebar_settings};
 use crate::state::AppState;
 use crate::theme;
+use crate::theme_settings::ThemesView;
 use crate::toast;
 use crate::tray;
 use crate::update::{self, Available, InstallKind};
@@ -62,6 +63,8 @@ pub enum UpdateStatus {
 pub enum SettingsPage {
     /// Light, dark or like the system.
     Appearance,
+    /// The color themes for light and dark mode.
+    Themes,
     /// What closing the window does, and a test notification.
     Window,
     /// The version, and a button to look for updates.
@@ -113,6 +116,9 @@ pub struct MainWindow {
     compose: Option<(Entity<ComposeView>, Subscription)>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     settings_page: Option<SettingsPage>,
+    /// The themes page, kept while the settings are open so the editor
+    /// stays where the user left it.
+    themes: Option<Entity<ThemesView>>,
     section: Section,
     contacts: Option<(Entity<ContactsView>, Subscription)>,
     calendar: Option<Entity<CalendarView>>,
@@ -237,6 +243,7 @@ impl MainWindow {
             compose: None,
             settings: None,
             settings_page: None,
+            themes: None,
             section: Section::Mail,
             contacts: None,
             calendar: None,
@@ -559,6 +566,11 @@ impl MainWindow {
         self.settings.as_ref().map(|(view, _)| view)
     }
 
+    /// The themes page, once it was opened.
+    pub fn themes_view(&self) -> Option<&Entity<ThemesView>> {
+        self.themes.as_ref()
+    }
+
     /// The settings page shown, if the settings are open.
     pub fn settings_page(&self) -> Option<SettingsPage> {
         self.settings_page
@@ -608,6 +620,9 @@ impl MainWindow {
                 });
                 self.settings = Some((view, subscription));
             }
+        }
+        if page == SettingsPage::Themes && self.themes.is_none() {
+            self.themes = Some(cx.new(|_| ThemesView::new()));
         }
         self.compose = None;
         self.settings_page = Some(page);
@@ -2164,6 +2179,13 @@ impl MainWindow {
                 cx,
             ))
             .child(item(
+                "settings-nav-themes".into(),
+                IconName::SwatchBook,
+                t(cx, "themes-title"),
+                SettingsPage::Themes,
+                cx,
+            ))
+            .child(item(
                 "settings-nav-window".into(),
                 IconName::Bell,
                 t(cx, "window-settings-title"),
@@ -2452,6 +2474,11 @@ impl MainWindow {
             Some(SettingsPage::Appearance) => return Self::render_appearance_page(cx),
             Some(SettingsPage::About) => return self.render_about_page(cx),
             Some(SettingsPage::Window) => return crate::closing::render_page(cx),
+            Some(SettingsPage::Themes) => {
+                if let Some(view) = &self.themes {
+                    return view.clone().into_any_element();
+                }
+            }
             Some(SettingsPage::Account(..)) => {
                 if let Some((view, _)) = &self.settings {
                     return view.clone().into_any_element();
