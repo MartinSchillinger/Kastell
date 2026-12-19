@@ -1,0 +1,664 @@
+//! The message list: its header, search, filter row, rows and the
+//! rows' quick actions.
+
+use super::*;
+
+impl MailView {
+    /// The buttons that take the place of the time while the mouse is over a row.
+    pub(super) fn render_quick_actions(&self, email: &Email, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let actions = list_settings(cx).quick_actions;
+        let in_junk = self.searching.is_none() && self.is_junk(&self.mailbox_id);
+        let has_archive = self.quick_archive().is_some();
+        let flagged = email.is_flagged();
+        let mut row = div()
+            .id(SharedString::from(format!("quick-actions-{}", email.thread_id)))
+            .role(Role::Toolbar)
+            .test_support()
+            .aria_label(t(cx, "quick-actions-label"))
+            .flex()
+            .items_center()
+            .gap_0p5()
+            .h_4();
+        let mut any = false;
+        for action in actions.iter() {
+            let (icon, key) = match action {
+                QuickAction::Reply => (IconName::Reply, "reader-reply"),
+                QuickAction::ReplyAll => (IconName::ReplyAll, "reader-reply-all"),
+                QuickAction::Read if email.is_unread() => (IconName::MailOpen, "selection-read"),
+                QuickAction::Read => (IconName::Mail, "action-unread"),
+                QuickAction::Flag if flagged => (IconName::StarFill, "action-unflag"),
+                QuickAction::Flag => (IconName::Star, "action-flag"),
+                QuickAction::Archive if !has_archive => continue,
+                QuickAction::Archive => (IconName::Archive, "action-archive"),
+                QuickAction::Junk if in_junk => (IconName::ShieldCheck, "action-not-junk"),
+                QuickAction::Junk => (IconName::ShieldAlert, "action-junk"),
+                QuickAction::Delete => (IconName::Trash, "action-delete"),
+            };
+            any = true;
+            let label = t(cx, key);
+            let thread_id = email.thread_id.clone();
+            row = row.child(
+                Button::new(SharedString::from(format!("quick-{}-{}", action.as_str(), email.thread_id)))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(icon))
+                    .accessibility_label(label.clone())
+                    .tooltip(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // The row itself must not open the conversation.
+                        cx.stop_propagation();
+                        this.run_quick_action(action, thread_id.clone(), cx);
+                    })),
+            );
+        }
+        any.then(|| {
+            row.with_animation(
+                SharedString::from(format!("quick-in-{}", email.thread_id)),
+                Animation::new(QUICK_FADE).with_easing(ease_in_out),
+                |row, delta| row.opacity(delta),
+            )
+            .into_any_element()
+        })
+    }
+
+    pub(super) fn render_search(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let clear = self.searching.is_some().then(|| {
+            Button::new("search-clear")
+                .ghost()
+                .small()
+                .label(t(cx, "search-clear"))
+                .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx)))
+        });
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .px_4()
+            .pb_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div().flex_1().child(
+                    Input::new(&self.search)
+                        .id("search")
+                        .aria_label(t(cx, "search-label"))
+                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground)),
+                ),
+            )
+            .children(clear)
+    }
+
+    /// The quick filters (all, unread, flagged) and the button for the view
+    /// options. A search lists every match, so they hide meanwhile.
+    pub(super) fn render_list_controls(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.searching.is_some() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let options = self.options;
+        let mut tabs = div()
+            .id("list-filter")
+            .role(Role::TabList)
+            .test_support()
+            .aria_label(t(cx, "list-filter"))
+            .flex()
+            .items_center()
+            .gap_1();
+        for filter in QuickFilter::ALL {
+            let active = options.filter == filter;
+            let label = t(cx, &format!("list-filter-{}", filter.as_str()));
+            tabs = tabs.child(
+                div()
+                    .id(SharedString::from(format!("list-filter-{}", filter.as_str())))
+                    .pressable(cx)
+                    .role(Role::Tab)
+                    .test_support()
+                    .aria_label(label.clone())
+                    .aria_selected(active)
+                    .px_2p5()
+                    .py_1()
+                    .rounded(theme.radius)
+                    .text_sm()
+                    .cursor_pointer()
+                    .when(active, |el| {
+                        el.bg(theme.secondary).text_color(theme.foreground).font_weight(FontWeight::MEDIUM)
+                    })
+                    .when(!active, |el| el.text_color(theme.muted_foreground).hover(|el| el.bg(theme.list_hover)))
+                    .child(label)
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.set_options(ListOptions { filter, ..this.options }, cx)),
+                    ),
+            );
+        }
+        let label = t(cx, "list-view");
+        let menu = self.view_menu_open.then(|| self.render_view_menu(cx));
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .child(div().flex().items_center().gap_3().child(self.render_select_all(cx)).child(tabs))
+                .child(
+                    div()
+                        .relative()
+                        .child(
+                            Button::new("list-view-options")
+                                .ghost()
+                                .small()
+                                .icon(Icon::new(IconName::SlidersHorizontal))
+                                .accessibility_label(label.clone())
+                                .tooltip(label)
+                                .toggled(self.view_menu_open)
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_view_menu(cx))),
+                        )
+                        .children(
+                            menu.map(|menu| {
+                                gpui_kit::deferred(div().absolute().top_full().right_0().mt_1().child(menu))
+                            }),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+
+    /// The menu of the view options: density and grouping.
+    pub(super) fn render_view_menu(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let heading = |key: &str, cx: &mut Context<Self>| {
+            div()
+                .px_2()
+                .pt_1()
+                .pb_0p5()
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(t(cx, key))
+        };
+        let item = |id: String, label: SharedString, checked: bool, cx: &mut Context<Self>| {
+            div()
+                .id(SharedString::from(id))
+                .pressable(cx)
+                .role(Role::MenuItemRadio)
+                .test_support()
+                .aria_label(label.clone())
+                .aria_toggled(if checked { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+                .flex()
+                .items_center()
+                .gap_2()
+                .h(px(30.))
+                .px_2()
+                .rounded(theme.radius)
+                .text_sm()
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.accent))
+                .child(
+                    div()
+                        .size(px(16.))
+                        .flex_none()
+                        .children(checked.then(|| Icon::new(IconName::Check).small().text_color(theme.primary))),
+                )
+                .child(label)
+        };
+        let mut menu = div()
+            .id("list-view-menu")
+            .role(Role::Menu)
+            .test_support()
+            .aria_label(t(cx, "list-view"))
+            .w(px(220.))
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .p_1()
+            .rounded(theme.radius_lg)
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.popover)
+            .text_color(theme.popover_foreground)
+            .shadow_lg()
+            // A click anywhere else closes the menu.
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                this.view_menu_open = false;
+                cx.notify();
+            }))
+            .child(heading("list-density", cx));
+        for density in Density::ALL {
+            let label = t(cx, &format!("list-density-{}", density.as_str()));
+            menu = menu.child(
+                item(format!("list-density-{}", density.as_str()), label, self.density == density, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_density(density, cx))),
+            );
+        }
+        menu = menu.child(div().h(px(1.)).my_1().bg(theme.border)).child(heading("list-conversations", cx));
+        for grouped in [true, false] {
+            let key = if grouped { "list-grouped" } else { "list-single" };
+            menu = menu.child(item(key.to_owned(), t(cx, key), self.options.grouped == grouped, cx).on_click(
+                cx.listener(move |this, _, _, cx| this.set_options(ListOptions { grouped, ..this.options }, cx)),
+            ));
+        }
+        menu.into_any_element()
+    }
+
+    /// The name of the mailbox and its unread count, or the search heading.
+    pub(super) fn render_list_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let mailbox = self.mailboxes.iter().find(|m| m.id == self.mailbox_id);
+        let title: SharedString = match (&self.searching, mailbox) {
+            (Some(_), _) => t(cx, "search-results"),
+            (None, Some(mailbox)) => mailbox.name.clone().into(),
+            (None, None) => SharedString::default(),
+        };
+        let unread = mailbox.filter(|m| self.searching.is_none() && m.unread_emails > 0).map(|m| {
+            let count = m.unread_emails.to_string();
+            div()
+                .id("list-unread")
+                .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
+                .px_2()
+                .rounded_full()
+                .bg(theme.secondary)
+                .text_xs()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.muted_foreground)
+                .child(count)
+        });
+        let border = theme.border;
+        let sync = self.render_sync_button(cx);
+        div()
+            .id("list-bar")
+            .role(Role::Toolbar)
+            .test_support()
+            .aria_label(t(cx, "mail-bar"))
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap_2()
+            .h(px(super::bar::BAR_HEIGHT))
+            .flex_none()
+            .px_4()
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(div().text_xl().font_weight(FontWeight::BOLD).truncate().child(title))
+                    .children(unread),
+            )
+            .child(sync)
+    }
+
+    pub(super) fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let language = cx.global::<I18n>().language();
+        let (now, tz) = (Timestamp::now(), TimeZone::system());
+        let mut list = div().id("message-list").role(Role::List).flex().flex_col();
+
+        if self.listing.is_empty() && self.loading {
+            list = list.child(loading::list(self.density, t(cx, "list-loading"), cx));
+        } else if self.listing.is_empty() {
+            let key = match (self.searching.is_some(), self.options.filter) {
+                (true, _) => "search-empty",
+                (false, QuickFilter::All) => "list-empty",
+                (false, QuickFilter::Unread) => "list-empty-unread",
+                (false, QuickFilter::Flagged) => "list-empty-flagged",
+            };
+            list = list.child(div().p_4().text_sm().text_color(theme.muted_foreground).child(t(cx, key)));
+        }
+        let single = self.single_messages();
+        let density = self.density;
+        let compact = density == Density::Compact;
+        let view = cx.entity().downgrade();
+        for entry in &self.listing {
+            let email = &entry.email;
+            let thread_id = email.thread_id.clone();
+            let menu_thread = thread_id.clone();
+            let email_id = email.id.clone();
+            // A conversation being loaded is marked at once.
+            let thread_open = match &self.opening {
+                Some(opening) => *opening == email.thread_id,
+                None => self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id),
+            };
+            let selected = if self.checked.is_empty() {
+                match (single, &self.selected_email) {
+                    (true, Some(chosen)) => thread_open && *chosen == email.id,
+                    _ => thread_open,
+                }
+            } else {
+                self.checked.contains(&email.thread_id)
+            };
+            // Dragging a chosen row takes the whole selection along.
+            let dragged = if self.checked.contains(&email.thread_id) {
+                DraggedThreads {
+                    account: self.account.id,
+                    thread_ids: self.checked.clone(),
+                    label: t_args(cx, "selection-count", &[("count", &self.checked.len().to_string())]),
+                }
+            } else {
+                DraggedThreads {
+                    account: self.account.id,
+                    thread_ids: vec![email.thread_id.clone()],
+                    label: email.subject.clone().unwrap_or_default().into(),
+                }
+            };
+            let row_id =
+                if single { format!("list-email-{}", email.id) } else { format!("thread-{}", email.thread_id) };
+            let unread = email.is_unread();
+            let (sender, sender_key) =
+                email.sender().map(|a| (a.display().to_owned(), a.email.clone())).unwrap_or_default();
+            let subject = email.subject.clone().filter(|s| !s.trim().is_empty());
+            let subject: SharedString = subject.map(Into::into).unwrap_or_else(|| t(cx, "list-no-subject"));
+            let count = (entry.thread_size > 1).then(|| {
+                div()
+                    .text_xs()
+                    .px_1p5()
+                    .rounded_full()
+                    .bg(theme.secondary)
+                    .text_color(theme.muted_foreground)
+                    .child(entry.thread_size.to_string())
+                    .id(SharedString::from(format!("count-{}", email.id)))
+                    .aria_label(t_args(cx, "list-thread-count", &[("count", &entry.thread_size.to_string())]))
+            });
+            let unread_dot = unread.then(|| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .size(px(10.))
+                    .rounded_full()
+                    .border_2()
+                    .border_color(theme.background)
+                    .bg(theme.warning)
+            });
+            let attachment = email
+                .has_attachment
+                .then(|| Icon::new(IconName::Paperclip).xsmall().text_color(theme.muted_foreground));
+            let flag = email.is_flagged().then(|| Icon::new(IconName::StarFill).small().text_color(theme.warning));
+            let date_color = if unread { theme.primary } else { theme.muted_foreground };
+            let hovered = self.hovered_row.as_deref() == Some(row_id.as_str());
+            let quick = if hovered { self.render_quick_actions(email, cx) } else { None };
+            let just_left = self.left_row.as_deref() == Some(row_id.as_str());
+            let hover_key = row_id.clone();
+            // The checkbox shows while the mouse is over the row or while
+            // anything is chosen, in place of the avatar.
+            let check =
+                (hovered || !self.checked.is_empty()).then(|| self.render_row_check(&email.thread_id, &row_id, cx));
+            list = list.child(
+                div()
+                    .id(SharedString::from(row_id))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover_row(&hover_key, *hovered, cx)))
+                    .pressable(cx)
+                    .role(Role::ListItem)
+                    .test_support()
+                    .aria_label(subject.clone())
+                    .flex()
+                    .gap_3()
+                    .pl_4()
+                    .pr_4()
+                    .when(compact, |el| el.py_2())
+                    .when(!compact, |el| el.py_3())
+                    .relative()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .when(selected, |el| {
+                        el.bg(theme.list_active).child(
+                            div()
+                                .absolute()
+                                .left_0()
+                                .top_0()
+                                .bottom_0()
+                                .w(theme::SELECTED_STRIPE)
+                                .bg(theme.list_active_border),
+                        )
+                    })
+                    .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
+                    .child(match (compact, check) {
+                        (true, check) => {
+                            div().flex_none().w(px(16.)).flex().items_center().children(check).into_any_element()
+                        }
+                        (false, Some(check)) => div()
+                            .flex_none()
+                            .size(theme::AVATAR_SIZE)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(check)
+                            .into_any_element(),
+                        (false, None) => div()
+                            .relative()
+                            .flex_none()
+                            .child(avatar(&sender, &sender_key, theme::AVATAR_SIZE, cx))
+                            .children(unread_dot)
+                            .into_any_element(),
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .items_center()
+                                            .gap_1()
+                                            .min_w_0()
+                                            .font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                            .child({
+                                                let contact = contact_for(&self.contacts, &sender_key).cloned();
+                                                let (name, address) = (sender.clone(), sender_key.clone());
+                                                div()
+                                                    .id(SharedString::from(format!("list-sender-{}", email.id)))
+                                                    .truncate()
+                                                    .child(sender)
+                                                    .tooltip(move |window, cx| {
+                                                        sender_tooltip(
+                                                            contact.as_ref(),
+                                                            &name,
+                                                            &address,
+                                                            None,
+                                                            window,
+                                                            cx,
+                                                        )
+                                                    })
+                                            })
+                                            .children(count),
+                                    )
+                                    .child(match quick {
+                                        Some(actions) => actions,
+                                        None => {
+                                            let date = div()
+                                                .id(SharedString::from(format!("list-date-{}", email.id)))
+                                                .role(Role::Paragraph)
+                                                .test_support()
+                                                .flex_none()
+                                                .text_xs()
+                                                .text_color(date_color)
+                                                .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                                .child(format::short_date(&email.received_at, language, now, &tz));
+                                            if just_left {
+                                                date.with_animation(
+                                                    SharedString::from(format!("date-in-{}", email.id)),
+                                                    Animation::new(QUICK_FADE).with_easing(ease_in_out),
+                                                    |date, delta| date.opacity(delta),
+                                                )
+                                                .into_any_element()
+                                            } else {
+                                                date.into_any_element()
+                                            }
+                                        }
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_sm()
+                                            .truncate()
+                                            .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                            .child(subject),
+                                    )
+                                    .when(compact, |el| el.children(attachment.clone()).children(flag.clone())),
+                            )
+                            .when(!compact, |el| {
+                                el.child(
+                                    div()
+                                        .flex()
+                                        .items_start()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground)
+                                                .when(density == Density::Medium, |el| el.truncate())
+                                                .when(density == Density::Informative, |el| el.line_clamp(2))
+                                                .child(one_line(&email.preview)),
+                                        )
+                                        .children(attachment)
+                                        .children(flag),
+                                )
+                            }),
+                    )
+                    .aria_selected(selected)
+                    .on_drag(dragged, |dragged, _, _, cx| {
+                        let label = dragged.label.clone();
+                        cx.new(|_| DragPreview(label))
+                    })
+                    .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                        let modifiers = event.modifiers();
+                        this.click_row(thread_id.clone(), email_id.clone(), modifiers, cx)
+                    }))
+                    .context_menu({
+                        let (view, thread) = (view.clone(), menu_thread);
+                        move |menu, window, cx| list_menu(menu, &view, &thread, window, cx)
+                    }),
+            );
+        }
+        // The scrollbar shows where in the list the view is.
+        div()
+            .size_full()
+            .child(list.children(self.render_older(cx)).children(self.render_elsewhere(cx)))
+            .overflow_y_scrollbar()
+            .id("message-scroll")
+    }
+
+    /// Below the results of a search: the other accounts with matches in
+    /// their local index, each a button that searches there.
+    /// The end of the list while there may be older conversations: loads
+    /// them as soon as it scrolls into view, or when pressed.
+    pub(super) fn render_older(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.older == Older::None || self.searching.is_some() || self.listing.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let label = t(cx, if self.older == Older::Loading { "list-older-loading" } else { "list-older" });
+        let view = cx.entity().downgrade();
+        // Seen inside the scrolled area: load the next page.
+        let watcher = gpui_kit::canvas(
+            move |bounds, window, cx| {
+                if window.content_mask().bounds.intersects(&bounds) {
+                    cx.defer(move |cx| {
+                        if let Some(view) = view.upgrade() {
+                            view.update(cx, |view, cx| view.load_older(cx));
+                        }
+                    });
+                }
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full();
+        Some(
+            div()
+                .id("list-older")
+                .pressable(cx)
+                .role(Role::Button)
+                .test_support()
+                .aria_label(label.clone())
+                .relative()
+                .px_4()
+                .py_3()
+                .text_sm()
+                .text_center()
+                .text_color(theme.muted_foreground)
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.list_hover))
+                .child(label)
+                .child(watcher)
+                .on_click(cx.listener(|this, _, _, cx| this.load_older(cx)))
+                .into_any_element(),
+        )
+    }
+
+    pub(super) fn render_elsewhere(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.searching.clone()?;
+        if self.elsewhere.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let mut section = div()
+            .id("search-elsewhere")
+            .role(Role::Group)
+            .test_support()
+            .aria_label(t(cx, "search-elsewhere"))
+            .flex()
+            .flex_col()
+            .gap_1()
+            .px_4()
+            .py_3()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(div().text_xs().text_color(theme.muted_foreground).child(t(cx, "search-elsewhere")));
+        for (account, name, count) in &self.elsewhere {
+            let label = t_args(cx, "search-elsewhere-account", &[("account", name), ("count", &count.to_string())]);
+            let (account, text) = (*account, text.clone());
+            section =
+                section.child(
+                    div()
+                        .id(SharedString::from(format!("search-in-{account}")))
+                        .pressable(cx)
+                        .role(Role::Button)
+                        .test_support()
+                        .aria_label(label.clone())
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .rounded(theme.radius)
+                        .text_sm()
+                        .cursor_pointer()
+                        .hover(|el| el.bg(theme.list_hover))
+                        .child(Icon::new(IconName::Search).small().text_color(theme.muted_foreground))
+                        .child(label)
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(MailViewEvent::SearchIn { account, text: text.clone() })
+                        })),
+                );
+        }
+        Some(section.into_any_element())
+    }
+}

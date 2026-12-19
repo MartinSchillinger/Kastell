@@ -573,7 +573,7 @@ cmd-toggle-flag = Star or unstar
 cmd-next = Next conversation
 cmd-previous = Previous conversation
 cmd-search = Search mail
-cmd-refresh = Get mail
+cmd-refresh = Sync now
 cmd-settings = Settings
 cmd-calendar-prev = Calendar: page back
 cmd-calendar-next = Calendar: page forward
@@ -917,3 +917,13 @@ theme-error-no-name = A theme needs a name.
 theme-error-color = In the theme { $theme }, { $key } = “{ $value }” is not a color.
 theme-error-built-in = Built-in themes stay as they are. Customize a copy.
 theme-error-unknown = This theme no longer exists.
+
+sync-now = Sync now
+sync-running = Syncing …
+sync-failed = Sync failed: { $details }
+sync-last = { $count ->
+    [0] Last synced: just now
+    [one] Last synced: 1 minute ago
+   *[other] Last synced: { $count } minutes ago
+}
+mail-bar = Action bar

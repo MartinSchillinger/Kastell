@@ -77,24 +77,35 @@ impl Default for KeychainStore {
     }
 }
 
+/// Runs a keychain call outside the async runtime. On Linux the keychain
+/// is the Secret Service on D-Bus, whose client blocks on a runtime of its
+/// own; started from a Tokio worker thread, that panics. A short-lived
+/// thread of its own avoids it; elsewhere the call runs where it is.
+fn off_runtime<T: Send>(call: impl FnOnce() -> T + Send) -> T {
+    if tokio::runtime::Handle::try_current().is_err() {
+        return call();
+    }
+    std::thread::scope(|scope| scope.spawn(call).join().expect("keychain call panicked"))
+}
+
 impl SecretStore for KeychainStore {
     fn get(&self, account: AccountId, kind: SecretKind) -> Result<Option<String>> {
-        match self.entry(account, kind)?.get_password() {
+        off_runtime(|| match self.entry(account, kind)?.get_password() {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(Error::Secrets(e.to_string())),
-        }
+        })
     }
 
     fn set(&self, account: AccountId, kind: SecretKind, secret: &str) -> Result<()> {
-        self.entry(account, kind)?.set_password(secret).map_err(|e| Error::Secrets(e.to_string()))
+        off_runtime(|| self.entry(account, kind)?.set_password(secret).map_err(|e| Error::Secrets(e.to_string())))
     }
 
     fn delete(&self, account: AccountId, kind: SecretKind) -> Result<()> {
-        match self.entry(account, kind)?.delete_credential() {
+        off_runtime(|| match self.entry(account, kind)?.delete_credential() {
             Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
             Err(e) => Err(Error::Secrets(e.to_string())),
-        }
+        })
     }
 }
 
@@ -115,6 +126,23 @@ impl SecretStore for MemoryStore {
     fn delete(&self, account: AccountId, kind: SecretKind) -> Result<()> {
         self.0.lock().expect("poisoned").remove(&(account, kind));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod keychain_tests {
+    use super::*;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn keychain_calls_leave_the_runtime() {
+        let on_worker = off_runtime(|| tokio::runtime::Handle::try_current().is_ok());
+        assert!(!on_worker, "the call ran on a thread without the runtime");
+    }
+
+    #[test]
+    fn keychain_calls_run_in_place_without_a_runtime() {
+        let here = std::thread::current().id();
+        assert_eq!(off_runtime(|| std::thread::current().id()), here);
     }
 }
 

@@ -1,11 +1,12 @@
 //! Kastell without a window: while the tray icon is there, closing the
-//! window leaves this running. It listens for push changes of every account,
-//! announces new mail with system notifications and keeps the tray's unread
-//! count current. Opening the window again ends it; the window does the same
-//! work while it is open.
+//! window leaves this running. It listens to the sync engine, which keeps
+//! running either way, announces new mail with system notifications and
+//! keeps the tray's unread count current. Opening the window again ends it;
+//! the window does the same work while it is open.
 
 use gpui_kit::{App, AppContext, Context, Entity, Global, Task};
-use kastell_core::account::{Account, AccountId};
+use kastell_core::account::Account;
+use kastell_core::sync::SyncEvent;
 
 use crate::notifications;
 use crate::state::AppState;
@@ -46,62 +47,34 @@ impl Background {
     fn new(cx: &mut Context<Self>) -> Self {
         let state = cx.global::<AppState>().clone();
         let accounts = state.core.accounts().unwrap_or_default();
-        let (push, mut changes) = tokio::sync::mpsc::unbounded_channel::<AccountId>();
+        // The sync engine keeps running without the window; make sure it
+        // knows every account, and listen to what it finds.
         for account in &accounts {
-            let core = state.core.clone();
-            let account = account.clone();
-            let push = push.clone();
-            drop(state.run(async move { core.watch(account, push).await }));
+            state.sync.start(account);
         }
+        let mut events = state.sync.subscribe();
         let listener = cx.spawn(async move |this, cx| {
-            // The channel's sender lives in the watchers; keep one here too
-            // so that the loop ends only with this entity.
-            let _push = push;
-            while let Some(first) = changes.recv().await {
-                let mut ids = vec![first];
-                while let Ok(next) = changes.try_recv() {
-                    if !ids.contains(&next) {
-                        ids.push(next);
-                    }
-                }
-                for id in ids {
-                    if this.update(cx, |this, cx| this.on_remote_change(id, cx)).is_err() {
-                        return;
-                    }
+            loop {
+                let event = match events.recv().await {
+                    Ok(event) => event,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                if this.update(cx, |this, cx| this.on_sync_event(event, cx)).is_err() {
+                    return;
                 }
             }
         });
         Self { accounts, _listener: listener }
     }
 
-    /// Something changed on the server: fetch it, announce new mail and
-    /// update the unread count.
-    fn on_remote_change(&mut self, id: AccountId, cx: &mut Context<Self>) {
-        let Some(account) = self.accounts.iter().find(|a| a.id == id).cloned() else { return };
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
-        let task = state.run(async move {
-            let created = core.sync_changes(&account).await.map(|o| o.created);
-            let mailboxes = core.sync_mailboxes(&account).await;
-            (account, created, mailboxes)
-        });
-        cx.spawn(async move |_, cx| {
-            let (account, created, mailboxes) = task.await;
-            cx.update(|cx| {
-                let mailboxes = match mailboxes {
-                    Ok(mailboxes) => mailboxes,
-                    Err(error) => {
-                        tracing::warn!(%error, "mailbox sync failed in the background");
-                        return;
-                    }
-                };
-                tray::set_mailboxes(account.id, &mailboxes, cx);
-                match created {
-                    Ok(created) => notifications::announce(&account, &mailboxes, &created, cx),
-                    Err(error) => tracing::warn!(%error, "delta sync failed in the background"),
-                }
-            });
-        })
-        .detach();
+    /// New mail: announce it and update the unread count.
+    fn on_sync_event(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
+        let SyncEvent::Mail { account: id, mailboxes, created, announce, .. } = event else { return };
+        let Some(account) = self.accounts.iter().find(|a| a.id == id) else { return };
+        tray::set_mailboxes(id, &mailboxes, cx);
+        if announce {
+            notifications::announce(account, &mailboxes, &created, cx);
+        }
     }
 }

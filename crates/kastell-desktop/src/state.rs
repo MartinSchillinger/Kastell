@@ -7,11 +7,14 @@ use kastell_core::http::{self, HttpOptions};
 use kastell_core::secrets::{KeychainStore, MemoryStore, SecretStore};
 use kastell_core::service::Kastell;
 use kastell_core::store::Store;
+use kastell_core::sync::SyncEngine;
 
 /// Shared state, stored as a GPUI global.
 #[derive(Clone)]
 pub struct AppState {
     pub core: Arc<Kastell>,
+    /// Keeps the accounts in sync, for the window and the tray alike.
+    pub sync: Arc<SyncEngine>,
     /// Where to look for new versions; `None` turns update checks off.
     pub updates: Option<crate::update::UpdateSource>,
     runtime: Arc<tokio::runtime::Runtime>,
@@ -60,7 +63,9 @@ impl AppState {
             .enable_all()
             .build()?;
         let core = Kastell::new(http::client(http)?, store, secrets).accepting_invalid_certs(http.accept_invalid_certs);
-        Ok(Self { core: Arc::new(core), updates: None, runtime: Arc::new(runtime) })
+        let core = Arc::new(core);
+        let sync = SyncEngine::new(core.clone(), runtime.handle().clone());
+        Ok(Self { core, sync, updates: None, runtime: Arc::new(runtime) })
     }
 
     /// The Tokio runtime the core runs on.

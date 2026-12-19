@@ -1,0 +1,498 @@
+//! Creating and editing events.
+
+use super::*;
+
+impl CalendarView {
+    pub(super) fn open_editor(
+        &mut self,
+        account: AccountId,
+        owner: String,
+        draft: EventDraft,
+        event: Option<Event>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let language = cx.global::<I18n>().language();
+        let input = |value: String, window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| InputState::new(window, cx).default_value(value))
+        };
+        let time = |at: DateTime| at.strftime("%H:%M").to_string();
+        let title = input(draft.title.clone(), window, cx);
+        let start_date = input(format_date(draft.start.date(), language), window, cx);
+        let start_time = input(time(draft.start), window, cx);
+        let end_date = input(format_date(draft.end.date(), language), window, cx);
+        let end_time = input(time(draft.end), window, cx);
+        let location = input(draft.location.clone(), window, cx);
+        let text = draft.description.clone();
+        let description = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
+        window.focus(&title.focus_handle(cx), cx);
+        self.editor = Some(Editor {
+            event,
+            account,
+            owner,
+            title,
+            start_date,
+            start_time,
+            end_date,
+            end_time,
+            location,
+            description,
+            all_day: draft.all_day,
+            repeat: draft.repeat,
+            calendar_id: draft.calendar_id,
+            time_zone: draft.time_zone,
+        });
+        self.confirm_delete = false;
+        self.error = None;
+        cx.notify();
+    }
+
+    /// A new one-hour event: at the next full hour today when today is on
+    /// screen, otherwise at nine on the first day on screen.
+    pub fn new_event(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let now = ZonedDateTime::now().with_time_zone(self.zone.clone());
+        let (first, end) = (self.mode.start(self.focus), self.mode.end(self.focus));
+        let start = if first <= now.date() && now.date() < end {
+            let next = now.datetime().checked_add(1.hour()).unwrap_or(now.datetime());
+            next.with().minute(0).second(0).subsec_nanosecond(0).build().unwrap_or(next)
+        } else {
+            let day = if self.mode == CalendarMode::Day { self.focus } else { first };
+            day.to_datetime(Time::new(9, 0, 0, 0).unwrap_or_default())
+        };
+        self.new_event_at(start, window, cx);
+    }
+
+    /// A new one-hour event at a given time, for a double click into the
+    /// calendar.
+    pub fn new_event_at(&mut self, start: DateTime, window: &mut Window, cx: &mut Context<Self>) {
+        let usable = |source: &Source| {
+            let calendars: Vec<Calendar> =
+                source.calendars.iter().filter(|c| c.is_subscribed && c.owner.is_empty()).cloned().collect();
+            default_calendar(&calendars).map(|c| (source.account.id, c.id.clone()))
+        };
+        let (account, calendar_id) = self
+            .source(self.current)
+            .and_then(usable)
+            .or_else(|| self.sources.iter().find_map(usable))
+            .unwrap_or((self.current, String::new()));
+        let draft = EventDraft {
+            title: String::new(),
+            calendar_id,
+            all_day: false,
+            start,
+            end: start.checked_add(1.hour()).unwrap_or(start),
+            time_zone: self.zone.iana_name().map(str::to_owned),
+            location: String::new(),
+            description: String::new(),
+            repeat: Repeat::Never,
+        };
+        self.open_editor(account, String::new(), draft, None, window, cx);
+    }
+
+    /// Opens the form for an event (for a recurring one, the whole series),
+    /// by its key (see [`owned_key`]).
+    pub fn edit(&mut self, account: AccountId, key: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let (owner, id) = split_key(key);
+        let Some(event) =
+            self.source(account).and_then(|s| s.events.iter().find(|e| e.owner == owner && e.id == id)).cloned()
+        else {
+            return;
+        };
+        let draft = EventDraft::from_event(&event, &self.zone);
+        self.open_editor(account, event.owner.clone(), draft, Some(event), window, cx);
+    }
+
+    pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
+        self.editor = None;
+        self.error = None;
+        self.confirm_delete = false;
+        cx.notify();
+    }
+
+    pub fn toggle_all_day(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            editor.all_day = !editor.all_day;
+            cx.notify();
+        }
+    }
+
+    /// Never, daily, weekly, monthly, yearly, never, ...
+    pub fn cycle_repeat(&mut self, cx: &mut Context<Self>) {
+        if let Some(editor) = &mut self.editor {
+            let next = REPEATS.iter().position(|r| *r == editor.repeat).map_or(0, |i| (i + 1) % REPEATS.len());
+            editor.repeat = REPEATS[next];
+            cx.notify();
+        }
+    }
+
+    /// Moves the event to the next writable calendar.
+    pub fn cycle_calendar(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        let only = editor.event.is_some().then_some((editor.account, editor.owner.as_str()));
+        let ids: Vec<(AccountId, String, String)> = self
+            .writable_calendars(only)
+            .into_iter()
+            .map(|(account, c)| (account, c.owner.clone(), c.id.clone()))
+            .collect();
+        if let Some(editor) = &mut self.editor
+            && !ids.is_empty()
+        {
+            let next = ids
+                .iter()
+                .position(|(account, owner, id)| {
+                    *account == editor.account && *owner == editor.owner && *id == editor.calendar_id
+                })
+                .map_or(0, |i| (i + 1) % ids.len());
+            (editor.account, editor.owner, editor.calendar_id) = ids[next].clone();
+            cx.notify();
+        }
+    }
+
+    pub fn save(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        if self.busy {
+            return;
+        }
+        let this_year = ZonedDateTime::now().with_time_zone(self.zone.clone()).year();
+        let draft = match editor.draft(this_year, cx) {
+            Ok(draft) => draft,
+            Err(error) => {
+                self.error = Some(t(cx, error.key()));
+                cx.notify();
+                return;
+            }
+        };
+        let existing = editor.event.clone();
+        let owner = editor.owner.clone();
+        let Some(account) = self.source(editor.account).map(|s| s.account.clone()) else { return };
+        self.busy = true;
+        self.error = None;
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account_id = account.id;
+        let task = state.run(async move { core.save_event_in(&account, &owner, existing.as_ref(), &draft).await });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(event) => {
+                        this.editor = None;
+                        if let Some(start) = event.local_start() {
+                            this.focus = start.date();
+                        }
+                        this.reload_account(account_id, cx);
+                        toast::success(t(cx, "toast-saved"), cx);
+                    }
+                    Err(error) => {
+                        toast::failed("calendar-error-save", &error, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub fn ask_delete(&mut self, cx: &mut Context<Self>) {
+        self.confirm_delete = true;
+        cx.notify();
+    }
+
+    pub fn delete_edited(&mut self, cx: &mut Context<Self>) {
+        let Some(editor) = &self.editor else { return };
+        let Some(id) = editor.event.as_ref().map(|e| e.id.clone()) else { return };
+        let owner = editor.owner.clone();
+        let Some(account) = self.source(editor.account).map(|s| s.account.clone()) else { return };
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.confirm_delete = false;
+        let account_id = account.id;
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run({
+            let (id, owner) = (id.clone(), owner.clone());
+            async move { core.delete_event_in(&account, &owner, &id).await }
+        });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                match result {
+                    Ok(()) => {
+                        if let Some(source) = this.source_mut(account_id) {
+                            source.events.retain(|e| e.owner != owner || e.id != id);
+                        }
+                        this.editor = None;
+                    }
+                    Err(error) => {
+                        toast::failed("calendar-error-delete", &error, cx);
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(super) fn render_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let title = t(cx, if editor.event.is_some() { "calendar-edit-title" } else { "calendar-new-title" });
+        let field = |id: &'static str, key: &str, input: &Entity<InputState>, cx: &App| {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .flex_1()
+                .min_w_0()
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, key)))
+                .child(Input::new(input).id(id).aria_label(t(cx, key)))
+        };
+        let when = |date_id: &'static str,
+                    time_id: &'static str,
+                    key: &str,
+                    date: &Entity<InputState>,
+                    time: &Entity<InputState>,
+                    cx: &App| {
+            div().flex().gap_3().child(field(date_id, key, date, cx)).when(!editor.all_day, |el| {
+                el.child(div().w(px(110.)).child(field(time_id, "calendar-time", time, cx)))
+            })
+        };
+        let calendars = self.writable_calendars(editor.event.is_some().then_some((editor.account, &editor.owner)));
+        let several_accounts = self.sources.len() > 1;
+        let label = |account: AccountId, c: &Calendar| {
+            let name = if c.owner.is_empty() { c.name.clone() } else { format!("{} ({})", c.name, c.owner_name) };
+            match self.source(account) {
+                Some(source) if several_accounts => format!("{name} · {}", source.account.email),
+                _ => name,
+            }
+        };
+        let calendar_name = calendars
+            .iter()
+            .find(|(account, c)| *account == editor.account && c.owner == editor.owner && c.id == editor.calendar_id)
+            .map(|(account, c)| label(*account, c))
+            .unwrap_or_default();
+        // Events in a calendar someone shares only for reading stay as they are.
+        let read_only = self
+            .source(editor.account)
+            .and_then(|s| s.calendar(&owned_key(&editor.owner, &editor.calendar_id)))
+            .is_some_and(|c| !c.may_write());
+        let calendar_choice = (calendars.len() > 1).then(|| {
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-calendar")))
+                .child(
+                    Button::new("calendar-calendar")
+                        .outline()
+                        .small()
+                        .icon(Icon::new(IconName::Calendar))
+                        .label(SharedString::from(calendar_name))
+                        .on_click(cx.listener(|this, _, _, cx| this.cycle_calendar(cx))),
+                )
+        });
+        let delete = (editor.event.is_some() && !read_only).then(|| {
+            let control = if self.confirm_delete {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(t(cx, "calendar-delete-confirm-text")))
+                    .child(
+                        Button::new("calendar-delete-confirm")
+                            .danger()
+                            .small()
+                            .label(t(cx, "calendar-delete"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.delete_edited(cx))),
+                    )
+                    .child(
+                        Button::new("calendar-delete-cancel")
+                            .ghost()
+                            .small()
+                            .label(t(cx, "add-account-cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.confirm_delete = false;
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            } else {
+                Button::new("calendar-delete")
+                    .ghost()
+                    .small()
+                    .icon(Icon::new(IconName::Trash))
+                    .label(t(cx, "calendar-delete"))
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx)))
+                    .into_any_element()
+            };
+            div().pt_4().border_t_1().border_color(theme.border).child(control)
+        });
+        let form = div()
+            .id("calendar-editor")
+            .role(Role::Form)
+            .test_support()
+            .aria_label(title.clone())
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .px_6()
+                    .pt_2()
+                    .pb_6()
+                    .child(field("calendar-title", "calendar-event-title", &editor.title, cx))
+                    .child(
+                        Checkbox::new("calendar-all-day")
+                            .label(t(cx, "calendar-all-day"))
+                            .checked(editor.all_day)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_all_day(cx))),
+                    )
+                    .child(when(
+                        "calendar-start-date",
+                        "calendar-start-time",
+                        "calendar-start",
+                        &editor.start_date,
+                        &editor.start_time,
+                        cx,
+                    ))
+                    .child(when(
+                        "calendar-end-date",
+                        "calendar-end-time",
+                        "calendar-end",
+                        &editor.end_date,
+                        &editor.end_time,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-repeat")))
+                            .child(
+                                Button::new("calendar-repeat")
+                                    .outline()
+                                    .small()
+                                    .label(t(cx, repeat_key(editor.repeat)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx))),
+                            ),
+                    )
+                    .children(calendar_choice)
+                    .child(field("calendar-location", "calendar-location", &editor.location, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-description")))
+                            .child(
+                                div().h(px(120.)).child(
+                                    Textarea::new(&editor.description)
+                                        .accessibility_id("calendar-description")
+                                        .aria_label(t(cx, "calendar-description"))
+                                        .h_full(),
+                                ),
+                            ),
+                    )
+                    .children(self.render_error(cx))
+                    .when(read_only, |el| {
+                        el.child(
+                            div()
+                                .id("calendar-read-only")
+                                .role(Role::Status)
+                                .test_support()
+                                .aria_label(t(cx, "calendar-read-only"))
+                                .text_sm()
+                                .text_color(theme.muted_foreground)
+                                .child(t(cx, "calendar-read-only")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .when(!read_only, |el| {
+                                el.child(
+                                    Button::new("calendar-save")
+                                        .primary()
+                                        .label(t(cx, if self.busy { "contacts-saving" } else { "settings-save" }))
+                                        .disabled(self.busy)
+                                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                                )
+                            })
+                            .child(
+                                Button::new("calendar-cancel")
+                                    .ghost()
+                                    .label(t(cx, "add-account-cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+                            ),
+                    )
+                    .children(delete),
+            );
+        // A dialog over the calendar, closed with its button or Escape.
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .p_6()
+            .bg(theme.overlay)
+            .occlude()
+            .child(
+                div()
+                    .id("calendar-editor-dialog")
+                    .role(Role::Dialog)
+                    .test_support()
+                    .aria_label(title.clone())
+                    .w(px(640.))
+                    .max_w_full()
+                    .max_h_full()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .bg(theme.popover)
+                    .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.cancel_edit(cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .px_6()
+                            .pt_5()
+                            .pb_3()
+                            .child(div().text_xl().font_weight(FontWeight::BOLD).child(title))
+                            .child(
+                                Button::new("calendar-editor-close")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Close))
+                                    .tooltip(t(cx, "calendar-editor-close"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+                            ),
+                    )
+                    .child(form),
+            )
+            .into_any_element()
+    }
+}
