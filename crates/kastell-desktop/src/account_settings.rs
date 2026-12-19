@@ -18,6 +18,7 @@ use kastell_core::google::{self, GoogleOAuth};
 use kastell_core::jmap::{Identity, Quota, format_addresses};
 use kastell_core::mcp::Access;
 
+use crate::connection_settings::ConnectionView;
 use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
 use crate::mail_rules::{FiltersView, VacationView};
@@ -37,6 +38,8 @@ pub enum SettingsEvent {
 pub enum AccountPage {
     /// Sender addresses and signatures.
     Identities,
+    /// Protocol, servers, sign-in and how often to check.
+    Connection,
     /// Kastell's sign-in, two-factor sign-in and app passwords.
     Security,
     /// The automatic reply while away.
@@ -52,8 +55,9 @@ pub enum AccountPage {
 }
 
 impl AccountPage {
-    pub const ALL: [AccountPage; 7] = [
+    pub const ALL: [AccountPage; 8] = [
         AccountPage::Identities,
+        AccountPage::Connection,
         AccountPage::Security,
         AccountPage::Vacation,
         AccountPage::Filters,
@@ -63,14 +67,23 @@ impl AccountPage {
     ];
 
     /// The pages an account has. Folders someone else shares are read and
-    /// written as the user, so only a few settings apply to them.
-    pub fn of(account: &Account) -> &'static [AccountPage] {
-        if account.is_shared() { &[AccountPage::Assistants, AccountPage::Account] } else { &Self::ALL }
+    /// written as the user, so only a few settings apply to them. Google
+    /// has no ManageSieve, so its accounts have no filters or vacation reply.
+    pub fn of(account: &Account) -> Vec<AccountPage> {
+        if account.is_shared() {
+            return vec![AccountPage::Assistants, AccountPage::Account];
+        }
+        let no_sieve = !account.is_jmap() && google::is_google(account);
+        Self::ALL
+            .into_iter()
+            .filter(|page| !(no_sieve && matches!(page, AccountPage::Vacation | AccountPage::Filters)))
+            .collect()
     }
 
     pub fn id(self) -> &'static str {
         match self {
             AccountPage::Identities => "identities",
+            AccountPage::Connection => "connection",
             AccountPage::Security => "security",
             AccountPage::Vacation => "vacation",
             AccountPage::Filters => "filters",
@@ -105,6 +118,7 @@ pub struct AccountSettingsView {
     filters: Option<Entity<FiltersView>>,
     encryption: Option<Entity<EncryptionView>>,
     security: Option<(Entity<SecurityView>, gpui_kit::Subscription)>,
+    connection: Option<(Entity<ConnectionView>, gpui_kit::Subscription)>,
     /// The account's storage limits; `None` while loading or if the
     /// server could not tell.
     quotas: Option<Vec<Quota>>,
@@ -144,6 +158,7 @@ impl AccountSettingsView {
             filters: None,
             encryption: None,
             security: None,
+            connection: None,
             quotas: None,
             google: GoogleSignIn::Idle,
         };
@@ -181,6 +196,14 @@ impl AccountSettingsView {
             AccountPage::Encryption if self.encryption.is_none() => {
                 self.encryption = Some(cx.new(|cx| EncryptionView::new(account, window, cx)));
             }
+            AccountPage::Connection if self.connection.is_none() => {
+                let view = cx.new(|cx| ConnectionView::new(account, window, cx));
+                let subscription = cx.subscribe(&view, |this, _, AccountChanged(account), cx| {
+                    this.account = account.clone();
+                    cx.emit(SettingsEvent::AccountChanged(Box::new(account.clone())));
+                });
+                self.connection = Some((view, subscription));
+            }
             AccountPage::Security if self.security.is_none() => {
                 let view = cx.new(|cx| SecurityView::new(account, window, cx));
                 let subscription = cx.subscribe(&view, |this, _, AccountChanged(account), cx| {
@@ -191,6 +214,10 @@ impl AccountSettingsView {
             }
             _ => {}
         }
+    }
+
+    pub fn connection_view(&self) -> Option<&Entity<ConnectionView>> {
+        self.connection.as_ref().map(|(view, _)| view)
     }
 
     pub fn security_view(&self) -> Option<&Entity<SecurityView>> {
@@ -996,6 +1023,12 @@ impl Render for AccountSettingsView {
         });
         let (title, card) = match self.page {
             AccountPage::Identities => (t(cx, "settings-identities"), self.render_identities(cx)),
+            AccountPage::Connection => (
+                t(cx, "connection-title"),
+                self.connection
+                    .as_ref()
+                    .map_or_else(|| div().into_any_element(), |(v, _)| v.clone().into_any_element()),
+            ),
             AccountPage::Security => (
                 t(cx, "security-title"),
                 self.security.as_ref().map_or_else(|| div().into_any_element(), |(v, _)| v.clone().into_any_element()),

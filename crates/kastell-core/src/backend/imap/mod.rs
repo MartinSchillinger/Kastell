@@ -97,10 +97,11 @@ impl ImapBackend {
         }
     }
 
-    /// Signs in once, to check the settings before an account is saved.
+    /// Signs in to IMAP and SMTP once, to check the settings before an
+    /// account is saved.
     pub async fn check(config: &ImapConfig) -> Result<()> {
         Connection::open(config).await?.logout().await;
-        Ok(())
+        smtp::check(config).await
     }
 
     /// Watches the inbox on a connection of its own (IDLE) and calls

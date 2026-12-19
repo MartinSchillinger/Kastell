@@ -74,6 +74,16 @@ pub fn known_provider(email: &EmailAddress) -> Option<ImapSettings> {
     })
 }
 
+/// Google's servers, for addresses at a domain whose mail Google hosts
+/// (Google Workspace). They take the same app passwords as Gmail.
+pub fn google_hosted(email: &EmailAddress) -> ImapSettings {
+    ImapSettings {
+        server: MailServer::Imap { imap: endpoint("imap.gmail.com", 993), smtp: endpoint("smtp.gmail.com", 465) },
+        username: email.to_string(),
+        hint: Some(ProviderHint::AppPassword),
+    }
+}
+
 /// One `<incomingServer>` or `<outgoingServer>` element.
 struct ServerEntry {
     kind: String,
@@ -170,6 +180,27 @@ pub fn from_srv(
     Some(ImapSettings { server: MailServer::Imap { imap, smtp }, username: email.to_string(), hint: None })
 }
 
+/// One server typed into separate fields. An empty port means the usual
+/// one for the security: `tls_port` or `starttls_port`.
+pub fn endpoint_from_fields(
+    host: &str,
+    port: &str,
+    security: Security,
+    tls_port: u16,
+    starttls_port: u16,
+) -> Option<Endpoint> {
+    let host = host.trim().trim_end_matches('.');
+    let valid = !host.is_empty() && host.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'));
+    let port = match port.trim() {
+        "" => match security {
+            Security::Tls => tls_port,
+            Security::StartTls => starttls_port,
+        },
+        port => port.parse().ok().filter(|p| *p != 0)?,
+    };
+    valid.then(|| Endpoint { host: host.to_owned(), port, security })
+}
+
 /// Settings typed in by hand: `host` or `host:port` for each server. The
 /// port defaults to 993 and 465; STARTTLS follows from ports 143 and 587.
 pub fn from_input(imap: &str, smtp: &str) -> Option<MailServer> {
@@ -241,6 +272,16 @@ mod tests {
         assert_eq!((imap.host.as_str(), imap.security), ("a.example.org", Security::Tls));
         assert_eq!((smtp.host.as_str(), smtp.security), ("smtp.example.org", Security::StartTls));
         assert!(from_srv(&email("ada@example.org"), &[], &[], &[], &[]).is_none());
+    }
+
+    #[test]
+    fn fields_give_an_endpoint() {
+        let e = endpoint_from_fields(" imap.example.org ", "", Security::StartTls, 993, 143).unwrap();
+        assert_eq!((e.host.as_str(), e.port, e.security), ("imap.example.org", 143, Security::StartTls));
+        assert_eq!(endpoint_from_fields("imap.example.org", "1993", Security::Tls, 993, 143).unwrap().port, 1993);
+        assert!(endpoint_from_fields("imap.example.org", "0", Security::Tls, 993, 143).is_none());
+        assert!(endpoint_from_fields("imap.example.org", "x", Security::Tls, 993, 143).is_none());
+        assert!(endpoint_from_fields("", "993", Security::Tls, 993, 143).is_none());
     }
 
     #[test]

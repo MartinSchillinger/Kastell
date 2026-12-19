@@ -1,8 +1,8 @@
 //! The "Add account" dialog as a plain state machine, free of any UI code,
 //! so every transition can be unit-tested.
 
-use kastell_core::account::{Account, EmailAddress};
-use kastell_core::discovery::{Discovery, Found, SignIn, parse_server_input};
+use kastell_core::account::{Account, EmailAddress, Endpoint, MailServer, Security};
+use kastell_core::discovery::{Discovery, Found, Hosting, Offer, Probe, ServiceReport, SignIn, parse_server_input};
 use kastell_core::mail_settings::{self, ImapSettings};
 use kastell_core::oauth::ServerMetadata;
 use url::Url;
@@ -43,17 +43,99 @@ impl FlowError {
     }
 }
 
+/// The kinds of account on the first page of the dialog.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AccountKind {
+    /// Find out from the address.
+    #[default]
+    Automatic,
+    Jmap,
+    Imap,
+    Google,
+    /// Microsoft Graph, not available yet.
+    Microsoft,
+}
+
+impl AccountKind {
+    pub const ALL: [AccountKind; 5] =
+        [AccountKind::Automatic, AccountKind::Jmap, AccountKind::Imap, AccountKind::Google, AccountKind::Microsoft];
+
+    pub fn id(self) -> &'static str {
+        match self {
+            AccountKind::Automatic => "automatic",
+            AccountKind::Jmap => "jmap",
+            AccountKind::Imap => "imap",
+            AccountKind::Google => "google",
+            AccountKind::Microsoft => "microsoft",
+        }
+    }
+
+    /// Whether the kind can be chosen today.
+    pub fn is_available(self) -> bool {
+        self != AccountKind::Microsoft
+    }
+}
+
+/// The IMAP and SMTP servers as typed into the manual form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerFields {
+    pub imap_host: String,
+    pub imap_port: String,
+    pub imap_security: Security,
+    pub smtp_host: String,
+    pub smtp_port: String,
+    pub smtp_security: Security,
+}
+
+impl Default for ServerFields {
+    fn default() -> Self {
+        Self {
+            imap_host: String::new(),
+            imap_port: String::new(),
+            imap_security: Security::Tls,
+            smtp_host: String::new(),
+            smtp_port: String::new(),
+            smtp_security: Security::Tls,
+        }
+    }
+}
+
+impl ServerFields {
+    /// The fields for servers found before, to change them.
+    pub fn of(server: &MailServer) -> Self {
+        let MailServer::Imap { imap, smtp } = server;
+        Self {
+            imap_host: imap.host.clone(),
+            imap_port: imap.port.to_string(),
+            imap_security: imap.security,
+            smtp_host: smtp.host.clone(),
+            smtp_port: smtp.port.to_string(),
+            smtp_security: smtp.security,
+        }
+    }
+
+    /// The servers, if every field is valid. An empty port means the usual
+    /// one for the chosen security.
+    pub fn server(&self) -> Option<MailServer> {
+        let imap = mail_settings::endpoint_from_fields(&self.imap_host, &self.imap_port, self.imap_security, 993, 143)?;
+        let smtp = mail_settings::endpoint_from_fields(&self.smtp_host, &self.smtp_port, self.smtp_security, 465, 587)?;
+        Some(MailServer::Imap { imap, smtp })
+    }
+}
+
 /// Where the dialog is.
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant, reason = "a single value per dialog")]
 pub enum Step {
-    /// Asking for the email address.
+    /// Asking for the kind of account and the email address.
     Email { error: Option<FlowError> },
-    /// Looking for the server.
-    Discovering { email: EmailAddress },
-    /// Automatic discovery failed: asking for the server address.
+    /// Looking for servers; the sources that have answered so far.
+    Discovering { email: EmailAddress, answered: Vec<(Probe, bool)> },
+    /// Several ways to connect were found: the user picks one.
+    ChooseProtocol { email: EmailAddress, offers: Vec<Offer>, selected: usize },
+    /// Asking for the JMAP server address.
     Manual { email: EmailAddress, error: Option<FlowError> },
-    /// Asking for the IMAP and SMTP servers instead.
+    /// Asking for the IMAP and SMTP servers.
     ManualImap { email: EmailAddress, error: Option<FlowError> },
     /// The server offers OAuth: the browser sign-in is the main action.
     ChooseSignIn { email: EmailAddress, discovery: Discovery, metadata: ServerMetadata },
@@ -63,18 +145,42 @@ pub enum Step {
     WaitingForBrowser { email: EmailAddress, discovery: Discovery },
     /// Checking the password with the server.
     SigningIn { email: EmailAddress, server: Found },
+    /// Signed in: what works, the account's name and how often to check.
+    Summary { account: Account },
     /// The account was added.
     Done { account: Account },
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub struct AddAccountFlow {
-    step: Step,
+impl Step {
+    /// The address being added, once there is one.
+    pub fn email(&self) -> Option<&EmailAddress> {
+        match self {
+            Step::Email { .. } => None,
+            Step::Discovering { email, .. }
+            | Step::ChooseProtocol { email, .. }
+            | Step::Manual { email, .. }
+            | Step::ManualImap { email, .. }
+            | Step::ChooseSignIn { email, .. }
+            | Step::Password { email, .. }
+            | Step::WaitingForBrowser { email, .. }
+            | Step::SigningIn { email, .. } => Some(email),
+            Step::Summary { account } | Step::Done { account } => Some(&account.email),
+        }
+    }
 }
 
-impl Default for AddAccountFlow {
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct AddAccountFlow {
+    step: Step,
+    kind: AccountKind,
+    /// What the last search found, for going back to the choice and for
+    /// the extra servers saved with the account.
+    report: Option<ServiceReport>,
+}
+
+impl Default for Step {
     fn default() -> Self {
-        Self { step: Step::Email { error: None } }
+        Step::Email { error: None }
     }
 }
 
@@ -83,15 +189,31 @@ impl AddAccountFlow {
         &self.step
     }
 
+    pub fn kind(&self) -> AccountKind {
+        self.kind
+    }
+
+    pub fn report(&self) -> Option<&ServiceReport> {
+        self.report.as_ref()
+    }
+
     pub fn is_busy(&self) -> bool {
         matches!(self.step, Step::Discovering { .. } | Step::WaitingForBrowser { .. } | Step::SigningIn { .. })
+    }
+
+    /// The user picked a kind of account on the first page.
+    pub fn choose_kind(&mut self, kind: AccountKind) {
+        if matches!(self.step, Step::Email { .. }) && kind.is_available() {
+            self.kind = kind;
+        }
     }
 
     /// The user entered an email address. Returns it if discovery should start.
     pub fn submit_email(&mut self, input: &str) -> Option<EmailAddress> {
         match EmailAddress::parse(input) {
             Ok(email) => {
-                self.step = Step::Discovering { email: email.clone() };
+                self.report = None;
+                self.step = Step::Discovering { email: email.clone(), answered: Vec::new() };
                 Some(email)
             }
             Err(_) => {
@@ -101,6 +223,105 @@ impl AddAccountFlow {
         }
     }
 
+    /// A source of the search has answered.
+    pub fn probe_answered(&mut self, probe: Probe, found: bool) {
+        if let Step::Discovering { answered, .. } = &mut self.step
+            && !answered.iter().any(|(p, _)| *p == probe)
+        {
+            answered.push((probe, found));
+        }
+    }
+
+    /// The search for the address's servers ended. With one way to
+    /// connect, the dialog goes straight to signing in; with several, the
+    /// user chooses; with none, the servers are asked for.
+    pub fn survey_finished(&mut self, report: ServiceReport) {
+        let Step::Discovering { email, .. } = &self.step else { return };
+        let email = email.clone();
+        let offers: Vec<Offer> = match self.kind {
+            AccountKind::Automatic => report.offers(),
+            AccountKind::Jmap => report.jmap.clone().map(Offer::Jmap).into_iter().collect(),
+            AccountKind::Imap => report.imap.clone().map(Offer::Imap).into_iter().collect(),
+            AccountKind::Google => {
+                let google = match (&report.imap, report.hosting) {
+                    (Some(settings), Some(Hosting::Google)) => Some(settings.clone()),
+                    _ => Some(mail_settings::google_hosted(&email)),
+                };
+                google.map(Offer::Imap).into_iter().collect()
+            }
+            AccountKind::Microsoft => vec![Offer::Microsoft],
+        };
+        self.report = Some(report);
+        let available: Vec<&Offer> = offers.iter().filter(|o| o.is_available()).collect();
+        self.step = match (available.as_slice(), offers.len()) {
+            ([only], 1) => self.sign_in_step(email, only.found().expect("available")),
+            (_, 0) => {
+                let error = Some(FlowError::ServerNotFound { domain: email.domain().to_owned() });
+                match self.kind {
+                    AccountKind::Imap | AccountKind::Google => Step::ManualImap { email, error },
+                    _ => Step::Manual { email, error },
+                }
+            }
+            _ => {
+                let selected = offers.iter().position(Offer::is_available).unwrap_or(0);
+                Step::ChooseProtocol { email, offers, selected }
+            }
+        };
+    }
+
+    fn sign_in_step(&self, email: EmailAddress, server: Found) -> Step {
+        match server {
+            Found::Jmap(discovery) => match discovery.sign_in_options().into_iter().next() {
+                Some(SignIn::OAuth(metadata)) => Step::ChooseSignIn { email, discovery, metadata: *metadata },
+                _ => Step::Password { email, server: Found::Jmap(discovery), error: None },
+            },
+            server @ Found::Imap(_) => Step::Password { email, server, error: None },
+        }
+    }
+
+    /// The user marks one of the offers.
+    pub fn select_offer(&mut self, index: usize) {
+        if let Step::ChooseProtocol { offers, selected, .. } = &mut self.step
+            && offers.get(index).is_some_and(Offer::is_available)
+        {
+            *selected = index;
+        }
+    }
+
+    /// The user goes on with the marked offer.
+    pub fn use_selected_offer(&mut self) {
+        let Step::ChooseProtocol { email, offers, selected } = &self.step else { return };
+        let Some(found) = offers.get(*selected).and_then(Offer::found) else { return };
+        self.step = self.sign_in_step(email.clone(), found);
+    }
+
+    /// The servers on the way to signing in, to change them by hand.
+    pub fn current_server(&self) -> Option<Found> {
+        match &self.step {
+            Step::ChooseProtocol { offers, selected, .. } => offers.get(*selected).and_then(Offer::found),
+            Step::Password { server, .. } | Step::SigningIn { server, .. } => Some(server.clone()),
+            Step::ChooseSignIn { discovery, .. } => Some(Found::Jmap(discovery.clone())),
+            _ => None,
+        }
+    }
+
+    /// The user wants to change the servers by hand: the form for the
+    /// protocol on the way, which the dialog fills with
+    /// [`Self::current_server`].
+    pub fn edit_servers(&mut self) {
+        let email = match &self.step {
+            Step::ChooseProtocol { email, .. }
+            | Step::Password { email, .. }
+            | Step::ChooseSignIn { email, .. }
+            | Step::Manual { email, .. } => email.clone(),
+            _ => return,
+        };
+        self.step = match self.current_server() {
+            Some(Found::Jmap(_)) => Step::Manual { email, error: None },
+            _ => Step::ManualImap { email, error: None },
+        };
+    }
+
     /// The user entered a server address after automatic discovery failed.
     /// Returns the URL to probe.
     pub fn submit_server(&mut self, input: &str) -> Option<Url> {
@@ -108,7 +329,7 @@ impl AddAccountFlow {
         let email = email.clone();
         match parse_server_input(input) {
             Ok(url) if url.host_str().is_some_and(|h| !h.is_empty()) => {
-                self.step = Step::Discovering { email };
+                self.step = Step::Discovering { email, answered: Vec::new() };
                 Some(url)
             }
             _ => {
@@ -118,16 +339,12 @@ impl AddAccountFlow {
         }
     }
 
-    /// Discovery (automatic or manual) finished.
+    /// Checking a JMAP server typed in by hand finished.
     pub fn discovery_finished(&mut self, result: Result<Found, kastell_core::Error>) {
-        let Step::Discovering { email } = &self.step else { return };
+        let Step::Discovering { email, .. } = &self.step else { return };
         let email = email.clone();
         self.step = match result {
-            Ok(Found::Jmap(discovery)) => match discovery.sign_in_options().into_iter().next() {
-                Some(SignIn::OAuth(metadata)) => Step::ChooseSignIn { email, discovery, metadata: *metadata },
-                _ => Step::Password { email, server: Found::Jmap(discovery), error: None },
-            },
-            Ok(server @ Found::Imap(_)) => Step::Password { email, server, error: None },
+            Ok(found) => self.sign_in_step(email, found),
             Err(error) => Step::Manual { error: Some(FlowError::from_core(&error, &email)), email },
         };
     }
@@ -142,10 +359,10 @@ impl AddAccountFlow {
 
     /// The user entered IMAP and SMTP servers. Whether they work shows at
     /// sign-in.
-    pub fn submit_imap(&mut self, imap: &str, smtp: &str) {
+    pub fn submit_imap(&mut self, fields: &ServerFields) {
         let Step::ManualImap { email, .. } = &self.step else { return };
         let email = email.clone();
-        self.step = match mail_settings::from_input(imap, smtp) {
+        self.step = match fields.server() {
             Some(server) => {
                 let settings = ImapSettings { server, username: email.to_string(), hint: None };
                 Step::Password { email, server: Found::Imap(settings), error: None }
@@ -177,7 +394,8 @@ impl AddAccountFlow {
         Some(started)
     }
 
-    /// Password or OAuth sign-in finished.
+    /// Password or OAuth sign-in finished. A new IMAP account takes the
+    /// calendar, contacts and filter servers the search found.
     pub fn sign_in_finished(&mut self, result: Result<Account, kastell_core::Error>) {
         let (email, server) = match &self.step {
             Step::SigningIn { email, server } => (email.clone(), server.clone()),
@@ -185,30 +403,76 @@ impl AddAccountFlow {
             _ => return,
         };
         self.step = match result {
-            Ok(account) => Step::Done { account },
+            Ok(mut account) => {
+                if !account.is_jmap()
+                    && let Some(report) = &self.report
+                {
+                    account.extra.caldav = report.caldav.clone();
+                    account.extra.carddav = report.carddav.clone();
+                    account.extra.sieve = report.sieve.clone();
+                }
+                Step::Summary { account }
+            }
             // After any failure the password form is the safe way forward;
             // OAuth can be retried with "Back".
             Err(error) => Step::Password { error: Some(FlowError::from_core(&error, &email)), email, server },
         };
     }
 
+    /// The user is done with the summary. Returns the account to save.
+    pub fn finish(&mut self, display_name: &str, poll_minutes: u16) -> Option<Account> {
+        let Step::Summary { account } = &self.step else { return None };
+        let mut account = account.clone();
+        let name = display_name.trim();
+        account.display_name = if name.is_empty() { account.email.to_string() } else { name.to_owned() };
+        account.sync.poll_minutes = poll_minutes;
+        self.step = Step::Done { account: account.clone() };
+        Some(account)
+    }
+
+    /// The step before a sign-in: the choice when there was one.
+    fn before_sign_in(&self, email: &EmailAddress) -> Step {
+        let offers = self.report.as_ref().map(ServiceReport::offers).unwrap_or_default();
+        if self.kind == AccountKind::Automatic && offers.len() > 1 {
+            let selected = offers.iter().position(Offer::is_available).unwrap_or(0);
+            Step::ChooseProtocol { email: email.clone(), offers, selected }
+        } else {
+            Step::Email { error: None }
+        }
+    }
+
     /// One step back. From the first step there is nowhere to go.
     pub fn back(&mut self) {
         self.step = match &self.step {
-            Step::Manual { .. } | Step::ChooseSignIn { .. } => Step::Email { error: None },
-            Step::ManualImap { email, .. } => Step::Manual { email: email.clone(), error: None },
+            Step::ChooseProtocol { .. } => Step::Email { error: None },
+            Step::Manual { email, .. } | Step::ManualImap { email, .. } => self.before_sign_in(email),
+            Step::ChooseSignIn { email, .. } => self.before_sign_in(email),
             Step::Password { email, server: Found::Jmap(discovery), .. } => {
                 match discovery.sign_in_options().into_iter().next() {
                     Some(SignIn::OAuth(metadata)) => {
                         Step::ChooseSignIn { email: email.clone(), discovery: discovery.clone(), metadata: *metadata }
                     }
-                    _ => Step::Email { error: None },
+                    _ => self.before_sign_in(email),
                 }
             }
-            Step::Password { .. } => Step::Email { error: None },
+            Step::Password { email, .. } => self.before_sign_in(email),
             other => other.clone(),
         };
     }
+}
+
+/// The port and security shown in an empty manual form: what the
+/// security setting implies.
+pub fn default_port(security: Security, tls: u16, starttls: u16) -> u16 {
+    match security {
+        Security::Tls => tls,
+        Security::StartTls => starttls,
+    }
+}
+
+/// An endpoint for showing: `host:port`.
+pub fn endpoint_label(endpoint: &Endpoint) -> String {
+    format!("{}:{}", endpoint.host, endpoint.port)
 }
 
 #[cfg(test)]
@@ -233,12 +497,30 @@ mod tests {
         }
     }
 
+    fn jmap_report(oauth: bool) -> ServiceReport {
+        ServiceReport { jmap: Some(discovery(oauth)), ..ServiceReport::default() }
+    }
+
+    fn imap_settings(email: &str) -> ImapSettings {
+        mail_settings::google_hosted(&EmailAddress::parse(email).unwrap())
+    }
+
     fn account() -> Account {
         Account::new(
             EmailAddress::parse("martin@example.org").unwrap(),
             discovery(false).session_url,
             AuthMethod::Password { username: "martin".into() },
         )
+    }
+
+    fn fields(imap: &str, smtp: &str, smtp_port: &str) -> ServerFields {
+        ServerFields {
+            imap_host: imap.into(),
+            smtp_host: smtp.into(),
+            smtp_port: smtp_port.into(),
+            smtp_security: Security::StartTls,
+            ..ServerFields::default()
+        }
     }
 
     #[test]
@@ -249,11 +531,14 @@ mod tests {
     }
 
     #[test]
-    fn oauth_is_offered_first_when_available() {
+    fn a_single_offer_goes_straight_to_signing_in() {
         let mut flow = AddAccountFlow::default();
         let email = flow.submit_email("martin@example.org").unwrap();
         assert!(flow.is_busy());
-        flow.discovery_finished(Ok(Found::Jmap(discovery(true))));
+        flow.probe_answered(Probe::Jmap, true);
+        flow.probe_answered(Probe::Jmap, true);
+        assert!(matches!(flow.step(), Step::Discovering { answered, .. } if answered.len() == 1));
+        flow.survey_finished(jmap_report(true));
         assert!(matches!(flow.step(), Step::ChooseSignIn { .. }));
 
         let (started_email, _, metadata) = flow.start_oauth().unwrap();
@@ -263,14 +548,75 @@ mod tests {
 
         let account = account();
         flow.sign_in_finished(Ok(account.clone()));
-        assert_eq!(flow.step(), &Step::Done { account });
+        assert_eq!(flow.step(), &Step::Summary { account: account.clone() });
+        let finished = flow.finish("  Arbeit ", 5).unwrap();
+        assert_eq!(finished.display_name, "Arbeit");
+        assert_eq!(finished.sync.poll_minutes, 5);
+        assert_eq!(flow.step(), &Step::Done { account: finished });
+    }
+
+    #[test]
+    fn several_offers_are_offered_for_choice() {
+        let mut flow = AddAccountFlow::default();
+        flow.submit_email("martin@example.org");
+        let mut report = jmap_report(false);
+        report.imap = Some(imap_settings("martin@example.org"));
+        report.caldav = Some(Url::parse("https://dav.example.org/.well-known/caldav").unwrap());
+        flow.survey_finished(report);
+        let Step::ChooseProtocol { offers, selected, .. } = flow.step() else { panic!("{:?}", flow.step()) };
+        assert_eq!((offers.len(), *selected), (2, 0), "JMAP comes first and is marked");
+
+        flow.select_offer(1);
+        flow.use_selected_offer();
+        assert!(matches!(flow.step(), Step::Password { server: Found::Imap(_), .. }));
+        flow.back();
+        assert!(matches!(flow.step(), Step::ChooseProtocol { .. }), "back to the choice");
+        flow.select_offer(1);
+        flow.use_selected_offer();
+        flow.start_password_sign_in().unwrap();
+        let mut imap = account();
+        imap.mail_server = imap_settings("martin@example.org").server.into();
+        flow.sign_in_finished(Ok(imap));
+        let Step::Summary { account } = flow.step() else { panic!() };
+        assert_eq!(account.extra.caldav.as_ref().unwrap().host_str(), Some("dav.example.org"));
+    }
+
+    #[test]
+    fn offers_that_cannot_be_used_are_not_chosen() {
+        let mut flow = AddAccountFlow::default();
+        flow.submit_email("ada@firma.de");
+        flow.survey_finished(ServiceReport { hosting: Some(Hosting::Microsoft), ..ServiceReport::default() });
+        let Step::ChooseProtocol { offers, .. } = flow.step() else { panic!("{:?}", flow.step()) };
+        assert_eq!(offers, &[Offer::Microsoft]);
+        flow.use_selected_offer();
+        assert!(matches!(flow.step(), Step::ChooseProtocol { .. }));
+        flow.edit_servers();
+        assert!(matches!(flow.step(), Step::ManualImap { .. }));
+    }
+
+    #[test]
+    fn a_chosen_kind_looks_only_for_its_protocol() {
+        let mut flow = AddAccountFlow::default();
+        flow.choose_kind(AccountKind::Microsoft);
+        assert_eq!(flow.kind(), AccountKind::Automatic, "not available yet");
+        flow.choose_kind(AccountKind::Imap);
+        flow.submit_email("martin@example.org");
+        flow.survey_finished(jmap_report(false));
+        assert!(matches!(flow.step(), Step::ManualImap { error: Some(FlowError::ServerNotFound { .. }), .. }));
+
+        let mut flow = AddAccountFlow::default();
+        flow.choose_kind(AccountKind::Google);
+        flow.submit_email("ada@firma.de");
+        flow.survey_finished(ServiceReport::default());
+        let Step::Password { server: Found::Imap(settings), .. } = flow.step() else { panic!("{:?}", flow.step()) };
+        assert_eq!(settings.host(), "imap.gmail.com");
     }
 
     #[test]
     fn password_is_used_without_oauth() {
         let mut flow = AddAccountFlow::default();
         flow.submit_email("martin@example.org");
-        flow.discovery_finished(Ok(Found::Jmap(discovery(false))));
+        flow.survey_finished(jmap_report(false));
         assert!(matches!(flow.step(), Step::Password { error: None, .. }));
         assert!(flow.start_oauth().is_none(), "OAuth cannot start without metadata");
         assert!(flow.start_password_sign_in().is_some());
@@ -282,7 +628,7 @@ mod tests {
     fn user_can_choose_password_and_go_back_to_oauth() {
         let mut flow = AddAccountFlow::default();
         flow.submit_email("martin@example.org");
-        flow.discovery_finished(Ok(Found::Jmap(discovery(true))));
+        flow.survey_finished(jmap_report(true));
         flow.use_password();
         assert!(matches!(flow.step(), Step::Password { .. }));
         flow.back();
@@ -292,10 +638,10 @@ mod tests {
     }
 
     #[test]
-    fn failed_discovery_asks_for_server_and_retries() {
+    fn nothing_found_asks_for_server_and_retries() {
         let mut flow = AddAccountFlow::default();
         flow.submit_email("martin@example.org");
-        flow.discovery_finished(Err(kastell_core::Error::ServerNotFound("martin@example.org".into())));
+        flow.survey_finished(ServiceReport::default());
         assert!(matches!(
             flow.step(),
             Step::Manual { error: Some(FlowError::ServerNotFound { domain }), .. } if domain == "example.org"
@@ -311,16 +657,17 @@ mod tests {
     }
 
     #[test]
-    fn imap_servers_go_straight_to_the_password() {
+    fn found_servers_can_be_changed_after_a_failed_sign_in() {
         let mut flow = AddAccountFlow::default();
         let email = flow.submit_email("ada@gmail.com").unwrap();
         let settings = mail_settings::known_provider(&email).unwrap();
-        flow.discovery_finished(Ok(Found::Imap(settings.clone())));
+        flow.survey_finished(ServiceReport { imap: Some(settings.clone()), ..ServiceReport::default() });
         assert_eq!(flow.step(), &Step::Password { email: email.clone(), server: Found::Imap(settings), error: None });
-        let (_, server) = flow.start_password_sign_in().unwrap();
-        assert!(matches!(server, Found::Imap(_)));
+        flow.start_password_sign_in().unwrap();
         flow.sign_in_finished(Err(kastell_core::Error::Unauthorized));
-        assert!(matches!(flow.step(), Step::Password { server: Found::Imap(_), error: Some(_), .. }));
+        assert!(matches!(flow.current_server(), Some(Found::Imap(_))));
+        flow.edit_servers();
+        assert!(matches!(flow.step(), Step::ManualImap { error: None, .. }));
         flow.back();
         assert_eq!(flow.step(), &Step::Email { error: None });
     }
@@ -329,14 +676,17 @@ mod tests {
     fn imap_servers_can_be_typed_in() {
         let mut flow = AddAccountFlow::default();
         flow.submit_email("ada@example.org");
-        flow.discovery_finished(Err(kastell_core::Error::ServerNotFound("ada@example.org".into())));
+        flow.survey_finished(ServiceReport::default());
         flow.enter_imap();
-        flow.submit_imap("", "smtp.example.org");
+        flow.submit_imap(&fields("", "smtp.example.org", ""));
         assert!(matches!(flow.step(), Step::ManualImap { error: Some(FlowError::InvalidServer), .. }));
-        flow.submit_imap("imap.example.org", "smtp.example.org:587");
+        flow.submit_imap(&fields("imap.example.org", "smtp.example.org", ""));
         let Step::Password { server: Found::Imap(settings), .. } = flow.step() else { panic!("{:?}", flow.step()) };
         assert_eq!(settings.host(), "imap.example.org");
+        let MailServer::Imap { smtp, .. } = &settings.server;
+        assert_eq!((smtp.port, smtp.security), (587, Security::StartTls));
         assert_eq!(settings.username, "ada@example.org");
+        assert_eq!(ServerFields::of(&settings.server).smtp_port, "587");
         flow.back();
         assert_eq!(flow.step(), &Step::Email { error: None });
     }
@@ -344,9 +694,11 @@ mod tests {
     #[test]
     fn stray_events_are_ignored() {
         let mut flow = AddAccountFlow::default();
-        flow.discovery_finished(Ok(Found::Jmap(discovery(true))));
+        flow.survey_finished(jmap_report(true));
         flow.sign_in_finished(Ok(account()));
         flow.use_password();
+        flow.use_selected_offer();
+        assert!(flow.finish("x", 5).is_none());
         assert_eq!(flow.submit_server("x.org"), None);
         assert_eq!(flow.step(), &Step::Email { error: None });
     }

@@ -70,6 +70,9 @@ pub struct Kastell {
     /// Accept invalid TLS certificates on IMAP and SMTP connections. Only
     /// for local test servers.
     accept_invalid_certs: bool,
+    /// Tells [`Kastell::watch`] that an account's connection settings
+    /// changed, so it starts over with them.
+    restarts: tokio::sync::broadcast::Sender<AccountId>,
 }
 
 struct CachedClient {
@@ -77,6 +80,25 @@ struct CachedClient {
     connected: std::time::Instant,
     /// When the access token expires, for OAuth accounts.
     expires: Option<SystemTime>,
+}
+
+/// New connection settings for an account, as typed in its settings. See
+/// [`Kastell::update_connection`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionChange {
+    /// JMAP: the session URL. Ignored for other accounts.
+    pub session_url: Option<Url>,
+    /// IMAP: the servers. Ignored for JMAP accounts.
+    pub mail_server: Option<MailServer>,
+    /// The user name for password sign-in; ignored for OAuth.
+    pub username: String,
+    /// A new password; `None` keeps the stored one.
+    pub password: Option<String>,
+    pub extra: crate::account::ExtraServers,
+    /// A new SMTP password, where SMTP has a user name of its own; `None`
+    /// keeps the stored one.
+    pub smtp_password: Option<String>,
+    pub sync: crate::account::SyncSettings,
 }
 
 /// The id of the identity Kastell creates for the address of an IMAP
@@ -105,6 +127,7 @@ impl Kastell {
             imap: Mutex::new(Default::default()),
             indexing: Mutex::new(Default::default()),
             accept_invalid_certs: false,
+            restarts: tokio::sync::broadcast::channel(16).0,
         }
     }
 
@@ -326,6 +349,20 @@ impl Kastell {
                 (account.email.to_string(), ImapAuth::Bearer(token))
             }
         };
+        let (smtp_username, smtp_auth) = match &account.extra.smtp_username {
+            Some(smtp_username) => {
+                let password = match self.secrets.get(account.id, SecretKind::SmtpPassword)? {
+                    Some(password) => ImapAuth::Password(password),
+                    None => auth.clone(),
+                };
+                (smtp_username.clone(), password)
+            }
+            None => (username.clone(), auth.clone()),
+        };
+        let sieve = match &account.extra.sieve {
+            Some(sieve) => (sieve.host.clone(), sieve.port),
+            None => (imap.host.clone(), crate::backend::imap::sieve::PORT),
+        };
         Ok(ImapConfig {
             host: imap.host.clone(),
             port: imap.port,
@@ -334,6 +371,9 @@ impl Kastell {
             auth,
             email: account.email.to_string(),
             smtp: smtp.clone(),
+            smtp_username,
+            smtp_auth,
+            sieve,
             accept_invalid_certs: self.accept_invalid_certs,
         })
     }
@@ -366,6 +406,75 @@ impl Kastell {
             return Err(e);
         }
         Ok(account)
+    }
+
+    /// Saves settings that need no check with the server: the account's
+    /// name and how it is kept up to date.
+    pub fn save_account_settings(&self, account: &Account) -> Result<()> {
+        self.store().save_account(account)?;
+        let _ = self.restarts.send(account.id);
+        Ok(())
+    }
+
+    /// Changes how Kastell connects to an account: servers, user names,
+    /// passwords, extra servers and sync. With `check`, signs in with the
+    /// new settings first (IMAP and SMTP, or the JMAP session) and keeps
+    /// the old ones if that fails. Returns the saved account.
+    pub async fn update_connection(&self, account: &Account, change: ConnectionChange, check: bool) -> Result<Account> {
+        let mut updated = account.clone();
+        if account.is_jmap() {
+            if let Some(url) = change.session_url {
+                updated.session_url = url;
+            }
+        } else if let Some(server) = change.mail_server {
+            let MailServer::Imap { imap, .. } = &server;
+            updated.session_url = Url::parse(&format!("imap://{}:{}", imap.host, imap.port))?;
+            updated.mail_server = Some(server);
+        }
+        if let AuthMethod::Password { username } = &mut updated.auth
+            && !change.username.trim().is_empty()
+        {
+            *username = change.username.trim().to_owned();
+        }
+        updated.extra = change.extra;
+        updated.sync = change.sync;
+
+        let old_password = self.secrets.get(account.id, SecretKind::Password)?;
+        let old_smtp = self.secrets.get(account.id, SecretKind::SmtpPassword)?;
+        if let Some(password) = &change.password {
+            self.secrets.set(account.id, SecretKind::Password, password)?;
+        }
+        match (&updated.extra.smtp_username, &change.smtp_password) {
+            (None, _) => self.secrets.delete(account.id, SecretKind::SmtpPassword)?,
+            (Some(_), Some(password)) => self.secrets.set(account.id, SecretKind::SmtpPassword, password)?,
+            (Some(_), None) => {}
+        }
+        self.forget_connections(account.id);
+        if check && let Err(error) = self.check_connection(&updated).await {
+            let restore = |kind, old: &Option<String>| match old {
+                Some(old) => self.secrets.set(account.id, kind, old),
+                None => self.secrets.delete(account.id, kind),
+            };
+            restore(SecretKind::Password, &old_password)?;
+            restore(SecretKind::SmtpPassword, &old_smtp)?;
+            self.forget_connections(account.id);
+            return Err(error);
+        }
+        self.store().save_account(&updated)?;
+        self.forget_connections(account.id);
+        let _ = self.restarts.send(account.id);
+        Ok(updated)
+    }
+
+    /// Signs in with an account's settings, without keeping the connection.
+    async fn check_connection(&self, account: &Account) -> Result<()> {
+        if account.is_jmap() {
+            let credentials = self.credentials(account).await?;
+            JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+            return Ok(());
+        }
+        let config = self.imap_config(account).await?;
+        ImapBackend::check(&config).await
     }
 
     /// What the account's server can do beyond plain mail.
@@ -1654,56 +1763,53 @@ impl Kastell {
     }
 
     /// Listens for push notifications of an account and reports the
-    /// account on `notify` whenever mail, mailboxes, contacts or events change. Reconnects
-    /// with growing pauses after errors. Ends when `notify` is closed or
-    /// the account was removed.
+    /// account on `notify` whenever mail, mailboxes, contacts or events
+    /// change, and every few minutes as its [`SyncSettings`] say.
+    /// Reconnects with growing pauses after errors, and at once when the
+    /// account's connection settings change. Ends when `notify` is closed
+    /// or the account was removed.
     pub async fn watch(&self, account: Account, notify: tokio::sync::mpsc::UnboundedSender<AccountId>) {
+        let id = account.id;
+        let mut restarts = self.restarts.subscribe();
         let mut pause = PUSH_RETRY_MIN;
         loop {
-            if notify.is_closed() || !matches!(self.store().account(account.id), Ok(Some(_))) {
+            if notify.is_closed() {
                 return;
             }
+            // Settings may have changed since the last round.
+            let Ok(Some(account)) = self.store().account(id) else { return };
             let started = std::time::Instant::now();
-            let result = if !account.is_jmap() {
-                // IMAP: IDLE on the inbox; the sync finds out what changed.
-                match self.imap_config(&account).await {
-                    Ok(config) => {
-                        let listen = ImapBackend::watch(&config, || {
-                            let _ = notify.send(account.id);
-                        });
-                        tokio::select! {
-                            result = listen => result,
-                            () = notify.closed() => return,
-                        }
-                    }
-                    Err(error) => Err(error),
-                }
-            } else {
-                match self.connect(&account).await {
-                    Ok(client) => {
-                        let mail_account = client.mail_account_id().unwrap_or_default();
-                        let contacts_account = client.contacts_account_id().unwrap_or_default();
-                        let calendars_account = client.calendars_account_id().unwrap_or_default();
-                        let listen = client.listen(|change| {
-                            if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"])
-                                || change.touches(&contacts_account, &["ContactCard", "AddressBook"])
-                                || change.touches(&calendars_account, &["CalendarEvent", "Calendar"])
-                            {
-                                let _ = notify.send(account.id);
-                            }
-                        });
-                        // Whoever listened is gone (a closed window, say): hang up
-                        // instead of keeping the connection open.
-                        tokio::select! {
-                            result = listen => result,
-                            () = notify.closed() => return,
-                        }
-                    }
-                    Err(error) => Err(error),
+            let poll = async {
+                match account.sync.poll_every() {
+                    Some(every) => loop {
+                        tokio::time::sleep(every).await;
+                        let _ = notify.send(id);
+                    },
+                    None => std::future::pending().await,
                 }
             };
+            let restart = async {
+                loop {
+                    match restarts.recv().await {
+                        Ok(changed) if changed == id => return,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => std::future::pending().await,
+                        _ => {}
+                    }
+                }
+            };
+            let listen = self.listen(&account, &notify);
+            let result = tokio::select! {
+                result = listen => result,
+                () = poll => Ok(()),
+                () = restart => {
+                    pause = PUSH_RETRY_MIN;
+                    let _ = notify.send(id);
+                    continue;
+                }
+                () = notify.closed() => return,
+            };
             if let Err(error) = result {
-                tracing::info!(%error, account = %account.id, "push connection ended");
+                tracing::info!(%error, account = %id, "push connection ended");
             }
             // A connection that lived for a while was fine: start over with short pauses.
             if started.elapsed() > PUSH_RETRY_MAX {
@@ -1712,8 +1818,38 @@ impl Kastell {
             tokio::time::sleep(pause).await;
             pause = (pause * 2).min(PUSH_RETRY_MAX);
             // Changes may have been missed while disconnected.
-            let _ = notify.send(account.id);
+            let _ = notify.send(id);
         }
+    }
+
+    /// Push for one account until the connection fails; never ends when
+    /// push is off.
+    async fn listen(&self, account: &Account, notify: &tokio::sync::mpsc::UnboundedSender<AccountId>) -> Result<()> {
+        if !account.sync.push {
+            return std::future::pending().await;
+        }
+        if !account.is_jmap() {
+            // IMAP: IDLE on the inbox; the sync finds out what changed.
+            let config = self.imap_config(account).await?;
+            return ImapBackend::watch(&config, || {
+                let _ = notify.send(account.id);
+            })
+            .await;
+        }
+        let client = self.connect(account).await?;
+        let mail_account = client.mail_account_id().unwrap_or_default();
+        let contacts_account = client.contacts_account_id().unwrap_or_default();
+        let calendars_account = client.calendars_account_id().unwrap_or_default();
+        client
+            .listen(|change| {
+                if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"])
+                    || change.touches(&contacts_account, &["ContactCard", "AddressBook"])
+                    || change.touches(&calendars_account, &["CalendarEvent", "Calendar"])
+                {
+                    let _ = notify.send(account.id);
+                }
+            })
+            .await
     }
 
     /// One email with its body, or `None` if it does not exist.
@@ -2273,6 +2409,81 @@ mod tests {
         kastell.remove_account(account.id).unwrap();
         assert!(kastell.accounts().unwrap().is_empty());
         assert_eq!(secrets.get(account.id, SecretKind::Password).unwrap(), None);
+    }
+
+    fn imap_account(kastell: &Kastell, secrets: &MemoryStore) -> Account {
+        let endpoint =
+            |port| crate::account::Endpoint { host: "127.0.0.1".into(), port, security: crate::account::Security::Tls };
+        let mut account = Account::new(
+            email(),
+            Url::parse("imap://127.0.0.1:9").unwrap(),
+            AuthMethod::Password { username: "martin".into() },
+        );
+        account.mail_server = Some(MailServer::Imap { imap: endpoint(9), smtp: endpoint(9) });
+        secrets.set(account.id, SecretKind::Password, "old").unwrap();
+        kastell.store().save_account(&account).unwrap();
+        account
+    }
+
+    #[tokio::test]
+    async fn connection_changes_keep_the_old_settings_when_the_check_fails() {
+        let (kastell, secrets) = service();
+        let account = imap_account(&kastell, &secrets);
+        let extra = crate::account::ExtraServers { smtp_username: Some("smtp-user".into()), ..Default::default() };
+        let change = ConnectionChange {
+            session_url: None,
+            mail_server: account.mail_server.clone(),
+            username: "neu".into(),
+            password: Some("new".into()),
+            extra: extra.clone(),
+            smtp_password: Some("smtp".into()),
+            sync: crate::account::SyncSettings { push: false, poll_minutes: 5 },
+        };
+        // Nothing listens on port 9: the check fails and nothing changes.
+        assert!(kastell.update_connection(&account, change.clone(), true).await.is_err());
+        assert_eq!(kastell.accounts().unwrap(), vec![account.clone()]);
+        assert_eq!(secrets.get(account.id, SecretKind::Password).unwrap().as_deref(), Some("old"));
+        assert_eq!(secrets.get(account.id, SecretKind::SmtpPassword).unwrap(), None);
+
+        // Saved without the check, as for a server that is down right now.
+        let saved = kastell.update_connection(&account, change, false).await.unwrap();
+        assert_eq!(saved.auth, AuthMethod::Password { username: "neu".into() });
+        assert_eq!(saved.extra, extra);
+        assert_eq!(saved.sync.poll_minutes, 5);
+        assert_eq!(kastell.accounts().unwrap(), vec![saved.clone()]);
+        assert_eq!(secrets.get(account.id, SecretKind::SmtpPassword).unwrap().as_deref(), Some("smtp"));
+        let config = kastell.imap_config(&saved).await.unwrap();
+        assert_eq!(config.smtp_username, "smtp-user");
+        assert!(matches!(&config.smtp_auth, crate::backend::imap::ImapAuth::Password(p) if p == "smtp"));
+        assert_eq!(config.sieve, ("127.0.0.1".to_owned(), 4190));
+
+        // Without its own user name, SMTP signs in like IMAP again.
+        let change = ConnectionChange {
+            session_url: None,
+            mail_server: saved.mail_server.clone(),
+            username: "neu".into(),
+            password: None,
+            extra: crate::account::ExtraServers::default(),
+            smtp_password: None,
+            sync: saved.sync,
+        };
+        let saved = kastell.update_connection(&saved, change, false).await.unwrap();
+        assert_eq!(secrets.get(account.id, SecretKind::SmtpPassword).unwrap(), None);
+        assert_eq!(kastell.imap_config(&saved).await.unwrap().smtp_username, "neu");
+    }
+
+    #[test]
+    fn accounts_saved_before_sync_settings_read_with_defaults() {
+        let mut value = serde_json::to_value(Account::new(
+            email(),
+            Url::parse("https://mail.example.org/jmap").unwrap(),
+            AuthMethod::Password { username: "martin".into() },
+        ))
+        .unwrap();
+        value.as_object_mut().unwrap().remove("sync");
+        let account: Account = serde_json::from_value(value).unwrap();
+        assert_eq!(account.sync, crate::account::SyncSettings::default());
+        assert!(account.extra.is_empty());
     }
 
     #[tokio::test]

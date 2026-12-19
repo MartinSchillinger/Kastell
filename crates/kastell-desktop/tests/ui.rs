@@ -111,6 +111,29 @@ fn cancel_closes_the_dialog(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(!main.read(cx).is_adding_account()));
 }
 
+#[gpui_kit::test]
+fn the_dialog_offers_kinds_of_account(cx: &mut TestAppContext) {
+    let (window, main) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-first-account", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("account-kinds").role(), Some(Role::RadioGroup));
+        assert_eq!(window.find("account-kind-automatic").selected(), Some(true));
+        window.click("account-kind-microsoft", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("account-kind-microsoft").selected(), Some(false), "not available yet");
+        window.click("account-kind-imap", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("account-kind-imap").selected(), Some(true));
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let kind = main.read(cx).add_account_view().unwrap().read(cx).flow().kind();
+        assert_eq!(kind, kastell_desktop::flow::AccountKind::Imap);
+    });
+}
+
 /// Waits for core work running on Tokio, outside GPUI's test scheduler.
 #[track_caller]
 fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext) -> bool) {
@@ -124,6 +147,23 @@ fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext)
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     panic!("timed out waiting for the core (from {})", std::panic::Location::caller());
+}
+
+/// Waits for the summary after signing in and finishes the dialog there.
+fn finish_summary(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+    wait_until(cx, |cx| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("finish").is_some()
+        })
+        .unwrap()
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        assert!(window.find("poll-minutes").visible(), "the interval can be chosen");
+        window.click("poll-5", cx);
+        window.click("finish", cx);
+    })
+    .unwrap();
 }
 
 /// Adds an account through the dialog against a real Stalwart server.
@@ -184,11 +224,13 @@ fn adds_a_stalwart_account_through_the_dialog(cx: &mut TestAppContext) {
         window.click("sign-in", cx);
     })
     .unwrap();
+    finish_summary(cx, window);
 
     wait_until(cx, |cx| cx.update(|cx| !main.read(cx).accounts().is_empty()));
     cx.update(|cx| {
         let main = main.read(cx);
         assert!(!main.is_adding_account());
+        assert_eq!(main.accounts()[0].account.sync.poll_minutes, 5);
         let entry = &main.accounts()[0];
         assert_eq!(entry.account.email.to_string(), email);
         assert!(entry.mailboxes.iter().any(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)));
@@ -228,10 +270,16 @@ fn adds_an_imap_account_by_hand(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.click("enter-imap", cx);
         window.render_frame(cx);
+        let (imap_host, imap_port) = imap.rsplit_once(':').unwrap_or((&imap, ""));
+        let (smtp_host, smtp_port) = smtp.rsplit_once(':').unwrap_or((&smtp, ""));
         window.click("imap", cx);
-        window.input(&imap, cx);
+        window.input(imap_host, cx);
+        window.click("imap-port", cx);
+        window.input(imap_port, cx);
         window.click("smtp", cx);
-        window.input(&smtp, cx);
+        window.input(smtp_host, cx);
+        window.click("smtp-port", cx);
+        window.input(smtp_port, cx);
         window.click("use-imap", cx);
         window.render_frame(cx);
         assert_eq!(window.find("username").value(), Some(email.as_str()), "username is pre-filled");
@@ -240,6 +288,7 @@ fn adds_an_imap_account_by_hand(cx: &mut TestAppContext) {
         window.click("sign-in", cx);
     })
     .unwrap();
+    finish_summary(cx, window);
 
     wait_until(cx, |cx| cx.update(|cx| !main.read(cx).accounts().is_empty()));
     cx.update(|cx| {
@@ -624,6 +673,59 @@ fn open_account_page(window: WindowHandle<Root>, account: &kastell_core::account
         window.render_frame(cx);
     })
     .unwrap();
+}
+
+/// The connection page shows the servers found when the account was
+/// added and saves changes, after a check or without one.
+#[gpui_kit::test]
+fn connection_settings_override_the_found_servers(cx: &mut TestAppContext) {
+    use kastell_desktop::connection_settings::Status;
+    let account = offline_gmail_account();
+    let state = AppState::in_memory_with_accounts(std::slice::from_ref(&account));
+    // Tall enough to show the whole page.
+    let (window, main) = open_main_window_sized(cx, state.clone(), size(px(1100.), px(1600.)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find(gpui_kit::SharedString::from(format!("settings-nav-{}-filters", account.id))).is_none(),
+            "Gmail has no Sieve"
+        );
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-connection", account.id)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("connection-imap").value(), Some("127.0.0.1"));
+        assert_eq!(window.find("connection-imap-port").value(), Some("9"));
+        assert_eq!(window.find("connection-imap-security-tls").selected(), Some(true));
+        assert_eq!(window.find("connection-poll-15").selected(), Some(true));
+        window.click("connection-smtp-security-starttls", cx);
+        window.click("connection-smtp-port", cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+        window.input("587", cx);
+        window.click("connection-poll-5", cx);
+        window.click("connection-push", cx);
+        window.click("connection-save", cx);
+    })
+    .unwrap();
+    let view = |cx: &mut TestAppContext| {
+        cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).connection_view().unwrap().clone())
+    };
+    let page = view(cx);
+    // Kastell knows no password for this account: the check fails.
+    wait_until(cx, |cx| cx.update(|cx| matches!(page.read(cx).status(), Status::Failed(_))));
+    assert_eq!(state.core.accounts().unwrap()[0], account, "nothing saved yet");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("connection-status").role(), Some(Role::Alert));
+        window.click("connection-save-anyway", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| *page.read(cx).status() == Status::Saved));
+    let saved = state.core.accounts().unwrap()[0].clone();
+    let Some(kastell_core::account::MailServer::Imap { smtp, .. }) = &saved.mail_server else { panic!() };
+    assert_eq!((smtp.port, smtp.security), (587, kastell_core::account::Security::StartTls));
+    assert_eq!(saved.sync, kastell_core::account::SyncSettings { push: false, poll_minutes: 5 });
+    cx.update(|cx| assert_eq!(main.read(cx).accounts()[0].account.sync.poll_minutes, 5, "the window knows"));
 }
 
 /// A Gmail account offers to sign in to Google for its calendars and

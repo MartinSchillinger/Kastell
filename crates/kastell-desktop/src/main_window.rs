@@ -1031,6 +1031,11 @@ impl MainWindow {
         self.add_account.is_some()
     }
 
+    /// The open "Add account" dialog, if any.
+    pub fn add_account_view(&self) -> Option<&Entity<AddAccountView>> {
+        self.add_account.as_ref().map(|(view, _)| view)
+    }
+
     /// Shows what is in the local cache, instantly and offline.
     fn load_cached(&mut self, cx: &mut Context<Self>) {
         let core = &cx.global::<AppState>().core;
@@ -2175,9 +2180,10 @@ impl MainWindow {
                     .truncate()
                     .child(entry.account.display_name.clone()),
             );
-            for &page in AccountPage::of(&entry.account) {
+            for page in AccountPage::of(&entry.account) {
                 let (icon, key) = match page {
                     AccountPage::Identities => (IconName::Signature, "settings-identities"),
+                    AccountPage::Connection => (IconName::SlidersHorizontal, "connection-title"),
                     AccountPage::Security => (IconName::ShieldCheck, "security-title"),
                     AccountPage::Vacation => (IconName::TreePalm, "vacation-title"),
                     AccountPage::Filters => (IconName::Funnel, "filters-title"),

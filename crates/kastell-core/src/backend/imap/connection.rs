@@ -48,8 +48,14 @@ pub struct ImapConfig {
     pub auth: ImapAuth,
     /// The account's address, for the sender identity.
     pub email: String,
-    /// The SMTP submission server, signed in to with the same credentials.
+    /// The SMTP submission server.
     pub smtp: Endpoint,
+    /// The user name for SMTP, usually the IMAP one.
+    pub smtp_username: String,
+    /// How to sign in to SMTP, usually as to IMAP.
+    pub smtp_auth: ImapAuth,
+    /// The ManageSieve server (STARTTLS), usually port 4190 on the IMAP host.
+    pub sieve: (String, u16),
     /// Accept invalid TLS certificates. Only for local test servers.
     pub accept_invalid_certs: bool,
 }

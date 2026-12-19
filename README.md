@@ -32,11 +32,17 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 
 ## Features so far
 
-- Add accounts by email address: Kastell finds the server via DNS SRV,
-  autoconfig and `/.well-known/jmap`, and prefers OAuth (authorization code
-  with PKCE, browser sign-in) when the server offers it. Password and app
-  password sign-in is always available, and the server address can be
-  entered by hand.
+- Add accounts by email address: Kastell asks every source at once (the
+  provider's configuration file from the IETF draft that Stalwart serves,
+  DNS SRV and MX records, autoconfig, Thunderbird's provider database and
+  `/.well-known/jmap`), shows each protocol it found (JMAP, IMAP + SMTP)
+  with what it brings, and lets you choose. With one protocol it goes
+  straight on. It prefers OAuth (authorization code with PKCE, browser
+  sign-in) when the server offers it; password and app password sign-in is
+  always available. Every server, port, security setting and user name can
+  be typed in by hand, when adding the account and later on its
+  "Connection" settings page, together with push and how often all folders
+  are checked.
 - Several accounts side by side, mailboxes cached locally in SQLite.
 - Changes arrive by push: over a WebSocket (RFC 8887) when the server offers
   one, otherwise over the JMAP event source.

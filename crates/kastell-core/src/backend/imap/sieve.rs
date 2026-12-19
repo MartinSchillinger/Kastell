@@ -236,20 +236,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Sieve<S> {
     }
 }
 
-/// Connects to the ManageSieve server of an IMAP account (port 4190 on the
-/// IMAP host), secures the connection with STARTTLS and signs in.
+/// Connects to the ManageSieve server of an IMAP account (normally port
+/// 4190 on the IMAP host), secures the connection with STARTTLS and signs in.
 pub async fn connect(config: &ImapConfig) -> Result<Sieve<tokio_rustls::client::TlsStream<TcpStream>>> {
-    let tcp = tokio::time::timeout(TIMEOUT, TcpStream::connect((config.host.as_str(), PORT)))
+    let (host, port) = (&config.sieve.0, config.sieve.1);
+    let tcp = tokio::time::timeout(TIMEOUT, TcpStream::connect((host.as_str(), port)))
         .await
-        .map_err(|_| sieve_error(format!("{}:{PORT} did not answer", config.host)))??;
+        .map_err(|_| sieve_error(format!("{host}:{port} did not answer")))??;
     let mut plain = Sieve::new(tcp);
     if !plain.read_capabilities().await? {
         return Err(sieve_error("the server offers no STARTTLS"));
     }
     plain.expect_ok("STARTTLS").await?;
     let tcp = plain.stream.into_inner();
-    let server_name =
-        ServerName::try_from(config.host.clone()).map_err(|_| sieve_error(format!("invalid host {}", config.host)))?;
+    let server_name = ServerName::try_from(host.clone()).map_err(|_| sieve_error(format!("invalid host {host}")))?;
     let tls = TlsConnector::from(tls_config(config.accept_invalid_certs)?).connect(server_name, tcp).await?;
     let mut sieve = Sieve::new(tls);
     sieve.read_capabilities().await?;
