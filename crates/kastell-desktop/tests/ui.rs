@@ -167,6 +167,25 @@ fn wait_until(cx: &mut TestAppContext, mut done: impl FnMut(&mut TestAppContext)
     panic!("timed out waiting for the core (from {})", std::panic::Location::caller());
 }
 
+/// Like [`wait_until`], but gives up after `limit` and says whether `done`
+/// came true.
+fn wait_for(
+    cx: &mut TestAppContext,
+    limit: std::time::Duration,
+    mut done: impl FnMut(&mut TestAppContext) -> bool,
+) -> bool {
+    cx.executor().allow_parking();
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        cx.run_until_parked();
+        if done(cx) {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    false
+}
+
 /// Waits for the summary after signing in and finishes the dialog there.
 fn finish_summary(cx: &mut TestAppContext, window: WindowHandle<Root>) {
     wait_until(cx, |cx| {
@@ -2791,17 +2810,25 @@ fn new_mail_is_announced_and_opens_from_the_notification(cx: &mut TestAppContext
     let (window, main) = open_main_window_with(cx, state.clone());
     wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| !v.read(cx).listing().is_empty())));
     gpui_kit::VisualTestContext::from_window(window.into(), cx).deactivate_window();
-    // Give the push connection a moment to open.
-    std::thread::sleep(std::time::Duration::from_millis(700));
-
-    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
-    let subject = format!("Hinweis {tag}");
-    deliver(&state, &account, &inbox, &subject);
-    let shown = |cx: &mut TestAppContext| {
-        cx.shown_system_notifications().into_iter().find(|n| n.body.as_ref() == subject.as_str())
+    // The push connection opens in the background, and a message that
+    // arrives before it is up is only found by the next poll. So deliver
+    // again, with a new subject, until one is announced through push.
+    let shown = |cx: &mut TestAppContext, subject: &str| {
+        cx.shown_system_notifications().into_iter().find(|n| n.body.as_ref() == subject)
     };
-    wait_until(cx, |cx| shown(cx).is_some());
-    let notification = shown(cx).unwrap();
+    let mut subject = String::new();
+    for attempt in 0..5 {
+        std::thread::sleep(std::time::Duration::from_millis(700));
+        let tag =
+            format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+        subject = format!("Hinweis {tag}");
+        deliver(&state, &account, &inbox, &subject);
+        if wait_for(cx, std::time::Duration::from_secs(8), |cx| shown(cx, &subject).is_some()) {
+            break;
+        }
+        assert!(attempt < 4, "no notification for new mail after five deliveries");
+    }
+    let notification = shown(cx, &subject).unwrap();
     assert_eq!(notification.title.as_ref(), "Grace");
 
     // Kastell is in the settings; the click brings back the conversation.
