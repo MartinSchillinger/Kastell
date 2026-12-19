@@ -605,7 +605,8 @@ impl<R: SrvResolver> Discoverer<R> {
     /// published) matches.
     pub async fn provider_config(&self, domain: &str) -> Option<pacc::Config> {
         let fetch = async {
-            let response = self.http.get(pacc::config_url(domain)).header("Accept", "application/json").send().await.ok()?;
+            let response =
+                self.http.get(pacc::config_url(domain)).header("Accept", "application/json").send().await.ok()?;
             if !response.status().is_success() {
                 return None;
             }
@@ -774,10 +775,7 @@ mod tests {
 
     #[test]
     fn mail_exchangers_tell_the_host() {
-        assert_eq!(
-            hosting_from_mx(&["firma-de01e.mail.protection.outlook.com.".into()]),
-            Some(Hosting::Microsoft)
-        );
+        assert_eq!(hosting_from_mx(&["firma-de01e.mail.protection.outlook.com.".into()]), Some(Hosting::Microsoft));
         assert_eq!(hosting_from_mx(&["ASPMX.L.GOOGLE.COM".into()]), Some(Hosting::Google));
         assert_eq!(hosting_from_mx(&["mail.example.org".into()]), None);
     }
@@ -808,7 +806,8 @@ mod tests {
         assert!(imap_features.calendars && !imap_features.contacts && !imap_features.filters);
 
         // Microsoft only signs in through its own sign-in: IMAP is no way in.
-        let microsoft = ServiceReport { imap: Some(imap), hosting: Some(Hosting::Microsoft), ..ServiceReport::default() };
+        let microsoft =
+            ServiceReport { imap: Some(imap), hosting: Some(Hosting::Microsoft), ..ServiceReport::default() };
         assert_eq!(microsoft.offers(), [Offer::Microsoft]);
         assert!(microsoft.available().is_empty());
 

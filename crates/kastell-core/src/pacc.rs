@@ -231,10 +231,10 @@ mod tests {
         let json = STALWART.as_bytes();
         let digest = base64::engine::general_purpose::STANDARD.encode(Sha256::digest(json));
         let good = format!("v=UAAC1; a=sha256; d={digest}");
-        assert!(digest_matches(json, &[good.clone()]));
+        assert!(digest_matches(json, std::slice::from_ref(&good)));
         assert!(digest_matches(json, &["v=spf1 -all".into()]), "no digest published");
         let bad = "v=UAAC1; a=sha256; d=K7gNU3sdo+OL0wNhqoVWhr3g6s1xYv72ol/pe/Unols=".to_owned();
-        assert!(!digest_matches(json, &[bad.clone()]));
+        assert!(!digest_matches(json, std::slice::from_ref(&bad)));
         assert!(digest_matches(json, &[bad, good]), "one matching record is enough");
         assert!(digests(&["a=sha256; d=AAAA".into()]).is_empty(), "version is required");
     }

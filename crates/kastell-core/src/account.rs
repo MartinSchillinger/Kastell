@@ -155,6 +155,74 @@ pub struct Account {
     /// Google's: there the app password only opens IMAP and SMTP.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dav: Option<DavAccess>,
+    /// How Kastell keeps the account up to date.
+    #[serde(default)]
+    pub sync: SyncSettings,
+    /// Servers and sign-ins typed in by hand where they differ from what
+    /// Kastell would use on its own.
+    #[serde(default, skip_serializing_if = "ExtraServers::is_empty")]
+    pub extra: ExtraServers,
+}
+
+/// The intervals the settings offer for checking all folders, in minutes.
+/// 0 means only on request.
+pub const POLL_CHOICES: [u16; 6] = [1, 2, 5, 15, 30, 0];
+
+/// How Kastell keeps an account up to date.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncSettings {
+    /// Changes arrive as they happen: JMAP push, IDLE on the IMAP inbox.
+    #[serde(default = "default_push")]
+    pub push: bool,
+    /// Minutes between checks of every folder, beside push. 0 checks only
+    /// on request.
+    #[serde(default = "default_poll_minutes")]
+    pub poll_minutes: u16,
+}
+
+fn default_push() -> bool {
+    true
+}
+
+fn default_poll_minutes() -> u16 {
+    15
+}
+
+impl Default for SyncSettings {
+    fn default() -> Self {
+        Self { push: default_push(), poll_minutes: default_poll_minutes() }
+    }
+}
+
+impl SyncSettings {
+    /// The time between checks, if Kastell checks on its own.
+    pub fn poll_every(&self) -> Option<std::time::Duration> {
+        (self.poll_minutes > 0).then(|| std::time::Duration::from_secs(u64::from(self.poll_minutes) * 60))
+    }
+}
+
+/// Servers and sign-ins that override what Kastell finds on its own.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExtraServers {
+    /// Signs in to SMTP under another name than to IMAP. Its password is
+    /// [`crate::secrets::SecretKind::SmtpPassword`], or the IMAP one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub smtp_username: Option<String>,
+    /// The ManageSieve server, instead of port 4190 on the IMAP host.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sieve: Option<Endpoint>,
+    /// Where the calendars are, instead of looking at the mail domain.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caldav: Option<Url>,
+    /// Where the address books are.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub carddav: Option<Url>,
+}
+
+impl ExtraServers {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
 }
 
 /// Where the calendars and contacts of an account are and how Kastell signs
@@ -194,6 +262,8 @@ impl Account {
             app_password_id: None,
             shared: None,
             dav: None,
+            sync: SyncSettings::default(),
+            extra: ExtraServers::default(),
         }
     }
 

@@ -17,6 +17,8 @@ pub enum SecretKind {
     DavOAuthTokens,
     /// The passphrase that locks the account's OpenPGP secret keys.
     OpenPgpPassphrase,
+    /// The SMTP password, where SMTP signs in apart from IMAP.
+    SmtpPassword,
 }
 
 impl SecretKind {
@@ -26,6 +28,7 @@ impl SecretKind {
             Self::OAuthTokens => "oauth-tokens",
             Self::DavOAuthTokens => "dav-oauth-tokens",
             Self::OpenPgpPassphrase => "openpgp-passphrase",
+            Self::SmtpPassword => "smtp-password",
         }
     }
 }
@@ -38,9 +41,13 @@ pub trait SecretStore: Send + Sync {
 
     /// Deletes every secret of an account.
     fn delete_all(&self, account: AccountId) -> Result<()> {
-        for kind in
-            [SecretKind::Password, SecretKind::OAuthTokens, SecretKind::DavOAuthTokens, SecretKind::OpenPgpPassphrase]
-        {
+        for kind in [
+            SecretKind::Password,
+            SecretKind::OAuthTokens,
+            SecretKind::DavOAuthTokens,
+            SecretKind::OpenPgpPassphrase,
+            SecretKind::SmtpPassword,
+        ] {
             self.delete(account, kind)?;
         }
         Ok(())

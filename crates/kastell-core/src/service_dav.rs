@@ -47,6 +47,13 @@ fn starts(account: &Account, kind: Kind) -> Vec<Url> {
         };
         return start.iter().cloned().collect();
     }
+    let typed = match kind {
+        Kind::Calendars => &account.extra.caldav,
+        Kind::Contacts => &account.extra.carddav,
+    };
+    if let Some(url) = typed {
+        return vec![url.clone()];
+    }
     let mut hosts = vec![account.email.domain().to_owned()];
     if let Some(MailServer::Imap { imap, .. }) = &account.mail_server
         && !hosts.contains(&imap.host)
