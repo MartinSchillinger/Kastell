@@ -87,6 +87,12 @@ impl MainWindow {
                 }
             }
         }
+        // The "Sync now" button turns while a round runs.
+        if self.selected.as_ref().is_some_and(|(selected, _)| *selected == id)
+            && let Some((view, _)) = &self.mail_view
+        {
+            view.update(cx, |_, cx| cx.notify());
+        }
         cx.notify();
     }
 

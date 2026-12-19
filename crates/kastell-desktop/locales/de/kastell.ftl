@@ -573,7 +573,7 @@ cmd-toggle-flag = Stern setzen oder entfernen
 cmd-next = Nächste Unterhaltung
 cmd-previous = Vorige Unterhaltung
 cmd-search = Mails durchsuchen
-cmd-refresh = Mails abrufen
+cmd-refresh = Jetzt synchronisieren
 cmd-settings = Einstellungen
 cmd-calendar-prev = Kalender: zurückblättern
 cmd-calendar-next = Kalender: vorblättern
@@ -917,3 +917,13 @@ theme-error-no-name = Ein Theme braucht einen Namen.
 theme-error-color = Im Theme { $theme } ist { $key } = „{ $value }“ keine Farbe.
 theme-error-built-in = Mitgelieferte Themes bleiben unverändert. Passe eine Kopie an.
 theme-error-unknown = Dieses Theme gibt es nicht mehr.
+
+sync-now = Jetzt synchronisieren
+sync-running = Wird synchronisiert …
+sync-failed = Synchronisieren fehlgeschlagen: { $details }
+sync-last = { $count ->
+    [0] Zuletzt synchronisiert: gerade eben
+    [one] Zuletzt synchronisiert: vor 1 Minute
+   *[other] Zuletzt synchronisiert: vor { $count } Minuten
+}
+mail-bar = Aktionsleiste

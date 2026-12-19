@@ -43,11 +43,24 @@ impl MailView {
             .flex()
             .items_center()
             .gap_1()
-            .h(px(52.))
+            .h(px(super::bar::BAR_HEIGHT))
             .flex_none()
             .px_4()
             .border_b_1()
             .border_color(theme.border)
+            .child(
+                tool("thread-reply", IconName::Reply, t(cx, "reader-reply"))
+                    .on_click(cx.listener(|this, _, _, cx| this.reply(false, cx))),
+            )
+            .child(
+                tool("thread-reply-all", IconName::ReplyAll, t(cx, "reader-reply-all"))
+                    .on_click(cx.listener(|this, _, _, cx| this.reply(true, cx))),
+            )
+            .child(
+                tool("thread-forward", IconName::Forward, t(cx, "reader-forward"))
+                    .on_click(cx.listener(|this, _, _, cx| this.forward(cx))),
+            )
+            .child(separator())
             .child(flag)
             .child(separator())
             .children(archive)

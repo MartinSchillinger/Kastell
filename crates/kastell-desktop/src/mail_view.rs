@@ -36,6 +36,7 @@ use crate::theme;
 use crate::toast;
 
 mod actions;
+mod bar;
 mod inline_images;
 mod list;
 mod selection;
@@ -1179,7 +1180,16 @@ impl Render for MailView {
                 crate::layout::Pane::List,
                 cx,
             ))
-            .child(div().flex_1().min_w_0().h_full().child(self.render_reader(cx)))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .when(!self.reader_has_toolbar(), |el| el.child(self.render_reader_bar(cx)))
+                    .child(div().flex_1().min_h_0().child(self.render_reader(cx))),
+            )
     }
 }
 

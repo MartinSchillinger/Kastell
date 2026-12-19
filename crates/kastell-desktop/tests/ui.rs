@@ -1198,6 +1198,49 @@ fn new_mail_appears_through_push(cx: &mut TestAppContext) {
     });
 }
 
+/// The action bar runs across list and reader; "Sync now" syncs the
+/// account at once.
+#[gpui_kit::test]
+fn syncs_now_from_the_action_bar(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let account = account.clone();
+        async move { core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap() }
+    }));
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).listing().is_empty()));
+    // The first round after start ends before the button is tried.
+    wait_until(cx, |_| state.sync.status(account.id).last_synced.is_some());
+    let before = state.sync.status(account.id).last_synced.unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("list-bar").is_some(), "the list's part of the bar");
+        assert!(window.try_find("reader-bar").is_some(), "the reader's part runs through while nothing is open");
+        window.click("sync-now", cx);
+    })
+    .unwrap();
+    wait_until(cx, |_| state.sync.status(account.id).last_synced.is_some_and(|at| at > before));
+
+    // With a conversation open, its actions fill the reader's part.
+    let first = cx.update(|cx| mail_view(&main, cx).read(cx).listing()[0].email.thread_id.clone());
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread(first, cx)));
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("thread-toolbar").is_some());
+        assert!(window.try_find("thread-reply").is_some());
+        assert!(window.try_find("reader-bar").is_none());
+    })
+    .unwrap();
+}
+
 fn mail_view(main: &Entity<MainWindow>, cx: &gpui_kit::App) -> Entity<kastell_desktop::mail_view::MailView> {
     main.read(cx).mail_view().cloned().expect("a mailbox is open")
 }

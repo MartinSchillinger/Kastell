@@ -266,15 +266,32 @@ impl MailView {
                 .text_color(theme.muted_foreground)
                 .child(count)
         });
+        let border = theme.border;
+        let sync = self.render_sync_button(cx);
         div()
+            .id("list-bar")
+            .role(Role::Toolbar)
+            .test_support()
+            .aria_label(t(cx, "mail-bar"))
             .flex()
             .items_center()
+            .justify_between()
             .gap_2()
+            .h(px(super::bar::BAR_HEIGHT))
+            .flex_none()
             .px_4()
-            .pt_4()
-            .pb_3()
-            .child(div().text_xl().font_weight(FontWeight::BOLD).truncate().child(title))
-            .children(unread)
+            .border_b_1()
+            .border_color(border)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(div().text_xl().font_weight(FontWeight::BOLD).truncate().child(title))
+                    .children(unread),
+            )
+            .child(sync)
     }
 
     pub(super) fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
