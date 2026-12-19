@@ -20,9 +20,11 @@ impl Kastell {
             // contacts come through the parent account, if shared.
             return Ok(false);
         }
-        if !account.is_jmap() {
-            return self.sync_dav_calendars(account).await.map_err(|e| dav::dav_error(account, e));
-        }
+        calendar_source(account).sync(self, account).await
+    }
+
+    /// [`Self::sync_calendars`] over JMAP.
+    pub(super) async fn sync_jmap_calendars(&self, account: &Account) -> Result<bool> {
         let mut client = self.connect(account).await?;
         if client.calendars_account_id().is_err() {
             return Ok(false);
@@ -137,9 +139,17 @@ impl Kastell {
         existing: Option<&Event>,
         draft: &EventDraft,
     ) -> Result<Event> {
-        if !account.is_jmap() {
-            return self.save_dav_event(account, existing, draft).await;
-        }
+        calendar_source(account).save_event(self, account, owner, existing, draft).await
+    }
+
+    /// [`Self::save_event_in`] over JMAP.
+    pub(super) async fn save_jmap_event(
+        &self,
+        account: &Account,
+        owner: &str,
+        existing: Option<&Event>,
+        draft: &EventDraft,
+    ) -> Result<Event> {
         let client = self.connect(account).await?.owned_by(owner);
         let id = match existing {
             Some(event) => {
@@ -176,7 +186,7 @@ impl Kastell {
     /// can read.
     pub async fn invitation(&self, account: &Account, email: &Email) -> Result<Option<Invitation>> {
         let Some(blob) = crate::model::invitation_part(email).and_then(|p| p.blob_id.clone()) else { return Ok(None) };
-        if !account.is_jmap() {
+        if !account.features().invitations {
             return Ok(None);
         }
         let client = self.connect(account).await?;
@@ -247,9 +257,16 @@ impl Kastell {
         owner: &str,
         changes: &[(String, CalendarChange)],
     ) -> Result<()> {
-        if !account.is_jmap() {
-            return self.update_dav_calendars(account, changes);
-        }
+        calendar_source(account).update_calendars(self, account, owner, changes).await
+    }
+
+    /// [`Self::update_calendars`] over JMAP.
+    pub(super) async fn update_jmap_calendars(
+        &self,
+        account: &Account,
+        owner: &str,
+        changes: &[(String, CalendarChange)],
+    ) -> Result<()> {
         let client = self.connect(account).await?.owned_by(owner);
         for (id, change) in changes {
             client.update_calendar(id, change).await?;
@@ -309,9 +326,11 @@ impl Kastell {
 
     /// Like [`Self::delete_event`], in the calendars of `owner`.
     pub async fn delete_event_in(&self, account: &Account, owner: &str, id: &str) -> Result<()> {
-        if !account.is_jmap() {
-            return self.delete_dav_event(account, id).await;
-        }
+        calendar_source(account).delete_event(self, account, owner, id).await
+    }
+
+    /// [`Self::delete_event_in`] over JMAP.
+    pub(super) async fn delete_jmap_event(&self, account: &Account, owner: &str, id: &str) -> Result<()> {
         self.connect(account).await?.owned_by(owner).destroy_event(id).await?;
         self.store().delete_events(account.id, owner, &[id.to_owned()])
     }

@@ -1228,9 +1228,9 @@ impl MainWindow {
         let email = account.email.to_string();
         let task = state.run(async move {
             let mailboxes = core.sync_mailboxes(&account).await;
-            if mailboxes.is_ok() && !account.is_jmap() {
-                // IMAP: fetch the texts of cached mail for the search index,
-                // in the background and a little at a time.
+            if mailboxes.is_ok() && !account.features().server_search {
+                // Fetch the texts of cached mail for the search index, in
+                // the background and a little at a time.
                 let (core, account) = (core.clone(), account.clone());
                 tokio::spawn(async move {
                     match core.fill_search_index(&account, SEARCH_INDEX_BATCH).await {
@@ -1528,8 +1528,7 @@ impl MainWindow {
         let favorite = sidebar_settings(cx).is_favorite(account_id, &mailbox.id);
         let hovered = self.hovered_folder.as_ref() == Some(&row_id);
         let has_children = entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(mailbox.id.as_str()));
-        // Folders can be shared over JMAP, not from folders that are shared already.
-        let shareable = entry.account.is_jmap() && !entry.account.is_shared() && mailbox.may_share();
+        let shareable = entry.account.features().folder_sharing && mailbox.may_share();
         let menu_mailbox = FolderMenu {
             id: mailbox.id.clone(),
             name: mailbox.name.clone(),

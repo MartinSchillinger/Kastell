@@ -7,7 +7,7 @@ impl Kastell {
     /// Whether the account's server lets the user manage app passwords and
     /// two-factor sign-in from Kastell (Stalwart 1.0+ over JMAP).
     pub async fn supports_account_security(&self, account: &Account) -> Result<bool> {
-        if !account.is_jmap() {
+        if !account.features().account_security {
             return Ok(false);
         }
         Ok(self.connect(account).await?.supports_account_security())

@@ -21,9 +21,11 @@ impl Kastell {
             // contacts come through the parent account, if shared.
             return Ok(false);
         }
-        if !account.is_jmap() {
-            return self.sync_dav_contacts(account).await.map_err(|e| dav::dav_error(account, e));
-        }
+        contact_source(account).sync(self, account).await
+    }
+
+    /// [`Self::sync_contacts`] over JMAP.
+    pub(super) async fn sync_jmap_contacts(&self, account: &Account) -> Result<bool> {
         let mut client = self.connect(account).await?;
         if client.contacts_account_id().is_err() {
             return Ok(false);
@@ -131,9 +133,17 @@ impl Kastell {
         id: Option<&str>,
         draft: &ContactDraft,
     ) -> Result<Contact> {
-        if !account.is_jmap() {
-            return self.save_dav_contact(account, id, draft).await;
-        }
+        contact_source(account).save_contact(self, account, owner, id, draft).await
+    }
+
+    /// [`Self::save_contact_in`] over JMAP.
+    pub(super) async fn save_jmap_contact(
+        &self,
+        account: &Account,
+        owner: &str,
+        id: Option<&str>,
+        draft: &ContactDraft,
+    ) -> Result<Contact> {
         let client = self.connect(account).await?.owned_by(owner);
         let id = match id {
             Some(id) => {
@@ -173,9 +183,11 @@ impl Kastell {
 
     /// Like [`Self::delete_contact`], in the address books of `owner`.
     pub async fn delete_contact_in(&self, account: &Account, owner: &str, id: &str) -> Result<()> {
-        if !account.is_jmap() {
-            return self.delete_dav_contact(account, id).await;
-        }
+        contact_source(account).delete_contact(self, account, owner, id).await
+    }
+
+    /// [`Self::delete_contact_in`] over JMAP.
+    pub(super) async fn delete_jmap_contact(&self, account: &Account, owner: &str, id: &str) -> Result<()> {
         self.connect(account).await?.owned_by(owner).destroy_contact(id).await?;
         self.store().delete_contacts(account.id, owner, &[id.to_owned()])
     }

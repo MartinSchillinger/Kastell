@@ -201,7 +201,7 @@ impl Kastell {
             let parent = self.store().account(shared.parent)?.ok_or(Error::Unauthorized)?;
             return Box::pin(self.identities(&parent)).await;
         }
-        if account.is_jmap() {
+        if account.features().server_identities {
             return self.mail(account).await?.identities().await;
         }
         let store = self.store();
@@ -225,7 +225,7 @@ impl Kastell {
 
     /// Creates (empty id) or updates a sender identity.
     pub async fn save_identity(&self, account: &Account, identity: &Identity) -> Result<Identity> {
-        if account.is_jmap() {
+        if account.features().server_identities {
             return self.mail(account).await?.save_identity(identity).await;
         }
         let mut saved = identity.clone();
@@ -241,7 +241,7 @@ impl Kastell {
     }
 
     pub async fn delete_identity(&self, account: &Account, identity_id: &str) -> Result<()> {
-        if account.is_jmap() {
+        if account.features().server_identities {
             return self.mail(account).await?.delete_identity(identity_id).await;
         }
         if identity_id == LOCAL_DEFAULT_IDENTITY {
@@ -377,7 +377,9 @@ impl Kastell {
     /// how many were indexed. Does nothing while a call for the account runs.
     pub async fn fill_search_index(&self, account: &Account, max: usize) -> Result<usize> {
         const BATCH: usize = 25;
-        if account.is_jmap() || !self.indexing.lock().expect("indexing mutex poisoned").insert(account.id) {
+        if account.features().server_search
+            || !self.indexing.lock().expect("indexing mutex poisoned").insert(account.id)
+        {
             return Ok(0);
         }
         let result = async {
@@ -670,7 +672,7 @@ impl Kastell {
     /// accounts there are, removed when nothing is shared any more.
     /// Returns whether anything changed.
     pub async fn sync_shared_accounts(&self, parent: &Account) -> Result<bool> {
-        if !parent.is_jmap() || parent.is_shared() {
+        if !parent.features().folder_sharing {
             return Ok(false);
         }
         let session = self.connect(parent).await?.session().clone();

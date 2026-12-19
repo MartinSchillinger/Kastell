@@ -67,17 +67,21 @@ impl AccountPage {
         AccountPage::Account,
     ];
 
-    /// The pages an account has. Folders someone else shares are read and
-    /// written as the user, so only a few settings apply to them. Google
-    /// has no ManageSieve, so its accounts have no filters or vacation reply.
+    /// The pages an account has, by what it offers (see
+    /// [`Account::features`]). Folders someone else shares are read and
+    /// written as the user, so only a few settings apply to them.
     pub fn of(account: &Account) -> Vec<AccountPage> {
         if account.is_shared() {
             return vec![AccountPage::Assistants, AccountPage::Account];
         }
-        let no_sieve = !account.is_jmap() && google::is_google(account);
+        let features = account.features();
         Self::ALL
             .into_iter()
-            .filter(|page| !(no_sieve && matches!(page, AccountPage::Vacation | AccountPage::Filters)))
+            .filter(|page| match page {
+                AccountPage::Vacation => features.vacation,
+                AccountPage::Filters => features.filters,
+                _ => true,
+            })
             .collect()
     }
 
@@ -830,7 +834,11 @@ impl AccountSettingsView {
             t(cx, "settings-identities-card"),
             Some(t(
                 cx,
-                if self.account.is_jmap() { "settings-identities-hint" } else { "settings-identities-hint-local" },
+                if self.account.features().server_identities {
+                    "settings-identities-hint"
+                } else {
+                    "settings-identities-hint-local"
+                },
             )),
             div().flex().flex_col().gap_4().children(loading).children(rows).child(add),
             cx,

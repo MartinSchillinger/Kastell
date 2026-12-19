@@ -152,6 +152,33 @@ impl Server {
     }
 }
 
+/// What an account offers beyond reading and sending mail, as far as its
+/// protocol and provider tell without asking the server. The app shows
+/// pages and menu items by these, never by the protocol itself. What the
+/// server then really supports is in
+/// [`Capabilities`](crate::backend::Capabilities).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Features {
+    /// Sender identities live on the server; otherwise Kastell keeps them
+    /// on this device.
+    pub server_identities: bool,
+    /// Folders can be shared with other users of the server, and folders
+    /// others share show up as accounts of their own.
+    pub folder_sharing: bool,
+    /// Filter rules can be kept on the server.
+    pub filters: bool,
+    /// An automatic vacation reply can be set on the server.
+    pub vacation: bool,
+    /// App passwords and two-factor sign-in may be managed from Kastell
+    /// (if the server says so too).
+    pub account_security: bool,
+    /// The server reads meeting invitations and answers them.
+    pub invitations: bool,
+    /// The server search reaches mail that is not cached, so Kastell needs
+    /// no offline index of message texts.
+    pub server_search: bool,
+}
+
 /// A configured account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "StoredAccount")]
@@ -373,6 +400,32 @@ impl Account {
         }
     }
 
+    /// What the account offers, by its protocol and provider. Folders
+    /// another user shares are read and written as the user and offer
+    /// nothing of their own.
+    pub fn features(&self) -> Features {
+        if self.is_shared() {
+            return Features { server_search: self.is_jmap(), ..Features::default() };
+        }
+        match &self.server {
+            Server::Jmap { .. } => Features {
+                server_identities: true,
+                folder_sharing: true,
+                filters: true,
+                vacation: true,
+                account_security: true,
+                invitations: true,
+                server_search: true,
+            },
+            // Filters and the vacation reply go over ManageSieve, which
+            // Google does not offer.
+            Server::Imap(_) => {
+                let sieve = !crate::google::is_google(self);
+                Features { filters: sieve, vacation: sieve, ..Features::default() }
+            }
+        }
+    }
+
     /// Whether these are folders another user shares (see [`SharedMail`]).
     pub fn is_shared(&self) -> bool {
         self.shared.is_some()
@@ -469,6 +522,34 @@ mod tests {
             let back: Account = serde_json::from_str(&serde_json::to_string(&account).unwrap()).unwrap();
             assert_eq!(account, back);
         }
+    }
+
+    #[test]
+    fn features_follow_protocol_and_provider() {
+        let endpoint = |host: &str| Endpoint { host: host.into(), port: 993, security: Security::Tls };
+        let imap = |email: &str, host: &str| {
+            Account::new(
+                EmailAddress::parse(email).unwrap(),
+                Server::Imap(ImapServers { imap: endpoint(host), smtp: endpoint(host) }),
+                AuthMethod::Password { username: email.into() },
+            )
+        };
+        let jmap = Account::jmap(
+            EmailAddress::parse("martin@example.org").unwrap(),
+            Url::parse("https://mail.example.org/.well-known/jmap").unwrap(),
+            AuthMethod::Password { username: "martin".into() },
+        );
+        let all = jmap.features();
+        assert!(all.server_identities && all.folder_sharing && all.filters && all.invitations && all.server_search);
+
+        let plain = imap("martin@example.org", "imap.example.org").features();
+        assert_eq!(plain, Features { filters: true, vacation: true, ..Features::default() });
+        // Google has no ManageSieve.
+        assert_eq!(imap("martin@gmail.com", "imap.gmail.com").features(), Features::default());
+
+        let mut shared = jmap.clone();
+        shared.shared = Some(SharedMail { parent: jmap.id, account_id: "b".into(), owner: "bea".into() });
+        assert_eq!(shared.features(), Features { server_search: true, ..Features::default() });
     }
 
     #[test]

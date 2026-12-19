@@ -122,6 +122,9 @@ mod mail;
 mod mcp;
 mod security;
 mod sieve;
+mod sources;
+
+use sources::{calendar_source, contact_source, filter_source};
 
 impl Kastell {
     pub fn new(http: reqwest::Client, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
