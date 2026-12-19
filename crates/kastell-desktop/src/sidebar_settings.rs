@@ -1,5 +1,5 @@
-//! The mail sidebar: which folders the user starred as favorites, and which
-//! accounts they folded away. Kept next to the database, like the message
+//! The mail sidebar: which folders the user starred as favorites, which
+//! accounts they folded away, and which folders show their subfolders. Kept next to the database, like the message
 //! list settings.
 
 use std::{collections::BTreeSet, path::PathBuf};
@@ -40,6 +40,9 @@ pub struct SidebarSettings {
     pub favorites: Vec<FolderRef>,
     /// The accounts whose folders are hidden.
     pub collapsed: BTreeSet<Uuid>,
+    /// The folders whose subfolders are shown. Subfolders start folded away,
+    /// so only the top folders show until the user opens one.
+    pub expanded: BTreeSet<(Uuid, String)>,
     pub path: Option<PathBuf>,
 }
 
@@ -75,6 +78,11 @@ impl SidebarSettings {
                         settings.collapsed.insert(id);
                     }
                 }
+                "expanded" => {
+                    if let Some(folder) = FolderRef::parse(value) {
+                        settings.expanded.insert((folder.account.0, folder.mailbox));
+                    }
+                }
                 _ => {}
             }
         }
@@ -84,7 +92,8 @@ impl SidebarSettings {
     pub fn to_text(&self) -> String {
         let favorites = self.favorites.iter().map(|f| format!("favorite={}\n", f.to_text()));
         let collapsed = self.collapsed.iter().map(|id| format!("collapsed={id}\n"));
-        favorites.chain(collapsed).collect()
+        let expanded = self.expanded.iter().map(|(id, mailbox)| format!("expanded={id}/{mailbox}\n"));
+        favorites.chain(collapsed).chain(expanded).collect()
     }
 
     pub fn is_favorite(&self, account: AccountId, mailbox: &str) -> bool {
@@ -110,10 +119,24 @@ impl SidebarSettings {
         }
     }
 
+    /// Whether the folder shows its subfolders.
+    pub fn is_expanded(&self, account: AccountId, mailbox: &str) -> bool {
+        self.expanded.contains(&(account.0, mailbox.to_owned()))
+    }
+
+    /// Shows the subfolders of a folder, or folds them away again.
+    pub fn toggle_expanded(&mut self, account: AccountId, mailbox: &str) {
+        let key = (account.0, mailbox.to_owned());
+        if !self.expanded.remove(&key) {
+            self.expanded.insert(key);
+        }
+    }
+
     /// Forgets everything about an account that was removed.
     pub fn forget_account(&mut self, account: AccountId) {
         self.favorites.retain(|f| f.account != account);
         self.collapsed.remove(&account.0);
+        self.expanded.retain(|(id, _)| *id != account.0);
     }
 
     fn save(&self) {
@@ -148,8 +171,10 @@ mod tests {
         settings.toggle_favorite(a, "inbox");
         settings.toggle_favorite(b, "INBOX/Projekte/Kastell");
         settings.toggle_collapsed(b);
+        settings.toggle_expanded(a, "INBOX/Projekte");
         let read = SidebarSettings::parse(&settings.to_text());
         assert_eq!(read.favorites, settings.favorites);
+        assert!(read.is_expanded(a, "INBOX/Projekte") && !read.is_expanded(b, "INBOX/Projekte"));
         assert!(read.is_favorite(b, "INBOX/Projekte/Kastell"), "slashes in folder ids survive");
         assert!(read.is_collapsed(b) && !read.is_collapsed(a));
     }
@@ -171,9 +196,21 @@ mod tests {
         settings.toggle_favorite(a, "inbox");
         settings.toggle_favorite(b, "inbox");
         settings.toggle_collapsed(a);
+        settings.toggle_expanded(a, "inbox");
         settings.forget_account(a);
         assert_eq!(settings.favorites, vec![FolderRef::new(b, "inbox")]);
-        assert!(!settings.is_collapsed(a));
+        assert!(!settings.is_collapsed(a) && !settings.is_expanded(a, "inbox"));
+    }
+
+    #[test]
+    fn subfolders_start_folded_and_open_on_toggle() {
+        let account = AccountId::new();
+        let mut settings = SidebarSettings::default();
+        assert!(!settings.is_expanded(account, "p"));
+        settings.toggle_expanded(account, "p");
+        assert!(settings.is_expanded(account, "p"));
+        settings.toggle_expanded(account, "p");
+        assert!(settings.expanded.is_empty());
     }
 
     #[test]
