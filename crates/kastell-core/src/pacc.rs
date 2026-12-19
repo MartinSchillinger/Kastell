@@ -43,9 +43,13 @@ struct Protocols {
     jmap: Option<HttpService>,
     imap: Option<TextService>,
     pop3: Option<TextService>,
+    /// Stalwart names it `smtp`.
+    #[serde(alias = "smtp")]
     submit: Option<TextService>,
     caldav: Option<HttpService>,
     carddav: Option<HttpService>,
+    /// Stalwart writes it in lower case.
+    #[serde(alias = "managesieve")]
     manage_sieve: Option<TextService>,
 }
 
@@ -213,6 +217,18 @@ mod tests {
         assert!(config.password);
         assert_eq!(config.oauth_issuer.unwrap().as_str(), "https://mail.example.org/");
         assert_eq!(config.provider_name.as_deref(), Some("Example Mail"));
+    }
+
+    #[test]
+    fn reads_stalwarts_names() {
+        // As Stalwart 1.x serves it.
+        let json = r#"{"protocols":{"jmap":{"url":"https://mail.example.org/jmap/session"},
+            "imap":{"host":"mail.example.org"},"smtp":{"host":"mail.example.org"},
+            "managesieve":{"host":"mail.example.org"}},
+            "authentication":{"oauth-public":{"issuer":"https://mail.example.org"},"password":true}}"#;
+        let config = parse(json.as_bytes()).unwrap();
+        assert_eq!(config.submission.unwrap().port, 465);
+        assert_eq!(config.sieve.unwrap().host, "mail.example.org");
     }
 
     #[test]
