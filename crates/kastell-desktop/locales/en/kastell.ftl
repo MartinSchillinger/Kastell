@@ -835,6 +835,7 @@ theme-color-sidebar-foreground = Text
 theme-color-sidebar-accent-background = Selected folder
 theme-color-sidebar-accent-foreground = Text of the selected folder
 theme-color-sidebar-border = Divider
+theme-color-title_bar-background = Window title bar
 theme-color-list-hover-background = Row under the pointer
 theme-color-list-active-background = Selected message
 theme-color-list-active-border = Stripe of the selected message
