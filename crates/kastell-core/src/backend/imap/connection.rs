@@ -244,6 +244,33 @@ impl Connection {
         }
     }
 
+    /// The storage limits of the inbox's quota roots (RFC 9208), in bytes:
+    /// `(root, used, limit)`. `None` if the server has no QUOTA extension;
+    /// empty if it sets no storage limit for the inbox.
+    pub async fn storage_quotas(&mut self) -> Result<Option<Vec<(String, u64, u64)>>> {
+        if !self.has("QUOTA") {
+            return Ok(None);
+        }
+        self.last_used = std::time::Instant::now();
+        let (_, quotas) = match self.session.get_quota_root("INBOX").await {
+            Ok(answer) => answer,
+            Err(error) => return Err(self.fail(error)),
+        };
+        Ok(Some(
+            quotas
+                .into_iter()
+                .filter_map(|quota| {
+                    let storage = quota
+                        .resources
+                        .iter()
+                        .find(|r| matches!(r.name, async_imap::types::QuotaResourceName::Storage))?;
+                    // STORAGE counts units of 1024 octets.
+                    Some((quota.root_name.clone(), storage.usage * 1024, storage.limit * 1024))
+                })
+                .collect(),
+        ))
+    }
+
     /// Forgets the cached folder list, so that the next call asks the server.
     pub fn forget_folders(&mut self) {
         self.names = None;

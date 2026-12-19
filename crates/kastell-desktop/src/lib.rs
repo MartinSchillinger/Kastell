@@ -18,6 +18,8 @@ pub mod compose_view;
 pub mod connection_settings;
 pub mod contacts_view;
 pub mod encryption_settings;
+pub mod file_picker;
+pub mod files_view;
 pub mod flow;
 pub mod format;
 pub mod i18n;

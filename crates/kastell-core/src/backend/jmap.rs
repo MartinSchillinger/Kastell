@@ -8,7 +8,7 @@ use super::{Capabilities, MailBackend};
 use crate::compose::Draft;
 use crate::jmap::{EmailChanges, JmapClient, capability};
 use crate::list_view::ListOptions;
-use crate::model::{Email, EmailPage, Identity, Mailbox, SentMessage, UploadedBlob, keyword};
+use crate::model::{Email, EmailPage, Identity, Mailbox, Quota, SentMessage, UploadedBlob, keyword};
 use crate::service::{junk_patches, move_patches};
 use crate::{Error, Result};
 
@@ -27,7 +27,17 @@ impl MailBackend for JmapClient {
             vacation: session.has_capability(capability::VACATION),
             calendars: session.has_capability(capability::CALENDARS),
             contacts: session.has_capability(capability::CONTACTS),
+            files: session.has_capability(capability::FILENODE),
         }
+    }
+
+    fn quotas(&self) -> BoxFuture<'_, Result<Option<Vec<Quota>>>> {
+        Box::pin(async move {
+            if self.shared_owner.is_some() || !self.session().has_capability(capability::QUOTA) {
+                return Ok(None);
+            }
+            JmapClient::quotas(self).await.map(Some)
+        })
     }
 
     fn mailboxes(&self) -> BoxFuture<'_, Result<Vec<Mailbox>>> {
@@ -244,6 +254,7 @@ mod tests {
                 vacation: false,
                 calendars: true,
                 contacts: false,
+                files: false,
             }
         );
     }

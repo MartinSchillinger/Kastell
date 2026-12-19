@@ -10,9 +10,11 @@
 pub(crate) mod calendar;
 pub(crate) mod contact;
 pub(crate) mod email;
+pub(crate) mod file;
 pub(crate) mod filters;
 pub(crate) mod invitation;
 pub(crate) mod mailbox;
+pub(crate) mod storage;
 pub(crate) mod submission;
 
 pub use calendar::{
@@ -24,10 +26,12 @@ pub use contact::{
     default_address_book,
 };
 pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, format_addresses, keyword};
+pub use file::{FileKind, FileNode, OnExists, file_path, sort_files};
 pub use filters::{
     FileInto, Filters, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, parse_script, parse_vacation, script,
     script_with,
 };
 pub use invitation::{Invitation, Method, Reply, invitation_part};
 pub use mailbox::{Mailbox, MailboxRole, MailboxShare, sort_for_display, tree as mailbox_tree};
+pub use storage::{NEARLY_FULL, Quota};
 pub use submission::{Identity, SentMessage, UploadedBlob};

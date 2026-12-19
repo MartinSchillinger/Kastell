@@ -123,14 +123,33 @@ impl Kastell {
         JmapClient::connect(self.http.clone(), jmap_session(account)?, credentials).await.map(|_| ())
     }
 
-    /// The storage limits of the account; empty if it has none.
-    pub async fn quotas(&self, account: &Account) -> Result<Vec<Quota>> {
-        self.connect(account).await?.quotas().await
+    /// The storage limits of the account: `None` if the server cannot tell,
+    /// empty if it sets none.
+    pub async fn quotas(&self, account: &Account) -> Result<Option<Vec<Quota>>> {
+        self.mail(account).await?.quotas().await
     }
 
-    /// Whether the server stores the account's mail encrypted.
+    /// Whether the server stores the account's mail encrypted, and whether
+    /// it stopped although Kastell had turned it on.
     pub async fn storage_encryption(&self, account: &Account) -> Result<StorageEncryption> {
-        self.connect(account).await?.storage_encryption().await
+        let state = self.connect(account).await?.storage_encryption().await?;
+        Ok(match state {
+            StorageEncryption::Disabled if self.storage_key(account)?.is_some() => StorageEncryption::TurnedOff,
+            other => other,
+        })
+    }
+
+    /// The key Kastell turned on encryption at rest with, if it did.
+    pub fn storage_key(&self, account: &Account) -> Result<Option<StorageKey>> {
+        Ok(self.store().sync_state(account.id, STORAGE_KEY_STATE)?.as_deref().and_then(StorageKey::parse))
+    }
+
+    /// Turns encryption at rest on again with the key Kastell used before.
+    pub async fn restore_storage_encryption(&self, account: &Account) -> Result<()> {
+        let key = self
+            .storage_key(account)?
+            .ok_or_else(|| Error::Crypto("Kastell never turned on encryption at rest".into()))?;
+        self.enable_storage_encryption(account, key).await
     }
 
     /// Lets the server encrypt the mail it stores for the account with the
@@ -152,11 +171,13 @@ impl Kastell {
             }
         };
         let description = format!("Kastell ({})", account.email);
-        self.connect(account).await?.enable_storage_encryption(&public, &fingerprint, &description).await
+        self.connect(account).await?.enable_storage_encryption(&public, &fingerprint, &description).await?;
+        self.store().set_sync_state(account.id, STORAGE_KEY_STATE, Some(key.as_str()))
     }
 
     /// Stops encrypting newly stored mail; encrypted mail stays encrypted.
     pub async fn disable_storage_encryption(&self, account: &Account) -> Result<()> {
-        self.connect(account).await?.disable_storage_encryption().await
+        self.connect(account).await?.disable_storage_encryption().await?;
+        self.store().set_sync_state(account.id, STORAGE_KEY_STATE, None)
     }
 }

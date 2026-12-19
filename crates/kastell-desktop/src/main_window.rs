@@ -29,6 +29,8 @@ use crate::calendar_view::{CalendarMode, CalendarView};
 use crate::commands;
 use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
+use crate::file_picker::{FilePickerEvent, FilePickerView, PickFor};
+use crate::files_view::FilesView;
 use crate::i18n::{t, t_args};
 use crate::layout::{self, Pane};
 use crate::logging;
@@ -49,6 +51,30 @@ pub const MCP_POLL: Duration = Duration::from_secs(2);
 /// How many messages of an IMAP account get their text fetched for the
 /// search index per sync.
 const SEARCH_INDEX_BATCH: usize = 500;
+
+/// How often the storage of an account is checked: its quota, and
+/// whether the server still encrypts stored mail as Kastell set it up.
+const STORAGE_CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
+
+/// From this share of the storage limit on, the sidebar shows how full the
+/// account is.
+const STORAGE_SIDEBAR_FROM: f64 = 0.8;
+
+/// What Kastell last found out about an account's storage.
+#[derive(Default)]
+struct StorageCheck {
+    checked: Option<std::time::Instant>,
+    /// The fullest storage limit, if the server sets one.
+    quota: Option<kastell_core::model::Quota>,
+    /// The day (since 1970) the user was last warned that space runs out.
+    warned_full: Option<u64>,
+    /// Whether the user was told that encryption at rest was turned off.
+    warned_encryption: bool,
+}
+
+fn today() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400)
+}
 
 /// A newer version of Kastell, as the bar at the top shows it.
 #[derive(Debug, Clone)]
@@ -87,6 +113,8 @@ pub enum Section {
     Mail,
     Contacts,
     Calendar,
+    /// The file storage on the server, for accounts that have one.
+    Files,
 }
 
 /// An account with its mailboxes as shown in the sidebar.
@@ -113,6 +141,7 @@ pub struct MainWindow {
     folder_dialog: Option<FolderDialog>,
     /// The dialog that shares a folder with other users.
     share_folder: Option<(Entity<ShareFolderView>, Subscription)>,
+    file_picker: Option<(Entity<FilePickerView>, Subscription)>,
     compose: Option<(Entity<ComposeView>, Subscription)>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     settings_page: Option<SettingsPage>,
@@ -121,6 +150,9 @@ pub struct MainWindow {
     themes: Option<Entity<ThemesView>>,
     section: Section,
     contacts: Option<(Entity<ContactsView>, Subscription)>,
+    files: Option<Entity<FilesView>>,
+    /// Accounts whose server keeps files for them.
+    file_accounts: std::collections::HashSet<AccountId>,
     calendar: Option<Entity<CalendarView>>,
     toast: Option<Toast>,
     mcp_requests: Vec<Request>,
@@ -134,6 +166,7 @@ pub struct MainWindow {
     push: tokio::sync::mpsc::UnboundedSender<AccountId>,
     /// The accounts whose push notifications are listened to.
     watched: std::collections::HashSet<AccountId>,
+    storage: std::collections::HashMap<AccountId, StorageCheck>,
     _push_listener: Task<()>,
     _appearance: Subscription,
     /// The window this view fills, to tell whether it is in front.
@@ -240,6 +273,7 @@ impl MainWindow {
             add_account: None,
             folder_dialog: None,
             share_folder: None,
+            file_picker: None,
             compose: None,
             settings: None,
             settings_page: None,
@@ -247,6 +281,8 @@ impl MainWindow {
             section: Section::Mail,
             contacts: None,
             calendar: None,
+            files: None,
+            file_accounts: Default::default(),
             toast: None,
             mcp_requests: Vec::new(),
             _mcp_poll: mcp_poll,
@@ -257,6 +293,7 @@ impl MainWindow {
             _manual_check: None,
             push,
             watched: Default::default(),
+            storage: Default::default(),
             _push_listener: push_listener,
             _appearance: appearance,
         };
@@ -297,6 +334,9 @@ impl MainWindow {
         });
         self.sync_contacts(account.clone(), cx);
         self.sync_calendars(account.clone(), cx);
+        if let Some(view) = self.files.as_ref().filter(|view| view.read(cx).account().id == id) {
+            view.update(cx, |view, cx| view.sync(cx));
+        }
         cx.spawn(async move |this, cx| {
             let created = match sync.await {
                 Ok(outcome) => outcome.created,
@@ -475,6 +515,7 @@ impl MainWindow {
             .on_action(cx.listener(|this, _: &ShowMail, _, cx| this.show_mail(cx)))
             .on_action(cx.listener(|this, _: &ShowContacts, window, cx| this.show_contacts(window, cx)))
             .on_action(cx.listener(|this, _: &ShowCalendar, _, cx| this.show_calendar(cx)))
+            .on_action(cx.listener(|this, _: &ShowFiles, window, cx| this.show_files(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 if let Some(account) = this.current_account() {
                     this.open_settings(account.id, window, cx);
@@ -908,7 +949,7 @@ impl MainWindow {
     }
 
     /// The account new messages are sent from: the selected one, else the first.
-    fn current_account(&self) -> Option<Account> {
+    pub fn current_account(&self) -> Option<Account> {
         let selected = self.selected.as_ref().map(|(id, _)| *id);
         self.accounts
             .iter()
@@ -928,8 +969,23 @@ impl MainWindow {
         {
             account = parent;
         }
-        let view = cx.new(|cx| ComposeView::new(account, mode, window, cx));
+        let files = self.file_accounts.contains(&account.id);
+        let view = cx.new(|cx| {
+            let mut view = ComposeView::new(account, mode, window, cx);
+            view.set_files(files, cx);
+            view
+        });
         let subscription = cx.subscribe(&view, |this, view, event: &ComposeEvent, cx| {
+            if let ComposeEvent::PickFiles = event {
+                let account = view.read(cx).account().clone();
+                let compose = view.downgrade();
+                this.open_file_picker(account, PickFor::Attach, cx, move |_, event, cx| {
+                    if let FilePickerEvent::Files(files) = event {
+                        compose.update(cx, |view, cx| view.attach_files(files.clone(), cx)).ok();
+                    }
+                });
+                return;
+            }
             if let ComposeEvent::Sent { account, sent } = event {
                 let draft = view.read(cx).draft().clone();
                 let undo = Some(((**account).clone(), sent.clone(), draft));
@@ -1012,9 +1068,25 @@ impl MainWindow {
         let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
         let account = entry.account.clone();
         self.selected = Some((account_id, mailbox_id.clone()));
-        let view = cx.new(|cx| MailView::new(account.clone(), mailbox_id, window, cx));
+        let files = self.file_accounts.contains(&account_id);
+        let view = cx.new(|cx| {
+            let mut view = MailView::new(account.clone(), mailbox_id, window, cx);
+            view.set_files(files, cx);
+            view
+        });
         let subscription =
-            cx.subscribe_in(&view, window, move |this, _, event: &MailViewEvent, window, cx| match event {
+            cx.subscribe_in(&view, window, move |this, view, event: &MailViewEvent, window, cx| match event {
+                MailViewEvent::SaveToFiles { message, index } => {
+                    let (message, index, mail) = (*message, *index, view.downgrade());
+                    this.open_file_picker(account.clone(), PickFor::Save, cx, move |_, event, cx| {
+                        if let FilePickerEvent::Folder(parent) = event {
+                            mail.update(cx, |view, cx| {
+                                view.save_attachment_to_files(message, index, parent.clone(), cx)
+                            })
+                            .ok();
+                        }
+                    });
+                }
                 MailViewEvent::Compose(mode) => this.compose(mode.clone(), window, cx),
                 MailViewEvent::Changed => this.sync_account(account.clone(), cx),
                 MailViewEvent::CalendarChanged => this.sync_calendars(account.clone(), cx),
@@ -1214,6 +1286,31 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub fn files_view(&self) -> Option<&Entity<FilesView>> {
+        self.files.as_ref()
+    }
+
+    /// Whether the account's server keeps files for it, as far as known.
+    pub fn has_files(&self, account: AccountId) -> bool {
+        self.file_accounts.contains(&account)
+    }
+
+    /// Shows the file storage of the current account.
+    pub fn show_files(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(account) = self.current_account() else { return };
+        if !self.has_files(account.id) {
+            self.show_mail(cx);
+            return;
+        }
+        self.section = Section::Files;
+        self.settings_page = None;
+        self.compose = None;
+        if !self.files.as_ref().is_some_and(|view| view.read(cx).account().id == account.id) {
+            self.files = Some(cx.new(|cx| FilesView::new(account, window, cx)));
+        }
+        cx.notify();
+    }
+
     /// Back to the mail of the current account.
     pub fn show_mail(&mut self, cx: &mut Context<Self>) {
         self.section = Section::Mail;
@@ -1277,6 +1374,8 @@ impl MainWindow {
                     tray::set_mailboxes(id, &mailboxes, cx);
                     if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == id) {
                         entry.mailboxes = mailboxes;
+                        let account = entry.account.clone();
+                        this.check_storage(account, cx);
                         cx.notify();
                     }
                 })
@@ -1294,6 +1393,100 @@ impl MainWindow {
             }
         })
         .detach();
+    }
+
+    /// Every half hour at most: how full the account is, with a warning
+    /// once a day from 90 % on, and whether the server stopped encrypting
+    /// stored mail although Kastell had turned that on.
+    fn check_storage(&mut self, account: Account, cx: &mut Context<Self>) {
+        if account.is_shared() {
+            return;
+        }
+        let check = self.storage.entry(account.id).or_default();
+        if check.checked.is_some_and(|at| at.elapsed() < STORAGE_CHECK_EVERY) {
+            return;
+        }
+        check.checked = Some(std::time::Instant::now());
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run({
+            let account = account.clone();
+            async move {
+                let quotas = core.quotas(&account).await;
+                let encryption = if account.features().account_security {
+                    core.storage_encryption(&account).await.ok()
+                } else {
+                    None
+                };
+                let files = core.has_files(&account).await.unwrap_or(false);
+                (quotas, encryption, files)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (quotas, encryption, files) = task.await;
+            this.update(cx, |this, cx| {
+                if files {
+                    this.file_accounts.insert(account.id);
+                } else {
+                    this.file_accounts.remove(&account.id);
+                }
+                if let Some((view, _)) = &this.mail_view
+                    && view.read(cx).account().id == account.id
+                    && view.read(cx).has_files() != files
+                {
+                    view.update(cx, |view, cx| view.set_files(files, cx));
+                }
+                if let Some((view, _)) = &this.compose
+                    && view.read(cx).account().id == account.id
+                    && view.read(cx).has_files() != files
+                {
+                    view.update(cx, |view, cx| view.set_files(files, cx));
+                }
+                let label = account_label(&account, cx).to_string();
+                let Some(check) = this.storage.get_mut(&account.id) else { return };
+                match quotas {
+                    Ok(quotas) => {
+                        check.quota = quotas
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|q| q.limit().is_some())
+                            .max_by(|a, b| a.share().total_cmp(&b.share()));
+                    }
+                    Err(error) => tracing::debug!(%error, "could not read the storage quota"),
+                }
+                if let Some(quota) = &check.quota
+                    && quota.is_nearly_full()
+                    && check.warned_full != Some(today())
+                {
+                    check.warned_full = Some(today());
+                    let percent = format!("{:.0}", (quota.share() * 100.).floor());
+                    toast::error(t_args(cx, "storage-toast", &[("account", &label), ("percent", &percent)]), cx);
+                }
+                if matches!(encryption, Some(kastell_core::jmap::StorageEncryption::TurnedOff))
+                    && !check.warned_encryption
+                {
+                    check.warned_encryption = true;
+                    toast::error(t_args(cx, "storage-turned-off-toast", &[("account", &label)]), cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Sets what Kastell knows about an account's storage, for tests.
+    #[doc(hidden)]
+    pub fn set_storage_quota(&mut self, account: AccountId, quota: kastell_core::model::Quota, cx: &mut Context<Self>) {
+        let check = self.storage.entry(account).or_default();
+        check.checked = Some(std::time::Instant::now());
+        check.quota = Some(quota);
+        cx.notify();
+    }
+
+    /// The fullest storage limit of an account, once known.
+    pub fn storage_quota(&self, account: AccountId) -> Option<&kastell_core::model::Quota> {
+        self.storage.get(&account).and_then(|check| check.quota.as_ref())
     }
 
     pub fn open_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1367,6 +1560,7 @@ impl MainWindow {
         match section {
             Section::Contacts => self.show_contacts(window, cx),
             Section::Calendar => self.show_calendar(cx),
+            Section::Files => self.show_files(window, cx),
             Section::Mail => {}
         }
     }
@@ -1390,6 +1584,17 @@ impl MainWindow {
         let show_mail = cx.listener(|this, _, _, cx| this.show_mail(cx));
         let show_contacts = cx.listener(|this, _, window, cx| this.show_contacts(window, cx));
         let show_calendar = cx.listener(|this, _, _, cx| this.show_calendar(cx));
+        let files = self.current_account().filter(|a| self.has_files(a.id)).map(|_| {
+            let show_files = cx.listener(|this, _, window, cx| this.show_files(window, cx));
+            rail_item(
+                "nav-files".into(),
+                IconName::FolderOpen,
+                t(cx, "nav-files"),
+                !in_settings && self.section == Section::Files,
+                show_files,
+                cx,
+            )
+        });
         div()
             .id("navigation")
             .role(Role::Navigation)
@@ -1431,6 +1636,7 @@ impl MainWindow {
                 show_calendar,
                 cx,
             ))
+            .children(files)
             .child(div().flex_1())
             .child(settings)
     }
@@ -1755,6 +1961,29 @@ impl MainWindow {
         cx.notify();
     }
 
+    pub fn file_picker(&self) -> Option<&Entity<FilePickerView>> {
+        self.file_picker.as_ref().map(|(view, _)| view)
+    }
+
+    /// Opens the dialog that picks from the account's file storage; `done`
+    /// gets what was picked, then the dialog closes.
+    pub fn open_file_picker(
+        &mut self,
+        account: Account,
+        purpose: PickFor,
+        cx: &mut Context<Self>,
+        done: impl Fn(&mut Self, &FilePickerEvent, &mut Context<Self>) + 'static,
+    ) {
+        let view = cx.new(|cx| FilePickerView::new(account, purpose, cx));
+        let subscription = cx.subscribe(&view, move |this, _, event: &FilePickerEvent, cx| {
+            done(this, event, cx);
+            this.file_picker = None;
+            cx.notify();
+        });
+        self.file_picker = Some((view, subscription));
+        cx.notify();
+    }
+
     pub fn share_folder(&self) -> Option<&Entity<ShareFolderView>> {
         self.share_folder.as_ref().map(|(view, _)| view)
     }
@@ -2076,10 +2305,55 @@ impl MainWindow {
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(email.clone()).build(window, cx)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_account_folders(id, cx)));
+            let storage = self.render_storage_meter(id, cx);
             let folders = expanded.then(|| self.render_folders(entry, cx));
-            list = list.child(div().flex().flex_col().gap_0p5().child(header).children(folders));
+            list = list.child(div().flex().flex_col().gap_0p5().child(header).children(storage).children(folders));
         }
         div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(list)
+    }
+
+    /// A thin bar under the account's name once its storage is 80 % full.
+    /// A click opens the account details with the storage card.
+    fn render_storage_meter(&self, id: AccountId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let quota = self.storage_quota(id)?;
+        let share = quota.share();
+        if share < STORAGE_SIDEBAR_FROM {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let percent = format!("{:.0}", (share * 100.).floor());
+        let text = t_args(cx, "storage-sidebar", &[("percent", &percent)]);
+        let color = if quota.is_nearly_full() { theme.danger } else { theme.warning };
+        #[allow(clippy::cast_possible_truncation)]
+        let fill = share.clamp(0., 1.) as f32;
+        Some(
+            div()
+                .id(SharedString::from(format!("storage-meter-{id}")))
+                .pressable(cx)
+                .role(Role::ProgressIndicator)
+                .test_support()
+                .aria_label(text.clone())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_2()
+                .pl(px(30.))
+                .pb_1()
+                .cursor_pointer()
+                .child(div().text_xs().text_color(color).child(text))
+                .child(
+                    div()
+                        .h(px(4.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(theme.muted)
+                        .child(div().h_full().w(gpui_kit::relative(fill)).rounded_full().bg(color)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_settings(SettingsPage::Account(id, AccountPage::Account), window, cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     /// The mail sidebar: "New message", the favorite folders, and every
@@ -2529,6 +2803,11 @@ impl MainWindow {
         {
             return view.clone().into_any_element();
         }
+        if self.section == Section::Files
+            && let Some(view) = &self.files
+        {
+            return view.clone().into_any_element();
+        }
         if let Some((view, _)) = &self.mail_view {
             return view.clone().into_any_element();
         }
@@ -2555,6 +2834,9 @@ impl Render for MainWindow {
         let folder_dialog = self.render_folder_dialog(cx);
         let close_prompt = crate::closing::render_prompt(self, cx);
         let share_folder = self.share_folder.as_ref().map(|(view, _)| {
+            div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
+        });
+        let file_picker = self.file_picker.as_ref().map(|(view, _)| {
             div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
         });
         let dialog = self.add_account.as_ref().map(|(view, _)| {
@@ -2630,6 +2912,7 @@ impl Render for MainWindow {
             .children(dialog)
             .children(folder_dialog)
             .children(share_folder)
+            .children(file_picker)
             .children(palette)
             .children(close_prompt)
     }

@@ -13,49 +13,8 @@ use serde_json::{Value, json};
 
 use super::client::{check_set_errors, response_args};
 use super::{JmapClient, MethodCall, capability};
+use crate::model::Quota;
 use crate::{Error, Result};
-
-/// From this share of the limit on, Kastell warns that the space runs out.
-pub const NEARLY_FULL: f64 = 0.9;
-
-/// A storage limit of the account, in bytes.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Quota {
-    pub id: String,
-    /// "octets" for bytes, "count" for a number of objects.
-    #[serde(default)]
-    pub resource_type: String,
-    #[serde(default)]
-    pub used: u64,
-    /// The limit the server enforces; `None` if it only warns.
-    #[serde(default)]
-    pub hard_limit: Option<u64>,
-    #[serde(default)]
-    pub soft_limit: Option<u64>,
-    /// From here on the server itself warns.
-    #[serde(default)]
-    pub warn_limit: Option<u64>,
-    #[serde(default)]
-    pub name: Option<String>,
-}
-
-impl Quota {
-    /// The limit that counts for the user: the hard one, else the soft one.
-    pub fn limit(&self) -> Option<u64> {
-        self.hard_limit.or(self.soft_limit).filter(|limit| *limit > 0)
-    }
-
-    /// How much of the limit is used, from 0.0 (also without a limit) up.
-    pub fn share(&self) -> f64 {
-        self.limit().map_or(0.0, |limit| self.used as f64 / limit as f64)
-    }
-
-    /// At 90 % of the limit, or past the server's own warning mark.
-    pub fn is_nearly_full(&self) -> bool {
-        self.limit().is_some() && self.share() >= NEARLY_FULL || self.warn_limit.is_some_and(|w| self.used >= w)
-    }
-}
 
 /// Whether the server stores the account's mail encrypted.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +22,9 @@ pub enum StorageEncryption {
     /// The server cannot do it (not Stalwart, or too old).
     Unsupported,
     Disabled,
+    /// Kastell had turned it on, but the server stores mail unencrypted
+    /// again, for example after Stalwart 1.0.2 reset it on the upgrade.
+    TurnedOff,
     /// Mail is encrypted to this key: its fingerprints (upper-case hex) and
     /// the server's description of the key type, for example
     /// "OpenPGP v4: X25519".
@@ -95,7 +57,10 @@ impl JmapClient {
             return Ok(Vec::new());
         };
         // Stalwart only lists quotas for the data types named in `using`.
-        let using = [capability::CORE, capability::QUOTA, capability::MAIL];
+        let mut using = vec![capability::CORE, capability::QUOTA, capability::MAIL];
+        if self.session().has_capability(capability::FILENODE) {
+            using.push(capability::FILENODE);
+        }
         let call = MethodCall("Quota/get".into(), json!({"accountId": account}), "q".into());
         let responses = self.call(&using, &[call]).await?;
         let list = response_args(&responses, "q")?["list"].clone();
@@ -226,6 +191,7 @@ mod tests {
             soft_limit: None,
             warn_limit: warn,
             name: None,
+            types: Vec::new(),
         }
     }
 

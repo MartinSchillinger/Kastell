@@ -21,7 +21,7 @@ use jiff::tz::TimeZone;
 use kastell_core::account::Account;
 use kastell_core::compose::{Draft, QuoteTexts, parse_addresses};
 use kastell_core::mailto::MailtoLink;
-use kastell_core::model::{Address, Email, Identity, SentMessage, format_addresses};
+use kastell_core::model::{Address, Email, FileNode, Identity, SentMessage, format_addresses};
 
 use crate::a11y::Pressable;
 use crate::format;
@@ -56,8 +56,13 @@ pub enum ComposeMode {
 
 #[derive(Debug, Clone)]
 pub enum ComposeEvent {
-    Sent { account: Box<Account>, sent: SentMessage },
+    Sent {
+        account: Box<Account>,
+        sent: SentMessage,
+    },
     Closed,
+    /// Pick files from the account's file storage to attach.
+    PickFiles,
 }
 
 /// A recipient field.
@@ -116,6 +121,8 @@ pub struct ComposeView {
     has_pgp: bool,
     /// Whether the account has an S/MIME certificate with its key.
     has_smime: bool,
+    /// Whether the account keeps files on the server to attach from.
+    files: bool,
     /// Recipients without a public key, while encryption is on.
     missing_keys: Vec<String>,
     /// Whether keys are being looked up on the web right now.
@@ -163,6 +170,7 @@ impl ComposeView {
             autosave: None,
             has_pgp: false,
             has_smime: false,
+            files: false,
             missing_keys: Vec::new(),
             finding_keys: false,
             to,
@@ -742,6 +750,35 @@ impl ComposeView {
         cx.notify();
     }
 
+    /// Shows "From files" next to "Attach file" when the account keeps
+    /// files on the server.
+    pub fn set_files(&mut self, files: bool, cx: &mut Context<Self>) {
+        self.files = files;
+        cx.notify();
+    }
+
+    pub fn has_files(&self) -> bool {
+        self.files
+    }
+
+    pub fn account(&self) -> &Account {
+        &self.account
+    }
+
+    /// Adds files of the account's storage as attachments: their content
+    /// stays on the server.
+    pub fn attach_files(&mut self, files: Vec<FileNode>, cx: &mut Context<Self>) {
+        let core = cx.global::<AppState>().core.clone();
+        for file in files {
+            match core.file_as_attachment(&file) {
+                Ok(attachment) => self.draft.attachments.push(attachment),
+                Err(error) => toast::failed("files-error", &error, cx),
+            }
+        }
+        self.changed(cx);
+        cx.notify();
+    }
+
     pub fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.draft.attachments.len() {
             self.draft.attachments.remove(index);
@@ -1012,6 +1049,15 @@ impl Render for ComposeView {
                                     .disabled(!editing)
                                     .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
                             )
+                            .children(self.files.then(|| {
+                                Button::new("compose-attach-files")
+                                    .ghost()
+                                    .icon(IconName::FolderOpen)
+                                    .label(t(cx, "compose-attach-files"))
+                                    .tooltip(t(cx, "compose-attach-files-hint"))
+                                    .disabled(!editing)
+                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposeEvent::PickFiles)))
+                            }))
                             .child(
                                 Button::new("compose-sign")
                                     .ghost()

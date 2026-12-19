@@ -85,9 +85,18 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Encryption at rest on Stalwart: from the encryption settings, the server
   can be told to encrypt every incoming message with the account's own
   OpenPGP key or S/MIME certificate before storing it. Kastell decrypts
-  that mail like any other encrypted mail.
+  that mail like any other encrypted mail. If the server turns it off on
+  its own (Stalwart 1.0.2 did so on upgrade), Kastell says so and offers
+  to turn it back on.
 - The account settings show how much of the server's storage the account
-  uses (JMAP Quotas), with a warning from 90 % on.
+  uses (JMAP Quotas, or IMAP QUOTA), mail and files together where the
+  server counts them together. From 80 % on a bar shows in the sidebar,
+  from 90 % on a warning once a day.
+- Files on Stalwart (JMAP File Storage): a "Files" section with folders,
+  upload (also by drag & drop), download, rename, move, delete and a
+  search the server runs over names and contents. Attachments can be
+  saved to files, and files attached to new messages, without a
+  download.
 - Meeting invitations show as a card in the message with Accept, Maybe and
   Decline. The answer goes into the calendar and to the organizer (the
   server sends it); cancelled meetings can be removed from the calendar.
@@ -101,7 +110,7 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Light and dark appearance that follows the operating system.
 - Themes like in a code editor: One Dark Pro, Monokai, Dracula, Nord, GitHub, Solarized and One Light built in; import, export and customize themes as JSON files (format of Zed and GPUI).
 - German and English user interface.
-- AI assistants such as Claude can use your mail, calendars and contacts through MCP (see below).
+- AI assistants such as Claude can use your mail, calendars, contacts and files through MCP (see below).
 - Installers for Windows, macOS and Linux, and automatic updates (see below).
 
 ## Layout
@@ -215,8 +224,10 @@ you added there.
 
 Tools: `list_accounts`, `list_mailboxes`, `list_messages`, `search`,
 `read_thread`, `create_draft`, `send_draft`, `delete_thread`,
-`list_calendars`, `list_events`, `create_event`, `delete_event` and
-`search_contacts`.
+`list_calendars`, `list_events`, `create_event`, `delete_event`,
+`search_contacts`, and for accounts that keep files on the server
+`list_files`, `search_files`, `read_file` and `attach_file`. Assistants
+cannot upload, change or delete files.
 
 Each account has its own setting in Kastell (account settings, "AI
 assistants"):
@@ -224,8 +235,8 @@ assistants"):
 | Setting | Assistants may |
 | --- | --- |
 | Off | not see the account |
-| Read only (default) | list mailboxes, read and search messages, list calendars and events, find contacts |
-| Drafts | also write drafts, and ask to send or delete messages and to add or delete events |
+| Read only (default) | list mailboxes, read and search messages, list calendars and events, find contacts, list, search and read files |
+| Drafts | also write drafts and attach files to them, and ask to send or delete messages and to add or delete events |
 
 Sending, deleting and adding or deleting events always need your confirmation: Kastell shows a bar at
 the top of its window with *Allow* and *Decline*. Kastell must be running for

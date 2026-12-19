@@ -15,7 +15,7 @@ use gpui_kit::{
 use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
 use kastell_core::compose::parse_addresses;
 use kastell_core::google::{self, GoogleOAuth};
-use kastell_core::jmap::Quota;
+use kastell_core::jmap::{Quota, StorageEncryption};
 use kastell_core::mcp::Access;
 use kastell_core::model::{Identity, format_addresses};
 
@@ -127,6 +127,8 @@ pub struct AccountSettingsView {
     /// The account's storage limits; `None` while loading or if the
     /// server could not tell.
     quotas: Option<Vec<Quota>>,
+    /// Whether the server encrypts stored mail, for the security page.
+    storage_encryption: Option<StorageEncryption>,
     /// The sign-in to Google for calendars and contacts, while it runs or
     /// after it failed.
     google: GoogleSignIn,
@@ -165,6 +167,7 @@ impl AccountSettingsView {
             security: None,
             connection: None,
             quotas: None,
+            storage_encryption: None,
             google: GoogleSignIn::Idle,
         };
         this.load(window, cx);
@@ -216,6 +219,7 @@ impl AccountSettingsView {
                     cx.emit(SettingsEvent::AccountChanged(Box::new(account.clone())));
                 });
                 self.security = Some((view, subscription));
+                self.load_storage_encryption(window, cx);
             }
             _ => {}
         }
@@ -486,6 +490,66 @@ impl AccountSettingsView {
         .detach();
     }
 
+    pub fn storage_encryption(&self) -> Option<&StorageEncryption> {
+        self.storage_encryption.as_ref()
+    }
+
+    fn load_storage_encryption(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move { core.storage_encryption(&account).await });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| {
+                match result {
+                    Ok(storage) => this.storage_encryption = Some(storage),
+                    Err(error) => tracing::debug!(%error, "could not read the storage encryption"),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// On the security page: whether the server encrypts stored mail, with
+    /// a way to the card that sets it up.
+    fn render_storage_encryption_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        let (key, icon, color) = match self.storage_encryption.as_ref()? {
+            StorageEncryption::Unsupported => return None,
+            StorageEncryption::Enabled { .. } => ("security-storage-on", IconName::Lock, theme.success),
+            StorageEncryption::Disabled => ("security-storage-off", IconName::LockOpen, theme.muted_foreground),
+            StorageEncryption::TurnedOff => ("security-storage-turned-off", IconName::TriangleAlert, theme.danger),
+        };
+        let text = t(cx, key);
+        let content = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_3()
+            .child(
+                div()
+                    .id("security-storage-status")
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(text.clone())
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .text_sm()
+                    .child(Icon::new(icon).text_color(color))
+                    .child(text),
+            )
+            .child(
+                Button::new("security-storage-open")
+                    .label(t(cx, "security-storage-open"))
+                    .on_click(cx.listener(|this, _, window, cx| this.set_page(AccountPage::Encryption, window, cx))),
+            );
+        Some(settings_card("security-storage", t(cx, "storage-encryption-card"), None, content, cx).into_any_element())
+    }
+
     pub fn quotas(&self) -> Option<&[Quota]> {
         self.quotas.as_deref()
     }
@@ -500,7 +564,7 @@ impl AccountSettingsView {
             let result = task.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(quotas) => this.quotas = Some(quotas),
+                    Ok(quotas) => this.quotas = quotas,
                     Err(error) => tracing::warn!(%error, "could not load the storage quota"),
                 }
                 cx.notify();
@@ -912,6 +976,11 @@ impl AccountSettingsView {
                                 .child(div().h_full().w(relative(fill)).rounded_full().bg(color)),
                         )
                     })
+                    .when(quota.types.iter().any(|t| t == "FileNode"), |this| {
+                        this.child(
+                            div().text_xs().text_color(theme.muted_foreground).child(t(cx, "storage-mail-and-files")),
+                        )
+                    })
                     .children(warning)
             });
             div().flex().flex_col().gap_4().children(rows).into_any_element()
@@ -1040,7 +1109,13 @@ impl Render for AccountSettingsView {
             ),
             AccountPage::Security => (
                 t(cx, "security-title"),
-                self.security.as_ref().map_or_else(|| div().into_any_element(), |(v, _)| v.clone().into_any_element()),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_6()
+                    .children(self.render_storage_encryption_status(cx))
+                    .children(self.security.as_ref().map(|(v, _)| v.clone()))
+                    .into_any_element(),
             ),
             AccountPage::Vacation => (
                 t(cx, "vacation-title"),

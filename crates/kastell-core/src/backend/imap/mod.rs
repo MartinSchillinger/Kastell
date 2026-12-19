@@ -34,7 +34,7 @@ use crate::compose::Draft;
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
 use crate::list_view::{ListOptions, QuickFilter};
-use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, SentMessage, UploadedBlob};
+use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, Quota, SentMessage, UploadedBlob};
 use crate::{Error, Result};
 
 /// How much of the text is fetched for list entries, besides the header
@@ -754,6 +754,26 @@ impl MailBackend for ImapBackend {
         // IDLE). Undo send is held back in Kastell, not on the server.
         // Sieve comes with a later step.
         Capabilities { push: true, ..Capabilities::default() }
+    }
+
+    fn quotas(&self) -> BoxFuture<'_, Result<Option<Vec<Quota>>>> {
+        on_background!(self, c => async {
+            Ok(c.storage_quotas().await?.map(|quotas| {
+                quotas
+                    .into_iter()
+                    .map(|(root, used, limit)| Quota {
+                        id: root,
+                        resource_type: "octets".into(),
+                        used,
+                        hard_limit: Some(limit),
+                        soft_limit: None,
+                        warn_limit: None,
+                        name: None,
+                        types: Vec::new(),
+                    })
+                    .collect()
+            }))
+        })
     }
 
     fn mailboxes(&self) -> BoxFuture<'_, Result<Vec<Mailbox>>> {

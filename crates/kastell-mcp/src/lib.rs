@@ -1,6 +1,6 @@
 //! Kastell's MCP server: lets AI assistants such as Claude read mail,
-//! search, write drafts, look at calendars and contacts, and plan events in
-//! the accounts the user opened to them.
+//! search, write drafts, look at calendars, contacts and the files kept on
+//! the server, and plan events in the accounts the user opened to them.
 //!
 //! The rules come from the user's settings in Kastell (see
 //! [`kastell_core::mcp`]): each account is off, read-only (the default) or
@@ -17,8 +17,8 @@ use kastell_core::account::Account;
 use kastell_core::compose::{Draft, QuoteTexts, parse_addresses};
 use kastell_core::mcp::{Access, Action, REQUEST_TIMEOUT, RequestStatus};
 use kastell_core::model::{
-    Address, AddressBook, Calendar, Contact, Email, EventDraft, Mailbox, MailboxRole, Repeat, default_calendar,
-    format_addresses,
+    Address, AddressBook, Calendar, Contact, Email, EventDraft, FileNode, Mailbox, MailboxRole, Repeat,
+    default_calendar, file_path, format_addresses, sort_files,
 };
 use kastell_core::service::Kastell;
 use kastell_core::store::ListingEntry;
@@ -32,6 +32,8 @@ use serde::{Deserialize, Serialize};
 /// Most messages a single list or search returns.
 const MAX_LIMIT: usize = 100;
 const DEFAULT_LIMIT: usize = 25;
+/// Largest file read_file returns the text of.
+const READ_LIMIT: u64 = 512 * 1024;
 
 /// The MCP server over one Kastell core.
 #[derive(Clone)]
@@ -328,6 +330,79 @@ pub struct DraftCreated {
     pub draft_id: String,
     pub to: String,
     pub subject: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct ListFilesArgs {
+    /// Account id or email address, from list_accounts.
+    pub account: String,
+    /// Folder id from list_files or search_files, or a path such as
+    /// "Projects/2026". Defaults to the top folder.
+    #[serde(default)]
+    pub folder: Option<String>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FileSearchArgs {
+    /// Account id or email address, from list_accounts.
+    pub account: String,
+    /// Words to look for in file names and contents.
+    pub query: String,
+    /// How many results (1 to 100, default 25).
+    #[serde(default)]
+    pub limit: Option<usize>,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct FileArgs {
+    /// Account id or email address, from list_accounts.
+    pub account: String,
+    /// File id from list_files or search_files, or its path such as
+    /// "Projects/2026/plan.txt".
+    pub file: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+pub struct AttachFileArgs {
+    /// Account id or email address, from list_accounts.
+    pub account: String,
+    /// The draft_id returned by create_draft, or the id of a message in drafts.
+    pub draft_id: String,
+    /// File id from list_files or search_files, or its path.
+    pub file: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FileInfo {
+    pub id: String,
+    pub name: String,
+    /// Where it is, as folder names from the top, e.g. "Projects/2026".
+    /// Empty at the top.
+    pub folder: String,
+    /// "file" or "folder".
+    pub kind: String,
+    /// Size in bytes; 0 for folders.
+    pub size: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub media_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub modified: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Files {
+    pub files: Vec<FileInfo>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct FileContent {
+    pub file: FileInfo,
+    /// The text of the file, when it is text and not too large.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    /// Why there is no text, if there is none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -685,6 +760,85 @@ impl KastellMcp {
         self.core.delete_event_in(&account, owner, id).await.map_err(error)?;
         Ok(Json(Done { result: format!("Deleted the event \"{title}\".") }))
     }
+
+    #[tool(description = "List the files and folders in a folder of the account's file storage on the server, \
+        folders first. Not every account has one.")]
+    async fn list_files(&self, Parameters(args): Parameters<ListFilesArgs>) -> Result<Json<Files>, String> {
+        let (account, _) = self.account(&args.account, Access::Read)?;
+        let files = self.files(&account).await?;
+        let folder = match nonempty(&args.folder) {
+            Some(key) => {
+                let node = find_file(&files, key)?;
+                if !node.is_folder() {
+                    return Err(format!("{key} is a file, not a folder. Use read_file."));
+                }
+                Some(node.id.clone())
+            }
+            None => None,
+        };
+        let mut listed: Vec<FileNode> = files.iter().filter(|f| f.parent_id == folder).cloned().collect();
+        sort_files(&mut listed);
+        Ok(Json(Files { files: listed.iter().map(|f| file_info(&files, f)).collect() }))
+    }
+
+    #[tool(description = "Search the account's file storage by name and content. The server looks into the \
+        files, so words from inside documents are found too.")]
+    async fn search_files(&self, Parameters(args): Parameters<FileSearchArgs>) -> Result<Json<Files>, String> {
+        let (account, _) = self.account(&args.account, Access::Read)?;
+        let files = self.files(&account).await?;
+        let found = self.core.search_files(&account, &args.query, limit(args.limit)).await.map_err(error)?;
+        Ok(Json(Files { files: found.iter().map(|f| file_info(&files, f)).collect() }))
+    }
+
+    #[tool(description = "Read a file of the account's file storage. Text files up to 512 KB come back as \
+        text; for other files only what is known about them.")]
+    async fn read_file(&self, Parameters(args): Parameters<FileArgs>) -> Result<Json<FileContent>, String> {
+        let (account, _) = self.account(&args.account, Access::Read)?;
+        let files = self.files(&account).await?;
+        let file = find_file(&files, &args.file)?;
+        let info = file_info(&files, file);
+        if file.is_folder() {
+            return Err(format!("{} is a folder. Use list_files.", args.file));
+        }
+        if file.size > READ_LIMIT {
+            let note = format!("The file has {} bytes, more than read_file returns.", file.size);
+            return Ok(Json(FileContent { file: info, text: None, note: Some(note) }));
+        }
+        if !maybe_text(file.media_type()) {
+            let note = format!("The file is not text ({}).", file.media_type());
+            return Ok(Json(FileContent { file: info, text: None, note: Some(note) }));
+        }
+        let bytes = self.core.file_content(&account, file).await.map_err(error)?;
+        Ok(Json(match String::from_utf8(bytes) {
+            Ok(text) => FileContent { file: info, text: Some(text), note: None },
+            Err(_) => FileContent { file: info, text: None, note: Some("The file is not UTF-8 text.".into()) },
+        }))
+    }
+
+    #[tool(description = "Attach a file of the account's file storage to a saved draft. Needs draft access. \
+        The file is not downloaded; the draft gets a new draft_id.")]
+    async fn attach_file(&self, Parameters(args): Parameters<AttachFileArgs>) -> Result<Json<DraftCreated>, String> {
+        let (account, _) = self.account(&args.account, Access::Draft)?;
+        let files = self.files(&account).await?;
+        let file = find_file(&files, &args.file)?;
+        if file.is_folder() {
+            return Err(format!("{} is a folder; only files can be attached.", args.file));
+        }
+        let attachment = self.core.file_as_attachment(file).map_err(error)?;
+        let drafts = self.core.mailbox_with_role(&account, MailboxRole::Drafts).await.map_err(error)?;
+        let email = self
+            .core
+            .email(&account, &args.draft_id)
+            .await
+            .map_err(error)?
+            .filter(|e| e.is_in(&drafts))
+            .ok_or_else(|| format!("There is no draft {}.", args.draft_id))?;
+        let identities = self.core.identities(&account).await.map_err(error)?;
+        let mut draft = Draft::from_saved(&email, &identities).ok_or("The account has no sender identity.")?;
+        draft.attachments.push(attachment);
+        let draft_id = self.core.save_draft(&account, &draft).await.map_err(error)?;
+        Ok(Json(DraftCreated { draft_id, to: format_addresses(&draft.to), subject: draft.subject }))
+    }
 }
 
 #[tool_handler(router = self.tool_router)]
@@ -693,8 +847,9 @@ impl ServerHandler for KastellMcp {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
             .with_server_info(Implementation::new("kastell", env!("CARGO_PKG_VERSION")))
             .with_instructions(
-                "Kastell gives access to the user's email accounts, calendars and contacts. Start with \
-                 list_accounts. Reading is always allowed for listed accounts. Drafts need draft access. \
+                "Kastell gives access to the user's email accounts, calendars, contacts and the files some \
+                 accounts keep on their server. Start with list_accounts. Reading is always allowed for \
+                 listed accounts. Drafts and attaching files to them need draft access. \
                  Sending, deleting and adding events need draft access and the user's confirmation in the \
                  Kastell window.",
             )
@@ -744,6 +899,15 @@ impl KastellMcp {
     async fn calendars(&self, account: &Account) -> Result<Vec<Calendar>, String> {
         self.core.sync_calendars(account).await.map_err(error)?;
         self.core.cached_calendars(account.id).map_err(error)
+    }
+
+    /// The account's files and folders, brought up to date with the server.
+    async fn files(&self, account: &Account) -> Result<Vec<FileNode>, String> {
+        if !self.core.has_files(account).await.map_err(error)? {
+            return Err(format!("The account {} keeps no files on its server.", account.email));
+        }
+        self.core.sync_files(account).await.map_err(error)?;
+        self.core.cached_files(account.id).map_err(error)
     }
 
     /// Asks the user and turns anything but approval into an error.
@@ -810,6 +974,63 @@ fn full_message(email: &Email) -> FullMessage {
         text,
         attachments: email.attachments.iter().filter_map(|a| a.name.clone()).collect(),
     }
+}
+
+/// A file or folder by id, or by its path from the top ("a/b/c.txt").
+fn find_file<'a>(files: &'a [FileNode], key: &str) -> Result<&'a FileNode, String> {
+    let key = key.trim();
+    if let Some(file) = files.iter().find(|f| f.id == key) {
+        return Ok(file);
+    }
+    let mut parent: Option<&str> = None;
+    let mut found = None;
+    for name in key.split('/').map(str::trim).filter(|n| !n.is_empty()) {
+        let node = files
+            .iter()
+            .find(|f| f.parent_id.as_deref() == parent && f.name == name)
+            .or_else(|| files.iter().find(|f| f.parent_id.as_deref() == parent && f.name.eq_ignore_ascii_case(name)))
+            .ok_or_else(|| format!("There is no file or folder {key}. Use list_files or search_files."))?;
+        parent = Some(&node.id);
+        found = Some(node);
+    }
+    found.ok_or_else(|| format!("There is no file or folder {key}. Use list_files or search_files."))
+}
+
+fn file_info(files: &[FileNode], file: &FileNode) -> FileInfo {
+    let folder = file
+        .parent_id
+        .as_deref()
+        .map(|parent| file_path(files, parent).iter().map(|n| n.name.as_str()).collect::<Vec<_>>().join("/"))
+        .unwrap_or_default();
+    FileInfo {
+        id: file.id.clone(),
+        name: file.name.clone(),
+        folder,
+        kind: if file.is_folder() { "folder" } else { "file" }.into(),
+        size: file.size,
+        media_type: (!file.is_folder()).then(|| file.media_type().to_owned()),
+        modified: file.modified.clone(),
+    }
+}
+
+/// Whether a file of this type may hold text worth reading.
+fn maybe_text(media_type: &str) -> bool {
+    let media_type = media_type.split(';').next().unwrap_or_default().trim().to_ascii_lowercase();
+    media_type.starts_with("text/")
+        || media_type.ends_with("+json")
+        || media_type.ends_with("+xml")
+        || matches!(
+            media_type.as_str(),
+            "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/x-yaml"
+                | "application/yaml"
+                | "application/toml"
+                | "application/sql"
+                | "application/x-sh"
+                | "application/octet-stream"
+        )
 }
 
 fn list(addresses: &Option<Vec<Address>>) -> String {

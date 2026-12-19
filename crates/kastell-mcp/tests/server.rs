@@ -39,7 +39,7 @@ fn core() -> (Arc<Kastell>, [Account; 3]) {
 }
 
 #[tokio::test]
-async fn offers_the_mail_calendar_and_contact_tools() {
+async fn offers_the_mail_calendar_contact_and_file_tools() {
     let (core, _) = core();
     let session = Session::start(core, Duration::from_secs(1)).await;
     let info = session.client.peer_info().expect("server info");
@@ -52,6 +52,7 @@ async fn offers_the_mail_calendar_and_contact_tools() {
     assert_eq!(
         names,
         [
+            "attach_file",
             "create_draft",
             "create_event",
             "delete_event",
@@ -59,11 +60,14 @@ async fn offers_the_mail_calendar_and_contact_tools() {
             "list_accounts",
             "list_calendars",
             "list_events",
+            "list_files",
             "list_mailboxes",
             "list_messages",
+            "read_file",
             "read_thread",
             "search",
             "search_contacts",
+            "search_files",
             "send_draft"
         ]
     );

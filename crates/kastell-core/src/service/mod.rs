@@ -37,6 +37,27 @@ pub enum StorageKey {
     Smime,
 }
 
+impl StorageKey {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::OpenPgp => "openpgp",
+            Self::Smime => "smime",
+        }
+    }
+
+    fn parse(text: &str) -> Option<Self> {
+        match text {
+            "openpgp" => Some(Self::OpenPgp),
+            "smime" => Some(Self::Smime),
+            _ => None,
+        }
+    }
+}
+
+/// Where Kastell remembers that it turned on encryption at rest for an
+/// account, and with which key, in the sync state table.
+const STORAGE_KEY_STATE: &str = "x:EncryptionAtRest";
+
 /// What [`Kastell::sync_changes`] found.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SyncOutcome {
@@ -117,6 +138,7 @@ mod calendar;
 mod contacts;
 mod crypto;
 mod dav;
+mod files;
 mod filters;
 mod mail;
 mod mcp;
