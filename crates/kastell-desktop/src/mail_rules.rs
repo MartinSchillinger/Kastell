@@ -16,7 +16,7 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use kastell_core::Error;
 use kastell_core::account::Account;
-use kastell_core::jmap::{Mailbox, Rule, RuleField, RuleMailbox, Vacation};
+use kastell_core::model::{Mailbox, Rule, RuleField, RuleMailbox, Vacation};
 
 use crate::account_settings::settings_card;
 use crate::calendar_view::{format_date, parse_date};

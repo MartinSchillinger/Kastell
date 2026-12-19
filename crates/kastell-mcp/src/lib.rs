@@ -15,11 +15,11 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use kastell_core::account::Account;
 use kastell_core::compose::{Draft, QuoteTexts, parse_addresses};
-use kastell_core::jmap::{
+use kastell_core::mcp::{Access, Action, REQUEST_TIMEOUT, RequestStatus};
+use kastell_core::model::{
     Address, AddressBook, Calendar, Contact, Email, EventDraft, Mailbox, MailboxRole, Repeat, default_calendar,
     format_addresses,
 };
-use kastell_core::mcp::{Access, Action, REQUEST_TIMEOUT, RequestStatus};
 use kastell_core::service::Kastell;
 use kastell_core::store::ListingEntry;
 use rmcp::handler::server::router::tool::ToolRouter;

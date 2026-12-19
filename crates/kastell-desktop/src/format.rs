@@ -1,7 +1,7 @@
 //! Display helpers for dates and addresses.
 
 use jiff::{Timestamp, tz::TimeZone};
-use kastell_core::jmap::Address;
+use kastell_core::model::Address;
 
 /// A short date for the message list: the time for today, else the date.
 pub fn short_date(received_at: &str, language: &str, now: Timestamp, tz: &TimeZone) -> String {

@@ -19,8 +19,9 @@ use futures_util::future::BoxFuture;
 
 use crate::Result;
 use crate::compose::Draft;
-use crate::jmap::{Email, EmailChanges, EmailPage, Identity, Mailbox, SentMessage, UploadedBlob};
+use crate::jmap::EmailChanges;
 use crate::list_view::ListOptions;
+use crate::model::{Email, EmailPage, Identity, Mailbox, SentMessage, UploadedBlob};
 
 /// What a backend can do beyond reading and writing mail. The app hides
 /// what is missing instead of pretending.

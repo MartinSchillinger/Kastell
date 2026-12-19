@@ -11,7 +11,7 @@ use super::{Kastell, OAUTH_TIMEOUT};
 use crate::account::{Account, DavAccess};
 use crate::dav::{self, Changes, Collection, DavClient, Kind};
 use crate::google::{self, GoogleOAuth};
-use crate::jmap::{
+use crate::model::{
     AddressBook, AddressBookRights, Calendar, CalendarRights, Contact, ContactDraft, Event, EventDraft,
     default_address_book, default_calendar,
 };
@@ -454,7 +454,7 @@ impl Kastell {
     pub(super) fn update_dav_calendars(
         &self,
         account: &Account,
-        changes: &[(String, crate::jmap::CalendarChange)],
+        changes: &[(String, crate::model::CalendarChange)],
     ) -> Result<()> {
         let mut calendars: Vec<Calendar> =
             self.store().calendars(account.id)?.into_iter().filter(|c| c.owner.is_empty()).collect();

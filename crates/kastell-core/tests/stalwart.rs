@@ -9,7 +9,8 @@ use kastell_core::Error;
 use kastell_core::account::EmailAddress;
 use kastell_core::discovery::{Discoverer, NoSrv, SignIn};
 use kastell_core::http::{self, HttpOptions};
-use kastell_core::jmap::{MailboxRole, capability};
+use kastell_core::jmap::capability;
+use kastell_core::model::MailboxRole;
 use kastell_core::secrets::MemoryStore;
 use kastell_core::service::Kastell;
 use kastell_core::store::Store;
@@ -135,7 +136,8 @@ async fn wrong_password_is_rejected() {
 
 mod mail {
     use super::*;
-    use kastell_core::jmap::{Credentials, JmapClient, MethodCall, keyword};
+    use kastell_core::jmap::{Credentials, JmapClient, MethodCall};
+    use kastell_core::model::keyword;
     use serde_json::json;
 
     async fn client(server: &Server) -> JmapClient {
@@ -646,7 +648,7 @@ mod sending {
     use super::*;
     use kastell_core::account::Account;
     use kastell_core::compose::{Draft, QuoteTexts};
-    use kastell_core::jmap::{Address, Email, Identity};
+    use kastell_core::model::{Address, Email, Identity};
 
     async fn signed_in(server: &Server) -> (Kastell, Account) {
         let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
@@ -955,7 +957,7 @@ mod sending {
         let mut identity = kastell
             .save_identity(
                 &account,
-                &kastell_core::jmap::Identity {
+                &kastell_core::model::Identity {
                     id: String::new(),
                     name: format!("Alias {tag}"),
                     email: server.email.clone(),
@@ -984,7 +986,7 @@ mod sending {
     /// Kastell's filter script sorts incoming mail on the server.
     #[tokio::test]
     async fn filters_sort_incoming_mail_and_vacation_round_trips() {
-        use kastell_core::jmap::{Rule, RuleField, RuleMailbox, Vacation};
+        use kastell_core::model::{Rule, RuleField, RuleMailbox, Vacation};
         let Some(server) = server() else { return };
         let (kastell, account) = signed_in(&server).await;
 
@@ -1036,7 +1038,7 @@ mod sending {
     /// test above keeps its own script.
     #[tokio::test]
     async fn imap_accounts_keep_filters_and_vacation_over_managesieve() {
-        use kastell_core::jmap::{Rule, RuleField, RuleMailbox, Vacation};
+        use kastell_core::model::{Rule, RuleField, RuleMailbox, Vacation};
         let Some(server) = server() else { return };
         let Some(mail_server) = imap_server() else { return };
         let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
@@ -1152,7 +1154,8 @@ mod sending {
 
 mod contacts {
     use super::*;
-    use kastell_core::jmap::{Contact, ContactDraft, ContactEmail, ContactPhone, Credentials, JmapClient, Label};
+    use kastell_core::jmap::{Credentials, JmapClient};
+    use kastell_core::model::{Contact, ContactDraft, ContactEmail, ContactPhone, Label};
 
     fn tag() -> String {
         format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
@@ -1250,7 +1253,8 @@ mod contacts {
     #[tokio::test]
     async fn shares_an_address_book_with_another_user() {
         let _sharing = SHARING.lock().await;
-        use kastell_core::jmap::{ShareRights, read_address_book_rights};
+        use kastell_core::jmap::read_address_book_rights;
+        use kastell_core::model::ShareRights;
         let Some(server) = server() else { return };
         let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
         let (mine, account) = signed_in(&server).await;
@@ -1306,7 +1310,7 @@ mod contacts {
 mod calendars {
     use super::*;
     use jiff::tz::TimeZone;
-    use kastell_core::jmap::{Event, EventDraft, Repeat};
+    use kastell_core::model::{Event, EventDraft, Repeat};
 
     async fn signed_in(server: &Server) -> (Kastell, kastell_core::account::Account) {
         let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
@@ -1377,7 +1381,7 @@ mod calendars {
     /// out: other tests rely on it while they run.)
     #[tokio::test]
     async fn manages_calendars() {
-        use kastell_core::jmap::CalendarChange;
+        use kastell_core::model::CalendarChange;
         let Some(server) = server() else { return };
         let (kastell, account) = signed_in(&server).await;
         kastell.sync_calendars(&account).await.unwrap();
@@ -1427,7 +1431,7 @@ mod calendars {
     #[tokio::test]
     async fn shares_calendars_with_another_user() {
         let _sharing = SHARING.lock().await;
-        use kastell_core::jmap::ShareRights;
+        use kastell_core::model::ShareRights;
         let Some(server) = server() else { return };
         let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
         let peer_server = Server { email: peer_email.clone(), ..server.clone() };
@@ -1490,7 +1494,7 @@ mod calendars {
         kastell.sync_calendars(&account).await.unwrap();
         let calendar = kastell.cached_calendars(account.id).unwrap()[0].id.clone();
         let error = kastell
-            .share_calendar(&account, &calendar, "nobody@kastell.test", Some(kastell_core::jmap::ShareRights::Read))
+            .share_calendar(&account, &calendar, "nobody@kastell.test", Some(kastell_core::model::ShareRights::Read))
             .await
             .unwrap_err();
         assert!(matches!(error, kastell_core::Error::Jmap { ref kind, .. } if kind == "notFound"), "{error}");
@@ -1500,7 +1504,8 @@ mod calendars {
 mod invitations {
     use super::*;
     use kastell_core::account::Account;
-    use kastell_core::jmap::{Email, Invitation, JmapClient, MailboxRole, Method, MethodCall, Reply};
+    use kastell_core::jmap::{JmapClient, MethodCall};
+    use kastell_core::model::{Email, Invitation, MailboxRole, Method, Reply};
     use serde_json::{Value, json};
 
     const USING: &[&str] = &["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:calendars"];
@@ -1622,7 +1627,7 @@ mod invitations {
 
 mod dav {
     use super::*;
-    use kastell_core::jmap::{ContactDraft, ContactEmail, EventDraft, Label, Repeat};
+    use kastell_core::model::{ContactDraft, ContactEmail, EventDraft, Label, Repeat};
 
     /// The same user once over JMAP and once as an IMAP account, which gets
     /// its calendars and contacts over CalDAV and CardDAV.
@@ -1673,7 +1678,7 @@ mod dav {
         assert!(kastell.sync_calendars(&account).await.unwrap(), "the first sync loads everything");
         let calendars = kastell.cached_calendars(account.id).unwrap();
         assert!(!calendars.is_empty());
-        let title = |e: &kastell_core::jmap::Event| e.title() == draft.title;
+        let title = |e: &kastell_core::model::Event| e.title() == draft.title;
         let found =
             kastell.cached_events(account.id).unwrap().into_iter().find(title).expect("the event came over CalDAV");
         assert_eq!(found.location(), "Raum 5");
@@ -1841,8 +1846,8 @@ mod security {
 mod sharing {
     use super::*;
     use kastell_core::compose::Draft;
-    use kastell_core::jmap::MailboxShare;
     use kastell_core::list_view::ListOptions;
+    use kastell_core::model::MailboxShare;
 
     async fn signed_in(server: &Server) -> (Kastell, kastell_core::account::Account) {
         let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));

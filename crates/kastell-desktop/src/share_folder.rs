@@ -13,7 +13,7 @@ use gpui_kit::{
     SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
 };
 use kastell_core::account::Account;
-use kastell_core::jmap::{Mailbox, MailboxShare};
+use kastell_core::model::{Mailbox, MailboxShare};
 
 use crate::i18n::{t, t_args};
 use crate::state::AppState;

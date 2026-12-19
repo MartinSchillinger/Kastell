@@ -1,61 +1,13 @@
 //! Identities, drafts, uploads and sending (RFC 8621, sections 6 and 7).
 
 use crate::jmap::client::send_with_retry;
-use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::client::{MethodCall, check_set_errors, response_args};
-use super::{Address, JmapClient, capability, keyword};
+use super::{JmapClient, capability, keyword};
 use crate::compose::Draft;
+use crate::model::submission::*;
 use crate::{Error, Result};
-
-/// A sender identity (RFC 8621, section 6).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Identity {
-    pub id: String,
-    #[serde(default)]
-    pub name: String,
-    pub email: String,
-    #[serde(default)]
-    pub reply_to: Option<Vec<Address>>,
-    #[serde(default)]
-    pub bcc: Option<Vec<Address>>,
-    #[serde(default)]
-    pub text_signature: Option<String>,
-    #[serde(default)]
-    pub html_signature: Option<String>,
-    #[serde(default)]
-    pub may_delete: bool,
-}
-
-impl Identity {
-    /// The `From` address for messages sent with this identity.
-    pub fn address(&self) -> Address {
-        let name = Some(self.name.trim()).filter(|n| !n.is_empty()).map(str::to_owned);
-        Address { name, email: self.email.clone() }
-    }
-}
-
-/// A blob stored on the server by an upload (RFC 8620, section 6.1).
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct UploadedBlob {
-    pub blob_id: String,
-    #[serde(rename = "type")]
-    pub media_type: String,
-    pub size: u64,
-}
-
-/// A message handed to the server for sending, still in its undo window.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SentMessage {
-    pub email_id: String,
-    pub submission_id: String,
-    /// When the server will actually send it (RFC 3339), if it said.
-    pub send_at: Option<String>,
-}
 
 const MAIL: &[&str] = &[capability::CORE, capability::MAIL];
 const SUBMISSION: &[&str] = &[capability::CORE, capability::MAIL, capability::SUBMISSION];
@@ -303,6 +255,7 @@ pub(super) fn created_id(result: &Value, creation_id: &str) -> Result<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Address;
 
     #[test]
     fn identity_address_skips_empty_name() {

@@ -20,8 +20,8 @@ use gpui_kit::{
 use jiff::tz::TimeZone;
 use kastell_core::account::Account;
 use kastell_core::compose::{Draft, QuoteTexts, parse_addresses};
-use kastell_core::jmap::{Address, Email, Identity, SentMessage, format_addresses};
 use kastell_core::mailto::MailtoLink;
+use kastell_core::model::{Address, Email, Identity, SentMessage, format_addresses};
 
 use crate::a11y::Pressable;
 use crate::format;

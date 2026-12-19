@@ -29,6 +29,7 @@ pub mod list_view;
 pub mod mail_settings;
 pub mod mailto;
 pub mod mcp;
+pub mod model;
 pub mod oauth;
 pub mod pacc;
 pub mod search;

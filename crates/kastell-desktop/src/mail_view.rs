@@ -19,8 +19,8 @@ use std::collections::HashMap;
 use kastell_core::account::{Account, AccountId};
 use kastell_core::crypto::pgp_mime::Opened;
 use kastell_core::html::RemoteImages;
-use kastell_core::jmap::{Address, Contact, Email, Invitation, Mailbox, MailboxRole, Method, Reply, keyword};
 use kastell_core::list_view::{ListOptions, QuickFilter};
+use kastell_core::model::{Address, Contact, Email, Invitation, Mailbox, MailboxRole, Method, Reply, keyword};
 use kastell_core::store::ListingEntry;
 
 use crate::a11y::Pressable;
@@ -306,7 +306,7 @@ pub fn safe_file_name(name: &str) -> String {
 }
 
 /// The name an attachment is saved under.
-fn attachment_file_name(part: &kastell_core::jmap::BodyPart) -> String {
+fn attachment_file_name(part: &kastell_core::model::BodyPart) -> String {
     safe_file_name(part.name.as_deref().unwrap_or_default())
 }
 
@@ -1406,10 +1406,10 @@ impl MailView {
                 match result {
                     Ok((mut emails, unread)) => {
                         for email in emails.iter_mut().filter(|e| unread.contains(&e.id)) {
-                            email.keywords.insert(kastell_core::jmap::keyword::SEEN.into(), true);
+                            email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
                         }
                         for entry in this.listing.iter_mut().filter(|e| unread.contains(&e.email.id)) {
-                            entry.email.keywords.insert(kastell_core::jmap::keyword::SEEN.into(), true);
+                            entry.email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
                         }
                         let pending = this.pending_reply.take_if(|(id, _)| *id == thread_id).map(|(_, kind)| kind);
                         match this.thread.as_mut().filter(|t| t.thread_id == thread_id) {
@@ -1657,7 +1657,7 @@ impl MailView {
     }
 
     /// An attachment of the open conversation: message, then attachment index.
-    fn attachment(&self, message: usize, index: usize) -> Option<kastell_core::jmap::BodyPart> {
+    fn attachment(&self, message: usize, index: usize) -> Option<kastell_core::model::BodyPart> {
         let thread = self.thread.as_ref()?;
         thread.shown_email(thread.emails.get(message)?).attachments.get(index).cloned()
     }
@@ -1709,7 +1709,7 @@ impl MailView {
     fn read_invitations(&mut self, cx: &mut Context<Self>) {
         let Some(thread) = &self.thread else { return };
         let state = cx.global::<AppState>().clone();
-        for email in thread.emails.iter().filter(|email| kastell_core::jmap::invitation_part(email).is_some()) {
+        for email in thread.emails.iter().filter(|email| kastell_core::model::invitation_part(email).is_some()) {
             let core = state.core.clone();
             let account = self.account.clone();
             let (email, thread_id) = (email.clone(), thread.thread_id.clone());
@@ -2265,7 +2265,7 @@ impl MailView {
         let compose = |mode: ComposeMode| cx.listener(move |_, _, _, cx| cx.emit(MailViewEvent::Compose(mode.clone())));
         let boxed = Box::new(email.clone());
         let mut row = div().flex().flex_wrap().gap_2();
-        if email.has_keyword(kastell_core::jmap::keyword::DRAFT) {
+        if email.has_keyword(kastell_core::model::keyword::DRAFT) {
             row = row.child(
                 Button::new(SharedString::from(format!("edit-draft-{index}")))
                     .outline()

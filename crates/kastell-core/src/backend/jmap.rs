@@ -6,10 +6,9 @@ use serde_json::json;
 
 use super::{Capabilities, MailBackend};
 use crate::compose::Draft;
-use crate::jmap::{
-    Email, EmailChanges, EmailPage, Identity, JmapClient, Mailbox, SentMessage, UploadedBlob, capability, keyword,
-};
+use crate::jmap::{EmailChanges, JmapClient, capability};
 use crate::list_view::ListOptions;
+use crate::model::{Email, EmailPage, Identity, Mailbox, SentMessage, UploadedBlob, keyword};
 use crate::service::{junk_patches, move_patches};
 use crate::{Error, Result};
 

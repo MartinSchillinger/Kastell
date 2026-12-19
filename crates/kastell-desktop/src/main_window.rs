@@ -17,9 +17,9 @@ use gpui_kit::{
 };
 use kastell_core::account::{Account, AccountId};
 use kastell_core::compose::Draft;
-use kastell_core::jmap::{Mailbox, MailboxRole, SentMessage, keyword};
 use kastell_core::mailto::MailtoLink;
 use kastell_core::mcp::{Action, Request};
+use kastell_core::model::{Mailbox, MailboxRole, SentMessage, keyword};
 
 use crate::a11y::Pressable;
 use crate::account_settings::{AccountPage, AccountSettingsView, SettingsEvent, settings_card, settings_page};
@@ -319,7 +319,7 @@ impl MainWindow {
 
     /// Shows system notifications for new unread mail in the inbox, unless
     /// Kastell is in front.
-    fn announce(&self, account: &Account, created: &[kastell_core::jmap::Email], cx: &mut Context<Self>) {
+    fn announce(&self, account: &Account, created: &[kastell_core::model::Email], cx: &mut Context<Self>) {
         if created.is_empty() || cx.active_window() == Some(self.window) {
             return;
         }
@@ -1453,7 +1453,7 @@ impl MainWindow {
         let nested = entry.mailboxes.iter().any(|m| has_children(&m.id));
         // Subfolders show only while every folder above them is open.
         let mut folded_below: Option<usize> = None;
-        for (mailbox, depth) in kastell_core::jmap::mailbox_tree(&entry.mailboxes) {
+        for (mailbox, depth) in kastell_core::model::mailbox_tree(&entry.mailboxes) {
             if folded_below.is_some_and(|folded| depth > folded) {
                 continue;
             }

@@ -5,7 +5,7 @@
 use super::Kastell;
 use crate::account::Account;
 use crate::backend::imap::sieve;
-use crate::jmap::{FileInto, Filters, Rule, SCRIPT_NAME, Vacation, parse_script, parse_vacation, script_with};
+use crate::model::{FileInto, Filters, Rule, SCRIPT_NAME, Vacation, parse_script, parse_vacation, script_with};
 use crate::{Error, Result};
 
 impl Kastell {

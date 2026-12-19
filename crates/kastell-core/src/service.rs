@@ -15,11 +15,11 @@ use crate::crypto::openpgp::Certificate;
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Envelope, Opened, Protection};
 use crate::crypto::smime::SmimeCertificate;
 use crate::discovery::Discovery;
-use crate::jmap::{
-    Address, AddressBook, AppPassword, Calendar, CalendarChange, Contact, ContactDraft, Credentials, Email, Event,
-    EventDraft, Filters, Identity, Invitation, JmapClient, Mailbox, MailboxRole, MailboxShare, NewAppPassword, Quota,
-    Reply, Rule, SentMessage, ShareRights, StorageEncryption, Vacation, capability, default_address_book,
-    default_calendar, keyword,
+use crate::jmap::{AppPassword, Credentials, JmapClient, NewAppPassword, Quota, StorageEncryption, capability};
+use crate::model::{
+    Address, AddressBook, Calendar, CalendarChange, Contact, ContactDraft, Email, Event, EventDraft, Filters, Identity,
+    Invitation, Mailbox, MailboxRole, MailboxShare, Reply, Rule, SentMessage, ShareRights, Vacation,
+    default_address_book, default_calendar, keyword,
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
@@ -1589,7 +1589,7 @@ impl Kastell {
     /// The meeting invitation in an email, if it carries one the server
     /// can read.
     pub async fn invitation(&self, account: &Account, email: &Email) -> Result<Option<Invitation>> {
-        let Some(blob) = crate::jmap::invitation_part(email).and_then(|p| p.blob_id.clone()) else { return Ok(None) };
+        let Some(blob) = crate::model::invitation_part(email).and_then(|p| p.blob_id.clone()) else { return Ok(None) };
         if !account.is_jmap() {
             return Ok(None);
         }

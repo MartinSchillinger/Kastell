@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use mail_parser::MessageParser;
 
-use crate::jmap::{Address, BodyPart, BodyValue, Email, keyword};
+use crate::model::{Address, BodyPart, BodyValue, Email, keyword};
 
 /// Where a message lives: IMAP knows messages only by folder, UIDVALIDITY
 /// and UID. Kastell's id for it is `uid.uidvalidity.folder`.

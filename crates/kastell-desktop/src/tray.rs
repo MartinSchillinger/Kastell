@@ -10,7 +10,7 @@ use std::collections::HashMap;
 
 use gpui_kit::{App, Global};
 use kastell_core::account::AccountId;
-use kastell_core::jmap::{Mailbox, MailboxRole};
+use kastell_core::model::{Mailbox, MailboxRole};
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 
 use crate::i18n::{t, t_args};

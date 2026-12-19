@@ -23,7 +23,7 @@ use jiff::civil::{Date, DateTime, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use kastell_core::account::{Account, AccountId};
-use kastell_core::jmap::{
+use kastell_core::model::{
     Calendar, CalendarChange, Event, EventDraft, Occurrence, Repeat, ShareRights, default_calendar,
 };
 

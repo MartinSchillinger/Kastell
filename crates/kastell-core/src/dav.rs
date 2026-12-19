@@ -485,7 +485,7 @@ mod tests {
 /// The events in a calendar resource. A recurring event with its exceptions
 /// becomes one event with `recurrenceOverrides`. Each gets the resource's
 /// URL as id (with `#n` added where a resource holds several).
-pub fn events_from_ical(resource: &Resource, collection: &Url) -> Vec<crate::jmap::Event> {
+pub fn events_from_ical(resource: &Resource, collection: &Url) -> Vec<crate::model::Event> {
     let Ok(calendar) = calcard::icalendar::ICalendar::parse(&resource.data) else { return Vec::new() };
     let Ok(serde_json::Value::Object(group)) = serde_json::to_value(calendar.into_jscalendar::<String, String>().0)
     else {
@@ -511,7 +511,7 @@ pub fn events_from_ical(resource: &Resource, collection: &Url) -> Vec<crate::jma
             }
             data.remove("iCalendar");
             let id = if several { format!("{}#{n}", resource.url) } else { resource.url.to_string() };
-            crate::jmap::Event {
+            crate::model::Event {
                 id,
                 calendar_ids: [(collection.to_string(), true)].into(),
                 owner: String::new(),
@@ -522,14 +522,14 @@ pub fn events_from_ical(resource: &Resource, collection: &Url) -> Vec<crate::jma
 }
 
 /// A contact card from its vCard text, with the resource's URL as id.
-pub fn contact_from_vcard(resource: &Resource, collection: &Url) -> Option<crate::jmap::Contact> {
+pub fn contact_from_vcard(resource: &Resource, collection: &Url) -> Option<crate::model::Contact> {
     let card = calcard::vcard::VCard::parse(&resource.data).ok()?;
     let serde_json::Value::Object(mut data) = serde_json::to_value(card.into_jscontact::<String, String>().0).ok()?
     else {
         return None;
     };
     data.remove("vCard");
-    Some(crate::jmap::Contact {
+    Some(crate::model::Contact {
         id: resource.url.to_string(),
         address_book_ids: [(collection.to_string(), true)].into(),
         owner: String::new(),
@@ -538,7 +538,7 @@ pub fn contact_from_vcard(resource: &Resource, collection: &Url) -> Option<crate
 }
 
 /// The iCalendar text of an event, as one resource.
-pub fn event_to_ical(event: &crate::jmap::Event) -> Result<String> {
+pub fn event_to_ical(event: &crate::model::Event) -> Result<String> {
     let mut data = event.data.clone();
     for key in ["id", "calendarIds", "kastellOwner", "iCalendar"] {
         data.remove(key);
@@ -560,7 +560,7 @@ pub fn event_to_ical(event: &crate::jmap::Event) -> Result<String> {
 }
 
 /// The vCard text of a contact card.
-pub fn contact_to_vcard(contact: &crate::jmap::Contact) -> Result<String> {
+pub fn contact_to_vcard(contact: &crate::model::Contact) -> Result<String> {
     let mut data = contact.card.clone();
     for key in ["id", "addressBookIds", "kastellOwner", "vCard"] {
         data.remove(key);
@@ -629,7 +629,7 @@ EMAIL;TYPE=work:erika@example.com\r\nTEL:+49 1\r\nEND:VCARD\r\n";
 
     #[test]
     fn writes_events_and_cards_back() {
-        use crate::jmap::{ContactDraft, ContactEmail, EventDraft, Label, Repeat};
+        use crate::model::{ContactDraft, ContactEmail, EventDraft, Label, Repeat};
         let collection = Url::parse("https://dav.test/cal/home/").unwrap();
         let draft = EventDraft {
             title: "Planung".into(),
@@ -645,7 +645,7 @@ EMAIL;TYPE=work:erika@example.com\r\nTEL:+49 1\r\nEND:VCARD\r\n";
         let mut data: serde_json::Map<String, serde_json::Value> =
             draft.properties().into_iter().filter(|(_, v)| !v.is_null()).collect();
         data.insert("uid".into(), "u-1".into());
-        let event = crate::jmap::Event {
+        let event = crate::model::Event {
             id: "https://dav.test/cal/home/a.ics".into(),
             calendar_ids: [(collection.to_string(), true)].into(),
             owner: String::new(),
@@ -664,7 +664,7 @@ EMAIL;TYPE=work:erika@example.com\r\nTEL:+49 1\r\nEND:VCARD\r\n";
             note: "Notiz".into(),
             ..Default::default()
         };
-        let contact = crate::jmap::Contact {
+        let contact = crate::model::Contact {
             id: "https://dav.test/card/home/a.vcf".into(),
             address_book_ids: Default::default(),
             owner: String::new(),

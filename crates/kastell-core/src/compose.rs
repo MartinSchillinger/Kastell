@@ -3,7 +3,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::jmap::{Address, Email, Identity, keyword};
+use crate::model::{Address, Email, Identity, keyword};
 
 /// An attachment that has been uploaded (or already exists on the server).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,8 +111,8 @@ impl Draft {
         let mut draft = Self::new(identity);
         draft.subject = prefixed("Fwd:", original.subject.as_deref().unwrap_or_default(), &["fwd:", "wg:", "fw:"]);
         draft.attachments = attachments_of(original);
-        let from = crate::jmap::format_addresses(original.from.as_deref().unwrap_or_default());
-        let to = crate::jmap::format_addresses(original.to.as_deref().unwrap_or_default());
+        let from = crate::model::format_addresses(original.from.as_deref().unwrap_or_default());
+        let to = crate::model::format_addresses(original.to.as_deref().unwrap_or_default());
         let text = original.text().unwrap_or_else(|| original.preview.clone());
         draft.body = format!(
             "\n\n{}\nFrom: {from}\nTo: {to}\nSubject: {}\n\n{text}{}",

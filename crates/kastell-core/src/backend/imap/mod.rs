@@ -32,8 +32,9 @@ use convert::{MessageRef, email_from_raw, keyword_for_flag, parse_blob_id, part_
 use super::{Capabilities, MailBackend};
 use crate::compose::Draft;
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
-use crate::jmap::{Address, Email, EmailChanges, EmailPage, Identity, Mailbox, MailboxRole, SentMessage, UploadedBlob};
+use crate::jmap::EmailChanges;
 use crate::list_view::{ListOptions, QuickFilter};
+use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, SentMessage, UploadedBlob};
 use crate::{Error, Result};
 
 /// How much of the text is fetched for list entries, besides the header

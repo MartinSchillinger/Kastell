@@ -15,8 +15,9 @@ use gpui_kit::{
 use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
 use kastell_core::compose::parse_addresses;
 use kastell_core::google::{self, GoogleOAuth};
-use kastell_core::jmap::{Identity, Quota, format_addresses};
+use kastell_core::jmap::Quota;
 use kastell_core::mcp::Access;
+use kastell_core::model::{Identity, format_addresses};
 
 use crate::connection_settings::ConnectionView;
 use crate::encryption_settings::EncryptionView;

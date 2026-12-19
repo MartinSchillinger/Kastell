@@ -15,7 +15,7 @@ use gpui_kit::{
     prelude::*, px,
 };
 
-use kastell_core::jmap::keyword;
+use kastell_core::model::keyword;
 
 use super::MailView;
 use crate::i18n::{t, t_args};
