@@ -3070,7 +3070,7 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     .unwrap();
     audit(cx, "event editor");
 
-    for page in [SettingsPage::Appearance, SettingsPage::About] {
+    for page in [SettingsPage::Appearance, SettingsPage::Window, SettingsPage::About] {
         cx.update_window(window.into(), |_, window, cx| {
             main.update(cx, |main, cx| main.show_settings(page, window, cx));
         })
@@ -4639,4 +4639,65 @@ fn shows_a_placeholder_while_a_conversation_loads(cx: &mut TestAppContext) {
         assert!(window.try_find("reader").is_some());
     })
     .unwrap();
+}
+
+/// With a tray icon, closing the window asks first. "Abbrechen" keeps the
+/// window; a remembered answer is not asked again.
+#[gpui_kit::test]
+fn closing_the_window_asks_and_remembers(cx: &mut TestAppContext) {
+    use kastell_desktop::closing::{self, CloseBehavior};
+    let (window, main) = open_main_window(cx);
+    cx.update(|cx| cx.set_global(closing::RunsInTray));
+    let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    assert!(!visual.simulate_close(), "the window waits for the answer");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let dialog = window.find("close-dialog");
+        assert_eq!(dialog.role(), Some(Role::Dialog));
+        assert_eq!(dialog.label(), Some("Kastell schließen?"));
+        window.click("close-cancel", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    assert!(cx.update(|cx| main.read(cx).close_prompt.is_none()));
+    assert_eq!(cx.update(|cx| closing::close_behavior(cx)), CloseBehavior::Ask);
+
+    let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    assert!(!visual.simulate_close());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("close-remember", cx);
+        window.render_frame(cx);
+        window.click("close-tray", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert_eq!(cx.update(|cx| closing::close_behavior(cx)), CloseBehavior::Tray);
+    assert!(cx.update(|cx| cx.windows().is_empty()), "the window went to the tray");
+}
+
+/// The settings page changes what closing does; without a tray icon the
+/// window simply closes.
+#[gpui_kit::test]
+fn close_behavior_is_chosen_in_the_settings(cx: &mut TestAppContext) {
+    use kastell_desktop::closing::{self, CloseBehavior};
+    use kastell_desktop::main_window::SettingsPage;
+    let (window, main) = open_main_window(cx);
+    cx.update(|cx| cx.set_app_identity(kastell_desktop::IDENTIFIER, "Kastell"));
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.show_settings(SettingsPage::Window, window, cx));
+        window.render_frame(cx);
+        assert!(window.find("window-settings-page").visible());
+        assert_eq!(window.find("close-option-ask").selected(), Some(true));
+        window.click("close-option-quit", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("close-option-quit").selected(), Some(true));
+        window.click("notify-test", cx);
+    })
+    .unwrap();
+    assert_eq!(cx.update(|cx| closing::close_behavior(cx)), CloseBehavior::Quit);
+    cx.run_until_parked();
+    assert!(cx.shown_system_notifications().iter().any(|n| n.tag.as_ref() == kastell_desktop::notifications::TEST_TAG));
+    let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    assert!(visual.simulate_close(), "no tray: closing quits as before");
 }

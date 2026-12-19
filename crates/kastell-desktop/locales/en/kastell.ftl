@@ -490,6 +490,26 @@ filters-error-action = Every rule needs an action: move, mark as read or star.
 
 notify-new = New message
 notify-many = { $count } new messages
+notify-test-title = Kastell can show notifications
+notify-test-body = This is what a notice about new mail looks like.
+
+window-settings-title = Window and notifications
+close-title = Close Kastell?
+close-text = In the notification area Kastell keeps running and announces new mail. Quit closes Kastell completely.
+close-remember = Remember my answer
+close-remember-hint = You can change this any time under Settings › Window and notifications.
+close-tray = Keep in notification area
+close-quit = Quit
+close-ask = Ask every time
+close-ask-hint = When you close the window, Kastell asks what to do.
+close-tray-hint = Kastell keeps running in the notification area and announces new mail.
+close-quit-hint = Kastell quits completely. New mail is not announced.
+close-card = When the window closes
+close-card-hint = What happens when you close Kastell's window.
+close-no-tray = This desktop has no notification area: closing the window quits Kastell.
+notify-card = Notifications
+notify-card-hint = Kastell announces new mail in the inbox while its window is not in front. If the test does not appear, notifications for Kastell are turned off in the system (on Windows: Settings › System › Notifications).
+notify-test = Send a test notification
 
 sender-open-contact = Click to open the contact
 sender-create-contact = Not in your contacts. Click to add them

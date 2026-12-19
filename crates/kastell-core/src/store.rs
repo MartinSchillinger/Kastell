@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::Result;
 use crate::account::{Account, AccountId};
@@ -202,7 +202,7 @@ impl Store {
         let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         let fresh = version == 0;
         for (index, migration) in MIGRATIONS.iter().enumerate().skip(usize::try_from(version).unwrap_or(0)) {
-            let tx = conn.unchecked_transaction()?;
+            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
             tx.execute_batch(migration)?;
             tx.pragma_update(None, "user_version", i64::try_from(index + 1).unwrap_or(i64::MAX))?;
             tx.commit()?;
@@ -256,9 +256,18 @@ impl Store {
         Ok(())
     }
 
+    /// A transaction that takes the write lock at once. The desktop app, the
+    /// MCP server and, for a moment during updates, a second Kastell share
+    /// the file: a transaction that reads first and writes later fails at
+    /// once with "database is locked" when another one wrote in between,
+    /// while one that starts as a writer waits its turn (`busy_timeout`).
+    fn write(&self) -> Result<Transaction<'_>> {
+        Ok(Transaction::new_unchecked(&self.conn, TransactionBehavior::Immediate)?)
+    }
+
     /// Replaces the cached mailboxes of an account.
     pub fn replace_mailboxes(&self, account: AccountId, mailboxes: &[Mailbox]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         tx.execute("DELETE FROM mailboxes WHERE account_id = ?1", [account.to_string()])?;
         {
             let mut insert = tx.prepare("INSERT INTO mailboxes (account_id, id, data) VALUES (?1, ?2, ?3)")?;
@@ -305,7 +314,7 @@ impl Store {
     }
 
     fn save_emails_as(&self, account: AccountId, emails: &[Email], level: i64) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         for email in emails {
             let mut email = email.clone();
             let mut level = level;
@@ -354,7 +363,7 @@ impl Store {
     /// the whole cached listing; later pages replace their range.
     pub fn save_page(&self, account: AccountId, mailbox_id: &str, page: &EmailPage) -> Result<()> {
         self.save_emails(account, &page.emails, false)?;
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         let start = i64::try_from(page.position).unwrap_or(i64::MAX);
         tx.execute(
             "DELETE FROM mailbox_listing WHERE account_id = ?1 AND mailbox_id = ?2 AND position >= ?3",
@@ -504,7 +513,7 @@ impl Store {
 
     /// Forgets emails that were deleted on the server.
     pub fn delete_emails(&self, account: AccountId, email_ids: &[String]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         for id in email_ids {
             tx.execute(
                 "DELETE FROM mailbox_listing WHERE account_id = ?1 AND email_id = ?2",
@@ -519,7 +528,7 @@ impl Store {
     /// Removes conversations from the cached listing of a mailbox, after
     /// they were moved away or deleted.
     pub fn remove_from_listing(&self, account: AccountId, mailbox_id: &str, thread_ids: &[String]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         for thread in thread_ids {
             tx.execute(
                 "DELETE FROM mailbox_listing WHERE account_id = ?1 AND mailbox_id = ?2 AND email_id IN
@@ -602,7 +611,7 @@ pub struct SearchHit {
 impl Store {
     /// Indexes every cached email again, after the index was added.
     pub fn rebuild_search_index(&self) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         tx.execute("DELETE FROM email_search", [])?;
         {
             let mut stmt = tx.prepare("SELECT rowid, data FROM emails")?;
@@ -730,7 +739,7 @@ impl Store {
     /// Replaces the cached address books of one owner: the user's own
     /// (`owner` empty) or those someone shares.
     pub fn replace_address_books(&self, account: AccountId, owner: &str, books: &[AddressBook]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         tx.execute(
             "DELETE FROM address_books WHERE account_id = ?1 AND owner = ?2",
             params![account.to_string(), owner],
@@ -769,7 +778,7 @@ impl Store {
 
     /// Replaces every cached contact of one owner.
     pub fn replace_contacts(&self, account: AccountId, owner: &str, contacts: &[Contact]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         tx.execute("DELETE FROM contacts WHERE account_id = ?1 AND owner = ?2", params![account.to_string(), owner])?;
         tx.commit()?;
         self.save_contacts(account, contacts)
@@ -777,7 +786,7 @@ impl Store {
 
     /// Adds or updates cached contacts; each one's owner comes with it.
     pub fn save_contacts(&self, account: AccountId, contacts: &[Contact]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         {
             let mut upsert = tx.prepare(
                 "INSERT INTO contacts (account_id, id, owner, sort_key, data) VALUES (?1, ?2, ?3, ?4, ?5)
@@ -798,7 +807,7 @@ impl Store {
     }
 
     pub fn delete_contacts(&self, account: AccountId, owner: &str, ids: &[String]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         for id in ids {
             tx.execute(
                 "DELETE FROM contacts WHERE account_id = ?1 AND id = ?2",
@@ -837,7 +846,7 @@ impl Store {
     /// Replaces the cached calendars of one owner: the user's own (`owner`
     /// empty) or those another user shares.
     pub fn replace_calendars(&self, account: AccountId, owner: &str, calendars: &[Calendar]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         tx.execute("DELETE FROM calendars WHERE account_id = ?1 AND owner = ?2", params![account.to_string(), owner])?;
         {
             let mut insert =
@@ -858,7 +867,7 @@ impl Store {
 
     /// Deletes the rows of owners not in `owners` from the tables.
     fn keep_owners(&self, tables: &[&str], account: AccountId, owners: &[String]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         for table in tables {
             let mut stmt = tx.prepare(&format!("SELECT DISTINCT owner FROM {table} WHERE account_id = ?1"))?;
             let stored: Vec<String> =
@@ -888,7 +897,7 @@ impl Store {
     }
 
     pub fn replace_events(&self, account: AccountId, owner: &str, events: &[Event]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         tx.execute("DELETE FROM events WHERE account_id = ?1 AND owner = ?2", params![account.to_string(), owner])?;
         tx.commit()?;
         self.save_events(account, events)
@@ -896,7 +905,7 @@ impl Store {
 
     /// Adds or updates events; each one's owner comes with it.
     pub fn save_events(&self, account: AccountId, events: &[Event]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         {
             let mut upsert = tx.prepare(
                 "INSERT INTO events (account_id, id, owner, data) VALUES (?1, ?2, ?3, ?4)
@@ -912,7 +921,7 @@ impl Store {
     }
 
     pub fn delete_events(&self, account: AccountId, owner: &str, ids: &[String]) -> Result<()> {
-        let tx = self.conn.unchecked_transaction()?;
+        let tx = self.write()?;
         for id in ids {
             tx.execute(
                 "DELETE FROM events WHERE account_id = ?1 AND id = ?2",

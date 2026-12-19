@@ -11,6 +11,9 @@ icon_assets!(
     ExtraIcons,
     [
         Archive,
+        Bell,
+        CalendarDays,
+        CalendarPlus,
         Check,
         Download,
         ExternalLink,
@@ -31,6 +34,7 @@ icon_assets!(
         Reply,
         ReplyAll,
         Send,
+        Share2,
         ShieldAlert,
         ShieldCheck,
         Signature,
@@ -92,6 +96,10 @@ mod tests {
             IconName::Users,
             IconName::Pencil,
             IconName::Phone,
+            IconName::Bell,
+            IconName::Share2,
+            IconName::CalendarPlus,
+            IconName::CalendarDays,
             // From the default set.
             IconName::Calendar,
             IconName::ChevronLeft,

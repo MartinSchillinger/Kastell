@@ -490,6 +490,26 @@ filters-error-action = Jede Regel braucht eine Aktion: verschieben, als gelesen 
 
 notify-new = Neue Nachricht
 notify-many = { $count } neue Nachrichten
+notify-test-title = Kastell kann Benachrichtigungen zeigen
+notify-test-body = So sieht ein Hinweis auf neue Mails aus.
+
+window-settings-title = Fenster und Benachrichtigungen
+close-title = Kastell schließen?
+close-text = Im Infobereich läuft Kastell weiter und meldet neue Mails. Beenden schließt Kastell ganz.
+close-remember = Antwort merken
+close-remember-hint = Ändern kannst du das jederzeit unter Einstellungen › Fenster und Benachrichtigungen.
+close-tray = In den Infobereich
+close-quit = Beenden
+close-ask = Jedes Mal fragen
+close-ask-hint = Beim Schließen des Fensters fragt Kastell, was passieren soll.
+close-tray-hint = Kastell läuft im Infobereich weiter und meldet neue Mails.
+close-quit-hint = Kastell wird ganz beendet. Neue Mails werden nicht gemeldet.
+close-card = Beim Schließen des Fensters
+close-card-hint = Was passiert, wenn du das Fenster von Kastell schließt.
+close-no-tray = Diese Arbeitsumgebung hat keinen Infobereich: Beim Schließen wird Kastell beendet.
+notify-card = Benachrichtigungen
+notify-card-hint = Kastell meldet neue Mails im Posteingang, wenn das Fenster nicht im Vordergrund ist. Erscheint der Test nicht, sind Benachrichtigungen für Kastell im System ausgeschaltet (unter Windows: Einstellungen › System › Benachrichtigungen).
+notify-test = Testbenachrichtigung senden
 
 sender-open-contact = Klicken, um den Kontakt zu öffnen
 sender-create-contact = Nicht in deinen Kontakten. Klicken, um ihn anzulegen

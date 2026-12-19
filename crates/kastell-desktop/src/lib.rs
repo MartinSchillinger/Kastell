@@ -12,6 +12,7 @@ pub mod background;
 pub mod calendar_period;
 pub mod calendar_settings;
 pub mod calendar_view;
+pub mod closing;
 pub mod commands;
 pub mod compose_view;
 pub mod connection_settings;
@@ -59,6 +60,7 @@ pub fn init(cx: &mut App, state: state::AppState) {
     cx.set_global(layout::PaneWidths::load(layout::PaneWidths::default_path()));
     cx.set_global(sidebar_settings::SidebarSettings::load(sidebar_settings::SidebarSettings::default_path()));
     cx.set_global(calendar_settings::CalendarSettings::load(calendar_settings::CalendarSettings::default_path()));
+    cx.set_global(closing::WindowSettings::load(closing::WindowSettings::default_path()));
     if !cx.has_global::<logging::LogSettings>() {
         cx.set_global(logging::LogSettings::load(logging::LogSettings::default_path()));
     }
@@ -118,6 +120,18 @@ fn open_main_window_then(
     .detach_and_log_err(cx);
 }
 
+/// Takes the later starts of Kastell (for example a click on a `mailto:`
+/// link) for as long as Kastell runs, with or without its window: each one
+/// brings the window to the front, opening it again if it was closed.
+pub fn serve_launches(mut requests: instance::Requests, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        while let Some(args) = requests.recv().await {
+            cx.update(|cx| with_main_window(cx, move |main, window, cx| main.handle_launch(&args, window, cx)));
+        }
+    })
+    .detach();
+}
+
 /// Says so once when Kastell crashed last time, after the window is open.
 pub fn announce_crashes(cx: &mut App) {
     if logging::new_crashes(&logging::default_dir()).is_empty() {
@@ -136,6 +150,7 @@ pub fn announce_crashes(cx: &mut App) {
 /// tray's menu quits it.
 pub fn start_tray(cx: &mut App) {
     let Some(mut events) = tray::start(cx) else { return };
+    cx.set_global(closing::RunsInTray);
     cx.set_quit_mode(QuitMode::Explicit);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {

@@ -17,11 +17,6 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 /// The arguments of each later start, in the running Kastell.
 pub type Requests = UnboundedReceiver<Vec<String>>;
 
-/// Hands the requests to the main window, which takes them when it opens.
-pub struct PendingRequests(pub Option<Requests>);
-
-impl gpui_kit::Global for PendingRequests {}
-
 const TIMEOUT: Duration = Duration::from_millis(500);
 
 /// The file that names the running instance.
@@ -78,10 +73,12 @@ fn serve(listener: TcpListener, token: String, sender: UnboundedSender<Vec<Strin
         if lines.first() != Some(&token) {
             continue;
         }
-        let _ = (&stream).write_all(b"ok\n");
+        // Say "ok" only once the request is handed on: a start that gets no
+        // answer runs on its own instead of vanishing.
         if sender.send(lines.split_off(1)).is_err() {
             return;
         }
+        let _ = (&stream).write_all(b"ok\n");
     }
 }
 

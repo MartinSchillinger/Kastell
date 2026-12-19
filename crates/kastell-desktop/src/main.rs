@@ -1,7 +1,7 @@
 // Hide the console window on Windows release builds.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
-use kastell_desktop::instance::{self, Claim, PendingRequests};
+use kastell_desktop::instance::{self, Claim};
 use kastell_desktop::logging::{self, LogSettings};
 use kastell_desktop::state::AppState;
 
@@ -46,8 +46,10 @@ fn main() {
     app.run(move |cx| {
         cx.set_global(log_settings);
         kastell_desktop::init(cx, state);
-        cx.set_global(PendingRequests(requests));
         kastell_desktop::start_tray(cx);
+        if let Some(requests) = requests {
+            kastell_desktop::serve_launches(requests, cx);
+        }
         kastell_desktop::open_main_window(cx);
         kastell_desktop::announce_crashes(cx);
     });
