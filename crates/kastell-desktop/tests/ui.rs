@@ -335,6 +335,97 @@ fn adds_an_imap_account_by_hand(cx: &mut TestAppContext) {
     });
 }
 
+/// Shows the images an HTML mail embeds with `cid:` URLs: they load with
+/// the conversation, without the remote-image banner.
+#[gpui_kit::test]
+fn shows_embedded_images(cx: &mut TestAppContext) {
+    let (Ok(url), Ok(email), Ok(password)) = (
+        std::env::var("KASTELL_TEST_JMAP_URL"),
+        std::env::var("KASTELL_TEST_EMAIL"),
+        std::env::var("KASTELL_TEST_PASSWORD"),
+    ) else {
+        eprintln!("KASTELL_TEST_JMAP_URL not set, skipping");
+        return;
+    };
+    let state = AppState::in_memory_with(kastell_core::http::HttpOptions { accept_invalid_certs: true });
+    let session_url = url::Url::parse(&url).unwrap();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let png = b"\x89PNG\r\n\x1a\nKastell".to_vec();
+
+    let core = state.core.clone();
+    let (account, inbox) = futures_block_on(state.run({
+        let (email, password, tag, png) = (email.clone(), password.clone(), tag.clone(), png.clone());
+        async move {
+            let address = kastell_core::account::EmailAddress::parse(&email).unwrap();
+            let account =
+                core.add_password_account(address, session_url.clone(), email.clone(), password).await.unwrap();
+            let inbox = core.cached_mailboxes(account.id).unwrap().remove(0);
+            let client = core.connect(&account).await.unwrap();
+            let logo = client.upload(png, "image/png").await.unwrap();
+            let body = format!("<p>Signatur {tag}</p><img src=\"cid:logo-{tag}@kastell.test\" alt=\"Logo\">");
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.id.clone(): true},
+                "from": [{"name": "Bea", "email": "bea@kastell.test"}],
+                "to": [{"email": email}],
+                "subject": format!("Logo {tag}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "multipart/related", "subParts": [
+                    {"type": "text/html", "partId": "1"},
+                    {"type": "image/png", "blobId": logo.blob_id, "cid": format!("logo-{tag}@kastell.test"),
+                     "disposition": "inline", "name": "logo.png"}
+                ]},
+                "bodyValues": {"1": {"value": body}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            (account, inbox)
+        }
+    }));
+
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{}", account.id, inbox.id)), cx);
+    })
+    .unwrap();
+    let subject = format!("Logo {tag}");
+    let thread_id = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = main.read(cx).mail_view().cloned().unwrap();
+            let view = view.read(cx);
+            let found = view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject.as_str()));
+            if let Some(entry) = found {
+                *thread_id.borrow_mut() = entry.email.thread_id.clone();
+            }
+            found.is_some()
+        })
+    });
+    let thread_id = thread_id.into_inner();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("thread-{thread_id}")), cx);
+    })
+    .unwrap();
+
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().unwrap().read(cx).inline_images_loaded() == 1));
+    cx.update(|cx| {
+        let view = main.read(cx).mail_view().unwrap().read(cx);
+        let thread = view.open_thread().unwrap();
+        let shown =
+            kastell_desktop::reader::message_view_with(&thread.emails[0], thread.remote_images, &thread.inline_images);
+        let kastell_desktop::reader::Body::Html(html) = shown.body else { panic!("an HTML body") };
+        let expected = kastell_core::html::data_url("image/png", &png);
+        assert!(html.html.contains(&format!("src=\"{expected}\"")), "{}", html.html);
+        assert_eq!(html.blocked_images, 0);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("images-blocked").is_none());
+    })
+    .unwrap();
+}
+
 /// Reads a conversation with a tracking pixel: the list shows it, the reader
 /// blocks the remote image until the user allows it, and it gets marked read.
 #[gpui_kit::test]

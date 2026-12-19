@@ -6,8 +6,13 @@
 //! remote images are blocked by default so senders cannot track when a
 //! message is opened.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+
+use base64::Engine as _;
+
+use crate::model::{BodyPart, Email};
 
 pub mod images;
 mod layout;
@@ -32,7 +37,59 @@ pub fn is_remote(url: &str) -> bool {
     lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("//")
 }
 
+/// The embedded images of a message as `data:` URLs, by [`content_id`].
+pub type InlineImages = Arc<HashMap<String, String>>;
+
+/// Embedded images larger than this are not loaded.
+pub const MAX_INLINE_IMAGE: u64 = 10 * 1024 * 1024;
+
+/// A Content-ID as `cid:` URLs and `Content-ID` headers both name it:
+/// without `cid:` and angle brackets, percent-decoded, in lower case
+/// (RFC 2392).
+pub fn content_id(value: &str) -> String {
+    let value = value.trim();
+    let value = match value.get(..4) {
+        Some(scheme) if scheme.eq_ignore_ascii_case("cid:") => &value[4..],
+        _ => value,
+    };
+    let decoded = percent_encoding::percent_decode_str(value).decode_utf8_lossy();
+    decoded.trim().trim_start_matches('<').trim_end_matches('>').to_lowercase()
+}
+
+/// The parts of an email that HTML can show as embedded images.
+pub fn inline_image_parts(email: &Email) -> Vec<&BodyPart> {
+    let mut parts: Vec<&BodyPart> = email
+        .attachments
+        .iter()
+        .chain(&email.html_body)
+        .filter(|part| part.cid.as_deref().is_some_and(|cid| !content_id(cid).is_empty()))
+        .filter(|part| part.blob_id.is_some() && part.size <= MAX_INLINE_IMAGE)
+        // SVG can point at other files; it is shown as an attachment only.
+        .filter(|part| {
+            let media_type = part.media_type.to_ascii_lowercase();
+            media_type.starts_with("image/") && !media_type.starts_with("image/svg")
+        })
+        .collect();
+    parts.dedup_by(|a, b| a.blob_id == b.blob_id);
+    parts
+}
+
+/// The bytes of an image as a `data:` URL.
+pub fn data_url(media_type: &str, bytes: &[u8]) -> String {
+    format!(
+        "data:{};base64,{}",
+        media_type.to_ascii_lowercase(),
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )
+}
+
 pub fn sanitize(html: &str, remote_images: RemoteImages) -> SafeHtml {
+    sanitize_with(html, remote_images, &InlineImages::default())
+}
+
+/// Like [`sanitize`], and shows the embedded images it knows.
+pub fn sanitize_with(html: &str, remote_images: RemoteImages, inline: &InlineImages) -> SafeHtml {
+    let inline = inline.clone();
     let blocked = Arc::new(AtomicUsize::new(0));
     let counter = blocked.clone();
     let mut builder = ammonia::Builder::default();
@@ -47,6 +104,11 @@ pub fn sanitize(html: &str, remote_images: RemoteImages) -> SafeHtml {
                     return None;
                 }
                 let lower = value.trim().to_ascii_lowercase();
+                if lower.starts_with("cid:")
+                    && let Some(url) = inline.get(&content_id(value))
+                {
+                    return Some(url.clone().into());
+                }
                 if lower.starts_with("data:") && !lower.starts_with("data:image/") {
                     return None;
                 }
@@ -172,6 +234,52 @@ mod tests {
         assert!(is_remote("//a"));
         assert!(!is_remote("cid:x"));
         assert!(!is_remote("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn shows_embedded_images_it_knows() {
+        let inline: InlineImages =
+            Arc::new(HashMap::from([("logo@example".to_owned(), data_url("image/png", b"PNG"))]));
+        let html = r#"<img src="cid:Logo%40Example" alt="Logo"><img src="cid:other@example">"#;
+        let safe = sanitize_with(html, RemoteImages::Block, &inline);
+        assert!(safe.html.contains(r#"src="data:image/png;base64,UE5H""#), "{}", safe.html);
+        assert!(safe.html.contains("cid:other@example"), "unknown ones stay");
+        assert_eq!(safe.blocked_images, 0);
+    }
+
+    #[test]
+    fn content_ids_match_however_they_are_written() {
+        assert_eq!(content_id("<Logo@Example.com>"), "logo@example.com");
+        assert_eq!(content_id("cid:logo%40example.com"), "logo@example.com");
+        assert_eq!(content_id(" CID:<a b> "), "a b");
+    }
+
+    #[test]
+    fn finds_embedded_image_parts() {
+        let part = |cid: Option<&str>, media_type: &str, blob: &str, size: u64| BodyPart {
+            part_id: None,
+            blob_id: Some(blob.into()),
+            size,
+            name: None,
+            media_type: media_type.into(),
+            charset: None,
+            disposition: Some("inline".into()),
+            cid: cid.map(Into::into),
+        };
+        let email: Email = serde_json::from_value(serde_json::json!({"id": "e"})).unwrap();
+        let email = Email {
+            attachments: vec![
+                part(Some("<logo@x>"), "image/png", "a", 10),
+                part(None, "image/png", "b", 10),
+                part(Some("<doc@x>"), "application/pdf", "c", 10),
+                part(Some("<huge@x>"), "image/jpeg", "d", MAX_INLINE_IMAGE + 1),
+                part(Some("<vector@x>"), "image/svg+xml", "f", 10),
+            ],
+            html_body: vec![part(Some("<sig@x>"), "IMAGE/GIF", "e", 10)],
+            ..email
+        };
+        let blobs: Vec<_> = inline_image_parts(&email).iter().map(|p| p.blob_id.clone().unwrap()).collect();
+        assert_eq!(blobs, ["a", "e"]);
     }
 
     #[test]

@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use kastell_core::account::{Account, AccountId};
 use kastell_core::crypto::pgp_mime::Opened;
-use kastell_core::html::RemoteImages;
+use kastell_core::html::{InlineImages, RemoteImages};
 use kastell_core::list_view::{ListOptions, QuickFilter};
 use kastell_core::model::{Address, Contact, Email, Invitation, Mailbox, MailboxRole, Method, Reply, keyword};
 use kastell_core::store::ListingEntry;
@@ -35,6 +35,7 @@ use crate::state::AppState;
 use crate::theme;
 use crate::toast;
 
+mod inline_images;
 mod selection;
 pub use selection::BulkAction;
 
@@ -61,6 +62,8 @@ pub struct OpenThread {
     pub thread_id: String,
     pub emails: Vec<Email>,
     pub remote_images: RemoteImages,
+    /// The embedded (`cid:`) images of its messages, as far as loaded.
+    pub inline_images: InlineImages,
     /// Signed or encrypted messages, by email id, as far as they are opened.
     pub protected: HashMap<String, Protected>,
     /// Meeting invitations, by email id, as far as they are read.
@@ -83,6 +86,7 @@ impl OpenThread {
             thread_id,
             emails,
             remote_images: RemoteImages::Block,
+            inline_images: InlineImages::default(),
             protected: HashMap::new(),
             invitations: HashMap::new(),
             answering: None,
@@ -1390,6 +1394,7 @@ impl MailView {
             self.thread = Some(OpenThread::new(thread_id.clone(), cached));
             self.open_protected(cx);
             self.read_invitations(cx);
+            self.load_inline_images(cx);
             self.error = None;
         }
         cx.notify();
@@ -1435,6 +1440,7 @@ impl MailView {
                                 this.thread = Some(OpenThread::new(thread_id, emails));
                                 this.open_protected(cx);
                                 this.read_invitations(cx);
+                                this.load_inline_images(cx);
                             }
                         }
                         if let Some(kind) = pending {
@@ -2768,7 +2774,8 @@ impl MailView {
                 .into_any_element();
         };
         let shown = thread.shown();
-        let views: Vec<MessageView> = shown.iter().map(|e| reader::message_view(e, thread.remote_images)).collect();
+        let views: Vec<MessageView> =
+            shown.iter().map(|e| reader::message_view_with(e, thread.remote_images, &thread.inline_images)).collect();
         let blocked: usize = views.iter().map(MessageView::blocked_images).sum();
         let banner = (blocked > 0).then(|| {
             let text = t_args(cx, "reader-images-blocked", &[("count", &blocked.to_string())]);

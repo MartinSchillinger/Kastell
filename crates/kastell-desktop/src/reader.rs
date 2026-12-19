@@ -2,7 +2,7 @@
 
 use kastell_core::crypto::SignatureStatus;
 use kastell_core::crypto::pgp_mime::Opened;
-use kastell_core::html::{RemoteImages, SafeHtml, sanitize, text_to_html};
+use kastell_core::html::{InlineImages, RemoteImages, SafeHtml, sanitize_with, text_to_html};
 use kastell_core::model::{BodyPart, BodyValue, Email, Event, Invitation, Method, Reply};
 
 /// The body of one message, ready to render.
@@ -45,8 +45,13 @@ impl MessageView {
 }
 
 pub fn message_view(email: &Email, remote_images: RemoteImages) -> MessageView {
+    message_view_with(email, remote_images, &InlineImages::default())
+}
+
+/// Like [`message_view`], with the embedded images loaded so far.
+pub fn message_view_with(email: &Email, remote_images: RemoteImages, inline: &InlineImages) -> MessageView {
     let body = match (email.html(), email.text()) {
-        (Some(html), _) => Body::Html(sanitize(&html, remote_images)),
+        (Some(html), _) => Body::Html(sanitize_with(&html, remote_images, inline)),
         (None, Some(text)) => Body::Html(SafeHtml { html: text_to_html(&text), blocked_images: 0 }),
         (None, None) => Body::Preview(email.preview.clone()),
     };
