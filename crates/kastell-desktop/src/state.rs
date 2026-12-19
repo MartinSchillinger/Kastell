@@ -63,6 +63,11 @@ impl AppState {
         Ok(Self { core: Arc::new(core), updates: None, runtime: Arc::new(runtime) })
     }
 
+    /// The Tokio runtime the core runs on.
+    pub fn runtime(&self) -> tokio::runtime::Handle {
+        self.runtime.handle().clone()
+    }
+
     /// Runs a core future on the Tokio runtime. The returned future can be
     /// awaited from GPUI tasks, which do not run on Tokio.
     pub fn run<T: Send + 'static>(

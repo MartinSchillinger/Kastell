@@ -9,6 +9,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+pub mod images;
+mod layout;
+
 /// Whether images from the internet may load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RemoteImages {
@@ -50,7 +53,7 @@ pub fn sanitize(html: &str, remote_images: RemoteImages) -> SafeHtml {
             }
             Some(value.into())
         });
-    let html = builder.clean(html).to_string();
+    let html = layout::flatten(&builder.clean(html).to_string());
     SafeHtml { html, blocked_images: blocked.load(Ordering::Relaxed) }
 }
 
@@ -169,6 +172,17 @@ mod tests {
         assert!(is_remote("//a"));
         assert!(!is_remote("cid:x"));
         assert!(!is_remote("data:image/png;base64,"));
+    }
+
+    #[test]
+    fn newsletter_layout_reads_as_blocks() {
+        let html = include_str!("../tests/fixtures/parcel-notice.html");
+        let safe = sanitize(html, RemoteImages::Block);
+        assert_eq!(safe.blocked_images, 3);
+        assert_eq!(safe.html.matches("<table").count(), 1, "only the data table stays: {}", safe.html);
+        assert!(safe.html.contains("<p>Wir haben sie am vereinbarten Ablageort hinterlegt.</p>"));
+        assert!(safe.html.contains("<th>Datum</th>"));
+        assert!(!safe.html.contains("<td><p>"));
     }
 
     #[test]
