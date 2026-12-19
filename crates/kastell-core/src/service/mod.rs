@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use url::Url;
 
-use crate::account::{Account, AccountId, AuthMethod, EmailAddress, ImapServers, Server};
+use crate::account::{Account, AccountId, AuthMethod, DavServers, EmailAddress, ImapServers, Server};
 use crate::backend::imap::{ImapAuth, ImapBackend, ImapConfig};
 use crate::backend::{Capabilities, MailBackend};
 use crate::compose::{Attachment, Draft};
@@ -110,7 +110,10 @@ struct CachedClient {
 /// [`Kastell::update_connection`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionChange {
-    /// The servers. Must speak the account's protocol; `None` keeps them.
+    /// The servers; `None` keeps them. A mail account may move to another
+    /// mail protocol (JMAP or IMAP), which empties its cache: the ids of
+    /// folders, messages, events and cards differ between protocols. An
+    /// account without mail keeps to CalDAV and CardDAV.
     pub server: Option<Server>,
     /// The user name for password sign-in; ignored for OAuth.
     pub username: String,
@@ -357,6 +360,7 @@ impl Kastell {
                 self.imap.lock().expect("imap mutex").insert(account.id, backend.clone());
                 Ok(backend)
             }
+            Server::Dav(_) => Err(Error::MissingCapability("mail".into())),
         }
     }
 
@@ -433,6 +437,35 @@ impl Kastell {
         Ok(account)
     }
 
+    /// Signs in to a CalDAV and/or CardDAV server with a password and saves
+    /// an account without mail. Each server given must show its calendar
+    /// or address book home; nothing is saved otherwise.
+    pub async fn add_dav_account(
+        &self,
+        email: EmailAddress,
+        servers: DavServers,
+        username: String,
+        password: String,
+    ) -> Result<Account> {
+        if servers.calendars.is_none() && servers.contacts.is_none() {
+            return Err(Error::ServerNotFound(email.domain().to_owned()));
+        }
+        let mut account = Account::new(email, Server::Dav(servers), AuthMethod::Password { username });
+        // Nothing to wait for: calendar servers have no push.
+        account.sync.push = false;
+        self.secrets.set(account.id, SecretKind::Password, &password)?;
+        let saved = async {
+            self.check_dav(&account).await?;
+            self.store().save_account(&account)
+        }
+        .await;
+        if let Err(e) = saved {
+            self.secrets.delete_all(account.id).ok();
+            return Err(e);
+        }
+        Ok(account)
+    }
+
     /// Saves settings that need no check with the server: the account's
     /// name and how it is kept up to date.
     pub fn save_account_settings(&self, account: &Account) -> Result<()> {
@@ -447,11 +480,25 @@ impl Kastell {
     /// the old ones if that fails. Returns the saved account.
     pub async fn update_connection(&self, account: &Account, change: ConnectionChange, check: bool) -> Result<Account> {
         let mut updated = account.clone();
+        let mut switched = false;
         if let Some(server) = change.server {
-            if std::mem::discriminant(&server) != std::mem::discriminant(&account.server) {
-                return Err(Error::MissingCapability("switching the protocol".into()));
+            switched = std::mem::discriminant(&server) != std::mem::discriminant(&account.server);
+            if switched {
+                let mail = !matches!(server, Server::Dav(_));
+                if mail != account.has_mail() || account.is_shared() {
+                    return Err(Error::MissingCapability("switching the protocol".into()));
+                }
             }
             updated.server = server;
+        }
+        // A password typed while switching an OAuth account replaces the
+        // OAuth sign-in: OAuth tokens rarely open the other protocol.
+        if switched
+            && matches!(updated.auth, AuthMethod::OAuth { .. })
+            && change.password.is_some()
+            && !change.username.trim().is_empty()
+        {
+            updated.auth = AuthMethod::Password { username: change.username.trim().to_owned() };
         }
         if let AuthMethod::Password { username } = &mut updated.auth
             && !change.username.trim().is_empty()
@@ -482,6 +529,11 @@ impl Kastell {
             self.forget_connections(account.id);
             return Err(error);
         }
+        if switched {
+            // Ids of folders, messages, events and cards belong to the
+            // protocol: start over with an empty cache.
+            self.store().clear_server_cache(account.id)?;
+        }
         self.store().save_account(&updated)?;
         self.forget_connections(account.id);
         let _ = self.restarts.send(account.id);
@@ -490,17 +542,30 @@ impl Kastell {
 
     /// Signs in with an account's settings, without keeping the connection.
     async fn check_connection(&self, account: &Account) -> Result<()> {
-        if account.is_jmap() {
-            let credentials = self.credentials(account).await?;
-            JmapClient::connect(self.http.clone(), jmap_session(account)?, credentials).await?;
-            return Ok(());
+        match &account.server {
+            Server::Jmap { session_url } => {
+                let credentials = self.credentials(account).await?;
+                JmapClient::connect(self.http.clone(), session_url, credentials).await?;
+                Ok(())
+            }
+            Server::Imap(_) => {
+                let config = self.imap_config(account).await?;
+                ImapBackend::check(&config).await
+            }
+            Server::Dav(_) => self.check_dav(account).await,
         }
-        let config = self.imap_config(account).await?;
-        ImapBackend::check(&config).await
     }
 
     /// What the account's server can do beyond plain mail.
     pub async fn capabilities(&self, account: &Account) -> Result<Capabilities> {
+        if !account.has_mail() {
+            let features = account.features();
+            return Ok(Capabilities {
+                calendars: features.calendars,
+                contacts: features.contacts,
+                ..Capabilities::default()
+            });
+        }
         Ok(self.mail(account).await?.capabilities())
     }
 

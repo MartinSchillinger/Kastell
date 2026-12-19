@@ -100,9 +100,9 @@ impl Kastell {
         self.secrets.set(account.id, SecretKind::Password, password)?;
         self.forget_connections(account.id);
         if !account.is_jmap()
-            && let Err(error) = self.mail(account).await?.mailboxes().await
+            && let Err(error) = self.check_connection(account).await
         {
-            // IMAP: the new password did not work; keep the old one.
+            // IMAP or DAV: the new password did not work; keep the old one.
             if let Some(old) = old {
                 self.secrets.set(account.id, SecretKind::Password, &old)?;
             }
@@ -126,6 +126,9 @@ impl Kastell {
     /// The storage limits of the account: `None` if the server cannot tell,
     /// empty if it sets none.
     pub async fn quotas(&self, account: &Account) -> Result<Option<Vec<Quota>>> {
+        if !account.has_mail() {
+            return Ok(None);
+        }
         self.mail(account).await?.quotas().await
     }
 

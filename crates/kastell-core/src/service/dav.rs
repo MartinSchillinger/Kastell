@@ -47,6 +47,13 @@ fn starts(account: &Account, kind: Kind) -> Vec<Url> {
         };
         return start.iter().cloned().collect();
     }
+    if let Some(servers) = account.dav_servers() {
+        let start = match kind {
+            Kind::Calendars => &servers.calendars,
+            Kind::Contacts => &servers.contacts,
+        };
+        return start.iter().cloned().collect();
+    }
     let typed = match kind {
         Kind::Calendars => &account.extra.caldav,
         Kind::Contacts => &account.extra.carddav,
@@ -91,6 +98,21 @@ impl Kastell {
             }
             None => Ok(DavClient::new(self.http.clone(), self.credentials(account).await?)),
         }
+    }
+
+    /// Signs in to the CalDAV and CardDAV servers of an account without
+    /// mail and finds each home, without caching anything: the account may
+    /// not be saved yet.
+    pub(super) async fn check_dav(&self, account: &Account) -> Result<()> {
+        let client = self.dav_client(account).await?;
+        let mut found = false;
+        for kind in [Kind::Calendars, Kind::Contacts] {
+            for start in starts(account, kind) {
+                client.home(&start, kind).await?;
+                found = true;
+            }
+        }
+        if found { Ok(()) } else { Err(Error::ServerNotFound(account.email.domain().to_owned())) }
     }
 
     /// Whether Kastell can sign in to Google for the account's calendars
@@ -201,15 +223,21 @@ impl Kastell {
                 return Ok(Some(Url::parse(known)?));
             }
         }
+        let mut refused = false;
         for start in starts(account, kind) {
             match client.home(&start, kind).await {
                 Ok(home) => {
                     self.store().set_sync_state(account.id, key, Some(home.as_str()))?;
                     return Ok(Some(home));
                 }
-                Err(Error::Unauthorized) => return Err(Error::Unauthorized),
+                // Another server on the mail domain may want a sign-in of
+                // its own: try the next place first.
+                Err(Error::Unauthorized) => refused = true,
                 Err(error) => tracing::debug!("no {kind:?} at {start}: {error}"),
             }
+        }
+        if refused {
+            return Err(Error::Unauthorized);
         }
         self.store().set_sync_state(account.id, key, Some(&format!("none:{}", now())))?;
         Ok(None)

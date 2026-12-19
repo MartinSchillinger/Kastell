@@ -9,6 +9,9 @@ impl Kastell {
 
     /// Fetches the mailboxes from the server and updates the cache.
     pub async fn sync_mailboxes(&self, account: &Account) -> Result<Vec<Mailbox>> {
+        if !account.has_mail() {
+            return Ok(Vec::new());
+        }
         let mailboxes = self.mail(account).await?.mailboxes().await?;
         self.store().replace_mailboxes(account.id, &mailboxes)?;
         Ok(mailboxes)
@@ -204,6 +207,9 @@ impl Kastell {
         if account.features().server_identities {
             return self.mail(account).await?.identities().await;
         }
+        if !account.has_mail() {
+            return Ok(Vec::new());
+        }
         let store = self.store();
         let mut identities = store.local_identities(account.id)?;
         if identities.is_empty() {
@@ -378,6 +384,7 @@ impl Kastell {
     pub async fn fill_search_index(&self, account: &Account, max: usize) -> Result<usize> {
         const BATCH: usize = 25;
         if account.features().server_search
+            || !account.has_mail()
             || !self.indexing.lock().expect("indexing mutex poisoned").insert(account.id)
         {
             return Ok(0);
@@ -510,6 +517,9 @@ impl Kastell {
     }
 
     async fn sync_changes_now(&self, account: &Account) -> Result<SyncOutcome> {
+        if !account.has_mail() {
+            return Ok(SyncOutcome::default());
+        }
         let mail = self.mail(account).await?;
         let mut outcome = SyncOutcome::default();
         let Some(mut state) = self.store().sync_state(account.id, "Email")? else {
@@ -633,7 +643,9 @@ impl Kastell {
         account: &Account,
         notify: &tokio::sync::mpsc::UnboundedSender<AccountId>,
     ) -> Result<()> {
-        if !account.sync.push {
+        // CalDAV and CardDAV have no push: accounts with only those are
+        // checked in the interval of their sync settings.
+        if !account.sync.push || !account.has_mail() {
             return std::future::pending().await;
         }
         if !account.is_jmap() {

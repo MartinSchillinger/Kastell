@@ -140,6 +140,22 @@ pub enum Server {
     /// IMAP + SMTP for mail; calendars and contacts over CalDAV and
     /// CardDAV, filters over ManageSieve.
     Imap(ImapServers),
+    /// No mail: only calendars over CalDAV and/or address books over
+    /// CardDAV, such as Nextcloud's or a second calendar server.
+    Dav(DavServers),
+}
+
+/// The servers of an account without mail. At least one is set.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DavServers {
+    /// Where to look for the calendars: any URL on the CalDAV server, such
+    /// as its origin, a `/.well-known/caldav` or a principal URL. `None`
+    /// leaves calendars out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub calendars: Option<Url>,
+    /// Where to look for the address books, the same way.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub contacts: Option<Url>,
 }
 
 impl Server {
@@ -148,6 +164,18 @@ impl Server {
         match self {
             Self::Jmap { session_url } => session_url.host_str().unwrap_or_default(),
             Self::Imap(servers) => &servers.imap.host,
+            Self::Dav(servers) => {
+                servers.calendars.as_ref().or(servers.contacts.as_ref()).and_then(Url::host_str).unwrap_or_default()
+            }
+        }
+    }
+
+    /// The protocol's name as the settings show it.
+    pub fn protocol_name(&self) -> &'static str {
+        match self {
+            Self::Jmap { .. } => "JMAP",
+            Self::Imap(_) => "IMAP + SMTP",
+            Self::Dav(_) => "CalDAV / CardDAV",
         }
     }
 }
@@ -159,6 +187,13 @@ impl Server {
 /// [`Capabilities`](crate::backend::Capabilities).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Features {
+    /// Mail: folders, messages, sending. Accounts with only calendars and
+    /// contacts have none.
+    pub mail: bool,
+    /// Calendars.
+    pub calendars: bool,
+    /// Address books.
+    pub contacts: bool,
     /// Sender identities live on the server; otherwise Kastell keeps them
     /// on this device.
     pub server_identities: bool,
@@ -388,7 +423,7 @@ impl Account {
     pub fn session_url(&self) -> Option<&Url> {
         match &self.server {
             Server::Jmap { session_url } => Some(session_url),
-            Server::Imap(_) => None,
+            _ => None,
         }
     }
 
@@ -396,8 +431,21 @@ impl Account {
     pub fn imap_servers(&self) -> Option<&ImapServers> {
         match &self.server {
             Server::Imap(servers) => Some(servers),
-            Server::Jmap { .. } => None,
+            _ => None,
         }
+    }
+
+    /// The CalDAV and CardDAV servers, for accounts without mail.
+    pub fn dav_servers(&self) -> Option<&DavServers> {
+        match &self.server {
+            Server::Dav(servers) => Some(servers),
+            _ => None,
+        }
+    }
+
+    /// Whether the account has mail (all but calendar and contact accounts).
+    pub fn has_mail(&self) -> bool {
+        !matches!(self.server, Server::Dav(_))
     }
 
     /// What the account offers, by its protocol and provider. Folders
@@ -405,10 +453,13 @@ impl Account {
     /// nothing of their own.
     pub fn features(&self) -> Features {
         if self.is_shared() {
-            return Features { server_search: self.is_jmap(), ..Features::default() };
+            return Features { mail: true, server_search: self.is_jmap(), ..Features::default() };
         }
         match &self.server {
             Server::Jmap { .. } => Features {
+                mail: true,
+                calendars: true,
+                contacts: true,
                 server_identities: true,
                 folder_sharing: true,
                 filters: true,
@@ -421,8 +472,20 @@ impl Account {
             // Google does not offer.
             Server::Imap(_) => {
                 let sieve = !crate::google::is_google(self);
-                Features { filters: sieve, vacation: sieve, ..Features::default() }
+                Features {
+                    mail: true,
+                    calendars: true,
+                    contacts: true,
+                    filters: sieve,
+                    vacation: sieve,
+                    ..Features::default()
+                }
             }
+            Server::Dav(servers) => Features {
+                calendars: servers.calendars.is_some(),
+                contacts: servers.contacts.is_some(),
+                ..Features::default()
+            },
         }
     }
 
@@ -542,14 +605,29 @@ mod tests {
         let all = jmap.features();
         assert!(all.server_identities && all.folder_sharing && all.filters && all.invitations && all.server_search);
 
+        let mail = Features { mail: true, calendars: true, contacts: true, ..Features::default() };
         let plain = imap("martin@example.org", "imap.example.org").features();
-        assert_eq!(plain, Features { filters: true, vacation: true, ..Features::default() });
+        assert_eq!(plain, Features { filters: true, vacation: true, ..mail });
         // Google has no ManageSieve.
-        assert_eq!(imap("martin@gmail.com", "imap.gmail.com").features(), Features::default());
+        assert_eq!(imap("martin@gmail.com", "imap.gmail.com").features(), mail);
 
         let mut shared = jmap.clone();
         shared.shared = Some(SharedMail { parent: jmap.id, account_id: "b".into(), owner: "bea".into() });
-        assert_eq!(shared.features(), Features { server_search: true, ..Features::default() });
+        assert_eq!(shared.features(), Features { mail: true, server_search: true, ..Features::default() });
+
+        let calendars = Account::new(
+            EmailAddress::parse("martin@example.org").unwrap(),
+            Server::Dav(DavServers {
+                calendars: Some(Url::parse("https://cloud.example.org/remote.php/dav").unwrap()),
+                contacts: None,
+            }),
+            AuthMethod::Password { username: "martin".into() },
+        );
+        assert!(!calendars.has_mail());
+        assert_eq!(calendars.features(), Features { calendars: true, ..Features::default() });
+        assert_eq!(calendars.server.host(), "cloud.example.org");
+        let back: Account = serde_json::from_str(&serde_json::to_string(&calendars).unwrap()).unwrap();
+        assert_eq!(back, calendars);
     }
 
     #[test]

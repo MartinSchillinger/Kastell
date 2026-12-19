@@ -14,7 +14,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
     Pixels, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
 };
-use kastell_core::account::Account;
+use kastell_core::account::{Account, AccountId};
 use std::collections::HashMap;
 
 use kastell_core::jmap::read_address_book_rights;
@@ -35,6 +35,8 @@ use crate::toast;
 pub enum ContactsEvent {
     /// Write a new message to these addresses.
     Compose(Vec<Address>),
+    /// Show the contacts of another account.
+    SwitchAccount(AccountId),
 }
 
 /// One email address or phone number row of the form.
@@ -94,6 +96,8 @@ struct Sharing {
 
 pub struct ContactsView {
     account: Account,
+    /// The accounts with address books, to switch between them.
+    accounts: Vec<(AccountId, SharedString)>,
     contacts: Vec<Contact>,
     books: Vec<AddressBook>,
     sharing: Option<Sharing>,
@@ -145,6 +149,7 @@ impl ContactsView {
         });
         let mut this = Self {
             account,
+            accounts: Vec::new(),
             loading: contacts.is_empty(),
             selected: contacts.first().map(contact_key),
             checked: Vec::new(),
@@ -161,6 +166,51 @@ impl ContactsView {
         };
         this.refresh(cx);
         this
+    }
+
+    /// The accounts with address books; with more than one, the list shows
+    /// a choice between them.
+    pub fn set_accounts(&mut self, accounts: Vec<(AccountId, SharedString)>, cx: &mut Context<Self>) {
+        if self.accounts != accounts {
+            self.accounts = accounts;
+            cx.notify();
+        }
+    }
+
+    fn render_account_choice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.accounts.len() < 2 {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let buttons = self.accounts.iter().map(|(id, name)| {
+            let (id, active) = (*id, *id == self.account.id);
+            Button::new(SharedString::from(format!("contacts-account-{id}")))
+                .ghost()
+                .small()
+                .label(name.clone())
+                .selected(active)
+                .aria_selected(active)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(ContactsEvent::SwitchAccount(id))))
+        });
+        Some(
+            div()
+                .px_4()
+                .pb_3()
+                .child(
+                    div()
+                        .id("contacts-accounts")
+                        .role(Role::RadioGroup)
+                        .test_support()
+                        .aria_label(t(cx, "contacts-accounts"))
+                        .flex()
+                        .flex_wrap()
+                        .p_0p5()
+                        .rounded(theme.radius)
+                        .bg(theme.secondary)
+                        .children(buttons),
+                )
+                .into_any_element(),
+        )
     }
 
     pub fn account(&self) -> &Account {
@@ -984,6 +1034,7 @@ impl ContactsView {
                             ),
                     ),
             )
+            .children(self.render_account_choice(cx))
             .children(self.sharing.as_ref().map(|sharing| self.render_sharing(sharing, cx)))
             .child(
                 div().px_4().pb_3().border_b_1().border_color(theme.border).child(

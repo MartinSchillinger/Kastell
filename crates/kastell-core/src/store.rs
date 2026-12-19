@@ -266,6 +266,24 @@ impl Store {
         Ok(())
     }
 
+    /// Forgets everything an account's server sent: folders, messages,
+    /// calendars, events, address books, cards, files and where their
+    /// syncs stood. Keeps the account, its keys, its sender identities and
+    /// Kastell's own notes on the server (`x:` sync states), for a new
+    /// start after the account moved to another protocol.
+    pub fn clear_server_cache(&self, account: AccountId) -> Result<()> {
+        let tx = self.write()?;
+        let id = account.to_string();
+        for table in
+            ["emails", "mailbox_listing", "mailboxes", "events", "calendars", "contacts", "address_books", "files"]
+        {
+            tx.execute(&format!("DELETE FROM {table} WHERE account_id = ?1"), [&id])?;
+        }
+        tx.execute("DELETE FROM sync_state WHERE account_id = ?1 AND data_type NOT LIKE 'x:%'", [&id])?;
+        tx.commit()?;
+        Ok(())
+    }
+
     /// A transaction that takes the write lock at once. The desktop app, the
     /// MCP server and, for a moment during updates, a second Kastell share
     /// the file: a transaction that reads first and writes later fails at
@@ -1387,6 +1405,30 @@ mod tests {
         store.delete_emails(acc.id, &["e1".into()]).unwrap();
         let ids: Vec<_> = store.listing(acc.id, "inbox", 10).unwrap().into_iter().map(|e| e.email.id).collect();
         assert_eq!(ids, ["e2"]);
+    }
+
+    #[test]
+    fn clearing_the_server_cache_keeps_the_account() {
+        let store = Store::open_in_memory().unwrap();
+        let (a, b) = (account("a@example.org"), account("b@example.org"));
+        for acc in [&a, &b] {
+            store.save_account(acc).unwrap();
+            store.replace_mailboxes(acc.id, &[mailbox("1", "Inbox", Some(MailboxRole::Inbox))]).unwrap();
+            store.save_page(acc.id, "1", &page(0, vec![email("e1", "t1", "1", Some("Hallo"))])).unwrap();
+            store.set_sync_state(acc.id, "Email", Some("s1")).unwrap();
+            store.set_sync_state(acc.id, "x:EncryptionAtRest", Some("key")).unwrap();
+        }
+        store.clear_server_cache(a.id).unwrap();
+
+        assert_eq!(store.account(a.id).unwrap().unwrap(), a);
+        assert!(store.mailboxes(a.id).unwrap().is_empty());
+        assert!(store.listing(a.id, "1", 10).unwrap().is_empty());
+        assert_eq!(store.sync_state(a.id, "Email").unwrap(), None);
+        assert_eq!(store.sync_state(a.id, "x:EncryptionAtRest").unwrap().as_deref(), Some("key"));
+        // The other account keeps everything.
+        assert_eq!(store.mailboxes(b.id).unwrap().len(), 1);
+        assert_eq!(store.listing(b.id, "1", 10).unwrap().len(), 1);
+        assert_eq!(store.sync_state(b.id, "Email").unwrap().as_deref(), Some("s1"));
     }
 
     #[test]

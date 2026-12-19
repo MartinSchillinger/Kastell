@@ -74,6 +74,9 @@ impl AccountPage {
         if account.is_shared() {
             return vec![AccountPage::Assistants, AccountPage::Account];
         }
+        if !account.has_mail() {
+            return vec![AccountPage::Connection, AccountPage::Assistants, AccountPage::Account];
+        }
         let features = account.features();
         Self::ALL
             .into_iter()
@@ -206,8 +209,13 @@ impl AccountSettingsView {
             }
             AccountPage::Connection if self.connection.is_none() => {
                 let view = cx.new(|cx| ConnectionView::new(account, window, cx));
-                let subscription = cx.subscribe(&view, |this, _, AccountChanged(account), cx| {
+                let subscription = cx.subscribe_in(&view, window, |this, _, AccountChanged(account), window, cx| {
+                    let switched =
+                        std::mem::discriminant(&account.server) != std::mem::discriminant(&this.account.server);
                     this.account = account.clone();
+                    if switched {
+                        this.protocol_switched(window, cx);
+                    }
                     cx.emit(SettingsEvent::AccountChanged(Box::new(account.clone())));
                 });
                 self.connection = Some((view, subscription));
@@ -223,6 +231,23 @@ impl AccountSettingsView {
             }
             _ => {}
         }
+    }
+
+    /// The account moved to another protocol: the pages that asked the old
+    /// one load again when shown.
+    fn protocol_switched(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.vacation = None;
+        self.filters = None;
+        self.encryption = None;
+        self.security = None;
+        self.quotas = None;
+        self.storage_encryption = None;
+        self.rows.clear();
+        self.loading = true;
+        self.error = None;
+        self.load(window, cx);
+        self.load_quotas(window, cx);
+        cx.notify();
     }
 
     pub fn connection_view(&self) -> Option<&Entity<ConnectionView>> {

@@ -296,11 +296,36 @@ impl FilterSource for Sieve {
     }
 }
 
+/// Accounts without mail have no filter rules or vacation reply.
+struct NoFilters;
+
+fn no_filters<T: Send + 'static>() -> BoxFuture<'static, Result<T>> {
+    Box::pin(async { Err(Error::MissingCapability("filters".into())) })
+}
+
+impl FilterSource for NoFilters {
+    fn filters<'a>(&'a self, _: &'a Kastell, _: &'a Account) -> BoxFuture<'a, Result<Filters>> {
+        no_filters()
+    }
+
+    fn save_filters<'a>(&'a self, _: &'a Kastell, _: &'a Account, _: &'a [Rule]) -> BoxFuture<'a, Result<()>> {
+        no_filters()
+    }
+
+    fn vacation<'a>(&'a self, _: &'a Kastell, _: &'a Account) -> BoxFuture<'a, Result<Vacation>> {
+        no_filters()
+    }
+
+    fn save_vacation<'a>(&'a self, _: &'a Kastell, _: &'a Account, _: &'a Vacation) -> BoxFuture<'a, Result<()>> {
+        no_filters()
+    }
+}
+
 /// Where the account's calendars are.
 pub(super) fn calendar_source(account: &Account) -> &'static dyn CalendarSource {
     match account.server {
         Server::Jmap { .. } => &Jmap,
-        Server::Imap(_) => &Dav,
+        Server::Imap(_) | Server::Dav(_) => &Dav,
     }
 }
 
@@ -308,7 +333,7 @@ pub(super) fn calendar_source(account: &Account) -> &'static dyn CalendarSource 
 pub(super) fn contact_source(account: &Account) -> &'static dyn ContactSource {
     match account.server {
         Server::Jmap { .. } => &Jmap,
-        Server::Imap(_) => &Dav,
+        Server::Imap(_) | Server::Dav(_) => &Dav,
     }
 }
 
@@ -317,5 +342,6 @@ pub(super) fn filter_source(account: &Account) -> &'static dyn FilterSource {
     match account.server {
         Server::Jmap { .. } => &Jmap,
         Server::Imap(_) => &Sieve,
+        Server::Dav(_) => &NoFilters,
     }
 }

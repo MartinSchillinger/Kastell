@@ -275,9 +275,14 @@ impl DavClient {
         if start.path() != "/" {
             candidates.insert(0, start.clone());
         }
+        let mut refused = false;
         for candidate in candidates {
-            let Ok((responses, _)) = self.multistatus("PROPFIND", &candidate, "0", body.clone()).await else {
-                continue;
+            let (responses, _) = match self.multistatus("PROPFIND", &candidate, "0", body.clone()).await {
+                Ok(found) => found,
+                Err(error) => {
+                    refused |= matches!(error, Error::Unauthorized);
+                    continue;
+                }
             };
             let Some(response) = responses.first() else { continue };
             if let Some(home) = response.href_in(home_set) {
@@ -289,6 +294,10 @@ impl DavClient {
             if let Some(home) = responses.first().and_then(|r| r.href_in(home_set)) {
                 return Ok(principal.join(home)?);
             }
+        }
+        // A refused sign-in is not a missing server.
+        if refused {
+            return Err(Error::Unauthorized);
         }
         Err(Error::ServerNotFound(format!("{} {}", start, kind.well_known())))
     }
