@@ -15,6 +15,11 @@
 //! (see [`crate::mail_settings`]): the table of large providers first
 //! (they have no JMAP), then the domain's autoconfig file, Thunderbird's
 //! provider database (which learns only the domain) and SRV records.
+//!
+//! [`Discoverer::survey`] asks all sources at once instead and reports
+//! everything: JMAP and IMAP side by side, the provider's own
+//! configuration file ([`crate::pacc`]), calendar, contacts and filter
+//! servers from DNS, and whether Google or Microsoft hosts the domain.
 
 use std::future::Future;
 
@@ -22,10 +27,11 @@ use hickory_resolver::TokioResolver;
 use hickory_resolver::proto::rr::{RData, RecordType};
 use url::Url;
 
-use crate::account::EmailAddress;
+use crate::account::{EmailAddress, Endpoint};
 use crate::jmap::{Session, capability};
 use crate::mail_settings::{self, ImapSettings};
 use crate::oauth::{self, ServerMetadata};
+use crate::pacc;
 use crate::{Error, Result};
 
 /// One target of an SRV record.
@@ -37,9 +43,19 @@ pub struct SrvTarget {
     pub host: String,
 }
 
-/// Looks up SRV records. Abstracted so tests do not need real DNS.
+/// Looks up DNS records. Abstracted so tests do not need real DNS.
 pub trait SrvResolver: Send + Sync {
     fn lookup_srv(&self, name: &str) -> impl Future<Output = Vec<SrvTarget>> + Send;
+
+    /// The mail exchangers of a domain, without the trailing dot.
+    fn lookup_mx(&self, _name: &str) -> impl Future<Output = Vec<String>> + Send {
+        async { Vec::new() }
+    }
+
+    /// The TXT records of a name, each one's strings joined.
+    fn lookup_txt(&self, _name: &str) -> impl Future<Output = Vec<String>> + Send {
+        async { Vec::new() }
+    }
 }
 
 /// Uses the operating system's DNS configuration.
@@ -69,6 +85,36 @@ impl SrvResolver for SystemResolver {
                     port: srv.port,
                     host: srv.target.to_utf8().trim_end_matches('.').to_owned(),
                 }),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn lookup_mx(&self, name: &str) -> Vec<String> {
+        let Ok(lookup) = self.0.lookup(name, RecordType::MX).await else {
+            return Vec::new();
+        };
+        lookup
+            .answers()
+            .iter()
+            .filter_map(|record| match &record.data {
+                RData::MX(mx) => Some(mx.exchange.to_utf8().trim_end_matches('.').to_ascii_lowercase()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    async fn lookup_txt(&self, name: &str) -> Vec<String> {
+        let Ok(lookup) = self.0.lookup(name, RecordType::TXT).await else {
+            return Vec::new();
+        };
+        lookup
+            .answers()
+            .iter()
+            .filter_map(|record| match &record.data {
+                RData::TXT(txt) => {
+                    Some(txt.txt_data.iter().map(|part| String::from_utf8_lossy(part)).collect::<String>())
+                }
                 _ => None,
             })
             .collect()
@@ -284,6 +330,298 @@ impl<R: SrvResolver> Discoverer<R> {
     }
 }
 
+/// How long one source of [`Discoverer::survey`] may take.
+const SOURCE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(8);
+
+/// The sources [`Discoverer::survey`] asks, for showing progress.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Probe {
+    /// The provider's configuration file (draft-ietf-mailmaint-pacc).
+    ProviderConfig,
+    /// A JMAP server (SRV, `/.well-known/jmap`).
+    Jmap,
+    /// IMAP and SMTP (autoconfig, Thunderbird's database, SRV).
+    Imap,
+    /// DNS: mail exchangers, calendar, contacts and filter servers.
+    Dns,
+}
+
+impl Probe {
+    pub const ALL: [Probe; 4] = [Probe::ProviderConfig, Probe::Jmap, Probe::Imap, Probe::Dns];
+}
+
+/// Who runs the mail of a domain, where it matters for signing in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Hosting {
+    /// Gmail or Google Workspace.
+    Google,
+    /// Outlook.com or Microsoft 365: only Microsoft's own sign-in works.
+    Microsoft,
+}
+
+/// Everything [`Discoverer::survey`] found for an address.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct ServiceReport {
+    pub jmap: Option<Discovery>,
+    pub imap: Option<ImapSettings>,
+    /// POP3 is offered, which Kastell does not speak.
+    pub pop3: bool,
+    pub hosting: Option<Hosting>,
+    pub caldav: Option<Url>,
+    pub carddav: Option<Url>,
+    pub sieve: Option<Endpoint>,
+    /// The provider's own name, from its configuration file.
+    pub provider_name: Option<String>,
+}
+
+/// One way to connect an account, as the dialog shows it.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant, reason = "a handful per dialog")]
+pub enum Offer {
+    Jmap(Discovery),
+    Imap(ImapSettings),
+    /// Microsoft Graph. Not available yet.
+    Microsoft,
+    /// POP3. Not supported.
+    Pop3,
+}
+
+/// What an offer brings, for the ticks on its card.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Features {
+    pub mail: bool,
+    /// Changes arrive as they happen (JMAP push; IMAP IDLE only for the inbox).
+    pub push: bool,
+    pub calendars: bool,
+    pub contacts: bool,
+    pub filters: bool,
+    /// Sending can be undone even when Kastell is closed.
+    pub server_undo_send: bool,
+    pub oauth: bool,
+}
+
+impl Offer {
+    /// Whether Kastell can set up an account with it today.
+    pub fn is_available(&self) -> bool {
+        matches!(self, Offer::Jmap(_) | Offer::Imap(_))
+    }
+
+    /// The host shown on the card.
+    pub fn host(&self) -> Option<&str> {
+        match self {
+            Offer::Jmap(discovery) => discovery.session_url.host_str(),
+            Offer::Imap(settings) => Some(settings.host()),
+            Offer::Microsoft | Offer::Pop3 => None,
+        }
+    }
+
+    /// The offer as the server the sign-in needs.
+    pub fn found(&self) -> Option<Found> {
+        match self {
+            Offer::Jmap(discovery) => Some(Found::Jmap(discovery.clone())),
+            Offer::Imap(settings) => Some(Found::Imap(settings.clone())),
+            Offer::Microsoft | Offer::Pop3 => None,
+        }
+    }
+
+    pub fn features(&self, report: &ServiceReport) -> Features {
+        match self {
+            Offer::Jmap(discovery) => {
+                let has = |capability: &str| discovery.capabilities.iter().any(|c| c == capability);
+                // A server that shows nothing before sign-in is taken at its
+                // word for mail only.
+                let known = !discovery.capabilities.is_empty();
+                Features {
+                    mail: true,
+                    push: true,
+                    calendars: has(capability::CALENDARS),
+                    contacts: has(capability::CONTACTS),
+                    filters: has(capability::SIEVE) || has(capability::VACATION),
+                    server_undo_send: known && has(capability::SUBMISSION),
+                    oauth: discovery.prefers_oauth(),
+                }
+            }
+            Offer::Imap(_) => Features {
+                mail: true,
+                push: true,
+                calendars: report.caldav.is_some(),
+                contacts: report.carddav.is_some(),
+                filters: report.sieve.is_some(),
+                server_undo_send: false,
+                oauth: false,
+            },
+            Offer::Microsoft => Features {
+                mail: true,
+                push: false,
+                calendars: true,
+                contacts: true,
+                filters: false,
+                server_undo_send: false,
+                oauth: true,
+            },
+            Offer::Pop3 => Features { mail: true, ..Features::default() },
+        }
+    }
+}
+
+impl ServiceReport {
+    /// The ways to connect, best first: JMAP, then IMAP, then what
+    /// Kastell cannot do yet.
+    pub fn offers(&self) -> Vec<Offer> {
+        let mut offers = Vec::new();
+        if let Some(discovery) = &self.jmap {
+            offers.push(Offer::Jmap(discovery.clone()));
+        }
+        if let Some(settings) = &self.imap
+            && self.hosting != Some(Hosting::Microsoft)
+        {
+            offers.push(Offer::Imap(settings.clone()));
+        }
+        if self.hosting == Some(Hosting::Microsoft) {
+            offers.push(Offer::Microsoft);
+        }
+        if self.pop3 && self.imap.is_none() {
+            offers.push(Offer::Pop3);
+        }
+        offers
+    }
+
+    /// The offers Kastell can set up today.
+    pub fn available(&self) -> Vec<Offer> {
+        self.offers().into_iter().filter(Offer::is_available).collect()
+    }
+}
+
+/// Who hosts a domain's mail, judged by its mail exchangers.
+pub fn hosting_from_mx(exchangers: &[String]) -> Option<Hosting> {
+    exchangers.iter().find_map(|host| {
+        let host = host.trim_end_matches('.').to_ascii_lowercase();
+        if host.ends_with(".mail.protection.outlook.com") || host.ends_with(".outlook.com") {
+            Some(Hosting::Microsoft)
+        } else if host.ends_with(".google.com") || host.ends_with(".googlemail.com") {
+            Some(Hosting::Google)
+        } else {
+            None
+        }
+    })
+}
+
+/// Runs a source of the survey within its time limit.
+async fn within<T>(source: impl Future<Output = Option<T>>) -> Option<T> {
+    tokio::time::timeout(SOURCE_TIMEOUT, source).await.ok().flatten()
+}
+
+/// The well-known address of a CalDAV or CardDAV server from its SRV
+/// record (RFC 6764).
+fn dav_url(targets: Vec<SrvTarget>, service: &str) -> Option<Url> {
+    let target = sort_srv(targets).into_iter().next()?;
+    let authority = if target.port == 443 { target.host } else { format!("{}:{}", target.host, target.port) };
+    Url::parse(&format!("https://{authority}/.well-known/{service}")).ok()
+}
+
+impl<R: SrvResolver> Discoverer<R> {
+    /// Asks every source at once and reports all that was found: JMAP and
+    /// IMAP side by side, calendar, contacts and filter servers, and who
+    /// hosts the domain. `progress` hears about each source as it ends,
+    /// with whether it found something.
+    pub async fn survey(&self, email: &EmailAddress, progress: impl Fn(Probe, bool) + Send + Sync) -> ServiceReport {
+        let domain = email.domain();
+        if let Some(settings) = mail_settings::known_provider(email) {
+            let hosting = match (domain, settings.hint) {
+                ("gmail.com" | "googlemail.com", _) => Some(Hosting::Google),
+                (_, Some(mail_settings::ProviderHint::OAuthOnly)) => Some(Hosting::Microsoft),
+                _ => None,
+            };
+            for probe in Probe::ALL {
+                progress(probe, probe == Probe::Imap);
+            }
+            return ServiceReport { imap: Some(settings), hosting, ..ServiceReport::default() };
+        }
+        let pacc = within(async {
+            let found = self.provider_config(domain).await;
+            progress(Probe::ProviderConfig, found.is_some());
+            found
+        });
+        let jmap = within(async {
+            let found = self.discover(email).await.ok();
+            progress(Probe::Jmap, found.is_some());
+            found
+        });
+        let imap = within(async {
+            let found = self.imap_settings(email).await;
+            progress(Probe::Imap, found.is_some());
+            found
+        });
+        let dns = async {
+            let names = ["caldavs", "carddavs", "sieve"].map(|service| format!("_{service}._tcp.{domain}"));
+            let (mx, caldav, carddav, sieve) = futures_util::join!(
+                self.resolver.lookup_mx(domain),
+                self.resolver.lookup_srv(&names[0]),
+                self.resolver.lookup_srv(&names[1]),
+                self.resolver.lookup_srv(&names[2]),
+            );
+            let sieve = sort_srv(sieve).into_iter().next().map(|t| Endpoint {
+                host: t.host,
+                port: t.port,
+                security: crate::account::Security::StartTls,
+            });
+            let found = (hosting_from_mx(&mx), dav_url(caldav, "caldav"), dav_url(carddav, "carddav"), sieve);
+            progress(Probe::Dns, found.0.is_some() || found.1.is_some() || found.2.is_some() || found.3.is_some());
+            found
+        };
+        let (pacc, jmap, imap, (hosting, caldav, carddav, sieve)) = futures_util::join!(pacc, jmap, imap, dns);
+        let pacc = pacc.unwrap_or_default();
+        // The provider's own file names a JMAP server the usual places missed.
+        let jmap = match (jmap, &pacc.jmap) {
+            (Some(found), _) => Some(found),
+            (None, Some(url)) => tokio::time::timeout(SOURCE_TIMEOUT, self.probe(url)).await.ok().and_then(|r| r.ok()),
+            (None, None) => None,
+        };
+        let imap = match (&pacc.imap, &pacc.submission) {
+            (Some(imap), Some(smtp)) => Some(ImapSettings {
+                server: crate::account::MailServer::Imap { imap: imap.clone(), smtp: smtp.clone() },
+                username: email.to_string(),
+                hint: None,
+            }),
+            _ => imap,
+        };
+        let imap = match (imap, hosting) {
+            (None, Some(Hosting::Google)) => Some(mail_settings::google_hosted(email)),
+            (imap, _) => imap,
+        };
+        ServiceReport {
+            jmap,
+            imap,
+            pop3: pacc.pop3,
+            hosting,
+            caldav: pacc.caldav.or(caldav),
+            carddav: pacc.carddav.or(carddav),
+            sieve: pacc.sieve.or(sieve),
+            provider_name: pacc.provider_name,
+        }
+    }
+
+    /// The provider's configuration file, if it has one whose digest (if
+    /// published) matches.
+    pub async fn provider_config(&self, domain: &str) -> Option<pacc::Config> {
+        let fetch = async {
+            let response = self.http.get(pacc::config_url(domain)).header("Accept", "application/json").send().await.ok()?;
+            if !response.status().is_success() {
+                return None;
+            }
+            response.bytes().await.ok()
+        };
+        let name = pacc::digest_name(domain);
+        let (body, records) = futures_util::join!(fetch, self.resolver.lookup_txt(&name));
+        let body = body?;
+        if !pacc::digest_matches(&body, &records) {
+            tracing::warn!(domain, "provider configuration does not match its DNS digest; ignored");
+            return None;
+        }
+        pacc::parse(&body)
+    }
+}
+
 /// Parses user input for the manual server field: a full URL or a host name.
 pub fn parse_server_input(input: &str) -> Result<Url> {
     let input = input.trim();
@@ -416,5 +754,107 @@ mod tests {
         let discoverer = Discoverer::new(http, NoSrv);
         let email = EmailAddress::parse("someone@kastell.invalid").unwrap();
         assert!(matches!(discoverer.discover(&email).await, Err(Error::ServerNotFound(_))));
+    }
+
+    /// Answers MX and SRV lookups from a fixed table.
+    struct FakeDns {
+        mx: Vec<String>,
+        srv: Vec<(String, SrvTarget)>,
+    }
+
+    impl SrvResolver for FakeDns {
+        async fn lookup_srv(&self, name: &str) -> Vec<SrvTarget> {
+            self.srv.iter().filter(|(n, _)| n == name).map(|(_, t)| t.clone()).collect()
+        }
+
+        async fn lookup_mx(&self, _name: &str) -> Vec<String> {
+            self.mx.clone()
+        }
+    }
+
+    #[test]
+    fn mail_exchangers_tell_the_host() {
+        assert_eq!(
+            hosting_from_mx(&["firma-de01e.mail.protection.outlook.com.".into()]),
+            Some(Hosting::Microsoft)
+        );
+        assert_eq!(hosting_from_mx(&["ASPMX.L.GOOGLE.COM".into()]), Some(Hosting::Google));
+        assert_eq!(hosting_from_mx(&["mail.example.org".into()]), None);
+    }
+
+    fn jmap_discovery(capabilities: &[&str]) -> Discovery {
+        Discovery {
+            session_url: Url::parse("https://mail.example.org/.well-known/jmap").unwrap(),
+            capabilities: capabilities.iter().map(|c| (*c).to_owned()).collect(),
+            oauth: None,
+        }
+    }
+
+    #[test]
+    fn offers_put_jmap_first_and_list_what_cannot_be_used_yet() {
+        let email = EmailAddress::parse("ada@example.org").unwrap();
+        let imap = mail_settings::google_hosted(&email);
+        let report = ServiceReport {
+            jmap: Some(jmap_discovery(&[capability::CORE, capability::MAIL, capability::CALENDARS])),
+            imap: Some(imap.clone()),
+            caldav: Some(Url::parse("https://mail.example.org/.well-known/caldav").unwrap()),
+            ..ServiceReport::default()
+        };
+        let offers = report.offers();
+        assert!(matches!(offers.as_slice(), [Offer::Jmap(_), Offer::Imap(_)]));
+        let jmap = offers[0].features(&report);
+        assert!(jmap.calendars && !jmap.contacts && jmap.push);
+        let imap_features = offers[1].features(&report);
+        assert!(imap_features.calendars && !imap_features.contacts && !imap_features.filters);
+
+        // Microsoft only signs in through its own sign-in: IMAP is no way in.
+        let microsoft = ServiceReport { imap: Some(imap), hosting: Some(Hosting::Microsoft), ..ServiceReport::default() };
+        assert_eq!(microsoft.offers(), [Offer::Microsoft]);
+        assert!(microsoft.available().is_empty());
+
+        let pop3 = ServiceReport { pop3: true, ..ServiceReport::default() };
+        assert_eq!(pop3.offers(), [Offer::Pop3]);
+        assert!(!Offer::Pop3.is_available());
+    }
+
+    #[tokio::test]
+    async fn survey_reports_known_providers_at_once() {
+        let discoverer = Discoverer::new(reqwest::Client::new(), NoSrv);
+        let probes = std::sync::Mutex::new(Vec::new());
+        let email = EmailAddress::parse("ada@hotmail.de").unwrap();
+        let report = discoverer.survey(&email, |probe, found| probes.lock().unwrap().push((probe, found))).await;
+        assert_eq!(report.hosting, Some(Hosting::Microsoft));
+        assert_eq!(report.offers(), [Offer::Microsoft]);
+        assert_eq!(probes.lock().unwrap().len(), Probe::ALL.len(), "every source reports");
+
+        let gmail = discoverer.survey(&EmailAddress::parse("ada@gmail.com").unwrap(), |_, _| {}).await;
+        assert_eq!(gmail.hosting, Some(Hosting::Google));
+        assert!(matches!(gmail.available().as_slice(), [Offer::Imap(_)]));
+    }
+
+    #[tokio::test]
+    async fn survey_uses_dns_for_hosted_domains_and_extra_servers() {
+        let http = reqwest::Client::builder().timeout(std::time::Duration::from_secs(2)).build().unwrap();
+        let dns = FakeDns {
+            mx: vec!["aspmx.l.google.com".into()],
+            srv: vec![
+                ("_caldavs._tcp.kastell.invalid".into(), srv(0, 1, 443, "dav.kastell.invalid")),
+                ("_carddavs._tcp.kastell.invalid".into(), srv(0, 1, 8443, "dav.kastell.invalid")),
+                ("_sieve._tcp.kastell.invalid".into(), srv(0, 1, 4190, "mail.kastell.invalid")),
+            ],
+        };
+        let discoverer = Discoverer::new(http, dns);
+        let email = EmailAddress::parse("ada@kastell.invalid").unwrap();
+        let found = std::sync::Mutex::new(Vec::new());
+        let report = discoverer.survey(&email, |probe, hit| found.lock().unwrap().push((probe, hit))).await;
+        assert_eq!(report.hosting, Some(Hosting::Google));
+        assert_eq!(report.imap.as_ref().map(ImapSettings::host), Some("imap.gmail.com"));
+        assert!(report.jmap.is_none());
+        assert_eq!(report.caldav.unwrap().as_str(), "https://dav.kastell.invalid/.well-known/caldav");
+        assert_eq!(report.carddav.unwrap().as_str(), "https://dav.kastell.invalid:8443/.well-known/carddav");
+        assert_eq!(report.sieve.unwrap().port, 4190);
+        let found = found.lock().unwrap();
+        assert!(found.contains(&(Probe::Dns, true)));
+        assert!(found.contains(&(Probe::Jmap, false)));
     }
 }

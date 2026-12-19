@@ -74,6 +74,16 @@ pub fn known_provider(email: &EmailAddress) -> Option<ImapSettings> {
     })
 }
 
+/// Google's servers, for addresses at a domain whose mail Google hosts
+/// (Google Workspace). They take the same app passwords as Gmail.
+pub fn google_hosted(email: &EmailAddress) -> ImapSettings {
+    ImapSettings {
+        server: MailServer::Imap { imap: endpoint("imap.gmail.com", 993), smtp: endpoint("smtp.gmail.com", 465) },
+        username: email.to_string(),
+        hint: Some(ProviderHint::AppPassword),
+    }
+}
+
 /// One `<incomingServer>` or `<outgoingServer>` element.
 struct ServerEntry {
     kind: String,
