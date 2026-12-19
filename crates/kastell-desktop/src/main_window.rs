@@ -403,6 +403,15 @@ impl MainWindow {
         self.mail_view.as_ref().map(|(view, _)| view.clone())
     }
 
+    /// The contacts, when they are what the window shows and no contact
+    /// form is open.
+    fn shown_contacts(&self, cx: &App) -> Option<Entity<ContactsView>> {
+        if self.section != Section::Contacts || self.settings.is_some() {
+            return None;
+        }
+        self.contacts.as_ref().map(|(view, _)| view.clone()).filter(|view| view.read(cx).editor().is_none())
+    }
+
     fn on_mail_command(&mut self, cx: &mut Context<Self>, command: impl FnOnce(&mut MailView, &mut Context<MailView>)) {
         if let Some(view) = self.mail_for_command(cx) {
             view.update(cx, command);
@@ -427,14 +436,22 @@ impl MainWindow {
                 this.on_mail_command(cx, |v, cx| v.set_open_thread_keyword(keyword::SEEN, false, cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleFlag, _, cx| this.on_mail_command(cx, |v, cx| v.toggle_flag(cx))))
-            .on_action(cx.listener(|this, _: &SelectAll, _, cx| match this.shown_mail() {
-                Some(view) => view.update(cx, |v, cx| v.select_all(cx)),
-                None => cx.propagate(),
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                if let Some(view) = this.shown_mail() {
+                    view.update(cx, |v, cx| v.select_all(cx));
+                } else if let Some(view) = this.shown_contacts(cx) {
+                    view.update(cx, |v, cx| v.select_all(cx));
+                } else {
+                    cx.propagate();
+                }
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
-                match this.shown_mail().filter(|view| !view.read(cx).checked().is_empty()) {
-                    Some(view) => view.update(cx, |v, cx| v.clear_selection(cx)),
-                    None => cx.propagate(),
+                if let Some(view) = this.shown_mail().filter(|view| !view.read(cx).checked().is_empty()) {
+                    view.update(cx, |v, cx| v.clear_selection(cx));
+                } else if let Some(view) = this.shown_contacts(cx).filter(|view| !view.read(cx).checked().is_empty()) {
+                    view.update(cx, |v, cx| v.clear_selection(cx));
+                } else {
+                    cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &NextConversation, _, cx| {
