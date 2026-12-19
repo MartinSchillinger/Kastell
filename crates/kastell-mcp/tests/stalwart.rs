@@ -257,3 +257,76 @@ async fn plans_events_and_finds_contacts() {
     assert_eq!(contacts[0]["emails"], json!(["grace@example.org"]));
     core.delete_contact(&account, &contact.id).await.unwrap();
 }
+
+#[tokio::test]
+async fn reads_files_and_attaches_them_to_drafts() {
+    let Some((core, account)) = signed_in().await else { return };
+    let session = Session::start(core.clone(), Duration::from_secs(5)).await;
+    let email = account.email.to_string();
+    let tag = tag();
+    let folder_name = format!("MCP {tag}");
+    let folder = core.create_file_folder(&account, None, &folder_name).await.unwrap();
+    let on_exists = kastell_core::model::OnExists::Fail;
+    let text = format!("Angebot {tag}: 1200 Euro");
+    core.upload_file(&account, Some(&folder.id), "angebot.txt", text.clone().into_bytes(), on_exists).await.unwrap();
+    core.upload_file(&account, Some(&folder.id), "bild.png", vec![0x89, b'P', b'N', b'G', 0, 1, 2], on_exists)
+        .await
+        .unwrap();
+
+    // The top lists the folder; the folder by path lists its files.
+    let top = session.call("list_files", json!({ "account": email })).await.unwrap();
+    assert!(top["files"].as_array().unwrap().iter().any(|f| f["name"] == folder_name && f["kind"] == "folder"));
+    let listed = session.call("list_files", json!({ "account": email, "folder": folder_name })).await.unwrap();
+    let names: Vec<&str> = listed["files"].as_array().unwrap().iter().map(|f| f["name"].as_str().unwrap()).collect();
+    assert_eq!(names, ["angebot.txt", "bild.png"]);
+    assert_eq!(listed["files"][0]["folder"], folder_name.as_str());
+
+    // Text comes back as text, the picture only as what it is.
+    let path = format!("{folder_name}/angebot.txt");
+    let read = session.call("read_file", json!({ "account": email, "file": path })).await.unwrap();
+    assert_eq!(read["text"], text.as_str());
+    let picture = session.call("read_file", json!({ "account": email, "file": format!("{folder_name}/bild.png") }));
+    let picture = picture.await.unwrap();
+    assert!(picture["text"].is_null());
+    assert!(picture["note"].as_str().unwrap().contains("image/png"), "{picture}");
+    let error = session.call("read_file", json!({ "account": email, "file": "nope/nothing.txt" })).await.unwrap_err();
+    assert!(error.contains("no file"), "{error}");
+
+    // The server finds it by its content.
+    let mut found = false;
+    for _ in 0..40 {
+        let hits = session.call("search_files", json!({ "account": email, "query": tag })).await.unwrap();
+        if hits["files"].as_array().unwrap().iter().any(|f| f["name"] == "angebot.txt") {
+            found = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    assert!(found, "search_files finds the file by its content");
+
+    // Attaching needs draft access.
+    let error =
+        session.call("attach_file", json!({ "account": email, "draft_id": "x", "file": path })).await.unwrap_err();
+    assert!(error.contains("read-only"), "{error}");
+    core.set_mcp_access(account.id, Access::Draft).unwrap();
+    let subject = format!("Angebot {tag}");
+    let created = session
+        .call("create_draft", json!({ "account": email, "to": email, "subject": subject, "body": "Anbei" }))
+        .await
+        .unwrap();
+    let attached = session
+        .call("attach_file", json!({ "account": email, "draft_id": created["draft_id"], "file": path }))
+        .await
+        .unwrap();
+    assert_eq!(attached["subject"], subject.as_str());
+    let draft_id = attached["draft_id"].as_str().unwrap().to_owned();
+    let draft = core.email(&account, &draft_id).await.unwrap().expect("the new draft");
+    let names: Vec<_> = draft.attachments.iter().filter_map(|a| a.name.clone()).collect();
+    assert_eq!(names, ["angebot.txt"]);
+    let drafts = session.call("list_messages", json!({ "account": email, "mailbox": "drafts", "limit": 100 })).await;
+    let count = subjects(&drafts.unwrap()).iter().filter(|s| **s == subject).count();
+    assert_eq!(count, 1, "the old draft is replaced");
+
+    core.discard_draft(&account, &draft_id).await.unwrap();
+    core.delete_files(&account, std::slice::from_ref(&folder.id)).await.unwrap();
+}

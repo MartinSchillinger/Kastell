@@ -845,7 +845,10 @@ fn sets_assistant_access_per_account(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find("mcp-settings").label(), Some("Zugriff für Assistenten"));
         let description = window.find("mcp-access-description");
-        assert_eq!(description.label(), Some("Assistenten dürfen Nachrichten, Termine und Kontakte lesen und suchen."));
+        assert_eq!(
+            description.label(),
+            Some("Assistenten dürfen Nachrichten, Termine, Kontakte und Dateien lesen und suchen.")
+        );
         assert!(window.find("mcp-config").label().is_some_and(|c| c.contains("kastell-mcp")));
         window.click("mcp-access-draft", cx);
         window.render_frame(cx);
