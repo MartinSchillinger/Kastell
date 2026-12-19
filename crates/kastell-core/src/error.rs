@@ -75,6 +75,11 @@ pub enum Error {
     #[error("CalDAV/CardDAV error: {0}")]
     Dav(String),
 
+    /// A folder of the file storage already holds a file or folder of
+    /// this name.
+    #[error("there is already a file named {name} here")]
+    FileExists { name: String, existing_id: String },
+
     /// Passwords and tokens only go over encrypted connections.
     #[error("refusing to send credentials over an unencrypted connection to {0}")]
     Insecure(String),

@@ -7,6 +7,7 @@
 mod calendar;
 mod client;
 mod contact;
+mod files;
 mod filters;
 mod invitation;
 mod push;
@@ -19,6 +20,7 @@ pub use crate::model::{NEARLY_FULL, Quota};
 pub(crate) use client::require_secure;
 pub use client::{Credentials, EmailChanges, JmapClient, MethodCall, MethodResponse};
 pub use contact::{address_book_rights, read_address_book_rights};
+pub use files::FileChanges;
 pub use push::{PushTransport, SseEvent, SseParser, StateChange};
 pub use security::{AppPassword, NewAppPassword};
 pub use session::{Session, SessionAccount};

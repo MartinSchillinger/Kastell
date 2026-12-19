@@ -42,6 +42,8 @@ pub struct Capabilities {
     pub calendars: bool,
     /// Address books are available.
     pub contacts: bool,
+    /// The server keeps files and folders for the account (JMAP FileNode).
+    pub files: bool,
 }
 
 /// The mail operations of one connected account.

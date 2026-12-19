@@ -157,6 +157,16 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account_id, id)
     );
 ",
+    // The folders and files of the account's file storage (JMAP FileNode),
+    // without their content.
+    "
+    CREATE TABLE files (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        id         TEXT NOT NULL,
+        data       TEXT NOT NULL,
+        PRIMARY KEY (account_id, id)
+    );
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -730,6 +740,58 @@ impl Store {
             "DELETE FROM local_identities WHERE account_id = ?1 AND id = ?2",
             params![account.to_string(), id],
         )?;
+        Ok(())
+    }
+}
+
+/// The file storage cache: names, folders and sizes, not the content.
+impl Store {
+    pub fn files(&self, account: AccountId) -> Result<Vec<crate::model::FileNode>> {
+        let mut stmt = self.conn.prepare("SELECT data FROM files WHERE account_id = ?1")?;
+        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
+        let mut files = Vec::new();
+        for data in rows {
+            files.push(serde_json::from_str(&data?)?);
+        }
+        Ok(files)
+    }
+
+    /// Replaces all cached nodes of an account.
+    pub fn replace_files(&self, account: AccountId, files: &[crate::model::FileNode]) -> Result<()> {
+        let tx = self.write()?;
+        tx.execute("DELETE FROM files WHERE account_id = ?1", [account.to_string()])?;
+        Self::insert_files(&tx, account, files)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Adds or updates nodes and forgets others, as changes report them.
+    pub fn update_files(
+        &self,
+        account: AccountId,
+        changed: &[crate::model::FileNode],
+        destroyed: &[String],
+    ) -> Result<()> {
+        let tx = self.write()?;
+        Self::insert_files(&tx, account, changed)?;
+        {
+            let mut delete = tx.prepare("DELETE FROM files WHERE account_id = ?1 AND id = ?2")?;
+            for id in destroyed {
+                delete.execute(params![account.to_string(), id])?;
+            }
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    fn insert_files(tx: &Transaction<'_>, account: AccountId, files: &[crate::model::FileNode]) -> Result<()> {
+        let mut insert = tx.prepare(
+            "INSERT INTO files (account_id, id, data) VALUES (?1, ?2, ?3)
+             ON CONFLICT(account_id, id) DO UPDATE SET data = excluded.data",
+        )?;
+        for file in files {
+            insert.execute(params![account.to_string(), file.id, serde_json::to_string(file)?])?;
+        }
         Ok(())
     }
 }
@@ -1529,13 +1591,36 @@ mod tests {
             store
                 .conn
                 .execute_batch(
-                    "DROP TRIGGER emails_search_delete; DROP TABLE email_search; DROP TABLE local_identities;",
+                    "DROP TRIGGER emails_search_delete; DROP TABLE email_search; DROP TABLE local_identities;
+                     DROP TABLE files;",
                 )
                 .unwrap();
             store.conn.pragma_update(None, "user_version", 10).unwrap();
         }
         let store = Store::open(&path).unwrap();
         assert_eq!(found(&store, "erklärung", None), ["1"]);
+    }
+
+    #[test]
+    fn caches_files_per_account() {
+        use crate::model::{FileKind, FileNode};
+        let store = Store::open_in_memory().unwrap();
+        let (a, b) = (account("a@example.org"), account("b@example.org"));
+        store.save_account(&a).unwrap();
+        store.save_account(&b).unwrap();
+        let node = |id: &str, name: &str| FileNode {
+            id: id.into(),
+            kind: FileKind::File,
+            name: name.into(),
+            ..FileNode::default()
+        };
+        store.replace_files(a.id, &[node("1", "a.txt"), node("2", "b.txt")]).unwrap();
+        store.replace_files(b.id, &[node("1", "other.txt")]).unwrap();
+        store.update_files(a.id, &[node("2", "B.txt"), node("3", "c.txt")], &["1".into()]).unwrap();
+        let mut names: Vec<_> = store.files(a.id).unwrap().into_iter().map(|f| f.name).collect();
+        names.sort();
+        assert_eq!(names, ["B.txt", "c.txt"]);
+        assert_eq!(store.files(b.id).unwrap().len(), 1);
     }
 
     #[test]

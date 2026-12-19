@@ -138,6 +138,7 @@ mod calendar;
 mod contacts;
 mod crypto;
 mod dav;
+mod files;
 mod filters;
 mod mail;
 mod mcp;

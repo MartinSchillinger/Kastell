@@ -27,6 +27,7 @@ impl MailBackend for JmapClient {
             vacation: session.has_capability(capability::VACATION),
             calendars: session.has_capability(capability::CALENDARS),
             contacts: session.has_capability(capability::CONTACTS),
+            files: session.has_capability(capability::FILENODE),
         }
     }
 
@@ -253,6 +254,7 @@ mod tests {
                 vacation: false,
                 calendars: true,
                 contacts: false,
+                files: false,
             }
         );
     }

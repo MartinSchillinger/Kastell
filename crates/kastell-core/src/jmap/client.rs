@@ -105,6 +105,8 @@ struct Response {
 pub(super) struct GetResponse<T> {
     #[serde(default = "Vec::new")]
     pub(super) list: Vec<T>,
+    #[serde(default)]
+    pub(super) state: String,
 }
 
 /// Changes to emails since a known state.
