@@ -127,9 +127,8 @@ async fn wrong_password_is_rejected() {
     let Some(server) = server() else { return };
     let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
     let email = EmailAddress::parse(&server.email).unwrap();
-    let result = kastell
-        .add_password_account(email, server.session_url.clone(), server.email.clone(), "wrong-password".into())
-        .await;
+    let wrong = uuid::Uuid::new_v4().to_string();
+    let result = kastell.add_password_account(email, server.session_url.clone(), server.email.clone(), wrong).await;
     assert!(matches!(result, Err(Error::Unauthorized)), "got {result:?}");
     assert!(kastell.accounts().unwrap().is_empty());
 }
