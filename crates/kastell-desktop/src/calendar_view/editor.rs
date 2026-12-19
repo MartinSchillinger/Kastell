@@ -1,6 +1,7 @@
 //! Creating and editing events.
 
 use super::*;
+use crate::state::CoreTask;
 
 impl CalendarView {
     pub(super) fn open_editor(
@@ -167,13 +168,10 @@ impl CalendarView {
         let Some(account) = self.source(editor.account).map(|s| s.account.clone()) else { return };
         self.busy = true;
         self.error = None;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account_id = account.id;
-        let task = state.run(async move { core.save_event_in(&account, &owner, existing.as_ref(), &draft).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.save_event_in(&account, &owner, existing.as_ref(), &draft).await },
+            move |this, result, cx| {
                 this.busy = false;
                 match result {
                     Ok(event) => {
@@ -189,10 +187,8 @@ impl CalendarView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 
@@ -212,32 +208,27 @@ impl CalendarView {
         self.busy = true;
         self.confirm_delete = false;
         let account_id = account.id;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
-        let task = state.run({
+        let work = {
             let (id, owner) = (id.clone(), owner.clone());
-            async move { core.delete_event_in(&account, &owner, &id).await }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                this.busy = false;
-                match result {
-                    Ok(()) => {
-                        if let Some(source) = this.source_mut(account_id) {
-                            source.events.retain(|e| e.owner != owner || e.id != id);
-                        }
-                        this.editor = None;
+            move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
+                core.delete_event_in(&account, &owner, &id).await
+            }
+        };
+        cx.core_task(work, move |this, result, cx| {
+            this.busy = false;
+            match result {
+                Ok(()) => {
+                    if let Some(source) = this.source_mut(account_id) {
+                        source.events.retain(|e| e.owner != owner || e.id != id);
                     }
-                    Err(error) => {
-                        toast::failed("calendar-error-delete", &error, cx);
-                    }
+                    this.editor = None;
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                Err(error) => {
+                    toast::failed("calendar-error-delete", &error, cx);
+                }
+            }
+            cx.notify();
+        });
         cx.notify();
     }
 

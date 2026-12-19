@@ -26,7 +26,7 @@ use crate::a11y::Pressable;
 use crate::calendar_view::{owned_key, split_key};
 use crate::i18n::{t, t_args};
 use crate::main_window::avatar;
-use crate::state::AppState;
+use crate::state::{AppState, CoreTask};
 use crate::theme;
 use crate::toast;
 
@@ -280,13 +280,10 @@ impl ContactsView {
 
     /// Fetches what changed on the server.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.sync_contacts(&account).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.sync_contacts(&account).await },
+            move |this, result, cx| {
                 this.loading = false;
                 match result {
                     Ok(_) => this.reload_cached(cx),
@@ -295,10 +292,8 @@ impl ContactsView {
                         cx.notify();
                     }
                 }
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
@@ -433,19 +428,16 @@ impl ContactsView {
         let id = editor.id.clone();
         self.busy = true;
         self.error = None;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move {
-            let (owner, id) = id.as_deref().map_or(("", None), |key| {
-                let (owner, id) = split_key(key);
-                (owner, Some(id))
-            });
-            core.save_contact_in(&account, owner, id, &draft).await
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move {
+                let (owner, id) = id.as_deref().map_or(("", None), |key| {
+                    let (owner, id) = split_key(key);
+                    (owner, Some(id))
+                });
+                core.save_contact_in(&account, owner, id, &draft).await
+            },
+            move |this, result, cx| {
                 this.busy = false;
                 match result {
                     Ok(contact) => {
@@ -459,10 +451,8 @@ impl ContactsView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 
@@ -561,21 +551,18 @@ impl ContactsView {
         }
         self.busy = true;
         self.confirm_delete = false;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move {
-            let mut results = Vec::new();
-            for key in keys {
-                let (owner, id) = split_key(&key);
-                let result = core.delete_contact_in(&account, owner, id).await;
-                results.push((key, result));
-            }
-            results
-        });
-        cx.spawn(async move |this, cx| {
-            let results = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move {
+                let mut results = Vec::new();
+                for key in keys {
+                    let (owner, id) = split_key(&key);
+                    let result = core.delete_contact_in(&account, owner, id).await;
+                    results.push((key, result));
+                }
+                results
+            },
+            move |this, results, cx| {
                 this.busy = false;
                 let mut failure = None;
                 for (key, result) in results {
@@ -597,10 +584,8 @@ impl ContactsView {
                     this.selected = this.contacts.first().map(contact_key);
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 
@@ -616,36 +601,29 @@ impl ContactsView {
         }
         self.busy = true;
         self.confirm_delete = false;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run({
+        let work = {
             let id = id.clone();
-            async move {
+            move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
                 let (owner, id) = split_key(&id);
                 core.delete_contact_in(&account, owner, id).await
             }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                this.busy = false;
-                match result {
-                    Ok(()) => {
-                        let index = this.contacts.iter().position(|c| contact_key(c) == id).unwrap_or(0);
-                        this.contacts.retain(|c| contact_key(c) != id);
-                        this.selected =
-                            this.contacts.get(index.min(this.contacts.len().saturating_sub(1))).map(contact_key);
-                    }
-                    Err(error) => {
-                        toast::failed("contacts-error-delete", &error, cx);
-                    }
+        };
+        cx.core_task(work, move |this, result, cx| {
+            this.busy = false;
+            match result {
+                Ok(()) => {
+                    let index = this.contacts.iter().position(|c| contact_key(c) == id).unwrap_or(0);
+                    this.contacts.retain(|c| contact_key(c) != id);
+                    this.selected =
+                        this.contacts.get(index.min(this.contacts.len().saturating_sub(1))).map(contact_key);
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                Err(error) => {
+                    toast::failed("contacts-error-delete", &error, cx);
+                }
+            }
+            cx.notify();
+        });
         cx.notify();
     }
 

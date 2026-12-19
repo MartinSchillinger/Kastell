@@ -2,6 +2,7 @@
 //! favorites, and the folder dialogs.
 
 use super::*;
+use crate::state::CoreTask;
 
 impl MainWindow {
     /// The narrow bar on the far left: the app's sections and the settings.
@@ -474,11 +475,9 @@ impl MainWindow {
         dialog.busy = true;
         dialog.error = None;
         let action = dialog.action.clone();
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
-        let task = state.run({
+        let work = {
             let (account, action) = (account.clone(), action.clone());
-            async move {
+            move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
                 match &action {
                     FolderAction::Create { parent } => {
                         core.create_mailbox(&account, &name, parent.as_deref()).await.map(|(_, list)| list)
@@ -487,34 +486,29 @@ impl MainWindow {
                     FolderAction::Delete { id, .. } => core.delete_mailbox(&account, id).await,
                 }
             }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(mailboxes) => {
-                        this.folder_dialog = None;
-                        this.mailboxes_changed(account.id, mailboxes, cx);
-                        if let FolderAction::Delete { id, .. } = &action
-                            && this.selected.as_ref().is_some_and(|(a, m)| *a == account.id && m == id)
-                        {
-                            // The open folder is gone: the mail view opens the inbox.
-                            this.mail_view = None;
-                            this.selected = Some((account.id, String::new()));
-                        }
-                    }
-                    Err(error) => {
-                        if let Some(dialog) = &mut this.folder_dialog {
-                            dialog.busy = false;
-                            dialog.error = Some(toast::load_failed(&error, cx));
-                        }
+        };
+        cx.core_task(work, move |this, result, cx| {
+            match result {
+                Ok(mailboxes) => {
+                    this.folder_dialog = None;
+                    this.mailboxes_changed(account.id, mailboxes, cx);
+                    if let FolderAction::Delete { id, .. } = &action
+                        && this.selected.as_ref().is_some_and(|(a, m)| *a == account.id && m == id)
+                    {
+                        // The open folder is gone: the mail view opens the inbox.
+                        this.mail_view = None;
+                        this.selected = Some((account.id, String::new()));
                     }
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+                Err(error) => {
+                    if let Some(dialog) = &mut this.folder_dialog {
+                        dialog.busy = false;
+                        dialog.error = Some(toast::load_failed(&error, cx));
+                    }
+                }
+            }
+            cx.notify();
+        });
         cx.notify();
     }
 
@@ -537,26 +531,21 @@ impl MainWindow {
         let Some(account) = self.accounts.iter().find(|e| e.account.id == account).map(|e| e.account.clone()) else {
             return;
         };
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
-        let task = state.run({
+        let work = {
             let account = account.clone();
-            async move { core.mark_mailbox_read(&account, &mailbox).await }
+            move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
+                core.mark_mailbox_read(&account, &mailbox).await
+            }
+        };
+        cx.core_task(work, move |this, result, cx| {
+            if let Err(error) = result {
+                tracing::warn!(%error, "could not mark the folder as read");
+            }
+            this.request_sync(account.id, SyncPart::Mail, cx);
+            if this.selected.as_ref().is_some_and(|(selected, _)| *selected == account.id) {
+                this.refresh_mail_view(cx);
+            }
         });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                if let Err(error) = result {
-                    tracing::warn!(%error, "could not mark the folder as read");
-                }
-                this.request_sync(account.id, SyncPart::Mail, cx);
-                if this.selected.as_ref().is_some_and(|(selected, _)| *selected == account.id) {
-                    this.refresh_mail_view(cx);
-                }
-            })
-            .ok();
-        })
-        .detach();
     }
 
     pub(super) fn render_folder_dialog(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

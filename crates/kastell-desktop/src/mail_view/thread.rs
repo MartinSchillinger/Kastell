@@ -2,6 +2,7 @@
 //! invitations and protected content.
 
 use super::*;
+use crate::state::CoreTask;
 
 impl MailView {
     pub(super) fn render_toolbar(&self, thread: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
@@ -211,18 +212,15 @@ impl MailView {
         let Some(invitation) = thread.invitations.get(&email.id).cloned() else { return };
         let (id, thread_id) = (email.id.clone(), thread.thread_id.clone());
         thread.answering = Some(id.clone());
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move {
-            match reply {
-                Some(reply) => core.answer_invitation(&account, &invitation, reply).await,
-                None => core.remove_cancelled_meeting(&account, &invitation).await,
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move {
+                match reply {
+                    Some(reply) => core.answer_invitation(&account, &invitation, reply).await,
+                    None => core.remove_cancelled_meeting(&account, &invitation).await,
+                }
+            },
+            move |this, result, cx| {
                 let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) else { return };
                 thread.answering = None;
                 match result {
@@ -234,10 +232,8 @@ impl MailView {
                     Err(error) => toast::core_error("answer invitation", &error, cx),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// How a message is protected, for the line above its text.
