@@ -6,6 +6,7 @@
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
+use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
@@ -32,8 +33,8 @@ use crate::toast;
 /// Requests for the main window.
 #[derive(Debug, Clone)]
 pub enum ContactsEvent {
-    /// Write a new message to this address.
-    Compose(Address),
+    /// Write a new message to these addresses.
+    Compose(Vec<Address>),
 }
 
 /// One email address or phone number row of the form.
@@ -98,6 +99,10 @@ pub struct ContactsView {
     sharing: Option<Sharing>,
     /// The key of the selected contact.
     selected: Option<String>,
+    /// The keys of the contacts chosen for an action on all of them.
+    checked: Vec<String>,
+    /// Where a range chosen with Shift starts.
+    anchor: Option<String>,
     editor: Option<Editor>,
     loading: bool,
     busy: bool,
@@ -142,6 +147,8 @@ impl ContactsView {
             account,
             loading: contacts.is_empty(),
             selected: contacts.first().map(contact_key),
+            checked: Vec::new(),
+            anchor: None,
             contacts,
             books,
             sharing: None,
@@ -246,6 +253,7 @@ impl ContactsView {
 
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected = Some(id.to_owned());
+        self.checked.clear();
         self.editor = None;
         self.confirm_delete = false;
         self.error = None;
@@ -399,6 +407,144 @@ impl ContactsView {
                     Err(error) => {
                         toast::failed("contacts-error-save", &error, cx);
                     }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// The keys of the contacts chosen for an action on all of them.
+    pub fn checked(&self) -> &[String] {
+        &self.checked
+    }
+
+    /// A click on a row: Shift chooses a range, Cmd/Ctrl adds or takes
+    /// out one contact, a plain click opens the contact.
+    pub fn click_row(&mut self, id: String, modifiers: gpui_kit::Modifiers, cx: &mut Context<Self>) {
+        if modifiers.shift {
+            self.select_range(id, cx);
+        } else if modifiers.secondary(cx) {
+            self.toggle_checked(id, cx);
+        } else {
+            self.checked.clear();
+            self.anchor = Some(id.clone());
+            self.select(&id, cx);
+        }
+    }
+
+    /// Adds a contact to the selection or takes it out. The open contact
+    /// joins the selection when it starts.
+    pub fn toggle_checked(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.checked.is_empty()
+            && let Some(open) = self.selected.clone().or_else(|| self.anchor.clone())
+            && open != id
+            && self.visible(cx).iter().any(|c| contact_key(c) == open)
+        {
+            self.checked.push(open);
+        }
+        if let Some(position) = self.checked.iter().position(|key| *key == id) {
+            self.checked.remove(position);
+        } else {
+            self.checked.push(id.clone());
+        }
+        self.anchor = Some(id);
+        self.confirm_delete = false;
+        cx.notify();
+    }
+
+    /// Chooses every listed contact from the last chosen one to this one.
+    pub fn select_range(&mut self, id: String, cx: &mut Context<Self>) {
+        let keys: Vec<String> = self.visible(cx).into_iter().map(contact_key).collect();
+        let start = self.anchor.clone().or_else(|| self.selected.clone());
+        let position = |key: &str| keys.iter().position(|k| k == key);
+        let (Some(from), Some(to)) = (start.as_deref().and_then(position), position(&id)) else {
+            return self.toggle_checked(id, cx);
+        };
+        let (low, high) = if from <= to { (from, to) } else { (to, from) };
+        self.checked = keys[low..=high].to_vec();
+        self.confirm_delete = false;
+        cx.notify();
+    }
+
+    /// Chooses every contact the search lists.
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.checked = self.visible(cx).into_iter().map(contact_key).collect();
+        self.confirm_delete = false;
+        cx.notify();
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.checked.clear();
+        self.confirm_delete = false;
+        cx.notify();
+    }
+
+    fn checked_contacts(&self) -> Vec<&Contact> {
+        self.contacts.iter().filter(|c| self.checked.contains(&contact_key(c))).collect()
+    }
+
+    /// The first address of each chosen contact that has one.
+    fn checked_addresses(&self) -> Vec<Address> {
+        self.checked_contacts()
+            .into_iter()
+            .filter_map(|contact| {
+                let email = contact.emails().into_iter().next()?;
+                let name = Some(contact.display_name()).filter(|n| !n.is_empty() && *n != email.address);
+                Some(Address { name, email: email.address })
+            })
+            .collect()
+    }
+
+    /// Deletes every chosen contact the user may change, one after the
+    /// other; those that fail stay chosen.
+    pub fn delete_checked(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let keys: Vec<String> =
+            self.checked_contacts().into_iter().filter(|c| self.may_edit(c)).map(contact_key).collect();
+        if keys.is_empty() {
+            return;
+        }
+        self.busy = true;
+        self.confirm_delete = false;
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let account = self.account.clone();
+        let task = state.run(async move {
+            let mut results = Vec::new();
+            for key in keys {
+                let (owner, id) = split_key(&key);
+                let result = core.delete_contact_in(&account, owner, id).await;
+                results.push((key, result));
+            }
+            results
+        });
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            this.update(cx, |this, cx| {
+                this.busy = false;
+                let mut failure = None;
+                for (key, result) in results {
+                    match result {
+                        Ok(()) => {
+                            this.contacts.retain(|c| contact_key(c) != key);
+                            this.checked.retain(|k| *k != key);
+                            if this.selected.as_deref() == Some(key.as_str()) {
+                                this.selected = None;
+                            }
+                        }
+                        Err(error) => failure = Some(error),
+                    }
+                }
+                if let Some(error) = failure {
+                    toast::failed("contacts-error-delete", &error, cx);
+                }
+                if this.selected.is_none() {
+                    this.selected = this.contacts.first().map(contact_key);
                 }
                 cx.notify();
             })
@@ -705,7 +851,9 @@ impl ContactsView {
         }
         for contact in visible {
             let id = contact_key(&contact);
-            let selected = self.selected.as_deref() == Some(id.as_str());
+            let is_checked = self.checked.contains(&id);
+            let selected =
+                if self.checked.is_empty() { self.selected.as_deref() == Some(id.as_str()) } else { is_checked };
             let name = contact.display_name();
             let name = if name.is_empty() { t(cx, "contacts-no-name").to_string() } else { name };
             let detail = contact
@@ -744,6 +892,16 @@ impl ContactsView {
                         )
                     })
                     .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
+                    .child({
+                        let id = id.clone();
+                        Checkbox::new(SharedString::from(format!("contact-check-{id}")))
+                            .accessibility_label(t_args(cx, "contacts-choose", &[("name", &name)]))
+                            .checked(is_checked)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.toggle_checked(id.clone(), cx);
+                            }))
+                    })
                     .child(avatar(&name, &contact.id, theme::AVATAR_SIZE, cx))
                     .child(
                         div()
@@ -753,7 +911,9 @@ impl ContactsView {
                             .child(div().font_weight(FontWeight::MEDIUM).truncate().child(name))
                             .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(detail)),
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| this.select(&id, cx))),
+                    .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                        this.click_row(id.clone(), event.modifiers(), cx)
+                    })),
             );
         }
         // The scrollbar shows where in the list the view is, as in the mail list.
@@ -893,7 +1053,9 @@ impl ContactsView {
                             .small()
                             .icon(Icon::new(IconName::SquarePen))
                             .label(t(cx, "contacts-write"))
-                            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ContactsEvent::Compose(address.clone())))),
+                            .on_click(
+                                cx.listener(move |_, _, _, cx| cx.emit(ContactsEvent::Compose(vec![address.clone()]))),
+                            ),
                     )
                     .into_any_element()
             })
@@ -1230,7 +1392,116 @@ impl ContactsView {
             .into_any_element()
     }
 
+    /// The panel in place of the card while contacts are chosen: how many,
+    /// and the actions for all of them.
+    fn render_selection(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let count = self.checked.len().to_string();
+        let title = t_args(cx, "contacts-selection-count", &[("count", &count)]);
+        let addresses = self.checked_addresses();
+        let deletable = self.checked_contacts().into_iter().filter(|c| self.may_edit(c)).count();
+        let all_listed = self.visible(cx).len();
+        let write = Button::new("contacts-selection-write")
+            .outline()
+            .icon(Icon::new(IconName::SquarePen))
+            .label(t(cx, "contacts-selection-write"))
+            .disabled(addresses.is_empty())
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ContactsEvent::Compose(addresses.clone()))));
+        let select_all = (self.checked.len() < all_listed).then(|| {
+            Button::new("contacts-selection-all")
+                .outline()
+                .icon(Icon::new(IconName::Check))
+                .label(t(cx, "contacts-selection-all"))
+                .on_click(cx.listener(|this, _, _, cx| this.select_all(cx)))
+        });
+        let delete = if self.confirm_delete {
+            let count = deletable.to_string();
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .justify_center()
+                .gap_2()
+                .child(div().text_sm().child(t_args(cx, "contacts-selection-delete-confirm", &[("count", &count)])))
+                .child(
+                    Button::new("contacts-selection-delete-confirm")
+                        .danger()
+                        .small()
+                        .label(t(cx, "contacts-selection-delete"))
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|this, _, _, cx| this.delete_checked(cx))),
+                )
+                .child(
+                    Button::new("contacts-selection-delete-cancel")
+                        .ghost()
+                        .small()
+                        .label(t(cx, "add-account-cancel"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.confirm_delete = false;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element()
+        } else {
+            Button::new("contacts-selection-delete")
+                .outline()
+                .icon(Icon::new(IconName::Trash))
+                .label(t(cx, if self.busy { "contacts-deleting" } else { "contacts-selection-delete" }))
+                .disabled(deletable == 0 || self.busy)
+                .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx)))
+                .into_any_element()
+        };
+        let names: Vec<String> =
+            self.checked_contacts().into_iter().map(|c| c.display_name()).filter(|n| !n.is_empty()).take(8).collect();
+        let more = self.checked.len().saturating_sub(names.len());
+        let mut summary = names.join(", ");
+        if more > 0 {
+            summary =
+                t_args(cx, "contacts-selection-more", &[("name", &summary), ("count", &more.to_string())]).to_string();
+        }
+        div()
+            .id("contacts-selection")
+            .role(Role::Group)
+            .test_support()
+            .aria_label(title.clone())
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_5()
+            .p_8()
+            .child(
+                div()
+                    .size(px(56.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(theme.secondary)
+                    .child(Icon::new(IconName::Users).large().text_color(theme.primary)),
+            )
+            .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
+            .when(!summary.is_empty(), |el| {
+                el.child(
+                    div().max_w(px(520.)).text_sm().text_center().text_color(theme.muted_foreground).child(summary),
+                )
+            })
+            .child(div().flex().flex_wrap().justify_center().gap_2().child(write).children(select_all).child(delete))
+            .child(
+                Button::new("contacts-selection-clear")
+                    .ghost()
+                    .small()
+                    .label(t(cx, "selection-clear"))
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
+            )
+            .into_any_element()
+    }
+
     fn render_detail(&self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.checked.is_empty() {
+            return self.render_selection(cx);
+        }
         if let Some(contact) = self.selected().cloned() {
             return self.render_card(&contact, cx);
         }

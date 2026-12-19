@@ -1156,7 +1156,7 @@ impl MainWindow {
             let view = cx.new(|cx| ContactsView::new(account, window, cx));
             let subscription =
                 cx.subscribe_in(&view, window, |this, _, event: &ContactsEvent, window, cx| match event {
-                    ContactsEvent::Compose(address) => this.compose(ComposeMode::To(vec![address.clone()]), window, cx),
+                    ContactsEvent::Compose(addresses) => this.compose(ComposeMode::To(addresses.clone()), window, cx),
                 });
             self.contacts = Some((view, subscription));
         }

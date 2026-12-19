@@ -1335,6 +1335,120 @@ fn manages_contacts_and_suggests_them_as_recipients(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.update(|cx| contacts(&main, cx).read(cx).contacts().iter().all(|c| c.id != id)));
 }
 
+/// Contacts: choose several with the checkboxes and Shift, write to all of
+/// them, delete them together.
+#[gpui_kit::test]
+fn chooses_several_contacts_and_acts_on_all(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let mut ids = Vec::new();
+    for name in ["Ada", "Bea", "Cleo"] {
+        let draft = kastell_core::jmap::ContactDraft {
+            given: name.into(),
+            surname: format!("Auswahl {tag}"),
+            emails: vec![kastell_core::jmap::ContactEmail {
+                address: format!("{}-{tag}@kastell.test", name.to_lowercase()),
+                label: kastell_core::jmap::Label::Home,
+            }],
+            ..Default::default()
+        };
+        let contact = futures_block_on(state.run({
+            let (core, account) = (state.core.clone(), account.clone());
+            async move { core.save_contact(&account, None, &draft).await }
+        }))
+        .unwrap();
+        ids.push(contact.id);
+    }
+    let (window, main) = open_main_window_with(cx, state);
+    let contacts = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).contacts_view().cloned().unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-contacts", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).contacts_view().is_some_and(|v| {
+                let v = v.read(cx);
+                !v.is_busy() && ids.iter().all(|id| v.contacts().iter().any(|c| &c.id == id))
+            })
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("contact-search", cx);
+        window.input(&format!("Auswahl {tag}"), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("contact-check-{}", ids[0])), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("contacts-selection").label(), Some("1 Kontakt ausgewählt"));
+        window.click(gpui_kit::SharedString::from(format!("contact-check-{}", ids[1])), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("contacts-selection").label(), Some("2 Kontakte ausgewählt"));
+        window.click("contacts-selection-all", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("contacts-selection").label(), Some("3 Kontakte ausgewählt"));
+        assert!(window.try_find("contacts-selection-all").is_none());
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(contacts(&main, cx).read(cx).checked().len(), 3));
+
+    // "Write to all" starts one message to every chosen contact.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("contacts-selection-write", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    cx.update(|cx| {
+        let draft = main.read(cx).compose_view().unwrap().read(cx).current_draft(cx);
+        assert_eq!(draft.to.len(), 3);
+        assert!(draft.to.iter().any(|a| a.email == format!("bea-{tag}@kastell.test")));
+    });
+
+    // A plain click opens one contact and ends the choice.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-discard", cx);
+        window.render_frame(cx);
+        window.click("nav-contacts", cx);
+        window.render_frame(cx);
+        window.click("contacts-selection-clear", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("contacts-selection").is_none());
+        window.click(gpui_kit::SharedString::from(format!("contact-{}", ids[0])), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("contact-card").is_some());
+    })
+    .unwrap();
+    // Shift chooses the range from the open contact.
+    cx.update(|cx| {
+        let view = contacts(&main, cx);
+        let last = view.read(cx).visible(cx).last().map(|c| c.id.clone()).unwrap();
+        let shift = gpui_kit::Modifiers { shift: true, ..Default::default() };
+        view.update(cx, |view, cx| view.click_row(last, shift, cx));
+        assert_eq!(view.read(cx).checked().len(), 3);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("contacts-selection-delete", cx);
+        window.render_frame(cx);
+        window.click("contacts-selection-delete-confirm", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = contacts(&main, cx);
+            let view = view.read(cx);
+            view.checked().is_empty() && view.contacts().iter().all(|c| !ids.contains(&c.id))
+        })
+    });
+}
+
 /// Calendar: create a weekly event, see it in the week, edit, delete.
 #[gpui_kit::test]
 fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {

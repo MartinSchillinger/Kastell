@@ -217,6 +217,20 @@ contacts-shared-by-read-only = From the address book of { $name }, view only
 contacts-error-empty = Please enter at least a name, an address or a number.
 contacts-error-save = Saving failed: { $details }
 contacts-error-delete = Deleting failed: { $details }
+contacts-choose = Choose { $name }
+contacts-deleting = Deleting …
+contacts-selection-count = { $count ->
+    [one] 1 contact chosen
+   *[other] { $count } contacts chosen
+}
+contacts-selection-more = { $name } and { $count } more
+contacts-selection-write = Write to all
+contacts-selection-all = Choose all
+contacts-selection-delete = Delete contacts
+contacts-selection-delete-confirm = { $count ->
+    [one] Delete 1 contact on the server too?
+   *[other] Delete { $count } contacts on the server too?
+}
 compose-suggestions = Suggestions from your contacts
 
 nav-calendar = Calendar
