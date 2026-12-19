@@ -1,0 +1,874 @@
+//! High-level operations the UI calls: add accounts, connect, sync.
+
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
+
+use url::Url;
+
+use crate::account::{Account, AccountId, AuthMethod, EmailAddress, ImapServers, Server};
+use crate::backend::imap::{ImapAuth, ImapBackend, ImapConfig};
+use crate::backend::{Capabilities, MailBackend};
+use crate::compose::{Attachment, Draft};
+use crate::crypto::keys::{Keyring, Source as KeySource, UnlockedKey};
+use crate::crypto::openpgp::Certificate;
+use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Envelope, Opened, Protection};
+use crate::crypto::smime::SmimeCertificate;
+use crate::discovery::Discovery;
+use crate::jmap::{AppPassword, Credentials, JmapClient, NewAppPassword, Quota, StorageEncryption, capability};
+use crate::model::{
+    Address, AddressBook, Calendar, CalendarChange, Contact, ContactDraft, Email, Event, EventDraft, Filters, Identity,
+    Invitation, Mailbox, MailboxRole, MailboxShare, Reply, Rule, SentMessage, ShareRights, Vacation,
+    default_address_book, default_calendar, keyword,
+};
+use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
+use crate::secrets::{SecretKind, SecretStore};
+use crate::store::{ListingEntry, Store};
+use crate::{Error, Result};
+
+/// Pauses between reconnects of the push connection.
+const PUSH_RETRY_MIN: std::time::Duration = std::time::Duration::from_secs(2);
+const PUSH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(300);
+
+/// Which of the account's own keys the server encrypts stored mail with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StorageKey {
+    OpenPgp,
+    Smime,
+}
+
+/// What [`Kastell::sync_changes`] found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SyncOutcome {
+    pub changed: Vec<String>,
+    /// New emails, as summaries, for notifications.
+    pub created: Vec<Email>,
+    pub destroyed: Vec<String>,
+    /// The cache could not be updated incrementally; reload listings.
+    pub reset: bool,
+}
+
+/// The sync state key of the contacts cache.
+const CONTACT_STATE: &str = "ContactCard";
+/// The sync state key of the calendar cache.
+const EVENT_STATE: &str = "CalendarEvent";
+
+/// How long Kastell waits for the browser sign-in to finish.
+const OAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
+
+/// The Kastell core service: one per app instance.
+pub struct Kastell {
+    http: reqwest::Client,
+    store: Mutex<Store>,
+    secrets: Arc<dyn SecretStore>,
+    /// Connected clients, so that not every operation fetches the session.
+    clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
+    /// The IMAP backends of IMAP accounts, each with its connection.
+    imap: Mutex<std::collections::HashMap<AccountId, Arc<ImapBackend>>>,
+    /// Accounts whose search index is being filled right now.
+    indexing: Mutex<std::collections::HashSet<AccountId>>,
+    /// One delta sync per account at a time, so that two callers (a push
+    /// and F5, say) do not both report the same new mail.
+    syncing: Mutex<std::collections::HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>,
+    /// Accept invalid TLS certificates on IMAP and SMTP connections. Only
+    /// for local test servers.
+    accept_invalid_certs: bool,
+    /// Tells [`Kastell::watch`] that an account's connection settings
+    /// changed, so it starts over with them.
+    restarts: tokio::sync::broadcast::Sender<AccountId>,
+}
+
+struct CachedClient {
+    client: JmapClient,
+    connected: std::time::Instant,
+    /// When the access token expires, for OAuth accounts.
+    expires: Option<SystemTime>,
+}
+
+/// New connection settings for an account, as typed in its settings. See
+/// [`Kastell::update_connection`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ConnectionChange {
+    /// The servers. Must speak the account's protocol; `None` keeps them.
+    pub server: Option<Server>,
+    /// The user name for password sign-in; ignored for OAuth.
+    pub username: String,
+    /// A new password; `None` keeps the stored one.
+    pub password: Option<String>,
+    pub extra: crate::account::ExtraServers,
+    /// A new SMTP password, where SMTP has a user name of its own; `None`
+    /// keeps the stored one.
+    pub smtp_password: Option<String>,
+    pub sync: crate::account::SyncSettings,
+}
+
+/// The id of the identity Kastell creates for the address of an IMAP
+/// account. It cannot be deleted.
+const LOCAL_DEFAULT_IDENTITY: &str = "imap";
+
+/// How far back the search index fetches message bodies for accounts
+/// whose server search is not used offline (IMAP).
+pub const SEARCH_INDEX_DAYS: i64 = 365;
+
+/// How long a fetched session is reused before it is fetched again.
+const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
+
+mod calendar;
+mod contacts;
+mod crypto;
+mod dav;
+mod filters;
+mod mail;
+mod mcp;
+mod security;
+mod sieve;
+
+impl Kastell {
+    pub fn new(http: reqwest::Client, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
+        Self {
+            http,
+            store: Mutex::new(store),
+            secrets,
+            clients: Mutex::new(Default::default()),
+            imap: Mutex::new(Default::default()),
+            indexing: Mutex::new(Default::default()),
+            syncing: Mutex::new(Default::default()),
+            accept_invalid_certs: false,
+            restarts: tokio::sync::broadcast::channel(16).0,
+        }
+    }
+
+    /// Accepts invalid TLS certificates on IMAP and SMTP connections, as
+    /// [`crate::http::HttpOptions`] does for HTTP. Only for test servers.
+    pub fn accepting_invalid_certs(mut self, accept: bool) -> Self {
+        self.accept_invalid_certs = accept;
+        self
+    }
+
+    pub fn http(&self) -> &reqwest::Client {
+        &self.http
+    }
+
+    fn store(&self) -> MutexGuard<'_, Store> {
+        self.store.lock().expect("store mutex poisoned")
+    }
+
+    pub fn accounts(&self) -> Result<Vec<Account>> {
+        self.store().accounts()
+    }
+
+    /// Signs in with a password, checks it against the server and saves the
+    /// account. Nothing is saved if the sign-in fails.
+    pub async fn add_password_account(
+        &self,
+        email: EmailAddress,
+        session_url: Url,
+        username: String,
+        password: String,
+    ) -> Result<Account> {
+        let credentials = Credentials::Basic { username: username.clone(), password: password.clone() };
+        let client = JmapClient::connect(self.http.clone(), &session_url, credentials).await?;
+        let account = Account::new(email, Server::Jmap { session_url }, AuthMethod::Password { username });
+        self.secrets.set(account.id, SecretKind::Password, &password)?;
+        if let Err(e) = self.save_new_account(&account, &client).await {
+            self.secrets.delete_all(account.id).ok();
+            return Err(e);
+        }
+        Ok(account)
+    }
+
+    /// Runs the OAuth flow in the browser and saves the account.
+    ///
+    /// `open_browser` is called with the URL the user must visit. The future
+    /// resolves once the browser has redirected back to Kastell.
+    pub async fn add_oauth_account(
+        &self,
+        email: EmailAddress,
+        discovery: &Discovery,
+        metadata: &ServerMetadata,
+        open_browser: impl FnOnce(&Url),
+    ) -> Result<Account> {
+        let redirect = LoopbackRedirect::bind().await?;
+        let client_id = match &metadata.registration_endpoint {
+            Some(endpoint) => {
+                oauth::register_client(&self.http, endpoint, redirect.redirect_uri(), &metadata.scopes()).await?
+            }
+            None => oauth::DEFAULT_CLIENT_ID.to_owned(),
+        };
+        let request =
+            oauth::authorization_request(metadata, &client_id, redirect.redirect_uri(), Some(&email.to_string()));
+        open_browser(&request.url);
+        let code = tokio::time::timeout(OAUTH_TIMEOUT, redirect.wait_for_code(&request.state))
+            .await
+            .map_err(|_| Error::OAuth("no sign-in within 10 minutes".into()))??;
+        let tokens = oauth::exchange_code(&self.http, &metadata.token_endpoint, &request, &code).await?;
+        self.finish_oauth_account(email, discovery.session_url.clone(), metadata, client_id, tokens).await
+    }
+
+    /// Saves an OAuth account once tokens are known. Split from
+    /// [`Self::add_oauth_account`] so it can be tested without a browser.
+    pub async fn finish_oauth_account(
+        &self,
+        email: EmailAddress,
+        session_url: Url,
+        metadata: &ServerMetadata,
+        client_id: String,
+        tokens: Tokens,
+    ) -> Result<Account> {
+        let credentials = Credentials::Bearer(tokens.access_token.clone());
+        let client = JmapClient::connect(self.http.clone(), &session_url, credentials).await?;
+        let account = Account::new(
+            email,
+            Server::Jmap { session_url },
+            AuthMethod::OAuth {
+                client_id,
+                token_endpoint: metadata.token_endpoint.clone(),
+                revocation_endpoint: metadata.revocation_endpoint.clone(),
+                client_secret: None,
+            },
+        );
+        self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
+        if let Err(e) = self.save_new_account(&account, &client).await {
+            self.secrets.delete_all(account.id).ok();
+            return Err(e);
+        }
+        Ok(account)
+    }
+
+    async fn save_new_account(&self, account: &Account, client: &JmapClient) -> Result<()> {
+        let mailboxes = client.mailboxes().await?;
+        let store = self.store();
+        store.save_account(account)?;
+        store.replace_mailboxes(account.id, &mailboxes)?;
+        Ok(())
+    }
+
+    /// Current credentials of an account. Refreshes OAuth tokens when needed
+    /// and stores the new ones.
+    pub async fn credentials(&self, account: &Account) -> Result<Credentials> {
+        Ok(self.credentials_until(account).await?.0)
+    }
+
+    /// Credentials and, for OAuth, when they expire.
+    async fn credentials_until(&self, account: &Account) -> Result<(Credentials, Option<SystemTime>)> {
+        match &account.auth {
+            AuthMethod::Password { username } => {
+                let password =
+                    self.secrets.get(account.sign_in_account(), SecretKind::Password)?.ok_or(Error::Unauthorized)?;
+                Ok((Credentials::Basic { username: username.clone(), password }, None))
+            }
+            AuthMethod::OAuth { .. } => {
+                self.oauth_credentials(account.sign_in_account(), &account.auth, SecretKind::OAuthTokens).await
+            }
+        }
+    }
+
+    /// A bearer token from the keychain entry `kind`, refreshed and stored
+    /// again shortly before it expires.
+    pub(crate) async fn oauth_credentials(
+        &self,
+        owner: AccountId,
+        auth: &AuthMethod,
+        kind: SecretKind,
+    ) -> Result<(Credentials, Option<SystemTime>)> {
+        let AuthMethod::OAuth { client_id, token_endpoint, client_secret, .. } = auth else {
+            return Err(Error::Unauthorized);
+        };
+        let stored = self.secrets.get(owner, kind)?.ok_or(Error::Unauthorized)?;
+        let mut tokens: Tokens = serde_json::from_str(&stored)?;
+        if tokens.needs_refresh(SystemTime::now()) {
+            let refresh_token = tokens.refresh_token.as_deref().ok_or(Error::Unauthorized)?;
+            tokens =
+                match oauth::refresh(&self.http, token_endpoint, client_id, client_secret.as_deref(), refresh_token)
+                    .await
+                {
+                    // A refresh token that was revoked or ran out: sign in again.
+                    Err(Error::OAuth(message)) if message.starts_with("invalid_grant") => {
+                        return Err(Error::Unauthorized);
+                    }
+                    other => other?,
+                };
+            self.secrets.set(owner, kind, &serde_json::to_string(&tokens)?)?;
+        }
+        let expires = tokens.expires_at.map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+        Ok((Credentials::Bearer(tokens.access_token), expires))
+    }
+
+    /// A connected client for the account. Sessions are reused for an hour,
+    /// and OAuth tokens are refreshed shortly before they expire.
+    pub async fn connect(&self, account: &Account) -> Result<JmapClient> {
+        if !account.is_jmap() {
+            return Err(Error::MissingCapability("JMAP".into()));
+        }
+        let soon = SystemTime::now() + std::time::Duration::from_secs(60);
+        if let Some(cached) = self.clients.lock().expect("clients mutex").get(&account.id)
+            && cached.connected.elapsed() < SESSION_TTL
+            && !cached.client.session_is_stale()
+            && cached.expires.is_none_or(|expires| soon < expires)
+        {
+            return Ok(cached.client.clone());
+        }
+        let (credentials, expires) = self.credentials_until(account).await?;
+        let client = JmapClient::connect(self.http.clone(), jmap_session(account)?, credentials).await?;
+        let client = match &account.shared {
+            Some(shared) => client.owned_by(&shared.account_id),
+            None => client,
+        };
+        let cached = CachedClient { client: client.clone(), connected: std::time::Instant::now(), expires };
+        self.clients.lock().expect("clients mutex").insert(account.id, cached);
+        Ok(client)
+    }
+
+    /// The mail backend of an account, connected. Every mail operation goes
+    /// through it, whatever protocol the account speaks.
+    pub async fn mail(&self, account: &Account) -> Result<Arc<dyn MailBackend>> {
+        match &account.server {
+            Server::Jmap { .. } => Ok(Arc::new(self.connect(account).await?)),
+            Server::Imap(_) => {
+                if let Some(backend) = self.imap.lock().expect("imap mutex").get(&account.id) {
+                    return Ok(backend.clone());
+                }
+                let backend = Arc::new(ImapBackend::new(self.imap_config(account).await?));
+                self.imap.lock().expect("imap mutex").insert(account.id, backend.clone());
+                Ok(backend)
+            }
+        }
+    }
+
+    /// How to reach the IMAP server of an account.
+    async fn imap_config(&self, account: &Account) -> Result<ImapConfig> {
+        let Some(ImapServers { imap, smtp }) = account.imap_servers() else {
+            return Err(Error::MissingCapability("IMAP".into()));
+        };
+        let (username, auth) = match &account.auth {
+            AuthMethod::Password { username } => {
+                let password = self.secrets.get(account.id, SecretKind::Password)?.ok_or(Error::Unauthorized)?;
+                (username.clone(), ImapAuth::Password(password))
+            }
+            AuthMethod::OAuth { .. } => {
+                let Credentials::Bearer(token) = self.credentials(account).await? else {
+                    return Err(Error::Unauthorized);
+                };
+                (account.email.to_string(), ImapAuth::Bearer(token))
+            }
+        };
+        let (smtp_username, smtp_auth) = match &account.extra.smtp_username {
+            Some(smtp_username) => {
+                let password = match self.secrets.get(account.id, SecretKind::SmtpPassword)? {
+                    Some(password) => ImapAuth::Password(password),
+                    None => auth.clone(),
+                };
+                (smtp_username.clone(), password)
+            }
+            None => (username.clone(), auth.clone()),
+        };
+        let sieve = match &account.extra.sieve {
+            Some(sieve) => (sieve.host.clone(), sieve.port),
+            None => (imap.host.clone(), crate::backend::imap::sieve::PORT),
+        };
+        Ok(ImapConfig {
+            host: imap.host.clone(),
+            port: imap.port,
+            security: imap.security,
+            username,
+            auth,
+            email: account.email.to_string(),
+            smtp: smtp.clone(),
+            smtp_username,
+            smtp_auth,
+            sieve,
+            accept_invalid_certs: self.accept_invalid_certs,
+        })
+    }
+
+    /// Signs in to an IMAP server with a password and saves the account.
+    /// Nothing is saved if the sign-in fails.
+    pub async fn add_imap_account(
+        &self,
+        email: EmailAddress,
+        server: ImapServers,
+        username: String,
+        password: String,
+    ) -> Result<Account> {
+        let account = Account::new(email, Server::Imap(server), AuthMethod::Password { username });
+        self.secrets.set(account.id, SecretKind::Password, &password)?;
+        let saved = async {
+            let config = self.imap_config(&account).await?;
+            ImapBackend::check(&config).await?;
+            let mailboxes = ImapBackend::new(config).mailboxes().await?;
+            let store = self.store();
+            store.save_account(&account)?;
+            store.replace_mailboxes(account.id, &mailboxes)
+        }
+        .await;
+        if let Err(e) = saved {
+            self.secrets.delete_all(account.id).ok();
+            return Err(e);
+        }
+        Ok(account)
+    }
+
+    /// Saves settings that need no check with the server: the account's
+    /// name and how it is kept up to date.
+    pub fn save_account_settings(&self, account: &Account) -> Result<()> {
+        self.store().save_account(account)?;
+        let _ = self.restarts.send(account.id);
+        Ok(())
+    }
+
+    /// Changes how Kastell connects to an account: servers, user names,
+    /// passwords, extra servers and sync. With `check`, signs in with the
+    /// new settings first (IMAP and SMTP, or the JMAP session) and keeps
+    /// the old ones if that fails. Returns the saved account.
+    pub async fn update_connection(&self, account: &Account, change: ConnectionChange, check: bool) -> Result<Account> {
+        let mut updated = account.clone();
+        if let Some(server) = change.server {
+            if std::mem::discriminant(&server) != std::mem::discriminant(&account.server) {
+                return Err(Error::MissingCapability("switching the protocol".into()));
+            }
+            updated.server = server;
+        }
+        if let AuthMethod::Password { username } = &mut updated.auth
+            && !change.username.trim().is_empty()
+        {
+            *username = change.username.trim().to_owned();
+        }
+        updated.extra = change.extra;
+        updated.sync = change.sync;
+
+        let old_password = self.secrets.get(account.id, SecretKind::Password)?;
+        let old_smtp = self.secrets.get(account.id, SecretKind::SmtpPassword)?;
+        if let Some(password) = &change.password {
+            self.secrets.set(account.id, SecretKind::Password, password)?;
+        }
+        match (&updated.extra.smtp_username, &change.smtp_password) {
+            (None, _) => self.secrets.delete(account.id, SecretKind::SmtpPassword)?,
+            (Some(_), Some(password)) => self.secrets.set(account.id, SecretKind::SmtpPassword, password)?,
+            (Some(_), None) => {}
+        }
+        self.forget_connections(account.id);
+        if check && let Err(error) = self.check_connection(&updated).await {
+            let restore = |kind, old: &Option<String>| match old {
+                Some(old) => self.secrets.set(account.id, kind, old),
+                None => self.secrets.delete(account.id, kind),
+            };
+            restore(SecretKind::Password, &old_password)?;
+            restore(SecretKind::SmtpPassword, &old_smtp)?;
+            self.forget_connections(account.id);
+            return Err(error);
+        }
+        self.store().save_account(&updated)?;
+        self.forget_connections(account.id);
+        let _ = self.restarts.send(account.id);
+        Ok(updated)
+    }
+
+    /// Signs in with an account's settings, without keeping the connection.
+    async fn check_connection(&self, account: &Account) -> Result<()> {
+        if account.is_jmap() {
+            let credentials = self.credentials(account).await?;
+            JmapClient::connect(self.http.clone(), jmap_session(account)?, credentials).await?;
+            return Ok(());
+        }
+        let config = self.imap_config(account).await?;
+        ImapBackend::check(&config).await
+    }
+
+    /// What the account's server can do beyond plain mail.
+    pub async fn capabilities(&self, account: &Account) -> Result<Capabilities> {
+        Ok(self.mail(account).await?.capabilities())
+    }
+
+    /// Drops the cached connections of an account, after its credentials changed.
+    fn forget_connections(&self, id: AccountId) {
+        self.clients.lock().expect("clients mutex").remove(&id);
+        self.imap.lock().expect("imap mutex").remove(&id);
+    }
+
+    /// The names of principals, for showing whom a calendar is shared with.
+    pub async fn principal_names(&self, account: &Account, ids: &[String]) -> Result<BTreeMap<String, String>> {
+        self.connect(account).await?.principal_names(ids).await
+    }
+
+    /// Removes an account, its cache and its secrets.
+    pub fn remove_account(&self, id: AccountId) -> Result<()> {
+        // The folders others share with the account go with it.
+        for shared in self.accounts()?.into_iter().filter(|a| a.shared.as_ref().is_some_and(|s| s.parent == id)) {
+            self.forget_connections(shared.id);
+            self.store().delete_account(shared.id)?;
+        }
+        self.forget_connections(id);
+        self.store().delete_account(id)?;
+        self.secrets.delete_all(id)
+    }
+}
+
+/// `Email/set` patches that move the emails that are in `from` to `to`.
+pub fn move_patches(emails: &[Email], from: &str, to: &str) -> serde_json::Map<String, serde_json::Value> {
+    emails
+        .iter()
+        .filter(|e| e.is_in(from) && from != to)
+        .map(|e| {
+            let patch = serde_json::json!({ format!("mailboxIds/{from}"): null, format!("mailboxIds/{to}"): true });
+            (e.id.clone(), patch)
+        })
+        .collect()
+}
+
+/// Patches that mark the messages in `from` as spam or not spam and move
+/// them to `to`.
+pub fn junk_patches(emails: &[Email], from: &str, to: &str, junk: bool) -> serde_json::Map<String, serde_json::Value> {
+    emails
+        .iter()
+        .filter(|e| e.is_in(from))
+        .map(|e| {
+            let (set, clear) =
+                if junk { (keyword::JUNK, keyword::NOT_JUNK) } else { (keyword::NOT_JUNK, keyword::JUNK) };
+            let mut patch = serde_json::json!({ format!("keywords/{set}"): true, format!("keywords/{clear}"): null });
+            if from != to {
+                patch[format!("mailboxIds/{from}")] = serde_json::Value::Null;
+                patch[format!("mailboxIds/{to}")] = serde_json::Value::Bool(true);
+            }
+            (e.id.clone(), patch)
+        })
+        .collect()
+}
+
+/// A media type from the file extension. Servers detect the real type
+/// themselves; this only gives recipients a sensible hint.
+pub fn media_type_for(name: &str) -> &'static str {
+    let extension = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match extension.as_str() {
+        "pdf" => "application/pdf",
+        "txt" => "text/plain",
+        "md" => "text/markdown",
+        "csv" => "text/csv",
+        "html" | "htm" => "text/html",
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "webp" => "image/webp",
+        "svg" => "image/svg+xml",
+        "zip" => "application/zip",
+        "ics" => "text/calendar",
+        "vcf" => "text/vcard",
+        "doc" => "application/msword",
+        "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "odt" => "application/vnd.oasis.opendocument.text",
+        _ => "application/octet-stream",
+    }
+}
+
+/// Whether an error from another user's account means they share nothing
+/// of that kind (any more): the session lists a shared account with every
+/// capability, even when only, say, an address book is shared, and stays
+/// cached after sharing ends.
+/// The JMAP session URL of an account, or an error for other protocols.
+fn jmap_session(account: &Account) -> Result<&Url> {
+    account.session_url().ok_or_else(|| Error::MissingCapability("JMAP".into()))
+}
+
+fn shares_nothing(error: &Error) -> bool {
+    matches!(error, Error::Jmap { kind, .. }
+        if matches!(kind.as_str(), "accountNotSupportedByMethod" | "accountNotFound" | "forbidden"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::MemoryStore;
+    use serde_json::json;
+    use wiremock::matchers::{header, method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    #[tokio::test]
+    async fn searches_the_local_index_offline_and_counts_other_accounts() {
+        let store = Store::open_in_memory().unwrap();
+        // Nothing listens there: the server part of the search fails.
+        let offline = |email: &str| {
+            Account::jmap(
+                EmailAddress::parse(email).unwrap(),
+                Url::parse("https://127.0.0.1:9/.well-known/jmap").unwrap(),
+                AuthMethod::Password { username: email.into() },
+            )
+        };
+        let (work, home, empty) = (offline("a@example.org"), offline("b@example.org"), offline("c@example.org"));
+        let email = |id: &str, thread: &str, received: &str, subject: &str| -> Email {
+            serde_json::from_value(json!({"id": id, "threadId": thread, "receivedAt": received, "subject": subject}))
+                .unwrap()
+        };
+        for account in [&work, &home, &empty] {
+            store.save_account(account).unwrap();
+        }
+        store
+            .save_emails(
+                work.id,
+                &[
+                    email("1", "t1", "2026-01-01T00:00:00Z", "Steuererklärung 2025"),
+                    email("2", "t1", "2026-01-02T00:00:00Z", "Re: Steuererklärung 2025"),
+                    email("3", "t2", "2026-01-03T00:00:00Z", "Erklärung zur Steuer"),
+                ],
+                false,
+            )
+            .unwrap();
+        store.save_emails(home.id, &[email("4", "t9", "2026-02-01T00:00:00Z", "Ihre Erklärung")], false).unwrap();
+        let secrets = Arc::new(MemoryStore::default());
+        secrets.set(work.id, SecretKind::Password, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let kastell = Kastell::new(reqwest::Client::new(), store, secrets);
+
+        let local = kastell.search_local(work.id, "erklärung", 10).unwrap();
+        let found: Vec<_> = local.iter().map(|e| (e.email.id.as_str(), e.thread_size)).collect();
+        assert_eq!(found, [("3", 1), ("2", 2)], "one entry per conversation, newest first");
+        assert_eq!(kastell.search_elsewhere(work.id, "erklärung").unwrap(), [(home.id, 1)]);
+        assert!(kastell.search_elsewhere(work.id, "nirgends").unwrap().is_empty());
+
+        let merged = kastell.search(&work, "erklärung", 10).await.unwrap();
+        assert_eq!(merged, local, "without the server, the local results are shown");
+        assert!(kastell.search(&work, "nirgends", 10).await.is_err(), "nothing local and no server is an error");
+    }
+
+    async fn jmap_server(auth_header: &str) -> MockServer {
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/jmap/session"))
+            .and(header("authorization", auth_header))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "capabilities": {"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}},
+                "accounts": {"b": {"name": "martin@example.org", "isPersonal": true}},
+                "primaryAccounts": {"urn:ietf:params:jmap:mail": "b"},
+                "username": "martin@example.org",
+                "apiUrl": "/jmap/",
+                "state": "1"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/jmap/session"))
+            .respond_with(ResponseTemplate::new(401))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/jmap/"))
+            .and(header("authorization", auth_header))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "methodResponses": [["Mailbox/get", {"accountId": "b", "state": "s", "notFound": [], "list": [
+                    {"id": "m2", "name": "Archiv", "role": "archive"},
+                    {"id": "m1", "name": "Posteingang", "role": "inbox", "unreadEmails": 2}
+                ]}, "0"]],
+                "sessionState": "1"
+            })))
+            .mount(&server)
+            .await;
+        server
+    }
+
+    fn service() -> (Kastell, Arc<MemoryStore>) {
+        let secrets = Arc::new(MemoryStore::default());
+        let kastell = Kastell::new(reqwest::Client::new(), Store::open_in_memory().unwrap(), secrets.clone());
+        (kastell, secrets)
+    }
+
+    fn email() -> EmailAddress {
+        EmailAddress::parse("martin@example.org").unwrap()
+    }
+
+    #[tokio::test]
+    async fn adds_password_account_and_caches_mailboxes() {
+        // "martin:pw" in Basic auth.
+        let server = jmap_server("Basic bWFydGluOnB3").await;
+        let (kastell, secrets) = service();
+        let session_url = Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
+
+        let account = kastell.add_password_account(email(), session_url, "martin".into(), "pw".into()).await.unwrap();
+        assert_eq!(kastell.accounts().unwrap(), vec![account.clone()]);
+        assert_eq!(secrets.get(account.id, SecretKind::Password).unwrap().as_deref(), Some("pw"));
+        let names: Vec<_> = kastell.cached_mailboxes(account.id).unwrap().into_iter().map(|m| m.name).collect();
+        assert_eq!(names, ["Posteingang", "Archiv"]);
+
+        assert_eq!(kastell.sync_mailboxes(&account).await.unwrap().len(), 2);
+
+        kastell.remove_account(account.id).unwrap();
+        assert!(kastell.accounts().unwrap().is_empty());
+        assert_eq!(secrets.get(account.id, SecretKind::Password).unwrap(), None);
+    }
+
+    fn imap_account(kastell: &Kastell, secrets: &MemoryStore) -> Account {
+        let endpoint =
+            |port| crate::account::Endpoint { host: "127.0.0.1".into(), port, security: crate::account::Security::Tls };
+        let account = Account::new(
+            email(),
+            Server::Imap(ImapServers { imap: endpoint(9), smtp: endpoint(9) }),
+            AuthMethod::Password { username: "martin".into() },
+        );
+        secrets.set(account.id, SecretKind::Password, "old").unwrap();
+        kastell.store().save_account(&account).unwrap();
+        account
+    }
+
+    #[tokio::test]
+    async fn connection_changes_keep_the_old_settings_when_the_check_fails() {
+        let (kastell, secrets) = service();
+        let account = imap_account(&kastell, &secrets);
+        let extra = crate::account::ExtraServers { smtp_username: Some("smtp-user".into()), ..Default::default() };
+        let change = ConnectionChange {
+            server: Some(account.server.clone()),
+            username: "neu".into(),
+            password: Some("new".into()),
+            extra: extra.clone(),
+            smtp_password: Some("smtp".into()),
+            sync: crate::account::SyncSettings { push: false, poll_minutes: 5 },
+        };
+        // Nothing listens on port 9: the check fails and nothing changes.
+        assert!(kastell.update_connection(&account, change.clone(), true).await.is_err());
+        assert_eq!(kastell.accounts().unwrap(), vec![account.clone()]);
+        assert_eq!(secrets.get(account.id, SecretKind::Password).unwrap().as_deref(), Some("old"));
+        assert_eq!(secrets.get(account.id, SecretKind::SmtpPassword).unwrap(), None);
+
+        // Saved without the check, as for a server that is down right now.
+        let saved = kastell.update_connection(&account, change, false).await.unwrap();
+        assert_eq!(saved.auth, AuthMethod::Password { username: "neu".into() });
+        assert_eq!(saved.extra, extra);
+        assert_eq!(saved.sync.poll_minutes, 5);
+        assert_eq!(kastell.accounts().unwrap(), vec![saved.clone()]);
+        assert_eq!(secrets.get(account.id, SecretKind::SmtpPassword).unwrap().as_deref(), Some("smtp"));
+        let config = kastell.imap_config(&saved).await.unwrap();
+        assert_eq!(config.smtp_username, "smtp-user");
+        assert!(matches!(&config.smtp_auth, crate::backend::imap::ImapAuth::Password(p) if p == "smtp"));
+        assert_eq!(config.sieve, ("127.0.0.1".to_owned(), 4190));
+
+        // Without its own user name, SMTP signs in like IMAP again.
+        let change = ConnectionChange {
+            server: Some(saved.server.clone()),
+            username: "neu".into(),
+            password: None,
+            extra: crate::account::ExtraServers::default(),
+            smtp_password: None,
+            sync: saved.sync,
+        };
+        let saved = kastell.update_connection(&saved, change, false).await.unwrap();
+        assert_eq!(secrets.get(account.id, SecretKind::SmtpPassword).unwrap(), None);
+        assert_eq!(kastell.imap_config(&saved).await.unwrap().smtp_username, "neu");
+    }
+
+    #[test]
+    fn accounts_saved_before_sync_settings_read_with_defaults() {
+        let mut value = serde_json::to_value(Account::jmap(
+            email(),
+            Url::parse("https://mail.example.org/jmap").unwrap(),
+            AuthMethod::Password { username: "martin".into() },
+        ))
+        .unwrap();
+        value.as_object_mut().unwrap().remove("sync");
+        let account: Account = serde_json::from_value(value).unwrap();
+        assert_eq!(account.sync, crate::account::SyncSettings::default());
+        assert!(account.extra.is_empty());
+    }
+
+    #[tokio::test]
+    async fn wrong_password_saves_nothing() {
+        let server = jmap_server("Basic bWFydGluOnB3").await;
+        let (kastell, _) = service();
+        let session_url = Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
+        let result = kastell.add_password_account(email(), session_url, "martin".into(), "wrong".into()).await;
+        assert!(matches!(result, Err(Error::Unauthorized)));
+        assert!(kastell.accounts().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn second_factor_is_reported_as_such() {
+        // Stalwart answers 402 when the account has two-factor
+        // authentication and the client sent the password without a code.
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .and(path("/jmap/session"))
+            .respond_with(ResponseTemplate::new(402))
+            .mount(&server)
+            .await;
+        let (kastell, _) = service();
+        let session_url = Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
+        let password = uuid::Uuid::new_v4().to_string();
+        let result = kastell.add_password_account(email(), session_url, "martin".into(), password).await;
+        assert!(matches!(result, Err(Error::SecondFactorRequired)));
+    }
+
+    #[tokio::test]
+    async fn oauth_account_refreshes_expired_tokens() {
+        let server = jmap_server("Bearer fresh").await;
+        Mock::given(method("POST"))
+            .and(path("/auth/token"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "fresh", "refresh_token": "rt-2", "expires_in": 3600
+            })))
+            .mount(&server)
+            .await;
+        let (kastell, secrets) = service();
+        let base = Url::parse(&server.uri()).unwrap();
+        let metadata = ServerMetadata {
+            issuer: None,
+            authorization_endpoint: base.join("/login").unwrap(),
+            token_endpoint: base.join("/auth/token").unwrap(),
+            registration_endpoint: None,
+            revocation_endpoint: None,
+            device_authorization_endpoint: None,
+            scopes_supported: vec![],
+            grant_types_supported: vec![],
+            code_challenge_methods_supported: vec![],
+        };
+        let tokens = Tokens { access_token: "fresh".into(), refresh_token: Some("rt-1".into()), expires_at: None };
+        let account = kastell
+            .finish_oauth_account(email(), base.join("/jmap/session").unwrap(), &metadata, "kastell".into(), tokens)
+            .await
+            .unwrap();
+        assert!(matches!(account.auth, AuthMethod::OAuth { .. }));
+
+        // Pretend the token expired: the next connect must refresh it.
+        let expired = Tokens { access_token: "stale".into(), refresh_token: Some("rt-1".into()), expires_at: Some(1) };
+        secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&expired).unwrap()).unwrap();
+        assert_eq!(kastell.sync_mailboxes(&account).await.unwrap().len(), 2);
+
+        let stored: Tokens =
+            serde_json::from_str(&secrets.get(account.id, SecretKind::OAuthTokens).unwrap().unwrap()).unwrap();
+        assert_eq!(stored.access_token, "fresh");
+        assert_eq!(stored.refresh_token.as_deref(), Some("rt-2"));
+    }
+
+    #[test]
+    fn moves_only_messages_in_the_source_mailbox() {
+        let email = |id: &str, mailbox: &str| -> Email {
+            serde_json::from_value(json!({"id": id, "mailboxIds": {mailbox: true}})).unwrap()
+        };
+        let patches = move_patches(&[email("1", "inbox"), email("2", "sent")], "inbox", "archive");
+        assert_eq!(patches.len(), 1);
+        assert_eq!(patches["1"], json!({"mailboxIds/inbox": null, "mailboxIds/archive": true}));
+        assert!(move_patches(&[email("1", "inbox")], "inbox", "inbox").is_empty());
+    }
+
+    #[test]
+    fn junk_patches_mark_and_move() {
+        let email = |id: &str, mailbox: &str| -> Email {
+            serde_json::from_value(json!({"id": id, "mailboxIds": {mailbox: true}})).unwrap()
+        };
+        let patches = junk_patches(&[email("1", "inbox"), email("2", "sent")], "inbox", "junk", true);
+        assert_eq!(patches.len(), 1);
+        assert_eq!(
+            patches["1"],
+            json!({"keywords/$junk": true, "keywords/$notjunk": null, "mailboxIds/inbox": null, "mailboxIds/junk": true})
+        );
+        let patches = junk_patches(&[email("1", "junk")], "junk", "inbox", false);
+        assert_eq!(
+            patches["1"],
+            json!({"keywords/$notjunk": true, "keywords/$junk": null, "mailboxIds/junk": null, "mailboxIds/inbox": true})
+        );
+        // Already in the right folder: only the keyword changes.
+        let patches = junk_patches(&[email("1", "inbox")], "inbox", "inbox", false);
+        assert_eq!(patches["1"], json!({"keywords/$notjunk": true, "keywords/$junk": null}));
+    }
+
+    #[test]
+    fn guesses_media_types() {
+        assert_eq!(media_type_for("Plan.PDF"), "application/pdf");
+        assert_eq!(media_type_for("foto.jpeg"), "image/jpeg");
+        assert_eq!(media_type_for("README"), "application/octet-stream");
+    }
+}
