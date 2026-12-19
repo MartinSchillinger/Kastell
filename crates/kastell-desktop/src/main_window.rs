@@ -395,6 +395,14 @@ impl MainWindow {
         self.mail_view.as_ref().map(|(view, _)| view.clone())
     }
 
+    /// The mail view, if it is what the window shows.
+    fn shown_mail(&self) -> Option<Entity<MailView>> {
+        if self.section != Section::Mail || self.settings.is_some() {
+            return None;
+        }
+        self.mail_view.as_ref().map(|(view, _)| view.clone())
+    }
+
     fn on_mail_command(&mut self, cx: &mut Context<Self>, command: impl FnOnce(&mut MailView, &mut Context<MailView>)) {
         if let Some(view) = self.mail_for_command(cx) {
             view.update(cx, command);
@@ -419,6 +427,16 @@ impl MainWindow {
                 this.on_mail_command(cx, |v, cx| v.set_open_thread_keyword(keyword::SEEN, false, cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleFlag, _, cx| this.on_mail_command(cx, |v, cx| v.toggle_flag(cx))))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| match this.shown_mail() {
+                Some(view) => view.update(cx, |v, cx| v.select_all(cx)),
+                None => cx.propagate(),
+            }))
+            .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
+                match this.shown_mail().filter(|view| !view.read(cx).checked().is_empty()) {
+                    Some(view) => view.update(cx, |v, cx| v.clear_selection(cx)),
+                    None => cx.propagate(),
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextConversation, _, cx| {
                 this.on_mail_command(cx, |v, cx| v.select_adjacent(1, cx))
             }))

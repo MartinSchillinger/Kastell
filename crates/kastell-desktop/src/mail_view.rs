@@ -35,6 +35,9 @@ use crate::state::AppState;
 use crate::theme;
 use crate::toast;
 
+mod selection;
+pub use selection::BulkAction;
+
 /// How many conversations are loaded per mailbox, and how many more each
 /// time the list is scrolled to its end.
 pub const PAGE_SIZE: usize = 100;
@@ -700,9 +703,10 @@ impl MailView {
 
     /// Moves the open conversation to the trash, or deletes it in the trash.
     pub fn delete_open_thread(&mut self, cx: &mut Context<Self>) {
-        let Some(thread) = &self.thread else { return };
-        let ids = vec![thread.thread_id.clone()];
-        self.delete_threads(ids, cx);
+        let ids = self.command_targets();
+        if !ids.is_empty() {
+            self.delete_threads(ids, cx);
+        }
     }
 
     /// The conversations grouped by the mailbox they are shown from: the
@@ -809,9 +813,10 @@ impl MailView {
 
     /// Sets or clears a keyword on the open conversation, such as unread or flagged.
     pub fn set_open_thread_keyword(&mut self, keyword: &'static str, value: bool, cx: &mut Context<Self>) {
-        let Some(thread) = &self.thread else { return };
-        let ids = vec![thread.thread_id.clone()];
-        self.set_threads_keyword(ids, keyword, value, cx);
+        let ids = self.command_targets();
+        if !ids.is_empty() {
+            self.set_threads_keyword(ids, keyword, value, cx);
+        }
     }
 
     /// Sets or clears a keyword on every message of conversations.
@@ -1037,7 +1042,7 @@ impl MailView {
                 .py_2()
                 .border_b_1()
                 .border_color(theme.border)
-                .child(tabs)
+                .child(div().flex().items_center().gap_3().child(self.render_select_all(cx)).child(tabs))
                 .child(
                     div()
                         .relative()
@@ -1215,6 +1220,9 @@ impl MailView {
 
     /// Moves the open conversation to the archive, if there is one.
     pub fn archive_open_thread(&mut self, cx: &mut Context<Self>) {
+        if !self.checked.is_empty() {
+            return self.run_bulk_action(BulkAction::Archive, cx);
+        }
         let Some(thread) = &self.thread else { return };
         let source = self.source_mailbox(thread);
         if let Some(archive) = self.mailbox_with_role(MailboxRole::Archive).filter(|m| m.id != source) {
@@ -1225,6 +1233,10 @@ impl MailView {
 
     /// Stars the open conversation, or takes the star away.
     pub fn toggle_flag(&mut self, cx: &mut Context<Self>) {
+        if !self.checked.is_empty() {
+            let flag = self.bulk_actions().contains(&BulkAction::Flag);
+            return self.run_bulk_action(if flag { BulkAction::Flag } else { BulkAction::Unflag }, cx);
+        }
         let Some(thread) = &self.thread else { return };
         let flagged = thread.emails.iter().any(Email::is_flagged);
         self.set_open_thread_keyword(keyword::FLAGGED, !flagged, cx);
@@ -1972,6 +1984,10 @@ impl MailView {
             let quick = if hovered { self.render_quick_actions(email, cx) } else { None };
             let just_left = self.left_row.as_deref() == Some(row_id.as_str());
             let hover_key = row_id.clone();
+            // The checkbox shows while the mouse is over the row or while
+            // anything is chosen, in place of the avatar.
+            let check =
+                (hovered || !self.checked.is_empty()).then(|| self.render_row_check(&email.thread_id, &row_id, cx));
             list = list.child(
                 div()
                     .id(SharedString::from(row_id))
@@ -2002,14 +2018,24 @@ impl MailView {
                         )
                     })
                     .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
-                    .when(!compact, |el| {
-                        el.child(
-                            div()
-                                .relative()
-                                .flex_none()
-                                .child(avatar(&sender, &sender_key, theme::AVATAR_SIZE, cx))
-                                .children(unread_dot),
-                        )
+                    .child(match (compact, check) {
+                        (true, check) => {
+                            div().flex_none().w(px(16.)).flex().items_center().children(check).into_any_element()
+                        }
+                        (false, Some(check)) => div()
+                            .flex_none()
+                            .size(theme::AVATAR_SIZE)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(check)
+                            .into_any_element(),
+                        (false, None) => div()
+                            .relative()
+                            .flex_none()
+                            .child(avatar(&sender, &sender_key, theme::AVATAR_SIZE, cx))
+                            .children(unread_dot)
+                            .into_any_element(),
                     })
                     .child(
                         div()
@@ -2773,7 +2799,11 @@ impl Render for MailView {
                     .border_color(border)
                     .child(self.render_list_header(cx))
                     .child(self.render_search(cx))
-                    .children(self.render_list_controls(cx))
+                    .children(if self.checked.is_empty() {
+                        self.render_list_controls(cx)
+                    } else {
+                        Some(self.render_selection_bar(cx))
+                    })
                     .children(error)
                     .child(self.render_list(cx)),
                 crate::layout::Pane::List,

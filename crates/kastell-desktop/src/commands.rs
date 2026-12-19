@@ -23,6 +23,10 @@ actions!(
         Delete,
         MarkUnread,
         ToggleFlag,
+        /// Chooses every conversation of the list.
+        SelectAll,
+        /// Clears the choice of conversations.
+        ClearSelection,
         NextConversation,
         PreviousConversation,
         Search,
@@ -66,6 +70,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(primary("cmd-backspace", "ctrl-delete"), Delete, context),
         KeyBinding::new(primary("cmd-shift-u", "ctrl-shift-u"), MarkUnread, context),
         KeyBinding::new(primary("cmd-shift-l", "ctrl-shift-l"), ToggleFlag, context),
+        KeyBinding::new(primary("cmd-a", "ctrl-a"), SelectAll, context),
+        // Escape types nothing; text fields and dialogs handle it first.
+        KeyBinding::new("escape", ClearSelection, context),
         KeyBinding::new("alt-down", NextConversation, context),
         KeyBinding::new("alt-up", PreviousConversation, context),
         KeyBinding::new(primary("cmd-f", "ctrl-f"), Search, context),
@@ -101,6 +108,7 @@ pub fn palette_groups(cx: &App) -> Vec<CommandGroup> {
             item("action-delete", IconName::Trash, Delete, &["löschen", "papierkorb", "trash"], cx),
             item("action-unread", IconName::MailOpen, MarkUnread, &["ungelesen", "unread"], cx),
             item("cmd-toggle-flag", IconName::Star, ToggleFlag, &["stern", "star", "flag"], cx),
+            item("selection-all", IconName::Check, SelectAll, &["alle", "all", "auswählen", "select"], cx),
             item("cmd-next", IconName::ArrowDown, NextConversation, &["weiter", "next"], cx),
             item("cmd-previous", IconName::ArrowUp, PreviousConversation, &["zurück", "previous"], cx),
             item("cmd-search", IconName::Search, Search, &["suchen", "find"], cx),

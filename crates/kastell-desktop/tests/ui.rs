@@ -3238,6 +3238,142 @@ fn selects_several_conversations_and_drags_them_to_folders(cx: &mut TestAppConte
     }));
 }
 
+/// Checkboxes make the choice visible: one chooses all, one per row adds a
+/// conversation without opening it, and the bar over the list acts on all
+/// of them. Ctrl+A chooses all, Escape clears, shortcuts act on the choice.
+#[gpui_kit::test]
+fn chooses_conversations_with_checkboxes_and_acts_on_all(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let core = state.core.clone();
+    let using = ["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"];
+    let (source, ids) = futures_block_on(state.run({
+        let (account, tag) = (account.clone(), tag.clone());
+        async move {
+            let client = core.connect(&account).await.unwrap();
+            let mail = client.mail_account_id().unwrap();
+            let call = kastell_core::jmap::MethodCall(
+                "Mailbox/set".into(),
+                serde_json::json!({"accountId": mail, "create": {"s": {"name": format!("Auswahl {tag}")}}}),
+                "m".into(),
+            );
+            let responses = client.call(&using, &[call]).await.unwrap();
+            let source = responses[0].1["created"]["s"]["id"].as_str().unwrap().to_owned();
+            let mut ids = Vec::new();
+            for (i, name) in ["A", "B", "C"].iter().enumerate() {
+                let create = serde_json::json!({"accountId": mail, "create": {"e": {
+                    "mailboxIds": {source.clone(): true},
+                    "from": [{"email": "liste@kastell.test"}],
+                    "subject": format!("{name} {tag}"),
+                    "receivedAt": format!("2026-12-19T10:0{i}:00Z"),
+                    "bodyStructure": {"type": "text/plain", "partId": "1"},
+                    "bodyValues": {"1": {"value": "x"}}
+                }}});
+                let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+                let responses = client.call(&using, &[call]).await.unwrap();
+                ids.push(responses[0].1["created"]["e"]["threadId"].as_str().unwrap().to_owned());
+            }
+            core.sync_mailboxes(&account).await.unwrap();
+            (source, ids)
+        }
+    }));
+    let (a, b, c) = (ids[0].clone(), ids[1].clone(), ids[2].clone());
+    let check = |id: &str| gpui_kit::SharedString::from(format!("check-thread-{id}"));
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{source}", account.id)), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).listing().len() == 3));
+
+    // Nothing chosen: the rows show their avatar, the list its filters.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(check(&a)).is_none());
+        assert!(window.try_find("selection-bar").is_none());
+        window.click("select-all", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(mail_view(&main, cx).read(cx).checked(), [c.clone(), b.clone(), a.clone()]));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("selection-bar").label(), Some("3 Unterhaltungen ausgewählt"));
+        assert!(window.try_find("list-filter").is_none(), "the bar takes the place of the filters");
+        // All are unread, so the bar offers to mark them read.
+        assert!(window.try_find("bulk-unread").is_none());
+        window.click("bulk-read", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).listing().iter().all(|e| !e.email.is_unread())));
+    cx.update(|cx| {
+        assert_eq!(mail_view(&main, cx).read(cx).checked().len(), 3, "the choice stays for the next action")
+    });
+
+    // A row's checkbox takes one out without opening it.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("bulk-unread").visible());
+        window.click(check(&a), cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        assert_eq!(view.checked(), [c.clone(), b.clone()]);
+        assert!(view.open_thread().is_none());
+    });
+
+    // Escape clears the choice, Ctrl+A chooses all again.
+    let primary = |key: &str| if cfg!(target_os = "macos") { format!("cmd-{key}") } else { format!("ctrl-{key}") };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("escape", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(mail_view(&main, cx).read(cx).checked().is_empty()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(&primary("a"), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert_eq!(mail_view(&main, cx).read(cx).checked().len(), 3));
+
+    // The star shortcut stars every chosen conversation, the bar then
+    // offers to take the stars away; delete empties the list.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(&primary("shift-l"), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).listing().iter().all(|e| e.email.is_flagged())));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.find("bulk-unflag").visible());
+        window.click("bulk-delete", cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        assert!(view.listing().is_empty());
+        assert!(view.checked().is_empty());
+    });
+
+    let core = state.core.clone();
+    futures_block_on(state.run(async move {
+        let client = core.connect(&account).await.unwrap();
+        let call = kastell_core::jmap::MethodCall(
+            "Mailbox/set".into(),
+            serde_json::json!({"accountId": client.mail_account_id().unwrap(),
+                "destroy": [source], "onDestroyRemoveEmails": true}),
+            "d".into(),
+        );
+        client.call(&using, &[call]).await.unwrap();
+    }));
+}
+
 /// Context menus: a row offers the mail actions (answering opens the
 /// conversation first), a folder offers creating, renaming and deleting.
 #[gpui_kit::test]
