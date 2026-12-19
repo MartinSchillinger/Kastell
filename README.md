@@ -1,10 +1,34 @@
 # Kastell
 
+[![CI](https://github.com/MartinSchillinger/Kastell/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/MartinSchillinger/Kastell/actions/workflows/ci.yml)
+[![Security](https://github.com/MartinSchillinger/Kastell/actions/workflows/security.yml/badge.svg?branch=main)](https://github.com/MartinSchillinger/Kastell/actions/workflows/security.yml)
+[![CodeQL](https://github.com/MartinSchillinger/Kastell/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/MartinSchillinger/Kastell/actions/workflows/codeql.yml)
+[![Latest release](https://img.shields.io/github/v/release/MartinSchillinger/Kastell?include_prereleases&sort=semver&label=release)](https://github.com/MartinSchillinger/Kastell/releases)
+[![License: GPL-3.0](https://img.shields.io/github/license/MartinSchillinger/Kastell)](LICENSE)
+[![Rust 1.100+](https://img.shields.io/badge/rust-1.100%2B-orange?logo=rust)](rust-toolchain.toml)
+[![Built with AI](https://img.shields.io/badge/built%20with-Claude-D97757)](#built-by-ai)
+[![Support on Ko-fi](https://img.shields.io/badge/Ko--fi-support%20Kastell-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/martinschillinger)
+
 Kastell is an open source desktop mail client written in Rust. It is built for
 [Stalwart](https://stalw.art) and speaks [JMAP](https://jmap.io), so mail,
 calendars and contacts sync over one protocol without extra setup.
 
 > Status: early development. Releases are published as pre-releases.
+
+## Built by AI
+
+Transparency first: Kastell is developed entirely by AI. Every line of code,
+every test and this README are written by Claude (Anthropic's AI model) in
+pull requests. A human, Martin Schillinger, decides what gets built, tests the
+app with his own mail server, reviews the pull requests and merges them.
+Kastell is an open experiment in how far a carefully guided AI can take a
+real desktop application. Please keep that in mind, and report anything that
+looks wrong.
+
+## Support
+
+If you like Kastell and want to support its development, you can buy me a
+coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 
 ## Features so far
 
