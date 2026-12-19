@@ -3358,6 +3358,29 @@ fn context_menus_for_mail_and_folders(cx: &mut TestAppContext) {
     let created = cx.update(|cx| find(&main, cx, &folder).unwrap());
     assert_eq!(created.parent_id.as_deref(), Some(inbox.as_str()));
 
+    // Subfolders start folded away; the arrow next to their parent opens and
+    // folds them, and a folded parent counts their unread mail.
+    let sub_row = gpui_kit::SharedString::from(format!("mailbox-{}-{}", account.id, created.id));
+    let arrow = gpui_kit::SharedString::from(format!("mailbox-fold-{}-{inbox}", account.id));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(sub_row.clone()).is_none(), "subfolders start folded away");
+        assert_eq!(window.find(arrow.clone()).role(), Some(Role::Button));
+        assert_eq!(window.find(arrow.clone()).expanded(), Some(false));
+        window.click(arrow.clone(), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(sub_row.clone()).is_some(), "the arrow shows the subfolders");
+        assert_eq!(window.find(arrow.clone()).expanded(), Some(true));
+        assert!(main.read(cx).mail_view().is_none_or(|v| v.read(cx).mailbox_id() == inbox), "no other folder opened");
+        window.click(arrow.clone(), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(sub_row.clone()).is_none(), "and folds them away again");
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert!(!kastell_desktop::sidebar_settings::sidebar_settings(cx).is_expanded(account.id, &inbox));
+    });
+
     let renamed = format!("Umbenannt {tag}");
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
