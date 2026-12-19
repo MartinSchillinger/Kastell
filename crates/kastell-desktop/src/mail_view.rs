@@ -754,7 +754,8 @@ impl MailView {
         let limit = self.limit.min(MAX_REFRESH);
         let older_pages = self.older_pages;
         cx.core_task(
-            move |core| async move { core.list_mailbox(&account, &mailbox, options, limit).await },
+            // One more than shown tells whether older ones follow.
+            move |core| async move { core.list_mailbox(&account, &mailbox, options, limit + 1).await },
             move |this, result, cx| {
                 // Ignore a listing for a search or for other options, or one
                 // older than the last page loaded at the end.
@@ -763,8 +764,14 @@ impl MailView {
                 }
                 this.loading = false;
                 match result {
-                    Ok(listing) => {
-                        this.older = if listing.len() >= limit { Older::Maybe } else { Older::None };
+                    Ok(mut listing) => {
+                        let more = listing.len() > limit;
+                        listing.truncate(limit);
+                        // A page loading at the end goes on and is added
+                        // below this listing when it comes.
+                        if this.older != Older::Loading {
+                            this.older = if more { Older::Maybe } else { Older::None };
+                        }
                         this.limit = limit.max(PAGE_SIZE);
                         this.listing = listing;
                         this.error = None;
