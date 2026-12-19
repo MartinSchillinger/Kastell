@@ -54,6 +54,11 @@ pub struct AddAccountView {
     smtp_port: Entity<InputState>,
     smtp_security: Security,
     account_name: Entity<InputState>,
+    /// The servers of an account with only calendars and contacts.
+    dav_calendars: Entity<InputState>,
+    dav_contacts: Entity<InputState>,
+    /// Whether the kinds under "Advanced" are shown.
+    show_advanced: bool,
     poll_minutes: u16,
     /// What the new account can do, once the summary has asked.
     capabilities: Option<Capabilities>,
@@ -89,6 +94,9 @@ impl AddAccountView {
             smtp_port: cx.new(|cx| InputState::new(window, cx).placeholder("465")),
             smtp_security: Security::Tls,
             account_name: cx.new(|cx| InputState::new(window, cx)),
+            dav_calendars: cx.new(|cx| InputState::new(window, cx).placeholder(t(cx, "add-account-dav-placeholder"))),
+            dav_contacts: cx.new(|cx| InputState::new(window, cx).placeholder(t(cx, "add-account-dav-placeholder"))),
+            show_advanced: false,
             poll_minutes: kastell_core::account::SyncSettings::default().poll_minutes,
             capabilities: None,
             google: GoogleState::Idle,
@@ -146,7 +154,29 @@ impl AddAccountView {
     fn survey_finished(&mut self, report: ServiceReport, window: &mut Window, cx: &mut Context<Self>) {
         self.flow.survey_finished(report);
         self.prefill_username(window, cx);
+        if matches!(self.flow.step(), Step::Dav { .. }) {
+            let found = self.flow.found_dav();
+            let text = |url: Option<url::Url>| url.map(|u| u.to_string()).unwrap_or_default();
+            Self::set_input(&self.dav_calendars, text(found.calendars), window, cx);
+            Self::set_input(&self.dav_contacts, text(found.contacts), window, cx);
+        }
         cx.notify();
+    }
+
+    /// Signs in to the calendar and contact servers of an account without mail.
+    fn sign_in_dav(&mut self, cx: &mut Context<Self>) {
+        let calendars = self.dav_calendars.read(cx).value().to_string();
+        let contacts = self.dav_contacts.read(cx).value().to_string();
+        let Some((email, servers)) = self.flow.submit_dav(&calendars, &contacts) else {
+            cx.notify();
+            return;
+        };
+        let username = self.username.read(cx).value().to_string();
+        let password = self.password.read(cx).value().to_string();
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run(async move { core.add_dav_account(email, servers, username, password).await });
+        self.await_sign_in(task, cx);
     }
 
     /// Some providers sign in with the local part only.
@@ -397,6 +427,7 @@ impl AddAccountView {
             AccountKind::Imap => ("account-kind-imap", "account-kind-imap-hint", IconName::Inbox),
             AccountKind::Google => ("account-kind-google", "account-kind-google-hint", IconName::Mail),
             AccountKind::Microsoft => ("account-kind-microsoft", "account-kind-microsoft-hint", IconName::Mail),
+            AccountKind::Dav => ("account-kind-dav", "account-kind-dav-hint", IconName::Calendar),
         }
     }
 
@@ -404,7 +435,9 @@ impl AddAccountView {
     fn render_kinds(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let current = self.flow.kind();
-        let rows = AccountKind::ALL.map(|kind| {
+        let advanced = self.show_advanced || AccountKind::ADVANCED.contains(&current);
+        let kinds = AccountKind::ALL.into_iter().chain(AccountKind::ADVANCED.into_iter().filter(|_| advanced));
+        let rows = kinds.map(|kind| {
             let (title, hint, icon) = Self::kind_keys(kind);
             let active = current == kind;
             let available = kind.is_available();
@@ -440,7 +473,20 @@ impl AddAccountView {
                     this.flow.choose_kind(kind);
                     cx.notify();
                 }))
+                .into_any_element()
         });
+        let mut rows: Vec<AnyElement> = rows.collect();
+        let toggle = Button::new("account-kinds-advanced")
+            .ghost()
+            .small()
+            .icon(Icon::new(if advanced { IconName::ChevronDown } else { IconName::ChevronRight }))
+            .label(t(cx, "account-kind-advanced"))
+            .aria_expanded(advanced)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.show_advanced = !this.show_advanced;
+                cx.notify();
+            }));
+        rows.insert(AccountKind::ALL.len(), div().child(toggle).into_any_element());
         div()
             .id("account-kinds")
             .role(Role::RadioGroup)
@@ -655,7 +701,7 @@ impl AddAccountView {
         let checks = match &self.capabilities {
             Some(capabilities) => Self::render_ticks(
                 &Ticks {
-                    mail: true,
+                    mail: account.has_mail(),
                     push: capabilities.push,
                     calendars: capabilities.calendars,
                     contacts: capabilities.contacts,
@@ -883,6 +929,23 @@ impl AddAccountView {
                     )
                     .into_any_element()
             }
+            Step::Dav { error, .. } => body
+                .child(div().text_sm().child(t(cx, "add-account-dav-hint")))
+                .child(Self::field(t(cx, "connection-caldav"), &self.dav_calendars, "dav-calendars"))
+                .child(Self::field(t(cx, "connection-carddav"), &self.dav_contacts, "dav-contacts"))
+                .child(Self::field(t(cx, "add-account-username-label"), &self.username, "username"))
+                .child(Self::field(t(cx, "add-account-password-label"), &self.password, "password"))
+                .children(Self::error_banner(error.as_ref(), cx))
+                .child(
+                    Button::new("sign-in")
+                        .primary()
+                        .label(t(cx, "add-account-sign-in"))
+                        .on_click(cx.listener(|this, _, _, cx| this.sign_in_dav(cx))),
+                )
+                .into_any_element(),
+            Step::SigningInDav { .. } => {
+                body.child(Self::status(t(cx, "add-account-signing-in"), cx)).into_any_element()
+            }
             Step::WaitingForBrowser { .. } => {
                 body.child(Self::status(t(cx, "add-account-oauth-waiting"), cx)).into_any_element()
             }
@@ -899,6 +962,7 @@ impl Render for AddAccountView {
             self.flow.step(),
             Step::Manual { .. }
                 | Step::ManualImap { .. }
+                | Step::Dav { .. }
                 | Step::ChooseProtocol { .. }
                 | Step::ChooseSignIn { .. }
                 | Step::Password { .. }

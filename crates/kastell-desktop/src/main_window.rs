@@ -298,9 +298,12 @@ impl MainWindow {
             _appearance: appearance,
         };
         this.load_cached(cx);
-        // Start in the inbox of the first account, like the mockup.
-        if let Some(first) = this.accounts.first().map(|e| e.account.id) {
+        // Start in the inbox of the first account, like the mockup; with
+        // only calendar and contact accounts, in the calendar.
+        if let Some(first) = this.first_mail_account() {
             this.switch_account(first, window, cx);
+        } else if !this.accounts.is_empty() {
+            this.show_calendar(cx);
         }
         this.sync_all(cx);
         for account in this.accounts.iter().map(|e| e.account.clone()).collect::<Vec<_>>() {
@@ -619,7 +622,13 @@ impl MainWindow {
 
     /// Opens the settings of an account at its first page.
     pub fn open_settings(&mut self, account_id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_settings(SettingsPage::Account(account_id, AccountPage::Identities), window, cx);
+        let first = self
+            .accounts
+            .iter()
+            .find(|e| e.account.id == account_id)
+            .and_then(|e| AccountPage::of(&e.account).first().copied())
+            .unwrap_or(AccountPage::Identities);
+        self.show_settings(SettingsPage::Account(account_id, first), window, cx);
     }
 
     /// Shows a settings page: the settings menu takes the place of the
@@ -642,13 +651,17 @@ impl MainWindow {
                         cx.notify();
                     }
                     SettingsEvent::AccountChanged(account) => {
-                        let dav_changed = this
-                            .accounts
-                            .iter()
-                            .find(|e| e.account.id == account.id)
-                            .is_some_and(|e| e.account.dav != account.dav);
+                        let old = this.accounts.iter().find(|e| e.account.id == account.id).map(|e| &e.account);
+                        let dav_changed = old.is_some_and(|old| old.dav != account.dav);
+                        let switched = old.is_some_and(|old| {
+                            std::mem::discriminant(&old.server) != std::mem::discriminant(&account.server)
+                        });
                         if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == account.id) {
                             entry.account = (**account).clone();
+                        }
+                        if switched {
+                            this.protocol_switched((**account).clone(), cx);
+                            return;
                         }
                         // Calendars and contacts with a sign-in of their own
                         // (Google) arrive or leave now.
@@ -667,6 +680,37 @@ impl MainWindow {
         }
         self.compose = None;
         self.settings_page = Some(page);
+        cx.notify();
+    }
+
+    /// An account moved to another protocol and its cache was emptied:
+    /// forget what came from the old one and load everything again.
+    fn protocol_switched(&mut self, account: Account, cx: &mut Context<Self>) {
+        let id = account.id;
+        if let Some(entry) = self.accounts.iter_mut().find(|e| e.account.id == id) {
+            entry.mailboxes.clear();
+        }
+        tray::set_mailboxes(id, &[], cx);
+        // Folder ids belong to the protocol.
+        update_sidebar_settings(cx, |settings| settings.favorites.retain(|f| f.account != id));
+        if self.selected.as_ref().is_some_and(|(selected, _)| *selected == id) {
+            self.selected = Some((id, String::new()));
+            self.mail_view = None;
+        }
+        if self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == id) {
+            self.contacts = None;
+        }
+        // The calendar view is made again with the accounts' new state.
+        self.calendar = None;
+        if self.files.as_ref().is_some_and(|view| view.read(cx).account().id == id) {
+            self.files = None;
+        }
+        self.file_accounts.remove(&id);
+        self.storage.remove(&id);
+        self.sync_account(account.clone(), cx);
+        self.sync_contacts(account.clone(), cx);
+        self.sync_calendars(account.clone(), cx);
+        self.catch_up(account, cx);
         cx.notify();
     }
 
@@ -958,9 +1002,25 @@ impl MainWindow {
             .map(|e| e.account.clone())
     }
 
+    /// The first account with mail, for where mail starts when the
+    /// current account has none.
+    fn first_mail_account(&self) -> Option<AccountId> {
+        self.accounts.iter().find(|e| e.account.has_mail()).map(|e| e.account.id)
+    }
+
+    fn account(&self, id: AccountId) -> Option<Account> {
+        self.accounts.iter().find(|e| e.account.id == id).map(|e| e.account.clone())
+    }
+
     /// Opens the compose pane in place of the message list.
     pub fn compose(&mut self, mode: ComposeMode, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut account) = self.current_account() else { return };
+        let Some(mut account) = self
+            .current_account()
+            .filter(Account::has_mail)
+            .or_else(|| self.first_mail_account().and_then(|id| self.account(id)))
+        else {
+            return;
+        };
         // Mail from someone else's shared folders is written as the user.
         if let Some(parent) = account
             .shared
@@ -1270,20 +1330,40 @@ impl MainWindow {
 
     /// Shows the contacts of the current account.
     pub fn show_contacts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(account) = self.current_account() else { return };
+        let current = self.current_account().filter(|a| a.features().contacts);
+        let Some(account) = current
+            .or_else(|| self.accounts.iter().map(|e| e.account.clone()).find(|a| a.features().contacts))
+            .or_else(|| self.current_account())
+        else {
+            return;
+        };
         self.section = Section::Contacts;
         self.settings_page = None;
         self.compose = None;
         let current = self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == account.id);
+        let choices = self.contact_accounts();
         if !current {
             let view = cx.new(|cx| ContactsView::new(account, window, cx));
             let subscription =
                 cx.subscribe_in(&view, window, |this, _, event: &ContactsEvent, window, cx| match event {
                     ContactsEvent::Compose(addresses) => this.compose(ComposeMode::To(addresses.clone()), window, cx),
+                    ContactsEvent::SwitchAccount(id) => this.switch_account(*id, window, cx),
                 });
             self.contacts = Some((view, subscription));
         }
+        if let Some((view, _)) = &self.contacts {
+            view.update(cx, |view, cx| view.set_accounts(choices, cx));
+        }
         cx.notify();
+    }
+
+    /// The accounts with address books, for the choice in the contacts.
+    fn contact_accounts(&self) -> Vec<(AccountId, SharedString)> {
+        self.accounts
+            .iter()
+            .filter(|e| e.account.features().contacts)
+            .map(|e| (e.account.id, SharedString::from(e.account.display_name.clone())))
+            .collect()
     }
 
     pub fn files_view(&self) -> Option<&Entity<FilesView>> {
@@ -1496,6 +1576,17 @@ impl MainWindow {
             if let AddAccountEvent::Added(account) = event {
                 this.load_cached(cx);
                 this.watch(account.clone(), cx);
+                this.sync_contacts(account.clone(), cx);
+                this.sync_calendars(account.clone(), cx);
+                if !account.has_mail() {
+                    // Nothing to read: show what the account brings.
+                    this.selected = Some((account.id, String::new()));
+                    if account.features().calendars {
+                        this.show_calendar(cx);
+                    } else {
+                        this.show_contacts(window, cx);
+                    }
+                }
                 let inbox = this
                     .accounts
                     .iter()
@@ -1540,7 +1631,8 @@ impl MainWindow {
         {
             return;
         }
-        let Some(account_id) = self.current_entry().map(|e| e.account.id) else { return };
+        let current = self.current_entry().filter(|e| e.account.has_mail()).map(|e| e.account.id);
+        let Some(account_id) = current.or_else(|| self.first_mail_account()) else { return };
         if let Some(mailbox) = self.default_mailbox(account_id) {
             self.select_mailbox(account_id, mailbox, window, cx);
         }
@@ -2268,7 +2360,8 @@ impl MainWindow {
             .flex()
             .flex_col()
             .gap_1();
-        for entry in &self.accounts {
+        // Accounts with only calendars and contacts have no folders.
+        for entry in self.accounts.iter().filter(|e| e.account.has_mail()) {
             let id = entry.account.id;
             let email = account_label(&entry.account, cx).to_string();
             let expanded = !settings.is_collapsed(id);
@@ -2359,8 +2452,9 @@ impl MainWindow {
     /// The mail sidebar: "New message", the favorite folders, and every
     /// account with its folders.
     fn render_sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
-        let favorites = (!self.accounts.is_empty()).then(|| self.render_favorites(cx));
-        let accounts = (!self.accounts.is_empty()).then(|| self.render_accounts(cx));
+        let has_mail = self.first_mail_account().is_some();
+        let favorites = has_mail.then(|| self.render_favorites(cx));
+        let accounts = has_mail.then(|| self.render_accounts(cx));
         let appearance = Self::render_appearance(cx);
         let theme = cx.theme().clone();
 
@@ -2385,7 +2479,7 @@ impl MainWindow {
                     .w_full()
                     .icon(Icon::new(IconName::SquarePen))
                     .label(t(cx, "sidebar-compose"))
-                    .disabled(self.accounts.is_empty())
+                    .disabled(!has_mail)
                     .on_click(cx.listener(|this, _, window, cx| this.compose(ComposeMode::New, window, cx))),
             )
             .child(

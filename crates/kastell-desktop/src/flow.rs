@@ -1,7 +1,7 @@
 //! The "Add account" dialog as a plain state machine, free of any UI code,
 //! so every transition can be unit-tested.
 
-use kastell_core::account::{Account, EmailAddress, Endpoint, ImapServers, Security};
+use kastell_core::account::{Account, DavServers, EmailAddress, Endpoint, ImapServers, Security};
 use kastell_core::discovery::{Discovery, Found, Hosting, Offer, Probe, ServiceReport, SignIn, parse_server_input};
 use kastell_core::mail_settings::{self, ImapSettings};
 use kastell_core::oauth::ServerMetadata;
@@ -54,11 +54,16 @@ pub enum AccountKind {
     Google,
     /// Microsoft Graph, not available yet.
     Microsoft,
+    /// Only calendars (CalDAV) and contacts (CardDAV), no mail. Listed
+    /// under "Advanced".
+    Dav,
 }
 
 impl AccountKind {
     pub const ALL: [AccountKind; 5] =
         [AccountKind::Automatic, AccountKind::Jmap, AccountKind::Imap, AccountKind::Google, AccountKind::Microsoft];
+    /// The kinds behind "Advanced".
+    pub const ADVANCED: [AccountKind; 1] = [AccountKind::Dav];
 
     pub fn id(self) -> &'static str {
         match self {
@@ -67,6 +72,7 @@ impl AccountKind {
             AccountKind::Imap => "imap",
             AccountKind::Google => "google",
             AccountKind::Microsoft => "microsoft",
+            AccountKind::Dav => "dav",
         }
     }
 
@@ -137,6 +143,11 @@ pub enum Step {
     Manual { email: EmailAddress, error: Option<FlowError> },
     /// Asking for the IMAP and SMTP servers.
     ManualImap { email: EmailAddress, error: Option<FlowError> },
+    /// Asking for the CalDAV and CardDAV servers and the sign-in of an
+    /// account without mail; the dialog fills in what the search found.
+    Dav { email: EmailAddress, error: Option<FlowError> },
+    /// Checking the calendar and contact servers.
+    SigningInDav { email: EmailAddress, servers: DavServers },
     /// The server offers OAuth: the browser sign-in is the main action.
     ChooseSignIn { email: EmailAddress, discovery: Discovery, metadata: ServerMetadata },
     /// Asking for username and password.
@@ -160,6 +171,8 @@ impl Step {
             | Step::ChooseProtocol { email, .. }
             | Step::Manual { email, .. }
             | Step::ManualImap { email, .. }
+            | Step::Dav { email, .. }
+            | Step::SigningInDav { email, .. }
             | Step::ChooseSignIn { email, .. }
             | Step::Password { email, .. }
             | Step::WaitingForBrowser { email, .. }
@@ -198,7 +211,13 @@ impl AddAccountFlow {
     }
 
     pub fn is_busy(&self) -> bool {
-        matches!(self.step, Step::Discovering { .. } | Step::WaitingForBrowser { .. } | Step::SigningIn { .. })
+        matches!(
+            self.step,
+            Step::Discovering { .. }
+                | Step::WaitingForBrowser { .. }
+                | Step::SigningIn { .. }
+                | Step::SigningInDav { .. }
+        )
     }
 
     /// The user picked a kind of account on the first page.
@@ -238,6 +257,11 @@ impl AddAccountFlow {
     pub fn survey_finished(&mut self, report: ServiceReport) {
         let Step::Discovering { email, .. } = &self.step else { return };
         let email = email.clone();
+        if self.kind == AccountKind::Dav {
+            self.report = Some(report);
+            self.step = Step::Dav { email, error: None };
+            return;
+        }
         let offers: Vec<Offer> = match self.kind {
             AccountKind::Automatic => report.offers(),
             AccountKind::Jmap => report.jmap.clone().map(Offer::Jmap).into_iter().collect(),
@@ -250,6 +274,7 @@ impl AddAccountFlow {
                 google.map(Offer::Imap).into_iter().collect()
             }
             AccountKind::Microsoft => vec![Offer::Microsoft],
+            AccountKind::Dav => unreachable!("handled above"),
         };
         self.report = Some(report);
         let available: Vec<&Offer> = offers.iter().filter(|o| o.is_available()).collect();
@@ -371,6 +396,38 @@ impl AddAccountFlow {
         };
     }
 
+    /// The calendar and contact servers the search found, for the form.
+    pub fn found_dav(&self) -> DavServers {
+        let report = self.report.as_ref();
+        DavServers {
+            calendars: report.and_then(|r| r.caldav.clone()),
+            contacts: report.and_then(|r| r.carddav.clone()),
+        }
+    }
+
+    /// The user entered the servers of an account without mail. An empty
+    /// field leaves calendars or contacts out, but one must be given.
+    /// Returns what the core needs to sign in.
+    pub fn submit_dav(&mut self, calendars: &str, contacts: &str) -> Option<(EmailAddress, DavServers)> {
+        let Step::Dav { email, .. } = &self.step else { return None };
+        let email = email.clone();
+        let parse = |input: &str| match input.trim() {
+            "" => Ok(None),
+            text => parse_server_input(text).map(Some).map_err(|_| ()),
+        };
+        match (parse(calendars), parse(contacts)) {
+            (Ok(calendars), Ok(contacts)) if calendars.is_some() || contacts.is_some() => {
+                let servers = DavServers { calendars, contacts };
+                self.step = Step::SigningInDav { email: email.clone(), servers: servers.clone() };
+                Some((email, servers))
+            }
+            _ => {
+                self.step = Step::Dav { email, error: Some(FlowError::InvalidServer) };
+                None
+            }
+        }
+    }
+
     /// The user prefers a password over OAuth.
     pub fn use_password(&mut self) {
         if let Step::ChooseSignIn { email, discovery, .. } = &self.step {
@@ -397,6 +454,13 @@ impl AddAccountFlow {
     /// Password or OAuth sign-in finished. A new IMAP account takes the
     /// calendar, contacts and filter servers the search found.
     pub fn sign_in_finished(&mut self, result: Result<Account, kastell_core::Error>) {
+        if let Step::SigningInDav { email, .. } = &self.step {
+            self.step = match result {
+                Ok(account) => Step::Summary { account },
+                Err(error) => Step::Dav { error: Some(FlowError::from_core(&error, email)), email: email.clone() },
+            };
+            return;
+        }
         let (email, server) = match &self.step {
             Step::SigningIn { email, server } => (email.clone(), server.clone()),
             Step::WaitingForBrowser { email, discovery } => (email.clone(), Found::Jmap(discovery.clone())),
@@ -444,7 +508,7 @@ impl AddAccountFlow {
     /// One step back. From the first step there is nowhere to go.
     pub fn back(&mut self) {
         self.step = match &self.step {
-            Step::ChooseProtocol { .. } => Step::Email { error: None },
+            Step::ChooseProtocol { .. } | Step::Dav { .. } => Step::Email { error: None },
             Step::Manual { email, .. } | Step::ManualImap { email, .. } => self.before_sign_in(email),
             Step::ChooseSignIn { email, .. } => self.before_sign_in(email),
             Step::Password { email, server: Found::Jmap(discovery), .. } => {
@@ -553,6 +617,31 @@ mod tests {
         assert_eq!(finished.display_name, "Arbeit");
         assert_eq!(finished.sync.poll_minutes, 5);
         assert_eq!(flow.step(), &Step::Done { account: finished });
+    }
+
+    #[test]
+    fn calendar_and_contact_accounts_ask_for_their_servers() {
+        let mut flow = AddAccountFlow::default();
+        flow.choose_kind(AccountKind::Dav);
+        let email = flow.submit_email("martin@example.org").unwrap();
+        let mut report = jmap_report(false);
+        report.caldav = Some(Url::parse("https://dav.example.org/.well-known/caldav").unwrap());
+        flow.survey_finished(report);
+        assert_eq!(flow.step(), &Step::Dav { email: email.clone(), error: None }, "never the mail offers");
+        assert_eq!(flow.found_dav().calendars.unwrap().as_str(), "https://dav.example.org/.well-known/caldav");
+        assert_eq!(flow.found_dav().contacts, None);
+
+        assert_eq!(flow.submit_dav("", " "), None, "one server is needed");
+        assert_eq!(flow.step(), &Step::Dav { email: email.clone(), error: Some(FlowError::InvalidServer) });
+        let (_, servers) = flow.submit_dav("", "cloud.example.org/remote.php/dav").unwrap();
+        assert_eq!(servers.calendars, None);
+        assert_eq!(servers.contacts.unwrap().as_str(), "https://cloud.example.org/remote.php/dav");
+        assert!(flow.is_busy());
+
+        flow.sign_in_finished(Err(kastell_core::Error::Unauthorized));
+        assert_eq!(flow.step(), &Step::Dav { email: email.clone(), error: Some(FlowError::Unauthorized) });
+        flow.back();
+        assert_eq!(flow.step(), &Step::Email { error: None });
     }
 
     #[test]

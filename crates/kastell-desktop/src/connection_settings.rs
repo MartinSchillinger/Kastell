@@ -3,6 +3,10 @@
 //! the search found when the account was added can be changed here by
 //! hand, as in other mail programs. Changes are tried with the server
 //! before they are saved, unless the user saves them anyway.
+//!
+//! A mail account can move to the other mail protocol (JMAP or IMAP + SMTP)
+//! here, without being added again: Kastell looks up the address's servers
+//! for the fields and loads the account anew once the change is saved.
 
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -13,9 +17,9 @@ use gpui_kit::{
     Styled, TestSupportExt, Window, div, prelude::*, px,
 };
 use kastell_core::account::{
-    Account, AuthMethod, Endpoint, ExtraServers, ImapServers, POLL_CHOICES, Security, Server, SyncSettings,
+    Account, AuthMethod, DavServers, Endpoint, ExtraServers, ImapServers, POLL_CHOICES, Security, Server, SyncSettings,
 };
-use kastell_core::discovery::parse_server_input;
+use kastell_core::discovery::{Discoverer, NoSrv, ServiceReport, SystemResolver, parse_server_input};
 use kastell_core::mail_settings::endpoint_from_fields;
 use kastell_core::service::ConnectionChange;
 use url::Url;
@@ -33,10 +37,31 @@ pub enum Status {
     Idle,
     Checking,
     Saved,
+    /// Saved with the other protocol: the account loads anew.
+    Switched,
     /// The check failed; the settings can still be saved without it.
     Failed(SharedString),
     /// What was typed is not a valid server.
     Invalid,
+}
+
+/// The protocols the page offers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Protocol {
+    Jmap,
+    Imap,
+    /// Only calendars and contacts; such accounts keep it.
+    Dav,
+}
+
+impl Protocol {
+    fn of(server: &Server) -> Self {
+        match server {
+            Server::Jmap { .. } => Self::Jmap,
+            Server::Imap(_) => Self::Imap,
+            Server::Dav(_) => Self::Dav,
+        }
+    }
 }
 
 /// One server with host, port and security.
@@ -74,6 +99,11 @@ impl ServerInputs {
 
 pub struct ConnectionView {
     account: Account,
+    /// The protocol chosen on the page; differs from the account's while
+    /// a switch is being prepared.
+    protocol: Protocol,
+    /// Looking up the address's servers for the other protocol.
+    searching: bool,
     session_url: Entity<InputState>,
     imap: ServerInputs,
     smtp: ServerInputs,
@@ -85,6 +115,9 @@ pub struct ConnectionView {
     sieve: ServerInputs,
     caldav: Entity<InputState>,
     carddav: Entity<InputState>,
+    /// The servers of an account with only calendars and contacts.
+    dav_calendars: Entity<InputState>,
+    dav_contacts: Entity<InputState>,
     push: bool,
     poll_minutes: u16,
     status: Status,
@@ -107,7 +140,12 @@ impl ConnectionView {
         };
         let url = |url: &Option<Url>| url.as_ref().map(Url::to_string).unwrap_or_default();
         let imap_host = imap.as_ref().map(|e| e.host.clone()).unwrap_or_default();
+        let dav = account.dav_servers().cloned().unwrap_or_default();
         Self {
+            protocol: Protocol::of(&account.server),
+            searching: false,
+            dav_calendars: input(url(&dav.calendars), window, cx),
+            dav_contacts: input(url(&dav.contacts), window, cx),
             session_url: input(account.session_url().map(Url::to_string).unwrap_or_default(), window, cx),
             imap: ServerInputs::new(imap.as_ref(), "imap.example.org", window, cx),
             smtp: ServerInputs::new(smtp.as_ref(), "smtp.example.org", window, cx),
@@ -136,6 +174,83 @@ impl ConnectionView {
         &self.account
     }
 
+    pub fn protocol(&self) -> Protocol {
+        self.protocol
+    }
+
+    /// Whether the account may move to the other mail protocol here.
+    fn can_switch(&self) -> bool {
+        self.account.has_mail() && !self.account.is_shared()
+    }
+
+    /// Prepares a move to the other mail protocol. Empty server fields are
+    /// filled with what the address's search finds.
+    pub fn choose_protocol(&mut self, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.can_switch() || protocol == Protocol::Dav || protocol == self.protocol {
+            return;
+        }
+        self.protocol = protocol;
+        self.status = Status::Idle;
+        let empty = match protocol {
+            Protocol::Jmap => self.session_url.read(cx).value().trim().is_empty(),
+            _ => self.imap.host.read(cx).value().trim().is_empty(),
+        };
+        if empty && !self.searching {
+            self.search(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// Looks up the servers of the account's address.
+    fn search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.searching = true;
+        let state = cx.global::<AppState>().clone();
+        let http = state.core.http().clone();
+        let email = self.account.email.clone();
+        let task = state.run(async move {
+            let ignore = |_, _| {};
+            match SystemResolver::new() {
+                Ok(resolver) => Discoverer::new(http, resolver).survey(&email, ignore).await,
+                Err(_) => Discoverer::new(http, NoSrv).survey(&email, ignore).await,
+            }
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let report = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.searching = false;
+                this.fill_from(&report, window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Fills the empty server fields with what the search found.
+    fn fill_from(&mut self, report: &ServiceReport, window: &mut Window, cx: &mut Context<Self>) {
+        let fill = |input: &Entity<InputState>, value: String, window: &mut Window, cx: &mut Context<Self>| {
+            if input.read(cx).value().trim().is_empty() && !value.is_empty() {
+                input.update(cx, |state, cx| state.set_value(SharedString::from(value), window, cx));
+            }
+        };
+        if let Some(jmap) = &report.jmap {
+            fill(&self.session_url, jmap.session_url.to_string(), window, cx);
+        }
+        if let Some(settings) = &report.imap
+            && self.imap.host.read(cx).value().trim().is_empty()
+        {
+            let ImapServers { imap, smtp } = &settings.server;
+            for (inputs, endpoint) in [(&mut self.imap, imap), (&mut self.smtp, smtp)] {
+                inputs.security = endpoint.security;
+                fill(&inputs.host, endpoint.host.clone(), window, cx);
+                fill(&inputs.port, endpoint.port.to_string(), window, cx);
+            }
+        }
+        let url = |url: &Option<Url>| url.as_ref().map(Url::to_string).unwrap_or_default();
+        fill(&self.caldav, url(&report.caldav), window, cx);
+        fill(&self.carddav, url(&report.carddav), window, cx);
+    }
+
     fn optional_url(input: &Entity<InputState>, cx: &App) -> Result<Option<Url>, ()> {
         let text = input.read(cx).value().to_string();
         if text.trim().is_empty() {
@@ -151,14 +266,24 @@ impl ConnectionView {
 
     /// The change as typed, or `None` if a field is invalid.
     fn change(&self, cx: &App) -> Option<ConnectionChange> {
-        let server = match &self.account.server {
-            Server::Jmap { .. } => {
+        let server = match self.protocol {
+            Protocol::Jmap => {
                 Server::Jmap { session_url: parse_server_input(&self.session_url.read(cx).value()).ok()? }
             }
-            Server::Imap(_) => {
+            Protocol::Imap => {
                 let imap = self.imap.endpoint(993, 143, cx).ok()??;
                 let smtp = self.smtp.endpoint(465, 587, cx).ok()??;
                 Server::Imap(ImapServers { imap, smtp })
+            }
+            Protocol::Dav => {
+                let servers = DavServers {
+                    calendars: Self::optional_url(&self.dav_calendars, cx).ok()?,
+                    contacts: Self::optional_url(&self.dav_contacts, cx).ok()?,
+                };
+                if servers.calendars.is_none() && servers.contacts.is_none() {
+                    return None;
+                }
+                Server::Dav(servers)
             }
         };
         let extra = ExtraServers {
@@ -196,8 +321,9 @@ impl ConnectionView {
             this.update_in(cx, |this, window, cx| {
                 match result {
                     Ok(account) => {
+                        let switched = Protocol::of(&account.server) != Protocol::of(&this.account.server);
                         this.account = account.clone();
-                        this.status = Status::Saved;
+                        this.status = if switched { Status::Switched } else { Status::Saved };
                         // Typed passwords are stored; the fields go back to "unchanged".
                         this.password.update(cx, |state, cx| state.set_value("", window, cx));
                         this.smtp_password.update(cx, |state, cx| state.set_value("", window, cx));
@@ -284,24 +410,74 @@ impl ConnectionView {
             .into_any_element()
     }
 
+    /// The choice between the two mail protocols.
+    fn protocol_switch(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let button = |protocol: Protocol, id: &'static str, label: &'static str| {
+            Button::new(id)
+                .ghost()
+                .small()
+                .label(label)
+                .selected(self.protocol == protocol)
+                .aria_selected(self.protocol == protocol)
+                .on_click(cx.listener(move |this, _, window, cx| this.choose_protocol(protocol, window, cx)))
+        };
+        div().flex().flex_col().gap_1().child(Self::label(t(cx, "connection-protocol-label"), cx)).child(
+            div()
+                .id("connection-protocol")
+                .role(Role::RadioGroup)
+                .test_support()
+                .aria_label(t(cx, "connection-protocol-label"))
+                .flex()
+                .p_0p5()
+                .rounded(theme.radius)
+                .bg(theme.secondary)
+                .child(button(Protocol::Jmap, "connection-protocol-jmap", "JMAP"))
+                .child(button(Protocol::Imap, "connection-protocol-imap", "IMAP + SMTP")),
+        )
+    }
+
     fn render_servers(&self, cx: &mut Context<Self>) -> AnyElement {
-        let protocol = if self.account.is_jmap() { "JMAP" } else { "IMAP + SMTP" };
-        let mut content = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(Self::label(t_args(cx, "connection-protocol", &[("name", protocol)]), cx));
-        if self.account.is_jmap() {
-            content = content.child(Self::field(
-                "connection-session-url",
-                t(cx, "connection-session-url"),
-                &self.session_url,
-                cx,
-            ));
+        let theme = cx.theme().clone();
+        let mut content = div().flex().flex_col().gap_4();
+        if self.can_switch() {
+            content = content.child(self.protocol_switch(cx));
         } else {
-            content = content
-                .child(self.server_row("connection-imap", t(cx, "add-account-imap-label"), &self.imap, true, cx))
-                .child(self.server_row("connection-smtp", t(cx, "add-account-smtp-label"), &self.smtp, true, cx));
+            let name = self.account.server.protocol_name();
+            content = content.child(Self::label(t_args(cx, "connection-protocol", &[("name", name)]), cx));
+        }
+        if self.protocol != Protocol::of(&self.account.server) {
+            let key = if self.searching { "connection-switch-searching" } else { "connection-switch-hint" };
+            content = content.child(
+                div()
+                    .id("connection-switch-hint")
+                    .role(Role::Note)
+                    .test_support()
+                    .aria_label(t(cx, key))
+                    .text_sm()
+                    .text_color(theme.warning)
+                    .child(t(cx, key)),
+            );
+        }
+        match self.protocol {
+            Protocol::Jmap => {
+                content = content.child(Self::field(
+                    "connection-session-url",
+                    t(cx, "connection-session-url"),
+                    &self.session_url,
+                    cx,
+                ));
+            }
+            Protocol::Imap => {
+                content = content
+                    .child(self.server_row("connection-imap", t(cx, "add-account-imap-label"), &self.imap, true, cx))
+                    .child(self.server_row("connection-smtp", t(cx, "add-account-smtp-label"), &self.smtp, true, cx));
+            }
+            Protocol::Dav => {
+                content = content
+                    .child(Self::field("connection-dav-calendars", t(cx, "connection-caldav"), &self.dav_calendars, cx))
+                    .child(Self::field("connection-dav-contacts", t(cx, "connection-carddav"), &self.dav_contacts, cx));
+            }
         }
         settings_card(
             "connection-servers",
@@ -314,7 +490,10 @@ impl ConnectionView {
     }
 
     fn render_sign_in(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if !matches!(self.account.auth, AuthMethod::Password { .. }) {
+        // An account that signs in with OAuth may sign in with a password
+        // after moving to the other protocol.
+        let switching = self.protocol != Protocol::of(&self.account.server);
+        if !matches!(self.account.auth, AuthMethod::Password { .. }) && !switching {
             return None;
         }
         let mut content = div()
@@ -323,7 +502,7 @@ impl ConnectionView {
             .gap_4()
             .child(Self::field("connection-username", t(cx, "add-account-username-label"), &self.username, cx))
             .child(Self::field("connection-password", t(cx, "add-account-password-label"), &self.password, cx));
-        if !self.account.is_jmap() {
+        if self.protocol == Protocol::Imap {
             content = content.child(
                 Checkbox::new("connection-smtp-own")
                     .label(t(cx, "connection-smtp-own"))
@@ -353,7 +532,7 @@ impl ConnectionView {
     }
 
     fn render_extra(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.account.is_jmap() {
+        if self.protocol != Protocol::Imap {
             return None;
         }
         let content = div()
@@ -394,32 +573,35 @@ impl ConnectionView {
                     cx.notify();
                 }))
         });
-        let push_key = if self.account.is_jmap() { "connection-push-jmap" } else { "connection-push-imap" };
-        let content = div()
-            .flex()
-            .flex_col()
-            .gap_4()
-            .child(Checkbox::new("connection-push").label(t(cx, push_key)).checked(self.push).on_click(cx.listener(
+        let push = match self.protocol {
+            Protocol::Jmap => Some("connection-push-jmap"),
+            Protocol::Imap => Some("connection-push-imap"),
+            // CalDAV and CardDAV have no push.
+            Protocol::Dav => None,
+        }
+        .map(|key| {
+            Checkbox::new("connection-push").label(t(cx, key)).checked(self.push).on_click(cx.listener(
                 |this, _, _, cx| {
                     this.push = !this.push;
                     cx.notify();
                 },
-            )))
-            .child(
-                div().flex().flex_col().gap_1().child(Self::label(t(cx, "sync-interval-label"), cx)).child(
-                    div()
-                        .id("connection-poll")
-                        .role(Role::RadioGroup)
-                        .test_support()
-                        .aria_label(t(cx, "sync-interval-label"))
-                        .flex()
-                        .flex_wrap()
-                        .p_0p5()
-                        .rounded(theme.radius)
-                        .bg(theme.secondary)
-                        .children(polls),
-                ),
-            );
+            ))
+        });
+        let content = div().flex().flex_col().gap_4().children(push).child(
+            div().flex().flex_col().gap_1().child(Self::label(t(cx, "sync-interval-label"), cx)).child(
+                div()
+                    .id("connection-poll")
+                    .role(Role::RadioGroup)
+                    .test_support()
+                    .aria_label(t(cx, "sync-interval-label"))
+                    .flex()
+                    .flex_wrap()
+                    .p_0p5()
+                    .rounded(theme.radius)
+                    .bg(theme.secondary)
+                    .children(polls),
+            ),
+        );
         settings_card("connection-sync", t(cx, "connection-sync"), Some(t(cx, "sync-interval-hint")), content, cx)
             .into_any_element()
     }
@@ -431,6 +613,7 @@ impl ConnectionView {
             Status::Idle => None,
             Status::Checking => Some((t(cx, "connection-checking"), false)),
             Status::Saved => Some((t(cx, "connection-saved"), false)),
+            Status::Switched => Some((t(cx, "connection-switched"), false)),
             Status::Failed(error) => Some((t_args(cx, "connection-failed", &[("details", error)]), true)),
             Status::Invalid => Some((t(cx, "error-invalid-server"), true)),
         };
@@ -463,7 +646,7 @@ impl ConnectionView {
                         Button::new("connection-save")
                             .primary()
                             .label(t(cx, "connection-save"))
-                            .disabled(checking)
+                            .disabled(checking || self.searching)
                             .on_click(cx.listener(|this, _, window, cx| this.save(true, window, cx))),
                     )
                     .children(anyway),

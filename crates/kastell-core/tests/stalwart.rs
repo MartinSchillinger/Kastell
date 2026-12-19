@@ -1903,7 +1903,7 @@ mod dav {
         let account =
             kastell.add_dav_account(email, servers, server.email.clone(), server.password.clone()).await.unwrap();
         assert!(!account.has_mail());
-        assert_eq!(kastell.accounts().unwrap(), [account.clone()]);
+        assert_eq!(kastell.accounts().unwrap(), std::slice::from_ref(&account));
         let capabilities = kastell.capabilities(&account).await.unwrap();
         assert!(capabilities.calendars && capabilities.contacts && !capabilities.push);
 
@@ -1979,7 +1979,7 @@ mod dav {
         let imap = kastell.update_connection(&account, change(Server::Imap(mail_server)), true).await.unwrap();
         assert_eq!(imap.id, account.id);
         assert!(!imap.is_jmap());
-        assert_eq!(kastell.accounts().unwrap(), [imap.clone()]);
+        assert_eq!(kastell.accounts().unwrap(), std::slice::from_ref(&imap));
         assert!(kastell.cached_mailboxes(account.id).unwrap().is_empty(), "the JMAP folders are gone");
         assert!(kastell.cached_calendars(account.id).unwrap().is_empty(), "the JMAP calendars are gone");
         let imap_inbox = kastell.mailbox_with_role(&imap, MailboxRole::Inbox).await.unwrap();

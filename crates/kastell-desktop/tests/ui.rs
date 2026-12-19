@@ -5153,3 +5153,174 @@ fn keeps_files_on_the_server(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, |cx| folder(cx).is_none());
 }
+
+/// An account with only calendars and contacts, on a server where nothing
+/// listens: it has no folders in the mail sidebar, no mail settings, and
+/// its connection page shows its two servers instead of a protocol choice.
+#[gpui_kit::test]
+fn calendar_and_contact_accounts_stay_out_of_mail(cx: &mut TestAppContext) {
+    use kastell_core::account::{Account, AuthMethod, DavServers, EmailAddress, Server};
+    let dav = Account::new(
+        EmailAddress::parse("martin@example.org").unwrap(),
+        Server::Dav(DavServers {
+            calendars: Some(url::Url::parse("https://127.0.0.1:9/dav/").unwrap()),
+            contacts: None,
+        }),
+        AuthMethod::Password { username: "martin".into() },
+    );
+    let state = AppState::in_memory_with_accounts(std::slice::from_ref(&dav));
+    let (window, main) = open_main_window_sized(cx, state, size(px(1100.), px(1200.)));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(main.read(cx).section(), kastell_desktop::main_window::Section::Calendar, "nothing to read");
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-mail", cx);
+        window.render_frame(cx);
+        assert!(window.try_find(gpui_kit::SharedString::from(format!("account-{}", dav.id))).is_none());
+        assert_eq!(window.find("compose-button").disabled(), Some(true), "no account to send from");
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", dav.id)), cx);
+        window.render_frame(cx);
+        for page in ["identities", "security", "filters", "vacation", "encryption"] {
+            let id = gpui_kit::SharedString::from(format!("settings-nav-{}-{page}", dav.id));
+            assert!(window.try_find(id).is_none(), "no {page} page");
+        }
+        assert!(window.find("connection-dav-calendars").visible(), "opens on the connection page");
+        assert_eq!(window.find("connection-dav-calendars").value(), Some("https://127.0.0.1:9/dav/"));
+        assert!(window.try_find("connection-protocol").is_none(), "no protocol to switch to");
+        assert!(window.try_find("connection-push").is_none(), "CalDAV has no push");
+    })
+    .unwrap();
+}
+
+/// Adds an account with only calendars and contacts through "Advanced",
+/// against the CalDAV and CardDAV of the Stalwart test server.
+#[gpui_kit::test]
+fn adds_a_calendar_and_contacts_account_through_the_dialog(cx: &mut TestAppContext) {
+    let (Ok(url), Ok(email), Ok(password)) = (
+        std::env::var("KASTELL_TEST_JMAP_URL"),
+        std::env::var("KASTELL_TEST_EMAIL"),
+        std::env::var("KASTELL_TEST_PASSWORD"),
+    ) else {
+        eprintln!("KASTELL_TEST_JMAP_URL not set, skipping");
+        return;
+    };
+    let origin = url::Url::parse(&url).unwrap().origin().ascii_serialization();
+    let state = AppState::in_memory_with(kastell_core::http::HttpOptions { accept_invalid_certs: true });
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-first-account", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("account-kind-dav").is_none(), "folded away under Advanced");
+        window.click("account-kinds-advanced", cx);
+        window.render_frame(cx);
+        window.click("account-kind-dav", cx);
+        window.click("email", cx);
+        window.input(&email, cx);
+        window.click("continue", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("dav-calendars").is_some()
+        })
+        .unwrap()
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("dav-calendars", cx);
+        window.input(&origin, cx);
+        window.click("dav-contacts", cx);
+        window.input(&origin, cx);
+        assert_eq!(window.find("username").value(), Some(email.as_str()), "username is pre-filled");
+        window.click("password", cx);
+        window.input(&password, cx);
+        window.click("sign-in", cx);
+    })
+    .unwrap();
+    finish_summary(cx, window);
+
+    wait_until(cx, |cx| cx.update(|cx| !main.read(cx).accounts().is_empty()));
+    let account = cx.update(|cx| main.read(cx).accounts()[0].account.clone());
+    assert!(!account.has_mail());
+    assert_eq!(account.sync.poll_minutes, 5);
+    cx.update(|cx| {
+        assert_eq!(main.read(cx).section(), kastell_desktop::main_window::Section::Calendar);
+    });
+    let core = cx.update(|cx| cx.global::<AppState>().core.clone());
+    wait_until(cx, |_| !core.cached_calendars(account.id).unwrap_or_default().is_empty());
+}
+
+/// Moves a JMAP account to IMAP on its connection page: the account stays,
+/// its folders come again from IMAP.
+#[gpui_kit::test]
+fn switches_an_account_from_jmap_to_imap(cx: &mut TestAppContext) {
+    use kastell_desktop::connection_settings::Status;
+    let Some((state, account)) = stalwart_account() else { return };
+    let (Ok(imap), Ok(smtp)) = (std::env::var("KASTELL_TEST_IMAP"), std::env::var("KASTELL_TEST_SMTP")) else {
+        eprintln!("KASTELL_TEST_IMAP not set, skipping");
+        return;
+    };
+    let (window, main) = open_main_window_sized(cx, state.clone(), size(px(1100.), px(1600.)));
+    wait_until(cx, |cx| cx.update(|cx| !main.read(cx).accounts()[0].mailboxes.is_empty()));
+    let jmap_ids: Vec<String> =
+        cx.update(|cx| main.read(cx).accounts()[0].mailboxes.iter().map(|m| m.id.clone()).collect());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-connection", account.id)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("connection-protocol-jmap").selected(), Some(true));
+        window.click("connection-protocol-imap", cx);
+        window.render_frame(cx);
+        assert!(window.find("connection-switch-hint").visible(), "says what happens");
+    })
+    .unwrap();
+    let page = cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).connection_view().unwrap().clone());
+    // The test domain has no DNS: the search finds nothing to fill in.
+    wait_until(cx, |cx| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("connection-save").is_some_and(|button| button.disabled() != Some(true))
+        })
+        .unwrap()
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        let (imap_host, imap_port) = imap.rsplit_once(':').unwrap();
+        let (smtp_host, smtp_port) = smtp.rsplit_once(':').unwrap();
+        for (field, value) in [
+            ("connection-imap", imap_host),
+            ("connection-imap-port", imap_port),
+            ("connection-smtp", smtp_host),
+            ("connection-smtp-port", smtp_port),
+        ] {
+            window.click(field, cx);
+            window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+            window.input(value, cx);
+        }
+        window.click("connection-save", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| *page.read(cx).status() == Status::Switched));
+    let saved = state.core.accounts().unwrap()[0].clone();
+    assert_eq!(saved.id, account.id);
+    assert!(!saved.is_jmap(), "an IMAP account now");
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let mailboxes = &main.read(cx).accounts()[0].mailboxes;
+            mailboxes.iter().any(|m| m.role == Some(kastell_core::model::MailboxRole::Inbox))
+                && !mailboxes.iter().any(|m| jmap_ids.contains(&m.id))
+        })
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(
+            window.try_find(gpui_kit::SharedString::from(format!("settings-nav-{}-filters", account.id))).is_some(),
+            "filters over ManageSieve"
+        );
+    })
+    .unwrap();
+}
