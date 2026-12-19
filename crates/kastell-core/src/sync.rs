@@ -92,6 +92,9 @@ pub enum SyncEvent {
         /// Whether `created` is worth announcing: not on the first round
         /// after start.
         announce: bool,
+        /// Messages arrived, changed or went away since the last round:
+        /// lists of this account should load again.
+        changed: bool,
         /// The cache could not follow the changes one by one: reload
         /// listings.
         reset: bool,
@@ -300,6 +303,10 @@ async fn round(
         let _ = events.send(SyncEvent::Mail {
             account: id,
             mailboxes,
+            changed: changes.reset
+                || !changes.created.is_empty()
+                || !changes.changed.is_empty()
+                || !changes.destroyed.is_empty(),
             created: changes.created,
             announce: reason != SyncReason::Start,
             reset: changes.reset,

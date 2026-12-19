@@ -25,7 +25,7 @@ impl MainWindow {
         };
         match event {
             SyncEvent::Started { .. } => {}
-            SyncEvent::Mail { mailboxes, created, announce, reset: _, shared_changed, .. } => {
+            SyncEvent::Mail { mailboxes, created, announce, changed, reset: _, shared_changed, .. } => {
                 if shared_changed {
                     self.load_cached(cx);
                     let children: Vec<Account> = self
@@ -50,7 +50,11 @@ impl MainWindow {
                 {
                     view.update(cx, |view, cx| {
                         view.set_mailboxes(mailboxes, cx);
-                        view.refresh(cx);
+                        // A round without changes leaves the list alone, so
+                        // that it does not undo pages scrolled in meanwhile.
+                        if changed {
+                            view.refresh(cx);
+                        }
                     });
                 }
                 if let Some(view) = self.files.as_ref().filter(|view| view.read(cx).account().id == id) {

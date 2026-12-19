@@ -386,6 +386,9 @@ pub struct MailView {
     /// is scrolled to its end.
     limit: usize,
     older: Older,
+    /// Counts pages added at the end, so that a refresh that started
+    /// before one of them does not cut the list back.
+    older_pages: u64,
     error: Option<String>,
     thread: Option<OpenThread>,
     /// The conversation being loaded from the server; the reader shows a
@@ -448,6 +451,7 @@ impl MailView {
             older: if listing.len() >= PAGE_SIZE { Older::Maybe } else { Older::None },
             listing,
             limit: PAGE_SIZE,
+            older_pages: 0,
             error: None,
             thread: None,
             opening: None,
@@ -750,12 +754,14 @@ impl MailView {
         let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
         let options = self.options;
         let limit = self.limit.min(MAX_REFRESH);
+        let older_pages = self.older_pages;
         let task = state.run(async move { core.list_mailbox(&account, &mailbox, options, limit).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                // Ignore a listing for a search or for other options.
-                if this.searching.is_some() || this.options != options {
+                // Ignore a listing for a search or for other options, or one
+                // older than the last page loaded at the end.
+                if this.searching.is_some() || this.options != options || this.older_pages != older_pages {
                     return;
                 }
                 this.loading = false;
@@ -817,6 +823,7 @@ impl MailView {
                             }
                         }
                         this.limit = this.listing.len().max(PAGE_SIZE);
+                        this.older_pages += 1;
                     }
                     Err(error) => {
                         this.older = Older::Maybe;
