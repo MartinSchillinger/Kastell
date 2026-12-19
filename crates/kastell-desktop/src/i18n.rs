@@ -42,7 +42,12 @@ impl I18n {
     pub fn t_args(&self, key: &str, args: &[(&str, &str)]) -> String {
         let mut fluent_args = FluentArgs::new();
         for (name, value) in args {
-            fluent_args.set(*name, FluentValue::from(*value));
+            // A count is a number, so that plural forms ("1 Kontakt") match.
+            let value = match value.parse::<u64>() {
+                Ok(number) if *name == "count" => FluentValue::from(number),
+                _ => FluentValue::from(*value),
+            };
+            fluent_args.set(*name, value);
         }
         self.format(key, Some(&fluent_args))
     }

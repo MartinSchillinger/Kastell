@@ -219,6 +219,20 @@ contacts-shared-by-read-only = Aus dem Adressbuch von { $name }, nur zum Ansehen
 contacts-error-empty = Bitte gib mindestens einen Namen, eine Adresse oder eine Nummer ein.
 contacts-error-save = Speichern fehlgeschlagen: { $details }
 contacts-error-delete = Löschen fehlgeschlagen: { $details }
+contacts-choose = { $name } auswählen
+contacts-deleting = Lösche …
+contacts-selection-count = { $count ->
+    [one] 1 Kontakt ausgewählt
+   *[other] { $count } Kontakte ausgewählt
+}
+contacts-selection-more = { $name } und { $count } weitere
+contacts-selection-write = E-Mail an alle schreiben
+contacts-selection-all = Alle auswählen
+contacts-selection-delete = Kontakte löschen
+contacts-selection-delete-confirm = { $count ->
+    [one] 1 Kontakt auch auf dem Server löschen?
+   *[other] { $count } Kontakte auch auf dem Server löschen?
+}
 compose-suggestions = Vorschläge aus deinen Kontakten
 
 nav-calendar = Kalender
