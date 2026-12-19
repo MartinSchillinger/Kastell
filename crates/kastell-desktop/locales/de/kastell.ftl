@@ -495,6 +495,9 @@ selection-count = { $count ->
 selection-read = Als gelesen markieren
 selection-move = Verschieben nach
 selection-clear = Auswahl aufheben
+selection-all = Alle auswählen
+selection-choose = Auswählen
+selection-actions = Aktionen für die Auswahl
 
 list-menu = Aktionen für die Unterhaltung
 folder-menu = Ordner-Aktionen
