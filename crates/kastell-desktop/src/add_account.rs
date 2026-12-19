@@ -603,6 +603,7 @@ impl AddAccountView {
                 .small()
                 .label(label)
                 .selected(current == security)
+                .aria_selected(current == security)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if server == "imap" {
                         this.imap_security = security;
@@ -677,6 +678,7 @@ impl AddAccountView {
                 .small()
                 .label(label)
                 .selected(self.poll_minutes == minutes)
+                .aria_selected(self.poll_minutes == minutes)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.poll_minutes = minutes;
                     cx.notify();

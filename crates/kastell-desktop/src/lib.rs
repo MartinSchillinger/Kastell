@@ -14,6 +14,7 @@ pub mod calendar_settings;
 pub mod calendar_view;
 pub mod commands;
 pub mod compose_view;
+pub mod connection_settings;
 pub mod contacts_view;
 pub mod encryption_settings;
 pub mod flow;

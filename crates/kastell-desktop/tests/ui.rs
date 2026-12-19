@@ -675,6 +675,59 @@ fn open_account_page(window: WindowHandle<Root>, account: &kastell_core::account
     .unwrap();
 }
 
+/// The connection page shows the servers found when the account was
+/// added and saves changes, after a check or without one.
+#[gpui_kit::test]
+fn connection_settings_override_the_found_servers(cx: &mut TestAppContext) {
+    use kastell_desktop::connection_settings::Status;
+    let account = offline_gmail_account();
+    let state = AppState::in_memory_with_accounts(std::slice::from_ref(&account));
+    // Tall enough to show the whole page.
+    let (window, main) = open_main_window_sized(cx, state.clone(), size(px(1100.), px(1600.)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        assert!(
+            window.try_find(gpui_kit::SharedString::from(format!("settings-nav-{}-filters", account.id))).is_none(),
+            "Gmail has no Sieve"
+        );
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-connection", account.id)), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("connection-imap").value(), Some("127.0.0.1"));
+        assert_eq!(window.find("connection-imap-port").value(), Some("9"));
+        assert_eq!(window.find("connection-imap-security-tls").selected(), Some(true));
+        assert_eq!(window.find("connection-poll-15").selected(), Some(true));
+        window.click("connection-smtp-security-starttls", cx);
+        window.click("connection-smtp-port", cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+        window.input("587", cx);
+        window.click("connection-poll-5", cx);
+        window.click("connection-push", cx);
+        window.click("connection-save", cx);
+    })
+    .unwrap();
+    let view = |cx: &mut TestAppContext| {
+        cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).connection_view().unwrap().clone())
+    };
+    let page = view(cx);
+    // Kastell knows no password for this account: the check fails.
+    wait_until(cx, |cx| cx.update(|cx| matches!(page.read(cx).status(), Status::Failed(_))));
+    assert_eq!(state.core.accounts().unwrap()[0], account, "nothing saved yet");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("connection-status").role(), Some(Role::Alert));
+        window.click("connection-save-anyway", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| *page.read(cx).status() == Status::Saved));
+    let saved = state.core.accounts().unwrap()[0].clone();
+    let Some(kastell_core::account::MailServer::Imap { smtp, .. }) = &saved.mail_server else { panic!() };
+    assert_eq!((smtp.port, smtp.security), (587, kastell_core::account::Security::StartTls));
+    assert_eq!(saved.sync, kastell_core::account::SyncSettings { push: false, poll_minutes: 5 });
+    cx.update(|cx| assert_eq!(main.read(cx).accounts()[0].account.sync.poll_minutes, 5, "the window knows"));
+}
+
 /// A Gmail account offers to sign in to Google for its calendars and
 /// contacts, on the account page of its settings.
 #[gpui_kit::test]
