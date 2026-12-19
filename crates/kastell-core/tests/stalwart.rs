@@ -129,7 +129,8 @@ async fn wrong_password_is_rejected() {
     let email = EmailAddress::parse(&server.email).unwrap();
     let wrong = uuid::Uuid::new_v4().to_string();
     let result = kastell.add_password_account(email, server.session_url.clone(), server.email.clone(), wrong).await;
-    assert!(matches!(result, Err(Error::Unauthorized)), "got {result:?}");
+    // Not the result itself in the message: it holds the account.
+    assert!(matches!(result, Err(Error::Unauthorized)), "a wrong password must be rejected");
     assert!(kastell.accounts().unwrap().is_empty());
 }
 
