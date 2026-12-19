@@ -3,7 +3,7 @@
 use kastell_core::crypto::SignatureStatus;
 use kastell_core::crypto::pgp_mime::Opened;
 use kastell_core::html::{RemoteImages, SafeHtml, sanitize, text_to_html};
-use kastell_core::jmap::{BodyPart, BodyValue, Email, Event, Invitation, Method, Reply};
+use kastell_core::model::{BodyPart, BodyValue, Email, Event, Invitation, Method, Reply};
 
 /// The body of one message, ready to render.
 #[derive(Debug, Clone, PartialEq, Eq)]

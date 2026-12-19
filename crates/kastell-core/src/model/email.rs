@@ -1,3 +1,5 @@
+//! Messages and conversations (RFC 8621, section 4).
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -198,32 +200,6 @@ pub struct EmailPage {
     pub total: Option<u64>,
     pub query_state: String,
 }
-
-/// Properties fetched for list entries.
-pub const SUMMARY_PROPERTIES: &[&str] = &[
-    "id",
-    "blobId",
-    "threadId",
-    "mailboxIds",
-    "keywords",
-    "size",
-    "receivedAt",
-    "sentAt",
-    "messageId",
-    "inReplyTo",
-    "references",
-    "from",
-    "to",
-    "cc",
-    "replyTo",
-    "subject",
-    "preview",
-    "hasAttachment",
-];
-
-/// Additional properties fetched when a message is opened.
-pub const BODY_PROPERTIES: &[&str] =
-    &["bcc", "textBody", "htmlBody", "attachments", "bodyValues", "header:Autocrypt:asText"];
 
 #[cfg(test)]
 mod tests {

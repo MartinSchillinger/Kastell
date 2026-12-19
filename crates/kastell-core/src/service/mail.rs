@@ -1,0 +1,703 @@
+//! Mail: folders, lists, conversations, sending, search and push.
+
+use super::*;
+
+impl Kastell {
+    pub fn cached_mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>> {
+        self.store().mailboxes(account)
+    }
+
+    /// Fetches the mailboxes from the server and updates the cache.
+    pub async fn sync_mailboxes(&self, account: &Account) -> Result<Vec<Mailbox>> {
+        let mailboxes = self.mail(account).await?.mailboxes().await?;
+        self.store().replace_mailboxes(account.id, &mailboxes)?;
+        Ok(mailboxes)
+    }
+
+    /// The cached conversations of a mailbox, for instant display.
+    pub fn cached_listing(&self, account: AccountId, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        self.store().listing(account, mailbox_id, limit)
+    }
+
+    /// Fetches the newest conversations of a mailbox and updates the cache.
+    pub async fn sync_listing(&self, account: &Account, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let options = crate::list_view::ListOptions::default();
+        let page = self.mail(account).await?.list(mailbox_id, &options, limit).await?;
+        let store = self.store();
+        store.save_page(account.id, mailbox_id, &page)?;
+        store.listing(account.id, mailbox_id, limit)
+    }
+
+    /// Creates a folder, at the top or inside another one, and returns the
+    /// updated folders with the id of the new one.
+    pub async fn create_mailbox(
+        &self,
+        account: &Account,
+        name: &str,
+        parent_id: Option<&str>,
+    ) -> Result<(String, Vec<Mailbox>)> {
+        let id = self.mail(account).await?.create_mailbox(name.trim(), parent_id).await?;
+        Ok((id, self.sync_mailboxes(account).await?))
+    }
+
+    /// Renames a folder. Folders with a role (inbox, trash, …) keep their name.
+    pub async fn rename_mailbox(&self, account: &Account, id: &str, name: &str) -> Result<Vec<Mailbox>> {
+        self.check_user_mailbox(account, id)?;
+        self.mail(account).await?.rename_mailbox(id, name.trim()).await?;
+        self.sync_mailboxes(account).await
+    }
+
+    /// Deletes a folder without subfolders. Its messages go to the trash
+    /// first, like messages deleted one by one.
+    pub async fn delete_mailbox(&self, account: &Account, id: &str) -> Result<Vec<Mailbox>> {
+        let mailboxes = self.check_user_mailbox(account, id)?;
+        if mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(id)) {
+            return Err(Error::Jmap { kind: "mailboxHasChild".into(), description: String::new() });
+        }
+        let trash = self.mailbox_with_role(account, MailboxRole::Trash).await?;
+        self.mail(account).await?.delete_mailbox(id, &trash).await?;
+        self.sync_mailboxes(account).await
+    }
+
+    /// Marks every unread message of a folder as read; returns how many.
+    pub async fn mark_mailbox_read(&self, account: &Account, id: &str) -> Result<usize> {
+        let ids = self.mail(account).await?.mark_mailbox_read(id).await?;
+        if !ids.is_empty() {
+            let store = self.store();
+            for email in &ids {
+                store.update_email(account.id, email, |e| {
+                    e.keywords.insert(keyword::SEEN.into(), true);
+                })?;
+            }
+        }
+        Ok(ids.len())
+    }
+
+    /// The cached folders, if `id` is one the user made (no role).
+    pub(super) fn check_user_mailbox(&self, account: &Account, id: &str) -> Result<Vec<Mailbox>> {
+        let mailboxes = self.cached_mailboxes(account.id)?;
+        match mailboxes.iter().find(|m| m.id == id) {
+            Some(m) if m.role.is_none() => Ok(mailboxes),
+            Some(_) => Err(Error::Jmap { kind: "forbidden".into(), description: "system folder".into() }),
+            None => Err(Error::MissingMailbox(id.to_owned())),
+        }
+    }
+
+    /// The content of an attachment.
+    pub async fn download_attachment(
+        &self,
+        account: &Account,
+        blob_id: &str,
+        media_type: &str,
+        name: &str,
+    ) -> Result<Vec<u8>> {
+        self.mail(account).await?.download(blob_id, media_type, name).await
+    }
+
+    /// A mailbox listed with quick filter or without grouping. The default
+    /// listing is synced into the cache; the others are asked from the
+    /// server each time, and only their messages are cached.
+    pub async fn list_mailbox(
+        &self,
+        account: &Account,
+        mailbox_id: &str,
+        options: crate::list_view::ListOptions,
+        limit: usize,
+    ) -> Result<Vec<ListingEntry>> {
+        if options.is_default() {
+            return self.sync_listing(account, mailbox_id, limit).await;
+        }
+        let page = self.mail(account).await?.list(mailbox_id, &options, limit).await?;
+        self.store().save_emails(account.id, &page.emails, false)?;
+        Ok(page
+            .emails
+            .into_iter()
+            .map(|email| {
+                let thread_size =
+                    if options.grouped { page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1) } else { 1 };
+                ListingEntry { email, thread_size }
+            })
+            .collect())
+    }
+
+    /// The cached conversation with all its bodies, for showing it at once
+    /// while [`Self::open_thread`] asks the server. Empty if any message of
+    /// it is only known by its summary.
+    pub fn cached_thread(&self, account: AccountId, thread_id: &str) -> Result<Vec<Email>> {
+        self.store().thread(account, thread_id)
+    }
+
+    /// The next page of a mailbox listing, from `position` on, for a list
+    /// scrolled to its end. The default listing keeps it in the cache.
+    pub async fn list_more(
+        &self,
+        account: &Account,
+        mailbox_id: &str,
+        options: crate::list_view::ListOptions,
+        position: usize,
+        limit: usize,
+    ) -> Result<Vec<ListingEntry>> {
+        let page = self.mail(account).await?.list_from(mailbox_id, &options, position, limit).await?;
+        let store = self.store();
+        if options.is_default() {
+            store.save_page(account.id, mailbox_id, &page)?;
+        } else {
+            store.save_emails(account.id, &page.emails, false)?;
+        }
+        Ok(page
+            .emails
+            .into_iter()
+            .map(|email| {
+                let thread_size =
+                    if options.grouped { page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1) } else { 1 };
+                ListingEntry { email, thread_size }
+            })
+            .collect())
+    }
+
+    /// Loads a conversation with bodies. Falls back to the cache when the
+    /// server cannot be reached.
+    pub async fn open_thread(&self, account: &Account, thread_id: &str) -> Result<Vec<Email>> {
+        let fetched = match self.mail(account).await {
+            Ok(mail) => mail.thread(thread_id).await,
+            Err(e) => Err(e),
+        };
+        match fetched {
+            Ok(emails) => {
+                self.store().save_emails(account.id, &emails, true)?;
+                self.learn_autocrypt(&emails);
+                Ok(emails)
+            }
+            Err(error) => {
+                let cached = self.store().thread(account.id, thread_id)?;
+                if cached.is_empty() { Err(error) } else { Ok(cached) }
+            }
+        }
+    }
+
+    /// Marks emails as read or unread on the server and in the cache.
+    pub async fn set_read(&self, account: &Account, email_ids: &[String], read: bool) -> Result<()> {
+        self.mail(account).await?.set_keyword(email_ids, keyword::SEEN, read).await?;
+        let store = self.store();
+        for id in email_ids {
+            store.update_email(account.id, id, |email| {
+                if read {
+                    email.keywords.insert(keyword::SEEN.into(), true);
+                } else {
+                    email.keywords.remove(keyword::SEEN);
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    /// The sender identities of an account. Stalwart creates one per
+    /// address. IMAP servers keep none, so Kastell keeps them on this device,
+    /// starting with one for the account's address; whether the SMTP server
+    /// accepts another address as sender is up to it.
+    pub async fn identities(&self, account: &Account) -> Result<Vec<Identity>> {
+        if let Some(shared) = &account.shared {
+            // Mail from someone else's folders is written as the user.
+            let parent = self.store().account(shared.parent)?.ok_or(Error::Unauthorized)?;
+            return Box::pin(self.identities(&parent)).await;
+        }
+        if account.features().server_identities {
+            return self.mail(account).await?.identities().await;
+        }
+        let store = self.store();
+        let mut identities = store.local_identities(account.id)?;
+        if identities.is_empty() {
+            let default = Identity {
+                id: LOCAL_DEFAULT_IDENTITY.into(),
+                name: String::new(),
+                email: account.email.to_string(),
+                reply_to: None,
+                bcc: None,
+                text_signature: None,
+                html_signature: None,
+                may_delete: false,
+            };
+            store.save_local_identity(account.id, &default)?;
+            identities.push(default);
+        }
+        Ok(identities)
+    }
+
+    /// Creates (empty id) or updates a sender identity.
+    pub async fn save_identity(&self, account: &Account, identity: &Identity) -> Result<Identity> {
+        if account.features().server_identities {
+            return self.mail(account).await?.save_identity(identity).await;
+        }
+        let mut saved = identity.clone();
+        if saved.id.is_empty() {
+            EmailAddress::parse(&saved.email)?;
+            saved.id = uuid::Uuid::new_v4().to_string();
+        }
+        saved.may_delete = saved.id != LOCAL_DEFAULT_IDENTITY;
+        // Make sure the default exists before the first added one.
+        self.identities(account).await?;
+        self.store().save_local_identity(account.id, &saved)?;
+        Ok(saved)
+    }
+
+    pub async fn delete_identity(&self, account: &Account, identity_id: &str) -> Result<()> {
+        if account.features().server_identities {
+            return self.mail(account).await?.delete_identity(identity_id).await;
+        }
+        if identity_id == LOCAL_DEFAULT_IDENTITY {
+            return Err(Error::Jmap { kind: "forbidden".into(), description: "the account's own address".into() });
+        }
+        self.store().delete_local_identity(account.id, identity_id)
+    }
+
+    /// The id of the mailbox with a role, from the cache or the server.
+    pub async fn mailbox_with_role(&self, account: &Account, role: MailboxRole) -> Result<String> {
+        let find = |list: &[Mailbox]| list.iter().find(|m| m.role.as_ref() == Some(&role)).map(|m| m.id.clone());
+        if let Some(id) = find(&self.cached_mailboxes(account.id)?) {
+            return Ok(id);
+        }
+        let synced = self.sync_mailboxes(account).await?;
+        find(&synced).ok_or_else(|| Error::MissingMailbox(format!("{role:?}").to_lowercase()))
+    }
+
+    /// Saves a draft on the server and returns its new id.
+    pub async fn save_draft(&self, account: &Account, draft: &Draft) -> Result<String> {
+        let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
+        self.mail(account).await?.save_draft(draft, &drafts).await
+    }
+
+    /// Deletes a saved draft.
+    pub async fn discard_draft(&self, account: &Account, draft_id: &str) -> Result<()> {
+        self.mail(account).await?.destroy_emails(&[draft_id.to_owned()]).await
+    }
+
+    /// Uploads a file from disk as an attachment.
+    pub async fn attach_file(&self, account: &Account, path: &std::path::Path) -> Result<Attachment> {
+        let data = tokio::fs::read(path).await?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
+        let media_type = media_type_for(&name);
+        let blob = self.mail(account).await?.upload(data, media_type).await?;
+        Ok(Attachment { blob_id: blob.blob_id, name, media_type: media_type.to_owned(), size: blob.size })
+    }
+
+    /// Sends a message, held back by the server for `undo_secs` seconds.
+    /// Signed or encrypted drafts are built locally and sent as they are.
+    pub async fn send(&self, account: &Account, draft: &Draft, undo_secs: u32) -> Result<SentMessage> {
+        let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
+        let sent = self.mailbox_with_role(account, MailboxRole::Sent).await?;
+        let mut draft = draft.clone();
+        draft.autocrypt = self.autocrypt_header(account, &draft);
+        let draft = &draft;
+        if draft.sign || draft.encrypt {
+            let raw = self.protected_message(account, draft).await?;
+            return self.mail(account).await?.send_raw(raw, draft, &drafts, &sent, undo_secs).await;
+        }
+        self.mail(account).await?.send(draft, &drafts, &sent, undo_secs).await
+    }
+
+    /// Undoes sending while the server still holds the message. It is back in drafts afterwards.
+    pub async fn cancel_send(&self, account: &Account, sent: &SentMessage) -> Result<()> {
+        let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
+        let sent_box = self.mailbox_with_role(account, MailboxRole::Sent).await?;
+        self.mail(account).await?.cancel_send(sent, &drafts, &sent_box).await
+    }
+
+    /// Searches the local index of an account: instant and offline, but
+    /// only mail Kastell has cached. Conversations come newest first.
+    pub fn search_local(&self, account: AccountId, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let query = crate::search::Query::parse(text);
+        // Several messages of one conversation may match; ask for more rows.
+        let hits = self.store().search_emails(&query, Some(&[account]), limit.saturating_mul(4))?;
+        let store = self.store();
+        let mut entries: Vec<ListingEntry> = Vec::new();
+        for hit in hits {
+            if entries.len() == limit {
+                break;
+            }
+            if entries.iter().any(|e| e.email.thread_id == hit.email.thread_id) {
+                continue;
+            }
+            let thread_size = store.thread_size(account, &hit.email.thread_id)?.max(1);
+            entries.push(ListingEntry { email: hit.email, thread_size });
+        }
+        Ok(entries)
+    }
+
+    /// Searches the whole account: the local index, completed by the
+    /// server with mail Kastell has not cached yet. Without a connection
+    /// the local results are all there is. Conversations come newest first.
+    pub async fn search(&self, account: &Account, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let query = crate::search::Query::parse(text);
+        if query.is_empty() {
+            return Ok(Vec::new());
+        }
+        let local = self.search_local(account.id, text, limit)?;
+        // The server gets the words without the field prefixes.
+        let server_text = query.terms.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ");
+        let server = match self.mail(account).await {
+            Ok(mail) => mail.search(&server_text, limit).await,
+            Err(error) => Err(error),
+        };
+        let mut entries: Vec<ListingEntry> = Vec::new();
+        let page = match server {
+            Ok(page) => page,
+            Err(error) if local.is_empty() => return Err(error),
+            Err(error) => {
+                tracing::warn!(%error, "server search failed, showing local results only");
+                return Ok(local);
+            }
+        };
+        self.store().save_emails(account.id, &page.emails, false)?;
+        for email in page.emails {
+            let thread_size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
+            entries.push(ListingEntry { email, thread_size });
+        }
+        // What only the local index found (parts of words, say) may be gone
+        // from the server since the last sync: check it, and forget it if so.
+        let local_only: Vec<ListingEntry> =
+            local.into_iter().filter(|l| !entries.iter().any(|e| e.email.thread_id == l.email.thread_id)).collect();
+        if !local_only.is_empty() {
+            let ids: Vec<String> = local_only.iter().map(|e| e.email.id.clone()).collect();
+            let present = self.mail(account).await?.emails_with_bodies(&ids).await?;
+            let store = self.store();
+            store.save_emails(account.id, &present, true)?;
+            let gone: Vec<String> = ids.into_iter().filter(|id| !present.iter().any(|e| &e.id == id)).collect();
+            store.delete_emails(account.id, &gone)?;
+            entries.extend(local_only.into_iter().filter(|e| !gone.contains(&e.email.id)));
+        }
+        entries.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
+        entries.truncate(limit);
+        Ok(entries)
+    }
+
+    /// Fetches the bodies of cached messages from the last year that the
+    /// search index only knows by their summary, so that their text can be
+    /// found offline. JMAP accounts are left alone: there the server search
+    /// finds what is not cached. At most `max` messages per call; returns
+    /// how many were indexed. Does nothing while a call for the account runs.
+    pub async fn fill_search_index(&self, account: &Account, max: usize) -> Result<usize> {
+        const BATCH: usize = 25;
+        if account.features().server_search
+            || !self.indexing.lock().expect("indexing mutex poisoned").insert(account.id)
+        {
+            return Ok(0);
+        }
+        let result = async {
+            let since = jiff::Timestamp::now()
+                .checked_sub(jiff::SignedDuration::from_hours(24 * SEARCH_INDEX_DAYS))
+                .map(|t| t.to_string())
+                .unwrap_or_default();
+            let mail = self.mail(account).await?;
+            let mut done = 0;
+            while done < max {
+                let ids = self.store().emails_without_body(account.id, &since, BATCH.min(max - done))?;
+                if ids.is_empty() {
+                    break;
+                }
+                let fetched = mail.emails_for_index(&ids).await?;
+                let (whole, partial): (Vec<_>, Vec<_>) = fetched.into_iter().partition(|(_, whole)| *whole);
+                let whole: Vec<Email> = whole.into_iter().map(|(email, _)| email).collect();
+                let partial: Vec<Email> = partial.into_iter().map(|(email, _)| email).collect();
+                let store = self.store();
+                store.save_emails(account.id, &whole, true)?;
+                store.save_indexed_emails(account.id, &partial)?;
+                let emails: Vec<&Email> = whole.iter().chain(&partial).collect();
+                // Messages gone from the server do not come back: forget them,
+                // or they would be asked for again and again.
+                let missing: Vec<String> =
+                    ids.iter().filter(|id| !emails.iter().any(|e| &e.id == *id)).cloned().collect();
+                store.delete_emails(account.id, &missing)?;
+                done += ids.len();
+            }
+            Ok(done)
+        }
+        .await;
+        self.indexing.lock().expect("indexing mutex poisoned").remove(&account.id);
+        result
+    }
+
+    /// How many conversations in the local index of the other accounts
+    /// match `text`, by account, in sidebar order. Accounts without hits
+    /// are left out.
+    pub fn search_elsewhere(&self, except: AccountId, text: &str) -> Result<Vec<(AccountId, usize)>> {
+        let query = crate::search::Query::parse(text);
+        let others: Vec<AccountId> = self.accounts()?.into_iter().map(|a| a.id).filter(|id| *id != except).collect();
+        let hits = self.store().search_emails(&query, Some(&others), 5000)?;
+        let mut threads: BTreeMap<AccountId, std::collections::BTreeSet<String>> = BTreeMap::new();
+        for hit in hits {
+            threads.entry(hit.account).or_default().insert(hit.email.thread_id);
+        }
+        Ok(others.into_iter().filter_map(|id| threads.get(&id).map(|t| (id, t.len()))).collect())
+    }
+
+    /// Moves the messages of conversations that are in `from` to `to`.
+    /// Messages of the conversation in other mailboxes stay where they are.
+    pub async fn move_threads(&self, account: &Account, thread_ids: &[String], from: &str, to: &str) -> Result<()> {
+        let mail = self.mail(account).await?;
+        let members = mail.thread_members(thread_ids).await?;
+        mail.move_emails(&members, from, to).await?;
+        self.store().remove_from_listing(account.id, from, thread_ids)
+    }
+
+    /// Reports conversations as spam (`junk`) or as not spam: marks their
+    /// messages in `from` with `$junk` or `$notjunk` and moves them to the
+    /// junk folder or the inbox. The server learns from both.
+    pub async fn mark_junk(&self, account: &Account, thread_ids: &[String], from: &str, junk: bool) -> Result<()> {
+        let to = self.mailbox_with_role(account, if junk { MailboxRole::Junk } else { MailboxRole::Inbox }).await?;
+        let mail = self.mail(account).await?;
+        let members = mail.thread_members(thread_ids).await?;
+        mail.mark_junk(&members, from, &to, junk).await?;
+        if from != to {
+            self.store().remove_from_listing(account.id, from, thread_ids)?;
+        }
+        Ok(())
+    }
+
+    /// Moves conversations to the trash. In the trash they are deleted for good.
+    pub async fn delete_threads(&self, account: &Account, thread_ids: &[String], from: &str) -> Result<()> {
+        let trash = self.mailbox_with_role(account, MailboxRole::Trash).await?;
+        if from != trash {
+            return self.move_threads(account, thread_ids, from, &trash).await;
+        }
+        let mail = self.mail(account).await?;
+        let members = mail.thread_members(thread_ids).await?;
+        let ids: Vec<String> = members.into_iter().filter(|e| e.is_in(&trash)).map(|e| e.id).collect();
+        mail.destroy_emails(&ids).await?;
+        self.store().remove_from_listing(account.id, from, thread_ids)
+    }
+
+    /// Sets or clears a keyword on every message of conversations, for
+    /// example `$seen` for read/unread or `$flagged`.
+    pub async fn set_threads_keyword(
+        &self,
+        account: &Account,
+        thread_ids: &[String],
+        keyword: &str,
+        value: bool,
+    ) -> Result<Vec<String>> {
+        let mail = self.mail(account).await?;
+        let members = mail.thread_members(thread_ids).await?;
+        // Unread applies to the newest message only, like other mail apps.
+        let ids: Vec<String> = if keyword == keyword::SEEN && !value {
+            members.last().map(|e| e.id.clone()).into_iter().collect()
+        } else {
+            members.iter().filter(|e| e.has_keyword(keyword) != value).map(|e| e.id.clone()).collect()
+        };
+        if !ids.is_empty() {
+            mail.set_keyword(&ids, keyword, value).await?;
+        }
+        let store = self.store();
+        for id in &ids {
+            store.update_email(account.id, id, |email| {
+                if value {
+                    email.keywords.insert(keyword.to_owned(), true);
+                } else {
+                    email.keywords.remove(keyword);
+                }
+            })?;
+        }
+        Ok(ids)
+    }
+
+    /// Brings the email cache up to date with `Email/changes`. Returns the
+    /// ids of created, updated and destroyed emails. On the first call, or
+    /// when the server cannot calculate the changes, only the current state
+    /// is recorded and `reset` is set: callers then reload their listings.
+    pub async fn sync_changes(&self, account: &Account) -> Result<SyncOutcome> {
+        let lock = self.syncing.lock().expect("sync locks").entry(account.id).or_default().clone();
+        let _turn = lock.lock().await;
+        self.sync_changes_now(account).await
+    }
+
+    async fn sync_changes_now(&self, account: &Account) -> Result<SyncOutcome> {
+        let mail = self.mail(account).await?;
+        let mut outcome = SyncOutcome::default();
+        let Some(mut state) = self.store().sync_state(account.id, "Email")? else {
+            let current = mail.mail_state().await?;
+            self.store().set_sync_state(account.id, "Email", Some(&current))?;
+            outcome.reset = true;
+            return Ok(outcome);
+        };
+        loop {
+            let Some(changes) = mail.mail_changes(&state, 500).await? else {
+                self.store().set_sync_state(account.id, "Email", None)?;
+                return Box::pin(self.sync_changes_now(account)).await;
+            };
+            let store = self.store();
+            store.save_emails(account.id, &changes.changed, false)?;
+            store.delete_emails(account.id, &changes.destroyed)?;
+            store.set_sync_state(account.id, "Email", Some(&changes.new_state))?;
+            outcome.created.extend(changes.changed.iter().filter(|e| changes.created.contains(&e.id)).cloned());
+            outcome.changed.extend(changes.changed.into_iter().map(|e| e.id));
+            outcome.destroyed.extend(changes.destroyed);
+            state = changes.new_state;
+            if !changes.has_more {
+                return Ok(outcome);
+            }
+        }
+    }
+
+    /// Shares a folder of the account with the user who has the address
+    /// `email` (`None` stops sharing), and returns the folders as they are now.
+    pub async fn share_mailbox(
+        &self,
+        account: &Account,
+        id: &str,
+        email: &str,
+        rights: Option<MailboxShare>,
+    ) -> Result<Vec<Mailbox>> {
+        let principal = self.connect(account).await?.find_principal(email).await?;
+        self.set_mailbox_share(account, id, &principal, rights).await
+    }
+
+    /// Like [`Self::share_mailbox`], for a principal known by id, for
+    /// example to change or end a share in the list of shares.
+    pub async fn set_mailbox_share(
+        &self,
+        account: &Account,
+        id: &str,
+        principal: &str,
+        rights: Option<MailboxShare>,
+    ) -> Result<Vec<Mailbox>> {
+        if account.is_shared() {
+            return Err(Error::Jmap { kind: "forbidden".into(), description: "another user's folder".into() });
+        }
+        self.connect(account).await?.share_mailbox(id, principal, rights).await?;
+        self.sync_mailboxes(account).await
+    }
+
+    /// Listens for push notifications of an account and reports the
+    /// account on `notify` whenever mail, mailboxes, contacts or events
+    /// change, and every few minutes as its [`SyncSettings`] say.
+    /// Reconnects with growing pauses after errors, and at once when the
+    /// account's connection settings change. Ends when `notify` is closed
+    /// or the account was removed.
+    pub async fn watch(&self, account: Account, notify: tokio::sync::mpsc::UnboundedSender<AccountId>) {
+        let id = account.id;
+        let mut restarts = self.restarts.subscribe();
+        let mut pause = PUSH_RETRY_MIN;
+        loop {
+            if notify.is_closed() {
+                return;
+            }
+            // Settings may have changed since the last round.
+            let Ok(Some(account)) = self.store().account(id) else { return };
+            let started = std::time::Instant::now();
+            let poll = async {
+                match account.sync.poll_every() {
+                    Some(every) => loop {
+                        tokio::time::sleep(every).await;
+                        let _ = notify.send(id);
+                    },
+                    None => std::future::pending().await,
+                }
+            };
+            let restart = async {
+                loop {
+                    match restarts.recv().await {
+                        Ok(changed) if changed == id => return,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => std::future::pending().await,
+                        _ => {}
+                    }
+                }
+            };
+            let listen = self.listen(&account, &notify);
+            let result = tokio::select! {
+                result = listen => result,
+                () = poll => Ok(()),
+                () = restart => {
+                    pause = PUSH_RETRY_MIN;
+                    let _ = notify.send(id);
+                    continue;
+                }
+                () = notify.closed() => return,
+            };
+            if let Err(error) = result {
+                tracing::info!(%error, account = %id, "push connection ended");
+            }
+            // A connection that lived for a while was fine: start over with short pauses.
+            if started.elapsed() > PUSH_RETRY_MAX {
+                pause = PUSH_RETRY_MIN;
+            }
+            tokio::time::sleep(pause).await;
+            pause = (pause * 2).min(PUSH_RETRY_MAX);
+            // Changes may have been missed while disconnected.
+            let _ = notify.send(id);
+        }
+    }
+
+    /// Push for one account until the connection fails; never ends when
+    /// push is off.
+    pub(super) async fn listen(
+        &self,
+        account: &Account,
+        notify: &tokio::sync::mpsc::UnboundedSender<AccountId>,
+    ) -> Result<()> {
+        if !account.sync.push {
+            return std::future::pending().await;
+        }
+        if !account.is_jmap() {
+            // IMAP: IDLE on the inbox; the sync finds out what changed.
+            let config = self.imap_config(account).await?;
+            return ImapBackend::watch(&config, || {
+                let _ = notify.send(account.id);
+            })
+            .await;
+        }
+        let client = self.connect(account).await?;
+        let mail_account = client.mail_account_id().unwrap_or_default();
+        let contacts_account = client.contacts_account_id().unwrap_or_default();
+        let calendars_account = client.calendars_account_id().unwrap_or_default();
+        client
+            .listen(|change| {
+                if change.touches(&mail_account, &["Email", "Mailbox", "Thread", "EmailDelivery"])
+                    || change.touches(&contacts_account, &["ContactCard", "AddressBook"])
+                    || change.touches(&calendars_account, &["CalendarEvent", "Calendar"])
+                {
+                    let _ = notify.send(account.id);
+                }
+            })
+            .await
+    }
+
+    /// One email with its body, or `None` if it does not exist.
+    pub async fn email(&self, account: &Account, email_id: &str) -> Result<Option<Email>> {
+        let mut emails = self.mail(account).await?.emails_with_bodies(&[email_id.to_owned()]).await?;
+        self.learn_autocrypt(&emails);
+        Ok(emails.pop())
+    }
+
+    /// Brings the accounts for folders other users share with `parent` in
+    /// line with its server: one per sharing user, added after the
+    /// accounts there are, removed when nothing is shared any more.
+    /// Returns whether anything changed.
+    pub async fn sync_shared_accounts(&self, parent: &Account) -> Result<bool> {
+        if !parent.features().folder_sharing {
+            return Ok(false);
+        }
+        let session = self.connect(parent).await?.session().clone();
+        let offered = session.shared_accounts(capability::MAIL);
+        let existing: Vec<Account> =
+            self.accounts()?.into_iter().filter(|a| a.shared.as_ref().is_some_and(|s| s.parent == parent.id)).collect();
+        let mut changed = false;
+        for old in &existing {
+            let shared = old.shared.as_ref().expect("filtered");
+            if !offered.iter().any(|(id, _)| *id == shared.account_id) {
+                self.forget_connections(old.id);
+                self.store().delete_account(old.id)?;
+                changed = true;
+            }
+        }
+        for (account_id, owner) in offered {
+            if existing.iter().any(|a| a.shared.as_ref().is_some_and(|s| s.account_id == account_id)) {
+                continue;
+            }
+            let mut account = Account::new(parent.email.clone(), parent.server.clone(), parent.auth.clone());
+            account.display_name = owner.clone();
+            account.shared = Some(crate::account::SharedMail { parent: parent.id, account_id, owner });
+            self.store().save_account(&account)?;
+            changed = true;
+        }
+        Ok(changed)
+    }
+}

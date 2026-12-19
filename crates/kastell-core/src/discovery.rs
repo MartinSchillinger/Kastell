@@ -579,7 +579,7 @@ impl<R: SrvResolver> Discoverer<R> {
         };
         let imap = match (&pacc.imap, &pacc.submission) {
             (Some(imap), Some(smtp)) => Some(ImapSettings {
-                server: crate::account::MailServer::Imap { imap: imap.clone(), smtp: smtp.clone() },
+                server: crate::account::ImapServers { imap: imap.clone(), smtp: smtp.clone() },
                 username: email.to_string(),
                 hint: None,
             }),

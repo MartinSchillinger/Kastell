@@ -1,3 +1,5 @@
+//! Folders (RFC 8621, section 2).
+
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};

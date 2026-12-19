@@ -7,8 +7,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 
 use crate::Result;
 use crate::account::{Account, AccountId};
-use crate::jmap::{AddressBook, Calendar, Contact, Email, EmailPage, Event, Mailbox, sort_for_display};
 use crate::mcp::{Access, Request, RequestStatus};
+use crate::model::{AddressBook, Calendar, Contact, Email, EmailPage, Event, Mailbox, sort_for_display};
 
 /// Schema migrations. Index `i` upgrades the database to version `i + 1`.
 const MIGRATIONS: &[&str] = &[
@@ -705,7 +705,7 @@ impl Store {
 /// Sender identities kept on this device.
 impl Store {
     /// The local identities of an account, in the order they were added.
-    pub fn local_identities(&self, account: AccountId) -> Result<Vec<crate::jmap::Identity>> {
+    pub fn local_identities(&self, account: AccountId) -> Result<Vec<crate::model::Identity>> {
         let mut stmt = self.conn.prepare("SELECT data FROM local_identities WHERE account_id = ?1 ORDER BY rowid")?;
         let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
         let mut identities = Vec::new();
@@ -716,7 +716,7 @@ impl Store {
     }
 
     /// Adds a local identity or updates it in place.
-    pub fn save_local_identity(&self, account: AccountId, identity: &crate::jmap::Identity) -> Result<()> {
+    pub fn save_local_identity(&self, account: AccountId, identity: &crate::model::Identity) -> Result<()> {
         self.conn.execute(
             "INSERT INTO local_identities (account_id, id, data) VALUES (?1, ?2, ?3)
              ON CONFLICT(account_id, id) DO UPDATE SET data = excluded.data",
@@ -1176,10 +1176,10 @@ impl Store {
 mod tests {
     use super::*;
     use crate::account::{AuthMethod, EmailAddress};
-    use crate::jmap::MailboxRole;
+    use crate::model::MailboxRole;
 
     fn account(email: &str) -> Account {
-        Account::new(
+        Account::jmap(
             EmailAddress::parse(email).unwrap(),
             url::Url::parse("https://mail.example.org/.well-known/jmap").unwrap(),
             AuthMethod::Password { username: email.into() },
@@ -1455,7 +1455,7 @@ mod tests {
         email.subject = Some(subject.into());
         email.preview = "Vorschau".into();
         email.from =
-            Some(vec![crate::jmap::Address { name: Some("Jürgen Groß".into()), email: "j@example.org".into() }]);
+            Some(vec![crate::model::Address { name: Some("Jürgen Groß".into()), email: "j@example.org".into() }]);
         email
     }
 
@@ -1544,7 +1544,7 @@ mod tests {
         let (a, b) = (account("a@example.org"), account("b@example.org"));
         store.save_account(&a).unwrap();
         store.save_account(&b).unwrap();
-        let identity = |id: &str, email: &str| -> crate::jmap::Identity {
+        let identity = |id: &str, email: &str| -> crate::model::Identity {
             serde_json::from_value(serde_json::json!({"id": id, "email": email})).unwrap()
         };
         store.save_local_identity(a.id, &identity("1", "a@example.org")).unwrap();

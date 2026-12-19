@@ -15,8 +15,9 @@ use gpui_kit::{
 use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
 use kastell_core::compose::parse_addresses;
 use kastell_core::google::{self, GoogleOAuth};
-use kastell_core::jmap::{Identity, Quota, format_addresses};
+use kastell_core::jmap::Quota;
 use kastell_core::mcp::Access;
+use kastell_core::model::{Identity, format_addresses};
 
 use crate::connection_settings::ConnectionView;
 use crate::encryption_settings::EncryptionView;
@@ -66,17 +67,21 @@ impl AccountPage {
         AccountPage::Account,
     ];
 
-    /// The pages an account has. Folders someone else shares are read and
-    /// written as the user, so only a few settings apply to them. Google
-    /// has no ManageSieve, so its accounts have no filters or vacation reply.
+    /// The pages an account has, by what it offers (see
+    /// [`Account::features`]). Folders someone else shares are read and
+    /// written as the user, so only a few settings apply to them.
     pub fn of(account: &Account) -> Vec<AccountPage> {
         if account.is_shared() {
             return vec![AccountPage::Assistants, AccountPage::Account];
         }
-        let no_sieve = !account.is_jmap() && google::is_google(account);
+        let features = account.features();
         Self::ALL
             .into_iter()
-            .filter(|page| !(no_sieve && matches!(page, AccountPage::Vacation | AccountPage::Filters)))
+            .filter(|page| match page {
+                AccountPage::Vacation => features.vacation,
+                AccountPage::Filters => features.filters,
+                _ => true,
+            })
             .collect()
     }
 
@@ -829,7 +834,11 @@ impl AccountSettingsView {
             t(cx, "settings-identities-card"),
             Some(t(
                 cx,
-                if self.account.is_jmap() { "settings-identities-hint" } else { "settings-identities-hint-local" },
+                if self.account.features().server_identities {
+                    "settings-identities-hint"
+                } else {
+                    "settings-identities-hint-local"
+                },
             )),
             div().flex().flex_col().gap_4().children(loading).children(rows).child(add),
             cx,
@@ -930,7 +939,7 @@ impl AccountSettingsView {
             .gap_2()
             .child(row(t(cx, "settings-name"), self.account.display_name.clone()))
             .child(row(t(cx, "settings-address"), self.account.email.to_string()))
-            .child(row(t(cx, "settings-server"), self.account.session_url.host_str().unwrap_or_default().to_owned()))
+            .child(row(t(cx, "settings-server"), self.account.server.host().to_owned()))
             .child(row(t(cx, "settings-sign-in"), sign_in.to_string()));
         let details = match &self.account.shared {
             Some(shared) => details.child(row(t(cx, "shared-owner"), shared.owner.clone())),

@@ -240,12 +240,12 @@ async fn plans_events_and_finds_contacts() {
 
     // Contacts.
     let surname = format!("Hopper{}", tag());
-    let draft = kastell_core::jmap::ContactDraft {
+    let draft = kastell_core::model::ContactDraft {
         given: "Grace".into(),
         surname: surname.clone(),
-        emails: vec![kastell_core::jmap::ContactEmail {
+        emails: vec![kastell_core::model::ContactEmail {
             address: "grace@example.org".into(),
-            label: kastell_core::jmap::Label::Work,
+            label: kastell_core::model::Label::Work,
         }],
         ..Default::default()
     };

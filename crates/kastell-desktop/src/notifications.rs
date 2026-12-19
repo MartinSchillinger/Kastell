@@ -6,7 +6,7 @@
 
 use gpui_kit::{App, SharedString, SystemNotification};
 use kastell_core::account::Account;
-use kastell_core::jmap::{Email, Mailbox, MailboxRole, keyword};
+use kastell_core::model::{Email, Mailbox, MailboxRole, keyword};
 
 use crate::i18n::{t, t_args};
 

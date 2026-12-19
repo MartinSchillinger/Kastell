@@ -17,9 +17,9 @@ use gpui_kit::{
 use kastell_core::account::Account;
 use std::collections::HashMap;
 
-use kastell_core::jmap::{
+use kastell_core::jmap::read_address_book_rights;
+use kastell_core::model::{
     Address, AddressBook, Contact, ContactDraft, ContactEmail, ContactPhone, Label, ShareRights,
-    read_address_book_rights,
 };
 
 use crate::a11y::Pressable;

@@ -15,7 +15,7 @@ use tokio_rustls::client::TlsStream;
 
 use super::convert::FetchMeta;
 use crate::account::{Endpoint, Security};
-use crate::jmap::MailboxRole;
+use crate::model::MailboxRole;
 use crate::{Error, Result};
 
 /// How long Kastell waits for the server to accept a connection.
@@ -130,7 +130,7 @@ pub struct ThreadIndex {
 #[derive(Debug, Default)]
 pub struct Summaries {
     pub uid_validity: u32,
-    pub emails: HashMap<u32, crate::jmap::Email>,
+    pub emails: HashMap<u32, crate::model::Email>,
 }
 
 /// How long one IDLE lasts before it is renewed: servers may end it after

@@ -13,7 +13,7 @@ use gpui_kit::{
     Styled, TestSupportExt, Window, div, prelude::*, px,
 };
 use kastell_core::account::{
-    Account, AuthMethod, Endpoint, ExtraServers, MailServer, POLL_CHOICES, Security, SyncSettings,
+    Account, AuthMethod, Endpoint, ExtraServers, ImapServers, POLL_CHOICES, Security, Server, SyncSettings,
 };
 use kastell_core::discovery::parse_server_input;
 use kastell_core::mail_settings::endpoint_from_fields;
@@ -94,8 +94,8 @@ impl EventEmitter<AccountChanged> for ConnectionView {}
 
 impl ConnectionView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let (imap, smtp) = match &account.mail_server {
-            Some(MailServer::Imap { imap, smtp }) => (Some(imap.clone()), Some(smtp.clone())),
+        let (imap, smtp) = match account.imap_servers() {
+            Some(ImapServers { imap, smtp }) => (Some(imap.clone()), Some(smtp.clone())),
             None => (None, None),
         };
         let username = match &account.auth {
@@ -108,7 +108,7 @@ impl ConnectionView {
         let url = |url: &Option<Url>| url.as_ref().map(Url::to_string).unwrap_or_default();
         let imap_host = imap.as_ref().map(|e| e.host.clone()).unwrap_or_default();
         Self {
-            session_url: input(account.session_url.to_string(), window, cx),
+            session_url: input(account.session_url().map(Url::to_string).unwrap_or_default(), window, cx),
             imap: ServerInputs::new(imap.as_ref(), "imap.example.org", window, cx),
             smtp: ServerInputs::new(smtp.as_ref(), "smtp.example.org", window, cx),
             username: input(username, window, cx),
@@ -151,12 +151,15 @@ impl ConnectionView {
 
     /// The change as typed, or `None` if a field is invalid.
     fn change(&self, cx: &App) -> Option<ConnectionChange> {
-        let (session_url, mail_server) = if self.account.is_jmap() {
-            (Some(parse_server_input(&self.session_url.read(cx).value()).ok()?), None)
-        } else {
-            let imap = self.imap.endpoint(993, 143, cx).ok()??;
-            let smtp = self.smtp.endpoint(465, 587, cx).ok()??;
-            (None, Some(MailServer::Imap { imap, smtp }))
+        let server = match &self.account.server {
+            Server::Jmap { .. } => {
+                Server::Jmap { session_url: parse_server_input(&self.session_url.read(cx).value()).ok()? }
+            }
+            Server::Imap(_) => {
+                let imap = self.imap.endpoint(993, 143, cx).ok()??;
+                let smtp = self.smtp.endpoint(465, 587, cx).ok()??;
+                Server::Imap(ImapServers { imap, smtp })
+            }
         };
         let extra = ExtraServers {
             smtp_username: if self.smtp_own_sign_in { Self::optional_text(&self.smtp_username, cx) } else { None },
@@ -166,8 +169,7 @@ impl ConnectionView {
             carddav: Self::optional_url(&self.carddav, cx).ok()?,
         };
         Some(ConnectionChange {
-            session_url,
-            mail_server,
+            server: Some(server),
             username: self.username.read(cx).value().to_string(),
             password: Self::optional_text(&self.password, cx),
             smtp_password: if self.smtp_own_sign_in { Self::optional_text(&self.smtp_password, cx) } else { None },

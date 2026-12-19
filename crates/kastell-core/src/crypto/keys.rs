@@ -393,7 +393,7 @@ mod tests {
 
     fn setup() -> (Store, MemoryStore, AccountId) {
         let store = Store::open_in_memory().unwrap();
-        let account = Account::new(
+        let account = Account::jmap(
             EmailAddress::parse("alice@example.org").unwrap(),
             "https://mail.example.org/.well-known/jmap".parse().unwrap(),
             AuthMethod::Password { username: "alice@example.org".into() },

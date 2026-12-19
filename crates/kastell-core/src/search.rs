@@ -11,7 +11,7 @@
 //! together, and `from:`, `to:`, `subject:` and `attachment:` (also German
 //! `von:`, `an:`, `betreff:`, `anhang:`) look in one field only.
 
-use crate::jmap::{Address, Email};
+use crate::model::{Address, Email};
 
 /// The fields of the index, in the order of its columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

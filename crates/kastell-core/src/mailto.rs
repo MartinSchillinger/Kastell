@@ -2,7 +2,7 @@
 
 use percent_encoding::percent_decode_str;
 
-use crate::jmap::Address;
+use crate::model::Address;
 
 /// What a `mailto:` link asks to write.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

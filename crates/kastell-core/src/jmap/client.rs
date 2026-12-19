@@ -6,9 +6,34 @@ use url::Url;
 
 use std::collections::BTreeMap;
 
-use super::email::{BODY_PROPERTIES, SUMMARY_PROPERTIES};
 use super::{Email, EmailPage, Mailbox, Session, Thread, capability, mailbox::sort_for_display};
 use crate::{Error, Result};
+
+/// Email properties fetched for list entries.
+const SUMMARY_PROPERTIES: &[&str] = &[
+    "id",
+    "blobId",
+    "threadId",
+    "mailboxIds",
+    "keywords",
+    "size",
+    "receivedAt",
+    "sentAt",
+    "messageId",
+    "inReplyTo",
+    "references",
+    "from",
+    "to",
+    "cc",
+    "replyTo",
+    "subject",
+    "preview",
+    "hasAttachment",
+];
+
+/// Additional properties fetched when a message is opened.
+const BODY_PROPERTIES: &[&str] =
+    &["bcc", "textBody", "htmlBody", "attachments", "bodyValues", "header:Autocrypt:asText"];
 
 /// Credentials sent with every JMAP request.
 #[derive(Clone, PartialEq, Eq)]

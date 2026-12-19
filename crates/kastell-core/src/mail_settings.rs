@@ -4,7 +4,7 @@
 //! Thunderbird autoconfig format and DNS SRV records (RFC 6186). The
 //! network lookups live in [`crate::discovery::Discoverer`].
 
-use crate::account::{EmailAddress, Endpoint, MailServer, Security};
+use crate::account::{EmailAddress, Endpoint, ImapServers, Security};
 use crate::discovery::SrvTarget;
 
 /// What a provider needs beyond a password, shown when signing in.
@@ -24,7 +24,7 @@ pub enum ProviderHint {
 /// IMAP and SMTP settings found for an address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImapSettings {
-    pub server: MailServer,
+    pub server: ImapServers,
     /// The user name to sign in with, usually the address itself.
     pub username: String,
     pub hint: Option<ProviderHint>,
@@ -33,8 +33,7 @@ pub struct ImapSettings {
 impl ImapSettings {
     /// The IMAP host, for showing where the account lives.
     pub fn host(&self) -> &str {
-        let MailServer::Imap { imap, .. } = &self.server;
-        &imap.host
+        &self.server.imap.host
     }
 }
 
@@ -68,7 +67,7 @@ pub fn known_provider(email: &EmailAddress) -> Option<ImapSettings> {
         _ => return None,
     };
     Some(ImapSettings {
-        server: MailServer::Imap { imap: endpoint(imap.0, imap.1), smtp: endpoint(smtp.0, smtp.1) },
+        server: ImapServers { imap: endpoint(imap.0, imap.1), smtp: endpoint(smtp.0, smtp.1) },
         username: email.to_string(),
         hint,
     })
@@ -78,7 +77,7 @@ pub fn known_provider(email: &EmailAddress) -> Option<ImapSettings> {
 /// (Google Workspace). They take the same app passwords as Gmail.
 pub fn google_hosted(email: &EmailAddress) -> ImapSettings {
     ImapSettings {
-        server: MailServer::Imap { imap: endpoint("imap.gmail.com", 993), smtp: endpoint("smtp.gmail.com", 465) },
+        server: ImapServers { imap: endpoint("imap.gmail.com", 993), smtp: endpoint("smtp.gmail.com", 465) },
         username: email.to_string(),
         hint: Some(ProviderHint::AppPassword),
     }
@@ -157,7 +156,7 @@ pub fn from_autoconfig(xml: &str, email: &EmailAddress) -> Option<ImapSettings> 
         .replace("%EMAILADDRESS%", &email.to_string())
         .replace("%EMAILLOCALPART%", email.local_part())
         .replace("%EMAILDOMAIN%", email.domain());
-    Some(ImapSettings { server: MailServer::Imap { imap, smtp }, username, hint: None })
+    Some(ImapSettings { server: ImapServers { imap, smtp }, username, hint: None })
 }
 
 /// Settings from SRV records (RFC 6186): `_imaps._tcp` (or `_imap._tcp`
@@ -177,7 +176,7 @@ pub fn from_srv(
     };
     let imap = best(imaps, Security::Tls).or_else(|| best(imap, Security::StartTls))?;
     let smtp = best(submissions, Security::Tls).or_else(|| best(submission, Security::StartTls))?;
-    Some(ImapSettings { server: MailServer::Imap { imap, smtp }, username: email.to_string(), hint: None })
+    Some(ImapSettings { server: ImapServers { imap, smtp }, username: email.to_string(), hint: None })
 }
 
 /// One server typed into separate fields. An empty port means the usual
@@ -203,7 +202,7 @@ pub fn endpoint_from_fields(
 
 /// Settings typed in by hand: `host` or `host:port` for each server. The
 /// port defaults to 993 and 465; STARTTLS follows from ports 143 and 587.
-pub fn from_input(imap: &str, smtp: &str) -> Option<MailServer> {
+pub fn from_input(imap: &str, smtp: &str) -> Option<ImapServers> {
     let parse = |input: &str, default_port| {
         let input = input.trim().trim_start_matches("imaps://").trim_start_matches("smtps://");
         let (host, port) = match input.rsplit_once(':') {
@@ -213,7 +212,7 @@ pub fn from_input(imap: &str, smtp: &str) -> Option<MailServer> {
         let valid = !host.is_empty() && host.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'));
         valid.then(|| endpoint(host, port))
     };
-    Some(MailServer::Imap { imap: parse(imap, 993)?, smtp: parse(smtp, 465)? })
+    Some(ImapServers { imap: parse(imap, 993)?, smtp: parse(smtp, 465)? })
 }
 
 #[cfg(test)]
@@ -230,7 +229,7 @@ mod tests {
         assert_eq!(gmail.host(), "imap.gmail.com");
         assert_eq!(gmail.hint, Some(ProviderHint::AppPassword));
         let outlook = known_provider(&email("ada@hotmail.de")).unwrap();
-        let MailServer::Imap { smtp, .. } = &outlook.server;
+        let ImapServers { smtp, .. } = &outlook.server;
         assert_eq!((smtp.port, smtp.security), (587, Security::StartTls));
         assert_eq!(outlook.hint, Some(ProviderHint::OAuthOnly));
         assert!(known_provider(&email("ada@example.org")).is_none());
@@ -250,7 +249,7 @@ mod tests {
     <socketType>STARTTLS</socketType></outgoingServer>
 </emailProvider></clientConfig>"#;
         let settings = from_autoconfig(xml, &email("ada@example.org")).unwrap();
-        let MailServer::Imap { imap, smtp } = &settings.server;
+        let ImapServers { imap, smtp } = &settings.server;
         assert_eq!((imap.host.as_str(), imap.port, imap.security), ("imap.example.org", 993, Security::Tls));
         assert_eq!((smtp.host.as_str(), smtp.port, smtp.security), ("smtp.example.org", 587, Security::StartTls));
         assert_eq!(settings.username, "ada");
@@ -268,7 +267,7 @@ mod tests {
             &[target(0, 587, "smtp.example.org")],
         )
         .unwrap();
-        let MailServer::Imap { imap, smtp } = &settings.server;
+        let ImapServers { imap, smtp } = &settings.server;
         assert_eq!((imap.host.as_str(), imap.security), ("a.example.org", Security::Tls));
         assert_eq!((smtp.host.as_str(), smtp.security), ("smtp.example.org", Security::StartTls));
         assert!(from_srv(&email("ada@example.org"), &[], &[], &[], &[]).is_none());
@@ -286,7 +285,7 @@ mod tests {
 
     #[test]
     fn typed_servers_get_default_ports() {
-        let MailServer::Imap { imap, smtp } = from_input("imap.example.org", "smtp.example.org:587").unwrap();
+        let ImapServers { imap, smtp } = from_input("imap.example.org", "smtp.example.org:587").unwrap();
         assert_eq!((imap.port, imap.security), (993, Security::Tls));
         assert_eq!((smtp.port, smtp.security), (587, Security::StartTls));
         assert!(from_input("", "smtp.example.org").is_none());

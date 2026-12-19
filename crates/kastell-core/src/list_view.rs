@@ -3,7 +3,7 @@
 
 use serde_json::{Value, json};
 
-use crate::jmap::{Email, keyword};
+use crate::model::{Email, keyword};
 
 /// The quick filters above the message list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]

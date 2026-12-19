@@ -7,38 +7,24 @@
 mod calendar;
 mod client;
 mod contact;
-mod email;
 mod filters;
 mod invitation;
-mod mailbox;
 mod push;
 mod security;
 mod session;
 mod storage;
 mod submission;
 
-pub use calendar::{
-    Calendar, CalendarChange, CalendarRights, Event, EventChanges, EventDraft, Occurrence, Repeat, ShareRights,
-    default_calendar, parse_local,
-};
 pub(crate) use client::require_secure;
 pub use client::{Credentials, EmailChanges, JmapClient, MethodCall, MethodResponse};
-pub use contact::{
-    AddressBook, AddressBookRights, Contact, ContactChanges, ContactDraft, ContactEmail, ContactPhone, Label,
-    address_book_rights, default_address_book, read_address_book_rights,
-};
-pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, format_addresses, keyword};
-pub use filters::{
-    FileInto, Filters, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, parse_script, parse_vacation, script,
-    script_with,
-};
-pub use invitation::{Invitation, Method, Reply, invitation_part};
-pub use mailbox::{Mailbox, MailboxRole, MailboxShare, sort_for_display, tree as mailbox_tree};
+pub use contact::{address_book_rights, read_address_book_rights};
 pub use push::{PushTransport, SseEvent, SseParser, StateChange};
 pub use security::{AppPassword, NewAppPassword};
 pub use session::{Session, SessionAccount};
 pub use storage::{NEARLY_FULL, Quota, StorageEncryption};
-pub use submission::{Identity, SentMessage, UploadedBlob};
+
+// The data types moved to `crate::model`; these keep the old paths working.
+pub use crate::model::*;
 
 /// Capability URIs used by Kastell.
 pub mod capability {

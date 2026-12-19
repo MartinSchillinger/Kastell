@@ -233,7 +233,7 @@ fn adds_a_stalwart_account_through_the_dialog(cx: &mut TestAppContext) {
         assert_eq!(main.accounts()[0].account.sync.poll_minutes, 5);
         let entry = &main.accounts()[0];
         assert_eq!(entry.account.email.to_string(), email);
-        assert!(entry.mailboxes.iter().any(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)));
+        assert!(entry.mailboxes.iter().any(|m| m.role == Some(kastell_core::model::MailboxRole::Inbox)));
     });
 }
 
@@ -294,7 +294,7 @@ fn adds_an_imap_account_by_hand(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let entry = &main.read(cx).accounts()[0];
         assert!(!entry.account.is_jmap(), "an IMAP account");
-        assert!(entry.mailboxes.iter().any(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)));
+        assert!(entry.mailboxes.iter().any(|m| m.role == Some(kastell_core::model::MailboxRole::Inbox)));
     });
 }
 
@@ -499,7 +499,7 @@ fn composes_sends_and_undoes(cx: &mut TestAppContext) {
     let in_drafts = {
         let (account, draft_id) = (account.clone(), draft_id.clone());
         move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
-            let drafts = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Drafts).await.unwrap();
+            let drafts = core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Drafts).await.unwrap();
             core.sync_listing(&account, &drafts, 200).await.unwrap().iter().any(|e| e.email.id == draft_id)
         }
     };
@@ -653,15 +653,13 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
 /// A Gmail account on port 9, where nothing listens: mail, calendar and
 /// sign-out requests fail at once instead of reaching Google.
 fn offline_gmail_account() -> kastell_core::account::Account {
-    use kastell_core::account::{Account, AuthMethod, EmailAddress, Endpoint, MailServer, Security};
+    use kastell_core::account::{Account, AuthMethod, EmailAddress, Endpoint, ImapServers, Security, Server};
     let endpoint = |port| Endpoint { host: "127.0.0.1".into(), port, security: Security::Tls };
-    let mut account = Account::new(
+    Account::new(
         EmailAddress::parse("kastell.test@gmail.com").unwrap(),
-        url::Url::parse("imap://127.0.0.1:9").unwrap(),
+        Server::Imap(ImapServers { imap: endpoint(9), smtp: endpoint(9) }),
         AuthMethod::Password { username: "kastell.test@gmail.com".into() },
-    );
-    account.mail_server = Some(MailServer::Imap { imap: endpoint(9), smtp: endpoint(9) });
-    account
+    )
 }
 
 fn open_account_page(window: WindowHandle<Root>, account: &kastell_core::account::Account, cx: &mut TestAppContext) {
@@ -722,7 +720,7 @@ fn connection_settings_override_the_found_servers(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| *page.read(cx).status() == Status::Saved));
     let saved = state.core.accounts().unwrap()[0].clone();
-    let Some(kastell_core::account::MailServer::Imap { smtp, .. }) = &saved.mail_server else { panic!() };
+    let Some(kastell_core::account::ImapServers { smtp, .. }) = saved.imap_servers() else { panic!() };
     assert_eq!((smtp.port, smtp.security), (587, kastell_core::account::Security::StartTls));
     assert_eq!(saved.sync, kastell_core::account::SyncSettings { push: false, poll_minutes: 5 });
     cx.update(|cx| assert_eq!(main.read(cx).accounts()[0].account.sync.poll_minutes, 5, "the window knows"));
@@ -899,7 +897,7 @@ fn searches_and_organises_conversations(cx: &mut TestAppContext) {
     let (inbox, junk, trash) = futures_block_on(state.run({
         let (account, word) = (account.clone(), word.clone());
         async move {
-            use kastell_core::jmap::MailboxRole;
+            use kastell_core::model::MailboxRole;
             let inbox = core.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
             let junk = core.mailbox_with_role(&account, MailboxRole::Junk).await.unwrap();
             let trash = core.mailbox_with_role(&account, MailboxRole::Trash).await.unwrap();
@@ -1031,7 +1029,7 @@ fn new_mail_appears_through_push(cx: &mut TestAppContext) {
     let core = state.core.clone();
     let inbox = futures_block_on(state.run({
         let account = account.clone();
-        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+        async move { core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap() }
     }));
     let (window, main) = open_main_window_with(cx, state.clone());
     cx.update_window(window.into(), |_, window, cx| {
@@ -1236,7 +1234,7 @@ fn sidebar_shows_accounts_with_folders_and_favorites(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some()));
     let inbox = cx.update(|cx| {
         let entry = main.read(cx).accounts().iter().find(|e| e.account.id == account.id).unwrap().clone();
-        entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)).unwrap().clone()
+        entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::model::MailboxRole::Inbox)).unwrap().clone()
     });
     let id = |name: String| gpui_kit::SharedString::from(name);
     let row = id(format!("mailbox-{}-{}", account.id, inbox.id));
@@ -1353,7 +1351,7 @@ fn manages_contacts_and_suggests_them_as_recipients(cx: &mut TestAppContext) {
     let id = cx.update(|cx| {
         let view = contacts(&main, cx);
         let contact = view.read(cx).selected().unwrap().clone();
-        assert_eq!(contact.emails()[0].label, kastell_core::jmap::Label::Work);
+        assert_eq!(contact.emails()[0].label, kastell_core::model::Label::Work);
         assert_eq!(contact.phones()[0].number, "+1 555 0100");
         contact.id
     });
@@ -1445,12 +1443,12 @@ fn chooses_several_contacts_and_acts_on_all(cx: &mut TestAppContext) {
     let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let mut ids = Vec::new();
     for name in ["Ada", "Bea", "Cleo"] {
-        let draft = kastell_core::jmap::ContactDraft {
+        let draft = kastell_core::model::ContactDraft {
             given: name.into(),
             surname: format!("Auswahl {tag}"),
-            emails: vec![kastell_core::jmap::ContactEmail {
+            emails: vec![kastell_core::model::ContactEmail {
                 address: format!("{}-{tag}@kastell.test", name.to_lowercase()),
-                label: kastell_core::jmap::Label::Home,
+                label: kastell_core::model::Label::Home,
             }],
             ..Default::default()
         };
@@ -1634,7 +1632,7 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
     let saved = event(cx).unwrap();
     let id = saved.id.clone();
     assert_eq!(saved.location(), "Raum 1");
-    assert_eq!(saved.repeat(), kastell_core::jmap::Repeat::Weekly);
+    assert_eq!(saved.repeat(), kastell_core::model::Repeat::Weekly);
     assert_eq!(saved.duration().total(jiff::Unit::Minute).unwrap(), 90.);
 
     // The calendar shows the week of the new event, and the series goes on.
@@ -1814,7 +1812,7 @@ fn shows_the_calendars_of_all_accounts(cx: &mut TestAppContext) {
             core.add_password_account(address, url, peer_email, password).await.unwrap()
         }
     }));
-    let draft = kastell_core::jmap::EventDraft {
+    let draft = kastell_core::model::EventDraft {
         title: format!("Bea plant {tag}"),
         calendar_id: String::new(),
         all_day: true,
@@ -1823,7 +1821,7 @@ fn shows_the_calendars_of_all_accounts(cx: &mut TestAppContext) {
         time_zone: None,
         location: String::new(),
         description: String::new(),
-        repeat: kastell_core::jmap::Repeat::Never,
+        repeat: kastell_core::model::Repeat::Never,
     };
     let event = futures_block_on(state.run({
         let (core, peer) = (core.clone(), peer.clone());
@@ -1903,7 +1901,7 @@ fn manages_calendars_in_the_sidebar(cx: &mut TestAppContext) {
     let key = format!("{}-{}", account.id, created.id);
 
     // An event in the new calendar, to see it come and go.
-    let draft = kastell_core::jmap::EventDraft {
+    let draft = kastell_core::model::EventDraft {
         title: format!("Training {tag}"),
         calendar_id: created.id.clone(),
         all_day: false,
@@ -1912,7 +1910,7 @@ fn manages_calendars_in_the_sidebar(cx: &mut TestAppContext) {
         time_zone: None,
         location: String::new(),
         description: String::new(),
-        repeat: kastell_core::jmap::Repeat::Never,
+        repeat: kastell_core::model::Repeat::Never,
     };
     let event = futures_block_on(state.run({
         let (core, account) = (core.clone(), account.clone());
@@ -2034,7 +2032,7 @@ fn shares_a_calendar_with_another_user(cx: &mut TestAppContext) {
         let (core, account, name) = (core.clone(), account.clone(), name.clone());
         async move { core.create_calendar(&account, &name, Some("#0f9d8f"), false).await.unwrap() }
     }));
-    let draft = kastell_core::jmap::EventDraft {
+    let draft = kastell_core::model::EventDraft {
         title: format!("Planung {tag}"),
         calendar_id: calendar_id.clone(),
         all_day: false,
@@ -2043,7 +2041,7 @@ fn shares_a_calendar_with_another_user(cx: &mut TestAppContext) {
         time_zone: None,
         location: String::new(),
         description: String::new(),
-        repeat: kastell_core::jmap::Repeat::Never,
+        repeat: kastell_core::model::Repeat::Never,
     };
     let event = futures_block_on(state.run({
         let (core, account) = (core.clone(), account.clone());
@@ -2210,7 +2208,7 @@ fn shares_a_mail_folder_with_another_user(cx: &mut TestAppContext) {
     wait_until(cx, |cx| {
         settled(cx, 1)
             && cx.update(|cx| {
-                dialog(&main, cx).read(cx).mailbox().shares()[0].1 == kastell_core::jmap::MailboxShare::Read
+                dialog(&main, cx).read(cx).mailbox().shares()[0].1 == kastell_core::model::MailboxShare::Read
             })
     });
     cx.update_window(window.into(), |_, window, cx| {
@@ -2312,7 +2310,7 @@ fn shares_an_address_book_from_the_contacts(cx: &mut TestAppContext) {
                     .read(cx)
                     .shares()
                     .first()
-                    .is_some_and(|(_, r)| *r == kastell_core::jmap::ShareRights::Write)
+                    .is_some_and(|(_, r)| *r == kastell_core::model::ShareRights::Write)
             })
     });
     cx.update_window(window.into(), |_, window, cx| {
@@ -2510,7 +2508,7 @@ fn settings_menu_lists_the_pages_of_each_account(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let main = main.read(cx);
         let entry = main.accounts().iter().find(|e| e.account.id == account.id).unwrap();
-        let inbox = entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::jmap::MailboxRole::Inbox)).unwrap();
+        let inbox = entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::model::MailboxRole::Inbox)).unwrap();
         assert_eq!(main.mail_view().unwrap().read(cx).mailbox_id(), inbox.id);
     });
 }
@@ -2618,7 +2616,7 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
     .unwrap();
     let trash = cx.update(|cx| {
         let entry = main.read(cx).accounts().iter().find(|e| e.account.id == account.id).unwrap().clone();
-        entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::jmap::MailboxRole::Trash)).unwrap().clone()
+        entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::model::MailboxRole::Trash)).unwrap().clone()
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.click(gpui_kit::SharedString::from(format!("filter-folder-{new}-{}", trash.id)), cx);
@@ -2642,14 +2640,14 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
         async move { core.filters(&account).await.unwrap() }
     }));
     let rule = filters.rules.iter().find(|r| r.value == format!("ui-{tag}")).expect("the rule is on the server");
-    assert_eq!(rule.field, kastell_core::jmap::RuleField::Subject);
+    assert_eq!(rule.field, kastell_core::model::RuleField::Subject);
     assert_eq!(rule.move_to.as_ref().map(|m| m.id.as_str()), Some(trash.id.as_str()));
     assert!(rule.mark_read && !rule.flag);
     assert!(filters.active);
 
     // Clean up: no vacation reply and no rules for the other tests.
     futures_block_on(runner.run(async move {
-        core.save_vacation(&account, &kastell_core::jmap::Vacation::default()).await.unwrap();
+        core.save_vacation(&account, &kastell_core::model::Vacation::default()).await.unwrap();
         core.save_filters(&account, &[]).await.unwrap();
     }));
 }
@@ -2717,7 +2715,7 @@ fn announces_new_mail_without_a_window(cx: &mut TestAppContext) {
     let core = state.core.clone();
     let inbox = futures_block_on(state.run({
         let account = account.clone();
-        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+        async move { core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap() }
     }));
     cx.update(|cx| cx.set_app_identity(kastell_desktop::IDENTIFIER, "Kastell"));
     let (window, main) = open_main_window_with(cx, state.clone());
@@ -2769,7 +2767,7 @@ fn new_mail_is_announced_and_opens_from_the_notification(cx: &mut TestAppContext
     let core = state.core.clone();
     let inbox = futures_block_on(state.run({
         let account = account.clone();
-        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+        async move { core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap() }
     }));
     cx.update(|cx| cx.set_app_identity(kastell_desktop::IDENTIFIER, "Kastell"));
     let (window, main) = open_main_window_with(cx, state.clone());
@@ -3237,7 +3235,7 @@ fn list_view_options_filter_and_regroup(cx: &mut TestAppContext) {
     let (inbox, starred) = futures_block_on(state.run({
         let (account, tag) = (account.clone(), tag.clone());
         async move {
-            let inbox = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap();
+            let inbox = core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap();
             let client = core.connect(&account).await.unwrap();
             let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
                 "mailboxIds": {inbox.clone(): true},
@@ -3414,7 +3412,7 @@ fn opens_and_saves_attachments(cx: &mut TestAppContext) {
     let (inbox, email_id) = futures_block_on(state.run({
         let (account, tag, content) = (account.clone(), tag.clone(), content.clone());
         async move {
-            let inbox = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap();
+            let inbox = core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap();
             let client = core.connect(&account).await.unwrap();
             let blob = client.upload(content, "text/plain").await.unwrap();
             let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
@@ -3734,7 +3732,7 @@ fn context_menus_for_mail_and_folders(cx: &mut TestAppContext) {
     let inbox = futures_block_on(state.run({
         let (account, tag) = (account.clone(), tag.clone());
         async move {
-            let inbox = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap();
+            let inbox = core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap();
             let client = core.connect(&account).await.unwrap();
             let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
                 "mailboxIds": {inbox.clone(): true},
@@ -4033,7 +4031,7 @@ fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
     // Reading: the reader decrypts and says so.
     let inbox = futures_block_on(state.run({
         let (core, account) = (core.clone(), account.clone());
-        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+        async move { core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap() }
     }));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -4146,7 +4144,7 @@ fn imports_an_smime_certificate_and_sends_encrypted_mail(cx: &mut TestAppContext
 
     let inbox = futures_block_on(state.run({
         let (core, account) = (core.clone(), account.clone());
-        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+        async move { core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap() }
     }));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -4179,7 +4177,7 @@ fn imports_an_smime_certificate_and_sends_encrypted_mail(cx: &mut TestAppContext
 /// choose which ones show.
 #[gpui_kit::test]
 fn shows_quick_actions_under_the_mouse(cx: &mut TestAppContext) {
-    use kastell_core::jmap::MailboxRole;
+    use kastell_core::model::MailboxRole;
     let Some((state, account)) = stalwart_account() else { return };
     let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let subject = format!("Schnell {tag}");
@@ -4297,7 +4295,7 @@ fn answers_a_meeting_invitation(cx: &mut TestAppContext) {
     let (inbox, email_id) = futures_block_on(state.run({
         let (account, title) = (account.clone(), title.clone());
         async move {
-            let inbox = core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap();
+            let inbox = core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap();
             let client = core.connect(&account).await.unwrap();
             let blob = client.upload(ics.into_bytes(), "text/calendar").await.unwrap();
             let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
@@ -4368,7 +4366,7 @@ fn answers_a_meeting_invitation(cx: &mut TestAppContext) {
 /// there, "Not spam" brings it back with `$notjunk`.
 #[gpui_kit::test]
 fn reports_spam_and_brings_it_back(cx: &mut TestAppContext) {
-    use kastell_core::jmap::MailboxRole;
+    use kastell_core::model::MailboxRole;
     let Some((state, account)) = stalwart_account() else { return };
     let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let subject = format!("Gewinnspiel {tag}");
@@ -4712,7 +4710,7 @@ fn shows_a_placeholder_while_a_conversation_loads(cx: &mut TestAppContext) {
     let core = state.core.clone();
     let inbox = futures_block_on(state.run({
         let account = account.clone();
-        async move { core.mailbox_with_role(&account, kastell_core::jmap::MailboxRole::Inbox).await.unwrap() }
+        async move { core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap() }
     }));
     let subject = format!("Skelett {tag}");
     deliver(&state, &account, &inbox, &subject);

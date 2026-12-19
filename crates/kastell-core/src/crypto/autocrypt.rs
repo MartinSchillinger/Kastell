@@ -7,7 +7,7 @@ use base64::engine::general_purpose::STANDARD;
 
 use super::openpgp::Certificate;
 use crate::Result;
-use crate::jmap::Email;
+use crate::model::Email;
 
 /// The header value for `email`, folded so that no line is too long.
 /// Lines are joined with CRLF and a space, as in a raw header.
