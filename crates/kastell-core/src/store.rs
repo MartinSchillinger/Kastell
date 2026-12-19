@@ -1179,7 +1179,7 @@ mod tests {
     use crate::jmap::MailboxRole;
 
     fn account(email: &str) -> Account {
-        Account::new(
+        Account::jmap(
             EmailAddress::parse(email).unwrap(),
             url::Url::parse("https://mail.example.org/.well-known/jmap").unwrap(),
             AuthMethod::Password { username: email.into() },

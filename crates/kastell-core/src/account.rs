@@ -119,29 +119,50 @@ pub struct Endpoint {
     pub security: Security,
 }
 
-/// The servers of an account that does not speak JMAP.
+/// The IMAP and SMTP servers of an account.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImapServers {
+    /// IMAP for reading.
+    pub imap: Endpoint,
+    /// SMTP submission for sending.
+    pub smtp: Endpoint,
+}
+
+/// The protocol an account speaks, with where its servers are.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "protocol", rename_all = "snake_case")]
-pub enum MailServer {
-    /// IMAP for reading, SMTP submission for sending.
-    Imap { imap: Endpoint, smtp: Endpoint },
+pub enum Server {
+    /// JMAP for mail, calendars, contacts and filters.
+    Jmap {
+        /// The JMAP session resource (RFC 8620, section 2).
+        session_url: Url,
+    },
+    /// IMAP + SMTP for mail; calendars and contacts over CalDAV and
+    /// CardDAV, filters over ManageSieve.
+    Imap(ImapServers),
+}
+
+impl Server {
+    /// The host shown in the settings.
+    pub fn host(&self) -> &str {
+        match self {
+            Self::Jmap { session_url } => session_url.host_str().unwrap_or_default(),
+            Self::Imap(servers) => &servers.imap.host,
+        }
+    }
 }
 
 /// A configured account.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "StoredAccount")]
 pub struct Account {
     pub id: AccountId,
     pub email: EmailAddress,
     /// Name shown in the sidebar. Defaults to the email address.
     pub display_name: String,
-    /// The JMAP session resource (RFC 8620, section 2). For accounts with a
-    /// [`MailServer`], the address of the mail server, for display.
-    pub session_url: Url,
+    /// The protocol and its servers.
+    pub server: Server,
     pub auth: AuthMethod,
-    /// Set for accounts that use other protocols than JMAP. Accounts saved
-    /// before Kastell spoke IMAP have none, which means JMAP.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub mail_server: Option<MailServer>,
     /// The server id of the app password Kastell signs in with, if it made
     /// one for itself when two-factor sign-in was turned on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -162,6 +183,65 @@ pub struct Account {
     /// Kastell would use on its own.
     #[serde(default, skip_serializing_if = "ExtraServers::is_empty")]
     pub extra: ExtraServers,
+}
+
+/// An account as saved, also by Kastell 0.7.7 and older: those kept the
+/// JMAP session URL in `session_url` and the IMAP servers, if any, in
+/// `mail_server`.
+#[derive(Deserialize)]
+struct StoredAccount {
+    id: AccountId,
+    email: EmailAddress,
+    display_name: String,
+    #[serde(default)]
+    server: Option<Server>,
+    #[serde(default)]
+    session_url: Option<Url>,
+    #[serde(default)]
+    mail_server: Option<LegacyMailServer>,
+    auth: AuthMethod,
+    #[serde(default)]
+    app_password_id: Option<String>,
+    #[serde(default)]
+    shared: Option<SharedMail>,
+    #[serde(default)]
+    dav: Option<DavAccess>,
+    #[serde(default)]
+    sync: SyncSettings,
+    #[serde(default)]
+    extra: ExtraServers,
+}
+
+/// `mail_server` of Kastell 0.7.7 and older.
+#[derive(Deserialize)]
+#[serde(tag = "protocol", rename_all = "snake_case")]
+enum LegacyMailServer {
+    Imap(ImapServers),
+}
+
+impl TryFrom<StoredAccount> for Account {
+    type Error = String;
+
+    fn try_from(stored: StoredAccount) -> std::result::Result<Self, String> {
+        let server = match (stored.server, stored.mail_server, stored.session_url) {
+            (Some(server), _, _) => server,
+            (None, Some(LegacyMailServer::Imap(servers)), _) => Server::Imap(servers),
+            (None, None, Some(session_url)) => Server::Jmap { session_url },
+            (None, None, None) => return Err("account without server".into()),
+        };
+        Ok(Self {
+            id: stored.id,
+            email: stored.email,
+            display_name: stored.display_name,
+            server,
+            auth: stored.auth,
+            app_password_id: stored.app_password_id,
+            shared: stored.shared,
+            dav: stored.dav,
+            sync: stored.sync,
+            extra: stored.extra,
+        })
+    }
 }
 
 /// The intervals the settings offer for checking all folders, in minutes.
@@ -251,14 +331,13 @@ pub struct SharedMail {
 }
 
 impl Account {
-    pub fn new(email: EmailAddress, session_url: Url, auth: AuthMethod) -> Self {
+    pub fn new(email: EmailAddress, server: Server, auth: AuthMethod) -> Self {
         Self {
             id: AccountId::new(),
             display_name: email.to_string(),
             email,
-            session_url,
+            server,
             auth,
-            mail_server: None,
             app_password_id: None,
             shared: None,
             dav: None,
@@ -267,10 +346,31 @@ impl Account {
         }
     }
 
+    /// A JMAP account with the given session URL.
+    pub fn jmap(email: EmailAddress, session_url: Url, auth: AuthMethod) -> Self {
+        Self::new(email, Server::Jmap { session_url }, auth)
+    }
+
     /// Whether the account speaks JMAP, so calendars, contacts, filters and
     /// push work the JMAP way.
     pub fn is_jmap(&self) -> bool {
-        self.mail_server.is_none()
+        matches!(self.server, Server::Jmap { .. })
+    }
+
+    /// The JMAP session URL, for JMAP accounts.
+    pub fn session_url(&self) -> Option<&Url> {
+        match &self.server {
+            Server::Jmap { session_url } => Some(session_url),
+            Server::Imap(_) => None,
+        }
+    }
+
+    /// The IMAP and SMTP servers, for IMAP accounts.
+    pub fn imap_servers(&self) -> Option<&ImapServers> {
+        match &self.server {
+            Server::Imap(servers) => Some(servers),
+            Server::Jmap { .. } => None,
+        }
     }
 
     /// Whether these are folders another user shares (see [`SharedMail`]).
@@ -326,7 +426,7 @@ mod tests {
     fn account_roundtrips_through_json() {
         let account = Account::new(
             EmailAddress::parse("martin@example.org").unwrap(),
-            Url::parse("https://mail.example.org/.well-known/jmap").unwrap(),
+            Server::Jmap { session_url: Url::parse("https://mail.example.org/.well-known/jmap").unwrap() },
             AuthMethod::OAuth {
                 client_id: "kastell".into(),
                 token_endpoint: Url::parse("https://mail.example.org/auth/token").unwrap(),
@@ -338,6 +438,37 @@ mod tests {
         let back: Account = serde_json::from_str(&json).unwrap();
         assert_eq!(account, back);
         assert_eq!(back.display_name, "martin@example.org");
+    }
+
+    #[test]
+    fn reads_accounts_saved_by_older_versions() {
+        let jmap: Account = serde_json::from_str(
+            r#"{"id":"6f0d4b8e-1c35-4d6a-9a43-1c1b8f3c2a10","email":{"local":"martin","domain":"example.org"},
+                "display_name":"Martin","session_url":"https://mail.example.org/.well-known/jmap",
+                "auth":{"type":"password","username":"martin"}}"#,
+        )
+        .unwrap();
+        assert_eq!(jmap.session_url().unwrap().as_str(), "https://mail.example.org/.well-known/jmap");
+        assert!(jmap.is_jmap());
+
+        let imap: Account = serde_json::from_str(
+            r#"{"id":"6f0d4b8e-1c35-4d6a-9a43-1c1b8f3c2a11","email":{"local":"martin","domain":"example.org"},
+                "display_name":"Martin","session_url":"imap://imap.example.org:993",
+                "auth":{"type":"password","username":"martin"},
+                "mail_server":{"protocol":"imap",
+                  "imap":{"host":"imap.example.org","port":993,"security":"tls"},
+                  "smtp":{"host":"smtp.example.org","port":465,"security":"tls"}}}"#,
+        )
+        .unwrap();
+        assert!(!imap.is_jmap());
+        assert_eq!(imap.imap_servers().unwrap().smtp.host, "smtp.example.org");
+        assert_eq!(imap.server.host(), "imap.example.org");
+
+        // Saved again, they come back the same.
+        for account in [jmap, imap] {
+            let back: Account = serde_json::from_str(&serde_json::to_string(&account).unwrap()).unwrap();
+            assert_eq!(account, back);
+        }
     }
 
     #[test]

@@ -930,7 +930,7 @@ impl AccountSettingsView {
             .gap_2()
             .child(row(t(cx, "settings-name"), self.account.display_name.clone()))
             .child(row(t(cx, "settings-address"), self.account.email.to_string()))
-            .child(row(t(cx, "settings-server"), self.account.session_url.host_str().unwrap_or_default().to_owned()))
+            .child(row(t(cx, "settings-server"), self.account.server.host().to_owned()))
             .child(row(t(cx, "settings-sign-in"), sign_in.to_string()));
         let details = match &self.account.shared {
             Some(shared) => details.child(row(t(cx, "shared-owner"), shared.owner.clone())),

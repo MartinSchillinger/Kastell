@@ -15,7 +15,7 @@
 
 use url::Url;
 
-use crate::account::{Account, AuthMethod, DavAccess, MailServer};
+use crate::account::{Account, AuthMethod, DavAccess};
 
 /// Calendars (read and write) and contacts over CardDAV.
 pub const SCOPES: &[&str] = &["https://www.googleapis.com/auth/calendar", "https://www.googleapis.com/auth/carddav"];
@@ -99,28 +99,23 @@ pub fn is_google(account: &Account) -> bool {
         return false;
     }
     let gmail = matches!(account.email.domain(), "gmail.com" | "googlemail.com");
-    let imap_at_google = matches!(
-        &account.mail_server,
-        Some(MailServer::Imap { imap, .. }) if imap.host.eq_ignore_ascii_case("imap.gmail.com")
-    );
+    let imap_at_google =
+        account.imap_servers().is_some_and(|servers| servers.imap.host.eq_ignore_ascii_case("imap.gmail.com"));
     gmail || imap_at_google
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::account::{EmailAddress, Endpoint, Security};
+    use crate::account::{EmailAddress, Endpoint, ImapServers, Security, Server};
 
     fn imap_account(email: &str, host: &str) -> Account {
         let endpoint = |host: &str, port| Endpoint { host: host.into(), port, security: Security::Tls };
-        let mut account = Account::new(
+        Account::new(
             EmailAddress::parse(email).unwrap(),
-            Url::parse(&format!("https://{host}/")).unwrap(),
+            Server::Imap(ImapServers { imap: endpoint(host, 993), smtp: endpoint("smtp.gmail.com", 465) }),
             AuthMethod::Password { username: email.into() },
-        );
-        account.mail_server =
-            Some(MailServer::Imap { imap: endpoint(host, 993), smtp: endpoint("smtp.gmail.com", 465) });
-        account
+        )
     }
 
     #[test]
@@ -128,7 +123,7 @@ mod tests {
         assert!(is_google(&imap_account("martin@gmail.com", "imap.gmail.com")));
         assert!(is_google(&imap_account("martin@example.org", "imap.gmail.com")));
         assert!(!is_google(&imap_account("martin@example.org", "imap.example.org")));
-        let jmap = Account::new(
+        let jmap = Account::jmap(
             EmailAddress::parse("martin@gmail.com").unwrap(),
             Url::parse("https://mail.example.org/").unwrap(),
             AuthMethod::Password { username: "martin".into() },

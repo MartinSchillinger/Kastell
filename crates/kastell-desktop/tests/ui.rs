@@ -653,15 +653,13 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
 /// A Gmail account on port 9, where nothing listens: mail, calendar and
 /// sign-out requests fail at once instead of reaching Google.
 fn offline_gmail_account() -> kastell_core::account::Account {
-    use kastell_core::account::{Account, AuthMethod, EmailAddress, Endpoint, MailServer, Security};
+    use kastell_core::account::{Account, AuthMethod, EmailAddress, Endpoint, ImapServers, Security, Server};
     let endpoint = |port| Endpoint { host: "127.0.0.1".into(), port, security: Security::Tls };
-    let mut account = Account::new(
+    Account::new(
         EmailAddress::parse("kastell.test@gmail.com").unwrap(),
-        url::Url::parse("imap://127.0.0.1:9").unwrap(),
+        Server::Imap(ImapServers { imap: endpoint(9), smtp: endpoint(9) }),
         AuthMethod::Password { username: "kastell.test@gmail.com".into() },
-    );
-    account.mail_server = Some(MailServer::Imap { imap: endpoint(9), smtp: endpoint(9) });
-    account
+    )
 }
 
 fn open_account_page(window: WindowHandle<Root>, account: &kastell_core::account::Account, cx: &mut TestAppContext) {
@@ -722,7 +720,7 @@ fn connection_settings_override_the_found_servers(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| *page.read(cx).status() == Status::Saved));
     let saved = state.core.accounts().unwrap()[0].clone();
-    let Some(kastell_core::account::MailServer::Imap { smtp, .. }) = &saved.mail_server else { panic!() };
+    let Some(kastell_core::account::ImapServers { smtp, .. }) = saved.imap_servers() else { panic!() };
     assert_eq!((smtp.port, smtp.security), (587, kastell_core::account::Security::StartTls));
     assert_eq!(saved.sync, kastell_core::account::SyncSettings { push: false, poll_minutes: 5 });
     cx.update(|cx| assert_eq!(main.read(cx).accounts()[0].account.sync.poll_minutes, 5, "the window knows"));

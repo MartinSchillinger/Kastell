@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
 use super::{Kastell, OAUTH_TIMEOUT};
-use crate::account::{Account, DavAccess, MailServer};
+use crate::account::{Account, DavAccess};
 use crate::dav::{self, Changes, Collection, DavClient, Kind};
 use crate::google::{self, GoogleOAuth};
 use crate::jmap::{
@@ -55,10 +55,10 @@ fn starts(account: &Account, kind: Kind) -> Vec<Url> {
         return vec![url.clone()];
     }
     let mut hosts = vec![account.email.domain().to_owned()];
-    if let Some(MailServer::Imap { imap, .. }) = &account.mail_server
-        && !hosts.contains(&imap.host)
+    if let Some(servers) = account.imap_servers()
+        && !hosts.contains(&servers.imap.host)
     {
-        hosts.push(imap.host.clone());
+        hosts.push(servers.imap.host.clone());
     }
     hosts.iter().filter_map(|host| Url::parse(&format!("https://{host}/")).ok()).collect()
 }
@@ -535,7 +535,7 @@ mod tests {
         use wiremock::{Mock, MockServer, ResponseTemplate};
 
         use super::*;
-        use crate::account::{AuthMethod, EmailAddress, Endpoint, Security};
+        use crate::account::{AuthMethod, EmailAddress, Endpoint, ImapServers, Security, Server};
         use crate::secrets::{MemoryStore, SecretStore};
         use crate::store::Store;
 
@@ -543,14 +543,14 @@ mod tests {
 
         fn gmail_account() -> Account {
             let endpoint = |host: &str, port| Endpoint { host: host.into(), port, security: Security::Tls };
-            let mut account = Account::new(
+            Account::new(
                 EmailAddress::parse(EMAIL).unwrap(),
-                Url::parse("https://imap.gmail.com/").unwrap(),
+                Server::Imap(ImapServers {
+                    imap: endpoint("imap.gmail.com", 993),
+                    smtp: endpoint("smtp.gmail.com", 465),
+                }),
                 AuthMethod::Password { username: EMAIL.into() },
-            );
-            account.mail_server =
-                Some(MailServer::Imap { imap: endpoint("imap.gmail.com", 993), smtp: endpoint("smtp.gmail.com", 465) });
-            account
+            )
         }
 
         fn multistatus(body: String) -> ResponseTemplate {

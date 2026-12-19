@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use url::Url;
 
-use crate::account::{Account, AccountId, AuthMethod, EmailAddress, MailServer};
+use crate::account::{Account, AccountId, AuthMethod, EmailAddress, ImapServers, Server};
 use crate::backend::imap::{ImapAuth, ImapBackend, ImapConfig};
 use crate::backend::{Capabilities, MailBackend};
 use crate::compose::{Attachment, Draft};
@@ -89,10 +89,8 @@ struct CachedClient {
 /// [`Kastell::update_connection`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConnectionChange {
-    /// JMAP: the session URL. Ignored for other accounts.
-    pub session_url: Option<Url>,
-    /// IMAP: the servers. Ignored for JMAP accounts.
-    pub mail_server: Option<MailServer>,
+    /// The servers. Must speak the account's protocol; `None` keeps them.
+    pub server: Option<Server>,
     /// The user name for password sign-in; ignored for OAuth.
     pub username: String,
     /// A new password; `None` keeps the stored one.
@@ -169,7 +167,7 @@ impl Kastell {
     ) -> Result<Account> {
         let credentials = Credentials::Basic { username: username.clone(), password: password.clone() };
         let client = JmapClient::connect(self.http.clone(), &session_url, credentials).await?;
-        let account = Account::new(email, session_url, AuthMethod::Password { username });
+        let account = Account::new(email, Server::Jmap { session_url }, AuthMethod::Password { username });
         self.secrets.set(account.id, SecretKind::Password, &password)?;
         if let Err(e) = self.save_new_account(&account, &client).await {
             self.secrets.delete_all(account.id).ok();
@@ -220,7 +218,7 @@ impl Kastell {
         let client = JmapClient::connect(self.http.clone(), &session_url, credentials).await?;
         let account = Account::new(
             email,
-            session_url,
+            Server::Jmap { session_url },
             AuthMethod::OAuth {
                 client_id,
                 token_endpoint: metadata.token_endpoint.clone(),
@@ -310,7 +308,7 @@ impl Kastell {
             return Ok(cached.client.clone());
         }
         let (credentials, expires) = self.credentials_until(account).await?;
-        let client = JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+        let client = JmapClient::connect(self.http.clone(), jmap_session(account)?, credentials).await?;
         let client = match &account.shared {
             Some(shared) => client.owned_by(&shared.account_id),
             None => client,
@@ -323,9 +321,9 @@ impl Kastell {
     /// The mail backend of an account, connected. Every mail operation goes
     /// through it, whatever protocol the account speaks.
     pub async fn mail(&self, account: &Account) -> Result<Arc<dyn MailBackend>> {
-        match &account.mail_server {
-            None => Ok(Arc::new(self.connect(account).await?)),
-            Some(MailServer::Imap { .. }) => {
+        match &account.server {
+            Server::Jmap { .. } => Ok(Arc::new(self.connect(account).await?)),
+            Server::Imap(_) => {
                 if let Some(backend) = self.imap.lock().expect("imap mutex").get(&account.id) {
                     return Ok(backend.clone());
                 }
@@ -338,7 +336,7 @@ impl Kastell {
 
     /// How to reach the IMAP server of an account.
     async fn imap_config(&self, account: &Account) -> Result<ImapConfig> {
-        let Some(MailServer::Imap { imap, smtp }) = &account.mail_server else {
+        let Some(ImapServers { imap, smtp }) = account.imap_servers() else {
             return Err(Error::MissingCapability("IMAP".into()));
         };
         let (username, auth) = match &account.auth {
@@ -387,14 +385,11 @@ impl Kastell {
     pub async fn add_imap_account(
         &self,
         email: EmailAddress,
-        server: MailServer,
+        server: ImapServers,
         username: String,
         password: String,
     ) -> Result<Account> {
-        let MailServer::Imap { imap, .. } = &server;
-        let url = Url::parse(&format!("imap://{}:{}", imap.host, imap.port))?;
-        let mut account = Account::new(email, url, AuthMethod::Password { username });
-        account.mail_server = Some(server);
+        let account = Account::new(email, Server::Imap(server), AuthMethod::Password { username });
         self.secrets.set(account.id, SecretKind::Password, &password)?;
         let saved = async {
             let config = self.imap_config(&account).await?;
@@ -426,14 +421,11 @@ impl Kastell {
     /// the old ones if that fails. Returns the saved account.
     pub async fn update_connection(&self, account: &Account, change: ConnectionChange, check: bool) -> Result<Account> {
         let mut updated = account.clone();
-        if account.is_jmap() {
-            if let Some(url) = change.session_url {
-                updated.session_url = url;
+        if let Some(server) = change.server {
+            if std::mem::discriminant(&server) != std::mem::discriminant(&account.server) {
+                return Err(Error::MissingCapability("switching the protocol".into()));
             }
-        } else if let Some(server) = change.mail_server {
-            let MailServer::Imap { imap, .. } = &server;
-            updated.session_url = Url::parse(&format!("imap://{}:{}", imap.host, imap.port))?;
-            updated.mail_server = Some(server);
+            updated.server = server;
         }
         if let AuthMethod::Password { username } = &mut updated.auth
             && !change.username.trim().is_empty()
@@ -474,7 +466,7 @@ impl Kastell {
     async fn check_connection(&self, account: &Account) -> Result<()> {
         if account.is_jmap() {
             let credentials = self.credentials(account).await?;
-            JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+            JmapClient::connect(self.http.clone(), jmap_session(account)?, credentials).await?;
             return Ok(());
         }
         let config = self.imap_config(account).await?;
@@ -1077,7 +1069,7 @@ impl Kastell {
             let created = self.connect(&account).await?.create_app_password(device, None).await?;
             let credentials = Credentials::Basic { username: username.clone(), password: created.secret.clone() };
             // Make sure the new password works before the old one is replaced.
-            JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+            JmapClient::connect(self.http.clone(), jmap_session(&account)?, credentials).await?;
             self.secrets.set(account.id, SecretKind::Password, &created.secret)?;
             account.app_password_id = Some(created.password.id);
             self.store().save_account(&account)?;
@@ -1104,7 +1096,7 @@ impl Kastell {
         };
         if account.is_jmap() {
             let credentials = Credentials::Basic { username: username.clone(), password: password.into() };
-            JmapClient::connect(self.http.clone(), &account.session_url, credentials).await?;
+            JmapClient::connect(self.http.clone(), jmap_session(account)?, credentials).await?;
         }
         let old = self.secrets.get(account.id, SecretKind::Password)?;
         self.secrets.set(account.id, SecretKind::Password, password)?;
@@ -1130,7 +1122,7 @@ impl Kastell {
             AuthMethod::OAuth { .. } => account.email.to_string(),
         };
         let credentials = Credentials::Basic { username, password: password.into() };
-        JmapClient::connect(self.http.clone(), &account.session_url, credentials).await.map(|_| ())
+        JmapClient::connect(self.http.clone(), jmap_session(account)?, credentials).await.map(|_| ())
     }
 
     /// Drops the cached connections of an account, after its credentials changed.
@@ -2189,7 +2181,7 @@ impl Kastell {
             if existing.iter().any(|a| a.shared.as_ref().is_some_and(|s| s.account_id == account_id)) {
                 continue;
             }
-            let mut account = Account::new(parent.email.clone(), parent.session_url.clone(), parent.auth.clone());
+            let mut account = Account::new(parent.email.clone(), parent.server.clone(), parent.auth.clone());
             account.display_name = owner.clone();
             account.shared = Some(crate::account::SharedMail { parent: parent.id, account_id, owner });
             self.store().save_account(&account)?;
@@ -2297,6 +2289,11 @@ pub fn media_type_for(name: &str) -> &'static str {
 /// of that kind (any more): the session lists a shared account with every
 /// capability, even when only, say, an address book is shared, and stays
 /// cached after sharing ends.
+/// The JMAP session URL of an account, or an error for other protocols.
+fn jmap_session(account: &Account) -> Result<&Url> {
+    account.session_url().ok_or_else(|| Error::MissingCapability("JMAP".into()))
+}
+
 fn shares_nothing(error: &Error) -> bool {
     matches!(error, Error::Jmap { kind, .. }
         if matches!(kind.as_str(), "accountNotSupportedByMethod" | "accountNotFound" | "forbidden"))
@@ -2315,7 +2312,7 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         // Nothing listens there: the server part of the search fails.
         let offline = |email: &str| {
-            Account::new(
+            Account::jmap(
                 EmailAddress::parse(email).unwrap(),
                 Url::parse("https://127.0.0.1:9/.well-known/jmap").unwrap(),
                 AuthMethod::Password { username: email.into() },
@@ -2424,12 +2421,11 @@ mod tests {
     fn imap_account(kastell: &Kastell, secrets: &MemoryStore) -> Account {
         let endpoint =
             |port| crate::account::Endpoint { host: "127.0.0.1".into(), port, security: crate::account::Security::Tls };
-        let mut account = Account::new(
+        let account = Account::new(
             email(),
-            Url::parse("imap://127.0.0.1:9").unwrap(),
+            Server::Imap(ImapServers { imap: endpoint(9), smtp: endpoint(9) }),
             AuthMethod::Password { username: "martin".into() },
         );
-        account.mail_server = Some(MailServer::Imap { imap: endpoint(9), smtp: endpoint(9) });
         secrets.set(account.id, SecretKind::Password, "old").unwrap();
         kastell.store().save_account(&account).unwrap();
         account
@@ -2441,8 +2437,7 @@ mod tests {
         let account = imap_account(&kastell, &secrets);
         let extra = crate::account::ExtraServers { smtp_username: Some("smtp-user".into()), ..Default::default() };
         let change = ConnectionChange {
-            session_url: None,
-            mail_server: account.mail_server.clone(),
+            server: Some(account.server.clone()),
             username: "neu".into(),
             password: Some("new".into()),
             extra: extra.clone(),
@@ -2469,8 +2464,7 @@ mod tests {
 
         // Without its own user name, SMTP signs in like IMAP again.
         let change = ConnectionChange {
-            session_url: None,
-            mail_server: saved.mail_server.clone(),
+            server: Some(saved.server.clone()),
             username: "neu".into(),
             password: None,
             extra: crate::account::ExtraServers::default(),
@@ -2484,7 +2478,7 @@ mod tests {
 
     #[test]
     fn accounts_saved_before_sync_settings_read_with_defaults() {
-        let mut value = serde_json::to_value(Account::new(
+        let mut value = serde_json::to_value(Account::jmap(
             email(),
             Url::parse("https://mail.example.org/jmap").unwrap(),
             AuthMethod::Password { username: "martin".into() },

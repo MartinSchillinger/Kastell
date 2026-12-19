@@ -1,7 +1,7 @@
 //! The "Add account" dialog as a plain state machine, free of any UI code,
 //! so every transition can be unit-tested.
 
-use kastell_core::account::{Account, EmailAddress, Endpoint, MailServer, Security};
+use kastell_core::account::{Account, EmailAddress, Endpoint, ImapServers, Security};
 use kastell_core::discovery::{Discovery, Found, Hosting, Offer, Probe, ServiceReport, SignIn, parse_server_input};
 use kastell_core::mail_settings::{self, ImapSettings};
 use kastell_core::oauth::ServerMetadata;
@@ -102,8 +102,8 @@ impl Default for ServerFields {
 
 impl ServerFields {
     /// The fields for servers found before, to change them.
-    pub fn of(server: &MailServer) -> Self {
-        let MailServer::Imap { imap, smtp } = server;
+    pub fn of(server: &ImapServers) -> Self {
+        let ImapServers { imap, smtp } = server;
         Self {
             imap_host: imap.host.clone(),
             imap_port: imap.port.to_string(),
@@ -116,10 +116,10 @@ impl ServerFields {
 
     /// The servers, if every field is valid. An empty port means the usual
     /// one for the chosen security.
-    pub fn server(&self) -> Option<MailServer> {
+    pub fn server(&self) -> Option<ImapServers> {
         let imap = mail_settings::endpoint_from_fields(&self.imap_host, &self.imap_port, self.imap_security, 993, 143)?;
         let smtp = mail_settings::endpoint_from_fields(&self.smtp_host, &self.smtp_port, self.smtp_security, 465, 587)?;
-        Some(MailServer::Imap { imap, smtp })
+        Some(ImapServers { imap, smtp })
     }
 }
 
@@ -506,7 +506,7 @@ mod tests {
     }
 
     fn account() -> Account {
-        Account::new(
+        Account::jmap(
             EmailAddress::parse("martin@example.org").unwrap(),
             discovery(false).session_url,
             AuthMethod::Password { username: "martin".into() },
@@ -575,7 +575,7 @@ mod tests {
         flow.use_selected_offer();
         flow.start_password_sign_in().unwrap();
         let mut imap = account();
-        imap.mail_server = imap_settings("martin@example.org").server.into();
+        imap.server = kastell_core::account::Server::Imap(imap_settings("martin@example.org").server);
         flow.sign_in_finished(Ok(imap));
         let Step::Summary { account } = flow.step() else { panic!() };
         assert_eq!(account.extra.caldav.as_ref().unwrap().host_str(), Some("dav.example.org"));
@@ -683,7 +683,7 @@ mod tests {
         flow.submit_imap(&fields("imap.example.org", "smtp.example.org", ""));
         let Step::Password { server: Found::Imap(settings), .. } = flow.step() else { panic!("{:?}", flow.step()) };
         assert_eq!(settings.host(), "imap.example.org");
-        let MailServer::Imap { smtp, .. } = &settings.server;
+        let ImapServers { smtp, .. } = &settings.server;
         assert_eq!((smtp.port, smtp.security), (587, Security::StartTls));
         assert_eq!(settings.username, "ada@example.org");
         assert_eq!(ServerFields::of(&settings.server).smtp_port, "587");

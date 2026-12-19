@@ -16,7 +16,7 @@ use serde_json::json;
 use url::Url;
 
 fn account(store: &Store, email: &str) -> Account {
-    let account = Account::new(
+    let account = Account::jmap(
         EmailAddress::parse(email).unwrap(),
         // Nothing listens there, so a test that reaches the network fails fast.
         Url::parse("http://127.0.0.1:9/jmap/session").unwrap(),

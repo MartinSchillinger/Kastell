@@ -37,8 +37,8 @@ fn server() -> Option<Server> {
 
 /// The IMAP and SMTP servers of the same test server, if the script
 /// printed them.
-fn imap_server() -> Option<kastell_core::account::MailServer> {
-    use kastell_core::account::{Endpoint, MailServer, Security};
+fn imap_server() -> Option<kastell_core::account::ImapServers> {
+    use kastell_core::account::{Endpoint, ImapServers, Security};
     let endpoint = |name| {
         let Ok(value) = std::env::var(name) else {
             eprintln!("{name} not set, skipping the IMAP test");
@@ -47,7 +47,7 @@ fn imap_server() -> Option<kastell_core::account::MailServer> {
         let (host, port) = value.rsplit_once(':').expect("host:port");
         Some(Endpoint { host: host.to_owned(), port: port.parse().unwrap(), security: Security::Tls })
     };
-    Some(MailServer::Imap { imap: endpoint("KASTELL_TEST_IMAP")?, smtp: endpoint("KASTELL_TEST_SMTP")? })
+    Some(ImapServers { imap: endpoint("KASTELL_TEST_IMAP")?, smtp: endpoint("KASTELL_TEST_SMTP")? })
 }
 
 /// Tests that change whom something is shared with run one at a time:
@@ -1979,8 +1979,7 @@ mod connection_settings {
             .await
             .unwrap();
         let change = |smtp_username: Option<&str>, smtp_password: Option<&str>| ConnectionChange {
-            session_url: None,
-            mail_server: Some(mail_server.clone()),
+            server: Some(kastell_core::account::Server::Imap(mail_server.clone())),
             username: server.email.clone(),
             password: None,
             extra: ExtraServers { smtp_username: smtp_username.map(str::to_owned), ..ExtraServers::default() },
