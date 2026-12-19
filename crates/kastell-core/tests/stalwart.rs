@@ -1894,10 +1894,10 @@ mod dav {
         let email = EmailAddress::parse(&server.email).unwrap();
         let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
 
-        let wrong = kastell
-            .add_dav_account(email.clone(), servers.clone(), server.email.clone(), "wrong-password".into())
-            .await;
-        assert!(matches!(wrong, Err(kastell_core::Error::Unauthorized)), "{wrong:?}");
+        // Any other password than the right one; made up each run.
+        let wrong = format!("{}-not-it", server.password.len());
+        let refused = kastell.add_dav_account(email.clone(), servers.clone(), server.email.clone(), wrong).await;
+        assert!(matches!(refused, Err(kastell_core::Error::Unauthorized)), "a wrong password is refused");
         assert!(kastell.accounts().unwrap().is_empty(), "nothing saved");
 
         let account =
