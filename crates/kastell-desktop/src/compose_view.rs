@@ -26,7 +26,7 @@ use kastell_core::model::{Address, Email, FileNode, Identity, SentMessage, forma
 use crate::a11y::Pressable;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
-use crate::state::AppState;
+use crate::state::{AppState, CoreTask};
 use crate::toast;
 
 /// Seconds the server holds a sent message, during which it can be undone.
@@ -219,13 +219,11 @@ impl ComposeView {
     }
 
     fn load_identities(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.identities(&account).await });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            this.update_in(cx, |this, window, cx| {
+        cx.core_task_in(
+            window,
+            move |core| async move { core.identities(&account).await },
+            move |this, result, window, cx| {
                 match result {
                     Ok(identities) if !identities.is_empty() => {
                         this.identities = identities;
@@ -235,10 +233,8 @@ impl ComposeView {
                     Err(error) => this.error = Some(toast::load_failed(&error, cx)),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// Builds the draft once the identities are known and fills the fields.
@@ -476,13 +472,10 @@ impl ComposeView {
         self.saving = true;
         let revision = self.revision;
         let draft = self.current_draft(cx);
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.save_draft(&account, &draft).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.save_draft(&account, &draft).await },
+            move |this, result, cx| {
                 this.saving = false;
                 match result {
                     Ok(id) if this.status == Status::Editing => {
@@ -497,10 +490,8 @@ impl ComposeView {
                     Err(error) => tracing::warn!(%error, "could not save draft"),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 
@@ -557,13 +548,10 @@ impl ComposeView {
             return;
         }
         self.finding_keys = true;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let missing = self.missing_keys.clone();
-        let task = state.run(async move { core.lookup_keys(&missing).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.lookup_keys(&missing).await },
+            move |this, result, cx| {
                 this.finding_keys = false;
                 if let Err(error) = result {
                     tracing::warn!(%error, "key lookup failed");
@@ -576,10 +564,8 @@ impl ComposeView {
                     this.error = None;
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 
@@ -624,14 +610,11 @@ impl ComposeView {
         self.error = None;
         self.status = Status::Sending;
         self.autosave = None;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
         let sending = draft.clone();
-        let task = state.run(async move { core.send(&account, &sending, UNDO_SECS).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.send(&account, &sending, UNDO_SECS).await },
+            move |this, result, cx| {
                 match result {
                     Ok(sent) => {
                         this.status = Status::Done;
@@ -652,10 +635,8 @@ impl ComposeView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 

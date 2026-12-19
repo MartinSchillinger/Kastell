@@ -91,6 +91,85 @@ impl AppState {
     }
 }
 
+/// Running core work for a view: the one way views reach the async core.
+pub trait CoreTask<V: 'static> {
+    /// Runs `work` with the core on its runtime, then `then` with the
+    /// result on the view, unless the view is gone by then.
+    fn core_task<T, F>(
+        &mut self,
+        work: impl FnOnce(Arc<Kastell>) -> F,
+        then: impl FnOnce(&mut V, T, &mut gpui_kit::Context<V>) + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static;
+
+    /// Like [`Self::core_task`] for work that may fail: on success `then`
+    /// gets the value, on failure the error is shown as the toast `key`
+    /// (a translation with a `details` argument) and logged.
+    fn core_try<T, F>(
+        &mut self,
+        work: impl FnOnce(Arc<Kastell>) -> F,
+        key: &'static str,
+        then: impl FnOnce(&mut V, T, &mut gpui_kit::Context<V>) + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = kastell_core::Result<T>> + Send + 'static,
+    {
+        self.core_task(work, move |view, result, cx| match result {
+            Ok(value) => then(view, value, cx),
+            Err(error) => crate::toast::failed(key, &error, cx),
+        });
+    }
+
+    /// Like [`Self::core_task`] for results that need the window, for
+    /// example to make input fields.
+    fn core_task_in<T, F>(
+        &mut self,
+        window: &gpui_kit::Window,
+        work: impl FnOnce(Arc<Kastell>) -> F,
+        then: impl FnOnce(&mut V, T, &mut gpui_kit::Window, &mut gpui_kit::Context<V>) + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static;
+}
+
+impl<V: 'static> CoreTask<V> for gpui_kit::Context<'_, V> {
+    fn core_task<T, F>(
+        &mut self,
+        work: impl FnOnce(Arc<Kastell>) -> F,
+        then: impl FnOnce(&mut V, T, &mut gpui_kit::Context<V>) + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
+        let state = self.global::<AppState>().clone();
+        let task = state.run(work(state.core.clone()));
+        self.spawn(async move |this, cx| {
+            let value = task.await;
+            this.update(cx, |view, cx| then(view, value, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn core_task_in<T, F>(
+        &mut self,
+        window: &gpui_kit::Window,
+        work: impl FnOnce(Arc<Kastell>) -> F,
+        then: impl FnOnce(&mut V, T, &mut gpui_kit::Window, &mut gpui_kit::Context<V>) + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = T> + Send + 'static,
+    {
+        let state = self.global::<AppState>().clone();
+        let task = state.run(work(state.core.clone()));
+        self.spawn_in(window, async move |this, cx| {
+            let value = task.await;
+            this.update_in(cx, |view, window, cx| then(view, value, window, cx)).ok();
+        })
+        .detach();
+    }
+}
+
 /// Holds the sender of a core result. Tasks are only cancelled when the
 /// runtime shuts down with the app; dropping the sender then would wake the
 /// waiting GPUI task from a Tokio thread while GPUI is shutting down too.

@@ -19,7 +19,7 @@ use kastell_core::totp::Secret;
 
 use crate::account_settings::settings_card;
 use crate::i18n::{t, t_args};
-use crate::state::AppState;
+use crate::state::{AppState, CoreTask};
 use crate::toast;
 
 /// The account changed (Kastell signs in with an app password now).
@@ -114,20 +114,17 @@ impl SecurityView {
 
     /// Asks the server whether two-factor is on and for the app passwords.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move {
-            if !core.supports_account_security(&account).await? {
-                return Ok(None);
-            }
-            let enabled = core.two_factor_enabled(&account).await?;
-            let passwords = core.app_passwords(&account).await?;
-            Ok::<_, kastell_core::Error>(Some((enabled, passwords)))
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move {
+                if !core.supports_account_security(&account).await? {
+                    return Ok(None);
+                }
+                let enabled = core.two_factor_enabled(&account).await?;
+                let passwords = core.app_passwords(&account).await?;
+                Ok::<_, kastell_core::Error>(Some((enabled, passwords)))
+            },
+            move |this, result, cx| {
                 match result {
                     Ok(None) => this.two_factor = TwoFactor::Unsupported,
                     Ok(Some((enabled, passwords))) => {
@@ -142,10 +139,8 @@ impl SecurityView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// Runs a change on the server, then reloads; `done` is the toast.

@@ -81,6 +81,9 @@ const OAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 pub struct Kastell {
     http: reqwest::Client,
     store: Mutex<Store>,
+    /// A read-only connection to the same file, so that the mail list and
+    /// search stay quick while a large sync holds `store`.
+    reader: Option<Mutex<Store>>,
     secrets: Arc<dyn SecretStore>,
     /// Connected clients, so that not every operation fetches the session.
     clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
@@ -153,9 +156,12 @@ use sources::{calendar_source, contact_source, filter_source};
 
 impl Kastell {
     pub fn new(http: reqwest::Client, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
+        // Without a second connection, reads share the writer.
+        let reader = store.reader().ok().flatten().map(Mutex::new);
         Self {
             http,
             store: Mutex::new(store),
+            reader,
             secrets,
             clients: Mutex::new(Default::default()),
             imap: Mutex::new(Default::default()),
@@ -181,8 +187,26 @@ impl Kastell {
         self.store.lock().expect("store mutex poisoned")
     }
 
+    /// The connection for reads that the user waits for (the mail list,
+    /// a thread, search): it does not wait while a sync writes.
+    pub(crate) fn reads(&self) -> MutexGuard<'_, Store> {
+        match &self.reader {
+            Some(reader) => reader.lock().expect("reader mutex poisoned"),
+            None => self.store(),
+        }
+    }
+
+    /// Runs a large write (a page of mail, a batch of bodies) so that
+    /// the runtime moves its other tasks to other threads while this one
+    /// waits for the database.
+    pub(crate) fn write_large<T>(&self, write: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
+        let multi_thread = tokio::runtime::Handle::try_current()
+            .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
+        if multi_thread { tokio::task::block_in_place(|| write(&self.store())) } else { write(&self.store()) }
+    }
+
     pub fn accounts(&self) -> Result<Vec<Account>> {
-        self.store().accounts()
+        self.reads().accounts()
     }
 
     /// Signs in with a password, checks it against the server and saves the

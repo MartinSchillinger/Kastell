@@ -31,7 +31,7 @@ use crate::list_settings::{Density, QuickAction, list_settings, update_list_sett
 use crate::loading;
 use crate::main_window::avatar;
 use crate::reader::{self, Body, MessageView};
-use crate::state::AppState;
+use crate::state::{AppState, CoreTask};
 use crate::theme;
 use crate::toast;
 
@@ -749,16 +749,14 @@ impl MailView {
             self.run_search(cx);
             return;
         }
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
         let options = self.options;
         let limit = self.limit.min(MAX_REFRESH);
         let older_pages = self.older_pages;
-        let task = state.run(async move { core.list_mailbox(&account, &mailbox, options, limit).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            // One more than shown tells whether older ones follow.
+            move |core| async move { core.list_mailbox(&account, &mailbox, options, limit + 1).await },
+            move |this, result, cx| {
                 // Ignore a listing for a search or for other options, or one
                 // older than the last page loaded at the end.
                 if this.searching.is_some() || this.options != options || this.older_pages != older_pages {
@@ -766,8 +764,14 @@ impl MailView {
                 }
                 this.loading = false;
                 match result {
-                    Ok(listing) => {
-                        this.older = if listing.len() >= limit { Older::Maybe } else { Older::None };
+                    Ok(mut listing) => {
+                        let more = listing.len() > limit;
+                        listing.truncate(limit);
+                        // A page loading at the end goes on and is added
+                        // below this listing when it comes.
+                        if this.older != Older::Loading {
+                            this.older = if more { Older::Maybe } else { Older::None };
+                        }
                         this.limit = limit.max(PAGE_SIZE);
                         this.listing = listing;
                         this.error = None;
@@ -775,10 +779,8 @@ impl MailView {
                     Err(error) => this.error = Some(load_error("mail list", &error, cx)),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// Whether older conversations can be loaded below the list.
@@ -794,14 +796,11 @@ impl MailView {
         }
         self.older = Older::Loading;
         cx.notify();
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
         let (options, position) = (self.options, self.listing.len());
-        let task = state.run(async move { core.list_more(&account, &mailbox, options, position, PAGE_SIZE).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.list_more(&account, &mailbox, options, position, PAGE_SIZE).await },
+            move |this, result, cx| {
                 // The list changed meanwhile (search, other options, refresh).
                 if this.older != Older::Loading || this.options != options || this.searching.is_some() {
                     return;
@@ -831,10 +830,8 @@ impl MailView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// Opens a conversation and marks its unread messages as read. A

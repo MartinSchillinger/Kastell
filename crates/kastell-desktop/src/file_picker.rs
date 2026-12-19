@@ -18,7 +18,7 @@ use kastell_core::model::{FileKind, FileNode, file_path, sort_files};
 use crate::a11y::Pressable;
 use crate::files_view::file_icon;
 use crate::i18n::{I18n, t};
-use crate::state::AppState;
+use crate::state::{AppState, CoreTask};
 use crate::toast;
 
 /// What the picker is for.
@@ -80,13 +80,10 @@ impl FilePickerView {
 
     /// Brings the cached listing up to date.
     fn sync(&mut self, cx: &mut Context<Self>) {
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.sync_files(&account).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.sync_files(&account).await },
+            move |this, result, cx| {
                 this.loading = false;
                 match result {
                     Ok(_) => {
@@ -100,10 +97,8 @@ impl FilePickerView {
                     Err(error) => toast::failed("files-error", &error, cx),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// What the open folder holds: only folders when saving.
