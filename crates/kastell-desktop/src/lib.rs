@@ -33,6 +33,7 @@ pub mod mail_view;
 pub mod main_window;
 pub mod notifications;
 pub mod reader;
+pub mod remote_images;
 pub mod security_settings;
 pub mod share_folder;
 pub mod sidebar_settings;
@@ -74,6 +75,7 @@ pub fn init(cx: &mut App, state: state::AppState) {
         cx.set_global(logging::LogSettings::load(logging::LogSettings::default_path()));
     }
     cx.set_global(i18n::I18n::from_system());
+    remote_images::install(&state, cx);
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");
     commands::bind_keys(cx);
