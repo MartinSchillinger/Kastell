@@ -1423,6 +1423,15 @@ fn chooses_several_contacts_and_acts_on_all(cx: &mut TestAppContext) {
         window.click(gpui_kit::SharedString::from(format!("contact-{}", ids[0])), cx);
         window.render_frame(cx);
         assert!(window.try_find("contact-card").is_some());
+
+        // The shortcuts of the mail list work here too.
+        window.press("ctrl-a", cx);
+        window.press("cmd-a", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("contacts-selection").label(), Some("3 Kontakte ausgewählt"));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("contacts-selection").is_none());
     })
     .unwrap();
     // Shift chooses the range from the open contact.
