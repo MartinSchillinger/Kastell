@@ -15,13 +15,14 @@ mod session;
 mod storage;
 mod submission;
 
+pub use crate::model::{NEARLY_FULL, Quota};
 pub(crate) use client::require_secure;
 pub use client::{Credentials, EmailChanges, JmapClient, MethodCall, MethodResponse};
 pub use contact::{address_book_rights, read_address_book_rights};
 pub use push::{PushTransport, SseEvent, SseParser, StateChange};
 pub use security::{AppPassword, NewAppPassword};
 pub use session::{Session, SessionAccount};
-pub use storage::{NEARLY_FULL, Quota, StorageEncryption};
+pub use storage::StorageEncryption;
 
 // The data types moved to `crate::model`; these keep the old paths working.
 pub use crate::model::*;
@@ -41,6 +42,8 @@ pub mod capability {
     pub const WEBSOCKET: &str = "urn:ietf:params:jmap:websocket";
     pub const VACATION: &str = "urn:ietf:params:jmap:vacationresponse";
     pub const QUOTA: &str = "urn:ietf:params:jmap:quota";
+    pub const FILENODE: &str = "urn:ietf:params:jmap:filenode";
+    pub const BLOB: &str = "urn:ietf:params:jmap:blob";
     /// Stalwart's own objects, such as account settings.
     pub const STALWART: &str = "urn:stalwart:jmap";
 }

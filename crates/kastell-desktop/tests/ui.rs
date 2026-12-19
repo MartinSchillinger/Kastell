@@ -4508,8 +4508,60 @@ fn shows_the_storage_quota(cx: &mut TestAppContext) {
         let usage = window.find("storage-usage-0").label().unwrap().to_owned();
         assert!(usage.contains("von 1,1 GB belegt"), "{usage}");
         assert!(window.try_find("storage-warning-0").is_none(), "far from full");
+        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-security", account.id)), cx);
     })
     .unwrap();
+    // The security page says whether stored mail is encrypted.
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).storage_encryption().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let status = window.find("security-storage-status").label().unwrap().to_owned();
+        assert!(status.contains("verschlüsselt"), "{status}");
+        window.click("security-storage-open", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let page = main.read(cx).settings_view().unwrap().read(cx).page();
+        assert_eq!(page, kastell_desktop::account_settings::AccountPage::Encryption, "the button leads there");
+    });
+}
+
+/// Once an account's storage is 80 % full, the sidebar shows it under the
+/// account's name; a click opens the account details with the storage card.
+#[gpui_kit::test]
+fn sidebar_shows_when_storage_runs_out(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    let meter = gpui_kit::SharedString::from(format!("storage-meter-{}", account.id));
+    let quota = |used| kastell_core::model::Quota {
+        id: "a".into(),
+        resource_type: "octets".into(),
+        used,
+        hard_limit: Some(1000),
+        soft_limit: None,
+        warn_limit: None,
+        name: None,
+        types: Vec::new(),
+    };
+    cx.update(|cx| main.update(cx, |main, cx| main.set_storage_quota(account.id, quota(500), cx)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(meter.clone()).is_none(), "half full is no news");
+    })
+    .unwrap();
+    cx.update(|cx| main.update(cx, |main, cx| main.set_storage_quota(account.id, quota(856), cx)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(meter.clone()).label(), Some("85 % des Speicherplatzes belegt"));
+        window.click(meter.clone(), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let settings = main.read(cx).settings_view().expect("the account settings are open");
+        assert_eq!(settings.read(cx).page(), kastell_desktop::account_settings::AccountPage::Account);
+    });
 }
 
 /// The encryption page lets the server store incoming mail encrypted with
@@ -4551,6 +4603,7 @@ fn encrypts_stored_mail_with_the_own_key(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| encryption(&main, cx).read(cx).key().is_some()));
     let fingerprint = cx.update(|cx| encryption(&main, cx).read(cx).key().unwrap().fingerprint());
+    assert!(cx.update(|cx| encryption(&main, cx).read(cx).suggests_storage()), "a new key suggests encrypting");
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.)));

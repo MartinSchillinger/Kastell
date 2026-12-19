@@ -50,6 +50,30 @@ pub const MCP_POLL: Duration = Duration::from_secs(2);
 /// search index per sync.
 const SEARCH_INDEX_BATCH: usize = 500;
 
+/// How often the storage of an account is checked: its quota, and
+/// whether the server still encrypts stored mail as Kastell set it up.
+const STORAGE_CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
+
+/// From this share of the storage limit on, the sidebar shows how full the
+/// account is.
+const STORAGE_SIDEBAR_FROM: f64 = 0.8;
+
+/// What Kastell last found out about an account's storage.
+#[derive(Default)]
+struct StorageCheck {
+    checked: Option<std::time::Instant>,
+    /// The fullest storage limit, if the server sets one.
+    quota: Option<kastell_core::model::Quota>,
+    /// The day (since 1970) the user was last warned that space runs out.
+    warned_full: Option<u64>,
+    /// Whether the user was told that encryption at rest was turned off.
+    warned_encryption: bool,
+}
+
+fn today() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() / 86_400)
+}
+
 /// A newer version of Kastell, as the bar at the top shows it.
 #[derive(Debug, Clone)]
 pub enum UpdateStatus {
@@ -134,6 +158,7 @@ pub struct MainWindow {
     push: tokio::sync::mpsc::UnboundedSender<AccountId>,
     /// The accounts whose push notifications are listened to.
     watched: std::collections::HashSet<AccountId>,
+    storage: std::collections::HashMap<AccountId, StorageCheck>,
     _push_listener: Task<()>,
     _appearance: Subscription,
     /// The window this view fills, to tell whether it is in front.
@@ -257,6 +282,7 @@ impl MainWindow {
             _manual_check: None,
             push,
             watched: Default::default(),
+            storage: Default::default(),
             _push_listener: push_listener,
             _appearance: appearance,
         };
@@ -1277,6 +1303,8 @@ impl MainWindow {
                     tray::set_mailboxes(id, &mailboxes, cx);
                     if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == id) {
                         entry.mailboxes = mailboxes;
+                        let account = entry.account.clone();
+                        this.check_storage(account, cx);
                         cx.notify();
                     }
                 })
@@ -1294,6 +1322,82 @@ impl MainWindow {
             }
         })
         .detach();
+    }
+
+    /// Every half hour at most: how full the account is, with a warning
+    /// once a day from 90 % on, and whether the server stopped encrypting
+    /// stored mail although Kastell had turned that on.
+    fn check_storage(&mut self, account: Account, cx: &mut Context<Self>) {
+        if account.is_shared() {
+            return;
+        }
+        let check = self.storage.entry(account.id).or_default();
+        if check.checked.is_some_and(|at| at.elapsed() < STORAGE_CHECK_EVERY) {
+            return;
+        }
+        check.checked = Some(std::time::Instant::now());
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run({
+            let account = account.clone();
+            async move {
+                let quotas = core.quotas(&account).await;
+                let encryption = if account.features().account_security {
+                    core.storage_encryption(&account).await.ok()
+                } else {
+                    None
+                };
+                (quotas, encryption)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            let (quotas, encryption) = task.await;
+            this.update(cx, |this, cx| {
+                let label = account_label(&account, cx).to_string();
+                let Some(check) = this.storage.get_mut(&account.id) else { return };
+                match quotas {
+                    Ok(quotas) => {
+                        check.quota = quotas
+                            .unwrap_or_default()
+                            .into_iter()
+                            .filter(|q| q.limit().is_some())
+                            .max_by(|a, b| a.share().total_cmp(&b.share()));
+                    }
+                    Err(error) => tracing::debug!(%error, "could not read the storage quota"),
+                }
+                if let Some(quota) = &check.quota
+                    && quota.is_nearly_full()
+                    && check.warned_full != Some(today())
+                {
+                    check.warned_full = Some(today());
+                    let percent = format!("{:.0}", (quota.share() * 100.).floor());
+                    toast::error(t_args(cx, "storage-toast", &[("account", &label), ("percent", &percent)]), cx);
+                }
+                if matches!(encryption, Some(kastell_core::jmap::StorageEncryption::TurnedOff))
+                    && !check.warned_encryption
+                {
+                    check.warned_encryption = true;
+                    toast::error(t_args(cx, "storage-turned-off-toast", &[("account", &label)]), cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Sets what Kastell knows about an account's storage, for tests.
+    #[doc(hidden)]
+    pub fn set_storage_quota(&mut self, account: AccountId, quota: kastell_core::model::Quota, cx: &mut Context<Self>) {
+        let check = self.storage.entry(account).or_default();
+        check.checked = Some(std::time::Instant::now());
+        check.quota = Some(quota);
+        cx.notify();
+    }
+
+    /// The fullest storage limit of an account, once known.
+    pub fn storage_quota(&self, account: AccountId) -> Option<&kastell_core::model::Quota> {
+        self.storage.get(&account).and_then(|check| check.quota.as_ref())
     }
 
     pub fn open_add_account(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2076,10 +2180,55 @@ impl MainWindow {
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(email.clone()).build(window, cx)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_account_folders(id, cx)));
+            let storage = self.render_storage_meter(id, cx);
             let folders = expanded.then(|| self.render_folders(entry, cx));
-            list = list.child(div().flex().flex_col().gap_0p5().child(header).children(folders));
+            list = list.child(div().flex().flex_col().gap_0p5().child(header).children(storage).children(folders));
         }
         div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(list)
+    }
+
+    /// A thin bar under the account's name once its storage is 80 % full.
+    /// A click opens the account details with the storage card.
+    fn render_storage_meter(&self, id: AccountId, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let quota = self.storage_quota(id)?;
+        let share = quota.share();
+        if share < STORAGE_SIDEBAR_FROM {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let percent = format!("{:.0}", (share * 100.).floor());
+        let text = t_args(cx, "storage-sidebar", &[("percent", &percent)]);
+        let color = if quota.is_nearly_full() { theme.danger } else { theme.warning };
+        #[allow(clippy::cast_possible_truncation)]
+        let fill = share.clamp(0., 1.) as f32;
+        Some(
+            div()
+                .id(SharedString::from(format!("storage-meter-{id}")))
+                .pressable(cx)
+                .role(Role::ProgressIndicator)
+                .test_support()
+                .aria_label(text.clone())
+                .flex()
+                .flex_col()
+                .gap_1()
+                .px_2()
+                .pl(px(30.))
+                .pb_1()
+                .cursor_pointer()
+                .child(div().text_xs().text_color(color).child(text))
+                .child(
+                    div()
+                        .h(px(4.))
+                        .w_full()
+                        .rounded_full()
+                        .bg(theme.muted)
+                        .child(div().h_full().w(gpui_kit::relative(fill)).rounded_full().bg(color)),
+                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.show_settings(SettingsPage::Account(id, AccountPage::Account), window, cx);
+                }))
+                .into_any_element(),
+        )
     }
 
     /// The mail sidebar: "New message", the favorite folders, and every

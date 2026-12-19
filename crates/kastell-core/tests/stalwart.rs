@@ -1049,6 +1049,10 @@ mod sending {
         let account =
             kastell.add_imap_account(email, mail_server, server.email.clone(), server.password.clone()).await.unwrap();
 
+        // The storage limit, over the IMAP QUOTA extension (RFC 9208).
+        let quotas = kastell.quotas(&account).await.unwrap().expect("Stalwart has IMAP QUOTA");
+        assert!(quotas.iter().all(|q| q.limit().is_some_and(|limit| limit % 1024 == 0)), "{quotas:?}");
+
         let vacation = Vacation {
             is_enabled: true,
             from_date: Some("2099-01-01T00:00:00Z".into()),
@@ -1118,9 +1122,11 @@ mod sending {
         let server = Server { email, ..server };
         let (kastell, account) = signed_in(&server).await;
 
-        let quotas = kastell.quotas(&account).await.unwrap();
+        let quotas = kastell.quotas(&account).await.unwrap().expect("Stalwart reports quotas");
         assert_eq!(quotas.len(), 1, "{quotas:?}");
         assert_eq!(quotas[0].limit(), Some(50 * 1024 * 1024));
+        // Stalwart counts mail and files against the same limit.
+        assert!(quotas[0].types.iter().any(|t| t == "FileNode"), "{quotas:?}");
 
         let key = match kastell.openpgp_key(account.id).unwrap() {
             Some(key) => key,
@@ -1146,9 +1152,25 @@ mod sending {
         assert!(opened.encrypted);
         assert!(opened.text.unwrap_or_default().contains("Hallo!"));
 
+        // The server turns it off behind Kastell's back, as Stalwart 1.0.2
+        // did on the upgrade: Kastell notices and turns it back on.
+        let credentials = kastell_core::jmap::Credentials::Basic {
+            username: server.email.clone(),
+            password: server.password.clone(),
+        };
+        let client =
+            kastell_core::jmap::JmapClient::connect(http_client(), &server.session_url, credentials).await.unwrap();
+        client.disable_storage_encryption().await.unwrap();
+        assert_eq!(kastell.storage_encryption(&account).await.unwrap(), StorageEncryption::TurnedOff);
+        assert_eq!(kastell.storage_key(&account).unwrap(), Some(StorageKey::OpenPgp));
+        kastell.restore_storage_encryption(&account).await.unwrap();
+        assert!(matches!(kastell.storage_encryption(&account).await.unwrap(), StorageEncryption::Enabled { .. }));
+
+        // Turned off in Kastell, it is off on purpose.
         kastell.disable_storage_encryption(&account).await.unwrap();
         assert_eq!(kastell.storage_encryption(&account).await.unwrap(), StorageEncryption::Disabled);
-        assert!(kastell.quotas(&account).await.unwrap()[0].used > 0, "the mail takes space");
+        assert_eq!(kastell.storage_key(&account).unwrap(), None);
+        assert!(kastell.quotas(&account).await.unwrap().unwrap()[0].used > 0, "the mail takes space");
     }
 }
 

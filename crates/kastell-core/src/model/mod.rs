@@ -13,6 +13,7 @@ pub(crate) mod email;
 pub(crate) mod filters;
 pub(crate) mod invitation;
 pub(crate) mod mailbox;
+pub(crate) mod storage;
 pub(crate) mod submission;
 
 pub use calendar::{
@@ -30,4 +31,5 @@ pub use filters::{
 };
 pub use invitation::{Invitation, Method, Reply, invitation_part};
 pub use mailbox::{Mailbox, MailboxRole, MailboxShare, sort_for_display, tree as mailbox_tree};
+pub use storage::{NEARLY_FULL, Quota};
 pub use submission::{Identity, SentMessage, UploadedBlob};

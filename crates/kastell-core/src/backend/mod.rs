@@ -21,7 +21,7 @@ use crate::Result;
 use crate::compose::Draft;
 use crate::jmap::EmailChanges;
 use crate::list_view::ListOptions;
-use crate::model::{Email, EmailPage, Identity, Mailbox, SentMessage, UploadedBlob};
+use crate::model::{Email, EmailPage, Identity, Mailbox, Quota, SentMessage, UploadedBlob};
 
 /// What a backend can do beyond reading and writing mail. The app hides
 /// what is missing instead of pretending.
@@ -142,6 +142,12 @@ pub trait MailBackend: Send + Sync {
 
     /// The content of a blob: an attachment or a whole message.
     fn download<'a>(&'a self, blob_id: &'a str, media_type: &'a str, name: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;
+
+    /// The account's storage limits. `None` if the server cannot tell;
+    /// empty if it sets none.
+    fn quotas(&self) -> BoxFuture<'_, Result<Option<Vec<Quota>>>> {
+        Box::pin(async { Ok(None) })
+    }
 
     fn identities(&self) -> BoxFuture<'_, Result<Vec<Identity>>>;
 
