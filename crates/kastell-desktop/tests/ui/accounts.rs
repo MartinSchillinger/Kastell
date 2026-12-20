@@ -72,7 +72,7 @@ fn the_dialog_offers_kinds_of_account(cx: &mut TestAppContext) {
         assert_eq!(window.find("account-kind-automatic").selected(), Some(true));
         window.click("account-kind-microsoft", cx);
         window.render_frame(cx);
-        assert_eq!(window.find("account-kind-microsoft").selected(), Some(false), "not available yet");
+        assert_eq!(window.find("account-kind-microsoft").selected(), Some(true));
         window.click("account-kind-imap", cx);
         window.render_frame(cx);
         assert_eq!(window.find("account-kind-imap").selected(), Some(true));
@@ -82,6 +82,42 @@ fn the_dialog_offers_kinds_of_account(cx: &mut TestAppContext) {
         let kind = main.read(cx).add_account_view().unwrap().read(cx).flow().kind();
         assert_eq!(kind, kastell_desktop::flow::AccountKind::Imap);
     });
+}
+
+/// An Outlook.com address goes straight to "Sign in with Microsoft". The
+/// sign-in itself needs a browser and a real Microsoft account (the core
+/// tests run it against a stand-in for Graph); a build without Kastell's
+/// app registration says so.
+#[gpui_kit::test]
+fn microsoft_addresses_sign_in_with_microsoft(cx: &mut TestAppContext) {
+    let (window, _) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-first-account", cx);
+        window.click("email", cx);
+        window.input("ada@outlook.com", cx);
+        window.click("continue", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("microsoft-sign-in").is_some()
+        })
+        .unwrap()
+    });
+    if kastell_core::microsoft::MicrosoftOAuth::configured().is_some() {
+        return;
+    }
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("microsoft-sign-in", cx);
+        window.render_frame(cx);
+        let error = window.find("error");
+        assert_eq!(error.role(), Some(Role::Alert));
+        assert!(error.label().unwrap().contains("ohne Microsoft-Anmeldung"));
+        assert_ne!(window.find("back").disabled(), Some(true), "back to the address");
+    })
+    .unwrap();
 }
 
 /// Adds an account through the dialog against a real Stalwart server.

@@ -18,6 +18,12 @@ name: Release
 # KASTELL_GOOGLE_CLIENT_ID and KASTELL_GOOGLE_CLIENT_SECRET and are built
 # into the app (Google treats a desktop client's secret as public). Without
 # them, the app says it has no access to Google.
+#
+# Microsoft accounts sign in through Kastell's app registration in
+# Microsoft Entra (any organisation and personal accounts, public client,
+# redirect http://localhost). Its application id comes from the secret
+# KASTELL_MICROSOFT_CLIENT_ID; a public client has no secret. Without it,
+# the app says it was built without the Microsoft sign-in.
 on:
   push:
     tags: ["v*"]
@@ -37,6 +43,7 @@ env:
   PACKAGER_VERSION: "0.11.8"
   KASTELL_GOOGLE_CLIENT_ID: ${{ secrets.KASTELL_GOOGLE_CLIENT_ID }}
   KASTELL_GOOGLE_CLIENT_SECRET: ${{ secrets.KASTELL_GOOGLE_CLIENT_SECRET }}
+  KASTELL_MICROSOFT_CLIENT_ID: ${{ secrets.KASTELL_MICROSOFT_CLIENT_ID }}
 
 jobs:
   # macOS builds are off for now: GitHub's macOS runners often queue for a

@@ -332,8 +332,10 @@ async fn sync_engine_follows_push_and_syncs_on_request() {
     let (_, announce, mailboxes) = mail.expect("mail was synced");
     assert!(!announce, "the first round catches up quietly");
     assert!(mailboxes.iter().any(|m| m.role == Some(MailboxRole::Inbox)));
+    // Push may already have started the next round, so only the result of
+    // the first one is certain here.
     let status = engine.status(account.id);
-    assert!(!status.running && status.last_synced.is_some() && status.error.is_none());
+    assert!(status.last_synced.is_some() && status.error.is_none(), "{status:?}");
 
     // Let the push connection come up, then deliver a message.
     tokio::time::sleep(std::time::Duration::from_millis(500)).await;

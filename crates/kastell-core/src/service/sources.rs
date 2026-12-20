@@ -4,9 +4,9 @@
 //! The service decides here, and only here, which protocol serves what:
 //! a JMAP account keeps all three on its JMAP server; an IMAP account has
 //! its calendars and contacts on a CalDAV and CardDAV server and its
-//! filters in a Sieve script on the ManageSieve server. A new protocol
-//! (Microsoft Graph, accounts with calendars and contacts only) implements
-//! these traits and adds its arm to the functions at the end.
+//! filters in a Sieve script on the ManageSieve server; a Microsoft account
+//! keeps all three behind Graph. A new protocol implements these traits and
+//! adds its arm to the functions at the end.
 //!
 //! The implementations cache through the service, as the JMAP and DAV code
 //! did before: the store keeps calendars, events, address books and cards
@@ -296,6 +296,100 @@ impl FilterSource for Sieve {
     }
 }
 
+/// Calendars, contacts and the vacation reply of a Microsoft account, over
+/// Graph. Its calendars belong to the user only, so `owner` is `""`.
+struct Graph;
+
+impl CalendarSource for Graph {
+    fn sync<'a>(&'a self, kastell: &'a Kastell, account: &'a Account) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(kastell.sync_graph_calendars(account))
+    }
+
+    fn save_event<'a>(
+        &'a self,
+        kastell: &'a Kastell,
+        account: &'a Account,
+        _owner: &'a str,
+        existing: Option<&'a Event>,
+        draft: &'a EventDraft,
+    ) -> BoxFuture<'a, Result<Event>> {
+        Box::pin(kastell.save_graph_event(account, existing, draft))
+    }
+
+    fn delete_event<'a>(
+        &'a self,
+        kastell: &'a Kastell,
+        account: &'a Account,
+        _owner: &'a str,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(kastell.delete_graph_event(account, id))
+    }
+
+    /// Name, colour, order and whether a calendar is shown or synced are
+    /// Kastell's own settings, as with CalDAV.
+    fn update_calendars<'a>(
+        &'a self,
+        kastell: &'a Kastell,
+        account: &'a Account,
+        _owner: &'a str,
+        changes: &'a [(String, CalendarChange)],
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async move { kastell.update_dav_calendars(account, changes) })
+    }
+}
+
+impl ContactSource for Graph {
+    fn sync<'a>(&'a self, kastell: &'a Kastell, account: &'a Account) -> BoxFuture<'a, Result<bool>> {
+        Box::pin(kastell.sync_graph_contacts(account))
+    }
+
+    fn save_contact<'a>(
+        &'a self,
+        kastell: &'a Kastell,
+        account: &'a Account,
+        _owner: &'a str,
+        id: Option<&'a str>,
+        draft: &'a ContactDraft,
+    ) -> BoxFuture<'a, Result<Contact>> {
+        Box::pin(kastell.save_graph_contact(account, id, draft))
+    }
+
+    fn delete_contact<'a>(
+        &'a self,
+        kastell: &'a Kastell,
+        account: &'a Account,
+        _owner: &'a str,
+        id: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(kastell.delete_graph_contact(account, id))
+    }
+}
+
+/// Graph has the vacation reply; inbox rules (messageRules) come later.
+impl FilterSource for Graph {
+    fn filters<'a>(&'a self, _: &'a Kastell, _: &'a Account) -> BoxFuture<'a, Result<Filters>> {
+        no_filters()
+    }
+
+    fn save_filters<'a>(&'a self, _: &'a Kastell, _: &'a Account, _: &'a [Rule]) -> BoxFuture<'a, Result<()>> {
+        no_filters()
+    }
+
+    fn vacation<'a>(&'a self, kastell: &'a Kastell, account: &'a Account) -> BoxFuture<'a, Result<Vacation>> {
+        Box::pin(kastell.graph_vacation(account))
+    }
+
+    fn save_vacation<'a>(
+        &'a self,
+        kastell: &'a Kastell,
+        account: &'a Account,
+        vacation: &'a Vacation,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(kastell.save_graph_vacation(account, vacation))
+    }
+}
+
 /// Accounts without mail have no filter rules or vacation reply.
 struct NoFilters;
 
@@ -326,6 +420,7 @@ pub(super) fn calendar_source(account: &Account) -> &'static dyn CalendarSource 
     match account.server {
         Server::Jmap { .. } => &Jmap,
         Server::Imap(_) | Server::Dav(_) => &Dav,
+        Server::Graph { .. } => &Graph,
     }
 }
 
@@ -334,6 +429,7 @@ pub(super) fn contact_source(account: &Account) -> &'static dyn ContactSource {
     match account.server {
         Server::Jmap { .. } => &Jmap,
         Server::Imap(_) | Server::Dav(_) => &Dav,
+        Server::Graph { .. } => &Graph,
     }
 }
 
@@ -343,5 +439,6 @@ pub(super) fn filter_source(account: &Account) -> &'static dyn FilterSource {
         Server::Jmap { .. } => &Jmap,
         Server::Imap(_) => &Sieve,
         Server::Dav(_) => &NoFilters,
+        Server::Graph { .. } => &Graph,
     }
 }

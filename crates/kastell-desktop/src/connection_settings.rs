@@ -52,6 +52,8 @@ pub enum Protocol {
     Imap,
     /// Only calendars and contacts; such accounts keep it.
     Dav,
+    /// Microsoft Graph; such accounts keep it, with nothing to type in.
+    Graph,
 }
 
 impl Protocol {
@@ -60,6 +62,7 @@ impl Protocol {
             Server::Jmap { .. } => Self::Jmap,
             Server::Imap(_) => Self::Imap,
             Server::Dav(_) => Self::Dav,
+            Server::Graph { .. } => Self::Graph,
         }
     }
 }
@@ -180,13 +183,13 @@ impl ConnectionView {
 
     /// Whether the account may move to the other mail protocol here.
     fn can_switch(&self) -> bool {
-        self.account.has_mail() && !self.account.is_shared()
+        self.account.has_mail() && !self.account.is_shared() && self.account.graph_api().is_none()
     }
 
     /// Prepares a move to the other mail protocol. Empty server fields are
     /// filled with what the address's search finds.
     pub fn choose_protocol(&mut self, protocol: Protocol, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.can_switch() || protocol == Protocol::Dav || protocol == self.protocol {
+        if !self.can_switch() || matches!(protocol, Protocol::Dav | Protocol::Graph) || protocol == self.protocol {
             return;
         }
         self.protocol = protocol;
@@ -285,6 +288,7 @@ impl ConnectionView {
                 }
                 Server::Dav(servers)
             }
+            Protocol::Graph => self.account.server.clone(),
         };
         let extra = ExtraServers {
             smtp_username: if self.smtp_own_sign_in { Self::optional_text(&self.smtp_username, cx) } else { None },
@@ -478,6 +482,7 @@ impl ConnectionView {
                     .child(Self::field("connection-dav-calendars", t(cx, "connection-caldav"), &self.dav_calendars, cx))
                     .child(Self::field("connection-dav-contacts", t(cx, "connection-carddav"), &self.dav_contacts, cx));
             }
+            Protocol::Graph => {}
         }
         settings_card(
             "connection-servers",
@@ -576,6 +581,7 @@ impl ConnectionView {
         let push = match self.protocol {
             Protocol::Jmap => Some("connection-push-jmap"),
             Protocol::Imap => Some("connection-push-imap"),
+            Protocol::Graph => Some("connection-push-graph"),
             // CalDAV and CardDAV have no push.
             Protocol::Dav => None,
         }

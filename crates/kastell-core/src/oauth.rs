@@ -157,7 +157,7 @@ pub fn authorization_request_for(
         query
             .append_pair("response_type", "code")
             .append_pair("client_id", client_id)
-            .append_pair("redirect_uri", redirect_uri.as_str())
+            .append_pair("redirect_uri", redirect_param(redirect_uri))
             .append_pair("state", &state)
             .append_pair("code_challenge", &pkce.challenge)
             .append_pair("code_challenge_method", "S256");
@@ -286,7 +286,7 @@ pub async fn exchange_code(
     let mut form = vec![
         ("grant_type", "authorization_code"),
         ("code", code),
-        ("redirect_uri", request.redirect_uri.as_str()),
+        ("redirect_uri", redirect_param(&request.redirect_uri)),
         ("client_id", &request.client_id),
         ("code_verifier", &request.pkce.verifier),
     ];
@@ -314,9 +314,17 @@ pub async fn refresh(
     Ok(tokens)
 }
 
+/// The redirect URI as sent to the server. A bare `http://localhost:port/`
+/// goes without the slash, as Microsoft's app registrations spell it
+/// (`http://localhost`): there the path must match exactly.
+fn redirect_param(url: &Url) -> &str {
+    let text = url.as_str();
+    if url.path() == "/" && url.query().is_none() { text.trim_end_matches('/') } else { text }
+}
+
 /// A local HTTP listener that receives the browser redirect.
 pub struct LoopbackRedirect {
-    listener: TcpListener,
+    listeners: Vec<TcpListener>,
     redirect_uri: Url,
 }
 
@@ -326,11 +334,32 @@ impl LoopbackRedirect {
         let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
         let port = listener.local_addr()?.port();
         let redirect_uri = Url::parse(&format!("http://127.0.0.1:{port}/callback"))?;
-        Ok(Self { listener, redirect_uri })
+        Ok(Self { listeners: vec![listener], redirect_uri })
+    }
+
+    /// Binds to a free port and redirects to `http://localhost:port`, for
+    /// providers that only accept `localhost` (Microsoft). Browsers may
+    /// try IPv6 first, so the same port is taken on `::1` too where it can.
+    pub async fn bind_localhost() -> Result<Self> {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let port = listener.local_addr()?.port();
+        let mut listeners = vec![listener];
+        if let Ok(v6) = TcpListener::bind(("::1", port)).await {
+            listeners.push(v6);
+        }
+        let redirect_uri = Url::parse(&format!("http://localhost:{port}/"))?;
+        Ok(Self { listeners, redirect_uri })
     }
 
     pub fn redirect_uri(&self) -> &Url {
         &self.redirect_uri
+    }
+
+    /// The next connection on any of the listeners.
+    async fn accept(&self) -> Result<tokio::net::TcpStream> {
+        let accepts = self.listeners.iter().map(|l| Box::pin(l.accept()));
+        let (accepted, _, _) = futures_util::future::select_all(accepts).await;
+        Ok(accepted?.0)
     }
 
     /// Waits for the redirect and returns the authorization code.
@@ -339,7 +368,7 @@ impl LoopbackRedirect {
     /// with 404 and ignored.
     pub async fn wait_for_code(self, expected_state: &str) -> Result<String> {
         loop {
-            let (mut stream, _) = self.listener.accept().await?;
+            let mut stream = self.accept().await?;
             let mut buffer = vec![0u8; 8192];
             let read = stream.read(&mut buffer).await?;
             let request = String::from_utf8_lossy(&buffer[..read]);
@@ -502,6 +531,31 @@ mod tests {
         assert!(page.text().await.unwrap().contains("erfolgreich"));
 
         assert_eq!(waiter.await.unwrap().unwrap(), "the-code");
+    }
+
+    #[tokio::test]
+    async fn localhost_redirect_has_no_path_and_answers_on_ipv4() {
+        let redirect = LoopbackRedirect::bind_localhost().await.unwrap();
+        let uri = redirect.redirect_uri().clone();
+        assert_eq!(uri.host_str(), Some("localhost"));
+        let port = uri.port().unwrap();
+        assert_eq!(redirect_param(&uri), format!("http://localhost:{port}"));
+        let request = authorization_request_for(
+            &Url::parse("https://login.example.org/authorize").unwrap(),
+            "client",
+            &uri,
+            &["User.Read"],
+            &[],
+            None,
+        );
+        let sent = request.url.query_pairs().find(|(k, _)| k == "redirect_uri").unwrap().1.into_owned();
+        assert_eq!(sent, format!("http://localhost:{port}"));
+
+        let waiter = tokio::spawn(async move { redirect.wait_for_code("st").await });
+        let page =
+            reqwest::Client::new().get(format!("http://127.0.0.1:{port}/?code=c&state=st")).send().await.unwrap();
+        assert_eq!(page.status(), 200);
+        assert_eq!(waiter.await.unwrap().unwrap(), "c");
     }
 
     mod with_server {

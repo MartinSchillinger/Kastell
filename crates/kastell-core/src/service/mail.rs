@@ -651,6 +651,10 @@ impl Kastell {
         if !account.sync.push || !account.has_mail() {
             return std::future::pending().await;
         }
+        if account.graph_api().is_some() {
+            // Graph: no push for desktop apps; delta queries every half minute.
+            return self.listen_graph(account, notify).await;
+        }
         if !account.is_jmap() {
             // IMAP: IDLE on the inbox; the sync finds out what changed.
             let config = self.imap_config(account).await?;
