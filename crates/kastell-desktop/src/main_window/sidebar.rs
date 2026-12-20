@@ -2,7 +2,9 @@
 //! favorites, and the folder dialogs.
 
 use super::*;
+use crate::commands::NewMessage;
 use crate::state::CoreTask;
+use gpui_kit::component::button::DropdownButton;
 
 impl MainWindow {
     /// The narrow bar on the far left: the app's sections and the settings.
@@ -785,8 +787,61 @@ impl MainWindow {
         )
     }
 
-    /// The mail sidebar: "New message", the favorite folders, and every
-    /// account with its folders.
+    /// "New": a click writes a message, the arrow next to it offers a
+    /// message, a contact or an event. Each choice needs an account that
+    /// can hold it.
+    fn render_new_button(&self, has_mail: bool, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let has = |feature: fn(&Account) -> bool| self.accounts.iter().any(|e| feature(&e.account));
+        let has_contacts = has(|a| a.features().contacts);
+        let has_calendars = has(|a| a.features().calendars);
+        let weak = cx.entity().downgrade();
+        DropdownButton::new("new-button")
+            .w_full()
+            .primary()
+            .large()
+            .button(
+                Button::new("compose-button")
+                    .flex_1()
+                    .icon(Icon::new(IconName::Plus))
+                    .label(t(cx, "sidebar-new"))
+                    .accessibility_label(t(cx, "sidebar-compose"))
+                    .tooltip_with_action(t(cx, "sidebar-compose"), &NewMessage, Some(commands::CONTEXT))
+                    .disabled(!has_mail)
+                    .on_click(cx.listener(|this, _, window, cx| this.compose(ComposeMode::New, window, cx))),
+            )
+            .menu_accessibility_label(t(cx, "sidebar-new-menu"))
+            .disabled(!(has_mail || has_contacts || has_calendars))
+            .dropdown_menu(move |menu, _, cx| {
+                let run = |action: fn(&mut MainWindow, &mut Window, &mut Context<MainWindow>)| {
+                    let weak = weak.clone();
+                    move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
+                        weak.update(cx, |this, cx| action(this, window, cx)).ok();
+                    }
+                };
+                menu.accessibility_label(t(cx, "sidebar-new-menu"))
+                    .item(
+                        PopupMenuItem::new(t(cx, "sidebar-compose"))
+                            .icon(Icon::new(IconName::SquarePen))
+                            .disabled(!has_mail)
+                            .on_click(run(|this, window, cx| this.compose(ComposeMode::New, window, cx))),
+                    )
+                    .item(
+                        PopupMenuItem::new(t(cx, "contacts-new-title"))
+                            .icon(Icon::new(IconName::UserPlus))
+                            .disabled(!has_contacts)
+                            .on_click(run(MainWindow::new_contact)),
+                    )
+                    .item(
+                        PopupMenuItem::new(t(cx, "calendar-new-title"))
+                            .icon(Icon::new(IconName::CalendarPlus))
+                            .disabled(!has_calendars)
+                            .on_click(run(MainWindow::new_event)),
+                    )
+            })
+    }
+
+    /// The mail sidebar: "New", the favorite folders, and every account
+    /// with its folders.
     pub(super) fn render_sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let has_mail = self.first_mail_account().is_some();
         let favorites = has_mail.then(|| self.render_favorites(cx));
@@ -807,17 +862,7 @@ impl MainWindow {
             .text_color(theme.sidebar_foreground)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(div().px_2().pt_1().text_lg().font_weight(FontWeight::BOLD).child(t(cx, "app-title")))
-            .child(
-                Button::new("compose-button")
-                    .primary()
-                    .large()
-                    .w_full()
-                    .icon(Icon::new(IconName::SquarePen))
-                    .label(t(cx, "sidebar-compose"))
-                    .disabled(!has_mail)
-                    .on_click(cx.listener(|this, _, window, cx| this.compose(ComposeMode::New, window, cx))),
-            )
+            .child(self.render_new_button(has_mail, cx))
             .child(
                 div()
                     .id("sidebar-scroll")

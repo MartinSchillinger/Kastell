@@ -8,6 +8,66 @@ fn compose_needs_an_account(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("compose-button").disabled(), Some(true));
+        assert_eq!(
+            window.within("new-button").find("popup").disabled(),
+            Some(true),
+            "nothing to create without an account"
+        );
+    })
+    .unwrap();
+}
+
+/// "New" writes a message on a click; its menu also creates a contact or
+/// an event, in their own section.
+#[gpui_kit::test]
+fn new_button_creates_a_message_contact_or_event(cx: &mut TestAppContext) {
+    let Some((state, _account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    let menu_label = "Neue Nachricht, neuer Kontakt oder neuer Termin";
+    let choose = |label: &str, cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.within("new-button").click("popup", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("popup-menu").label(), Some(menu_label));
+            let item = window.within("popup-menu").find_by_label(label);
+            assert_ne!(item.disabled(), Some(true), "{label} can be created");
+            let id = item.path().last().cloned().unwrap();
+            window.within("popup-menu").click(id, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("compose-button").label(), Some("Neue Nachricht"));
+        assert_eq!(window.within("new-button").find("popup").label(), Some(menu_label));
+    })
+    .unwrap();
+
+    choose("Neue Nachricht", cx);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).compose_view().is_some()));
+
+    choose("Neuer Kontakt", cx);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).contacts_view().is_some_and(|v| v.read(cx).editor().is_some())));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(main.read(cx).compose_view().is_none());
+        assert_eq!(window.find("contact-editor").label(), Some("Neuer Kontakt"));
+        window.click("nav-mail", cx);
+    })
+    .unwrap();
+
+    choose("Neuer Termin", cx);
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| v.read(cx).editor().is_some())));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-editor").label(), Some("Neuer Termin"));
     })
     .unwrap();
 }
