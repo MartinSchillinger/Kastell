@@ -4,7 +4,8 @@
 //! desktop app and the MCP server, never call a protocol client directly
 //! for mail. They ask for the account's [`MailBackend`] and use what its
 //! [`Capabilities`] say it can do. JMAP ([`crate::jmap::JmapClient`]) is
-//! the first backend; IMAP + SMTP follows.
+//! the first backend; IMAP + SMTP ([`imap`]) and Microsoft Graph
+//! ([`graph`]) follow.
 //!
 //! The data types are the ones the JMAP module defines ([`Email`],
 //! [`Mailbox`], …): JMAP was designed as a neutral model of mail, and other
@@ -12,6 +13,7 @@
 //! Calendars, contacts and filter rules still go to the JMAP client
 //! directly; they get their own traits together with CalDAV and CardDAV.
 
+pub mod graph;
 pub mod imap;
 mod jmap;
 

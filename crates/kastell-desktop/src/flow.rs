@@ -18,6 +18,13 @@ pub enum FlowError {
     Unauthorized,
     /// Two-factor authentication is on: an app password is needed.
     SecondFactor,
+    /// The organisation of a Microsoft account lets only its admins allow
+    /// apps; `url` is the page to send them.
+    AdminConsent {
+        url: String,
+    },
+    /// This build of Kastell has no Microsoft app registration.
+    MicrosoftUnavailable,
     Other(String),
 }
 
@@ -29,6 +36,8 @@ impl FlowError {
             Self::ServerNotFound { .. } => "error-server-not-found",
             Self::Unauthorized => "error-unauthorized",
             Self::SecondFactor => "error-second-factor",
+            Self::AdminConsent { .. } => "error-admin-consent",
+            Self::MicrosoftUnavailable => "error-microsoft-unavailable",
             Self::Other(_) => "error-generic",
         }
     }
@@ -38,6 +47,7 @@ impl FlowError {
             kastell_core::Error::Unauthorized => Self::Unauthorized,
             kastell_core::Error::SecondFactorRequired => Self::SecondFactor,
             kastell_core::Error::ServerNotFound(_) => Self::ServerNotFound { domain: email.domain().to_owned() },
+            kastell_core::Error::AdminConsentRequired { url } => Self::AdminConsent { url: url.clone() },
             other => Self::Other(other.to_string()),
         }
     }
@@ -52,7 +62,7 @@ pub enum AccountKind {
     Jmap,
     Imap,
     Google,
-    /// Microsoft Graph, not available yet.
+    /// Microsoft 365 and Outlook.com over Microsoft Graph.
     Microsoft,
     /// Only calendars (CalDAV) and contacts (CardDAV), no mail. Listed
     /// under "Advanced".
@@ -78,7 +88,7 @@ impl AccountKind {
 
     /// Whether the kind can be chosen today.
     pub fn is_available(self) -> bool {
-        self != AccountKind::Microsoft
+        true
     }
 }
 
@@ -148,6 +158,10 @@ pub enum Step {
     Dav { email: EmailAddress, error: Option<FlowError> },
     /// Checking the calendar and contact servers.
     SigningInDav { email: EmailAddress, servers: DavServers },
+    /// A Microsoft account: "Sign in with Microsoft" in the browser.
+    Microsoft { email: EmailAddress, error: Option<FlowError> },
+    /// The browser is open for the Microsoft sign-in.
+    WaitingForMicrosoft { email: EmailAddress },
     /// The server offers OAuth: the browser sign-in is the main action.
     ChooseSignIn { email: EmailAddress, discovery: Discovery, metadata: ServerMetadata },
     /// Asking for username and password.
@@ -176,6 +190,8 @@ impl Step {
             | Step::ChooseSignIn { email, .. }
             | Step::Password { email, .. }
             | Step::WaitingForBrowser { email, .. }
+            | Step::Microsoft { email, .. }
+            | Step::WaitingForMicrosoft { email }
             | Step::SigningIn { email, .. } => Some(email),
             Step::Summary { account } | Step::Done { account } => Some(&account.email),
         }
@@ -215,6 +231,7 @@ impl AddAccountFlow {
             self.step,
             Step::Discovering { .. }
                 | Step::WaitingForBrowser { .. }
+                | Step::WaitingForMicrosoft { .. }
                 | Step::SigningIn { .. }
                 | Step::SigningInDav { .. }
         )
@@ -279,6 +296,7 @@ impl AddAccountFlow {
         self.report = Some(report);
         let available: Vec<&Offer> = offers.iter().filter(|o| o.is_available()).collect();
         self.step = match (available.as_slice(), offers.len()) {
+            ([Offer::Microsoft], 1) => Step::Microsoft { email, error: None },
             ([only], 1) => self.sign_in_step(email, only.found().expect("available")),
             (_, 0) => {
                 let error = Some(FlowError::ServerNotFound { domain: email.domain().to_owned() });
@@ -316,6 +334,10 @@ impl AddAccountFlow {
     /// The user goes on with the marked offer.
     pub fn use_selected_offer(&mut self) {
         let Step::ChooseProtocol { email, offers, selected } = &self.step else { return };
+        if matches!(offers.get(*selected), Some(Offer::Microsoft)) {
+            self.step = Step::Microsoft { email: email.clone(), error: None };
+            return;
+        }
         let Some(found) = offers.get(*selected).and_then(Offer::found) else { return };
         self.step = self.sign_in_step(email.clone(), found);
     }
@@ -443,6 +465,19 @@ impl AddAccountFlow {
         Some(started)
     }
 
+    /// The user starts the Microsoft sign-in. Returns the address, or
+    /// `None` (with an error shown) if this build has no Microsoft app.
+    pub fn start_microsoft(&mut self, configured: bool) -> Option<EmailAddress> {
+        let Step::Microsoft { email, .. } = &self.step else { return None };
+        let email = email.clone();
+        if !configured {
+            self.step = Step::Microsoft { email, error: Some(FlowError::MicrosoftUnavailable) };
+            return None;
+        }
+        self.step = Step::WaitingForMicrosoft { email: email.clone() };
+        Some(email)
+    }
+
     /// The user submits username and password.
     pub fn start_password_sign_in(&mut self) -> Option<(EmailAddress, Found)> {
         let Step::Password { email, server, .. } = &self.step else { return None };
@@ -458,6 +493,15 @@ impl AddAccountFlow {
             self.step = match result {
                 Ok(account) => Step::Summary { account },
                 Err(error) => Step::Dav { error: Some(FlowError::from_core(&error, email)), email: email.clone() },
+            };
+            return;
+        }
+        if let Step::WaitingForMicrosoft { email } = &self.step {
+            self.step = match result {
+                Ok(account) => Step::Summary { account },
+                Err(error) => {
+                    Step::Microsoft { error: Some(FlowError::from_core(&error, email)), email: email.clone() }
+                }
             };
             return;
         }
@@ -510,7 +554,7 @@ impl AddAccountFlow {
         self.step = match &self.step {
             Step::ChooseProtocol { .. } | Step::Dav { .. } => Step::Email { error: None },
             Step::Manual { email, .. } | Step::ManualImap { email, .. } => self.before_sign_in(email),
-            Step::ChooseSignIn { email, .. } => self.before_sign_in(email),
+            Step::ChooseSignIn { email, .. } | Step::Microsoft { email, .. } => self.before_sign_in(email),
             Step::Password { email, server: Found::Jmap(discovery), .. } => {
                 match discovery.sign_in_options().into_iter().next() {
                     Some(SignIn::OAuth(metadata)) => {
@@ -674,9 +718,9 @@ mod tests {
     fn offers_that_cannot_be_used_are_not_chosen() {
         let mut flow = AddAccountFlow::default();
         flow.submit_email("ada@firma.de");
-        flow.survey_finished(ServiceReport { hosting: Some(Hosting::Microsoft), ..ServiceReport::default() });
+        flow.survey_finished(ServiceReport { pop3: true, ..ServiceReport::default() });
         let Step::ChooseProtocol { offers, .. } = flow.step() else { panic!("{:?}", flow.step()) };
-        assert_eq!(offers, &[Offer::Microsoft]);
+        assert_eq!(offers, &[Offer::Pop3]);
         flow.use_selected_offer();
         assert!(matches!(flow.step(), Step::ChooseProtocol { .. }));
         flow.edit_servers();
@@ -684,10 +728,48 @@ mod tests {
     }
 
     #[test]
-    fn a_chosen_kind_looks_only_for_its_protocol() {
+    fn microsoft_accounts_sign_in_with_microsoft() {
+        let mut flow = AddAccountFlow::default();
+        let email = flow.submit_email("ada@firma.de").unwrap();
+        flow.survey_finished(ServiceReport { hosting: Some(Hosting::Microsoft), ..ServiceReport::default() });
+        assert_eq!(flow.step(), &Step::Microsoft { email: email.clone(), error: None }, "straight to the sign-in");
+
+        assert_eq!(flow.start_microsoft(false), None);
+        assert_eq!(
+            flow.step(),
+            &Step::Microsoft { email: email.clone(), error: Some(FlowError::MicrosoftUnavailable) }
+        );
+        assert_eq!(flow.start_microsoft(true), Some(email.clone()));
+        assert!(flow.is_busy());
+
+        let url = "https://login.microsoftonline.com/organizations/v2.0/adminconsent?client_id=a".to_owned();
+        flow.sign_in_finished(Err(kastell_core::Error::AdminConsentRequired { url: url.clone() }));
+        assert_eq!(
+            flow.step(),
+            &Step::Microsoft { email: email.clone(), error: Some(FlowError::AdminConsent { url }) }
+        );
+
+        flow.start_microsoft(true).unwrap();
+        let mut microsoft = account();
+        microsoft.server =
+            kastell_core::account::Server::Graph { api: Url::parse("https://graph.microsoft.com/v1.0/").unwrap() };
+        flow.sign_in_finished(Ok(microsoft.clone()));
+        assert_eq!(flow.step(), &Step::Summary { account: microsoft });
+
+        // Chosen by hand on the first page, it skips the search's choice too.
         let mut flow = AddAccountFlow::default();
         flow.choose_kind(AccountKind::Microsoft);
-        assert_eq!(flow.kind(), AccountKind::Automatic, "not available yet");
+        assert_eq!(flow.kind(), AccountKind::Microsoft);
+        let email = flow.submit_email("ada@outlook.com").unwrap();
+        flow.survey_finished(ServiceReport::default());
+        assert_eq!(flow.step(), &Step::Microsoft { email, error: None });
+        flow.back();
+        assert_eq!(flow.step(), &Step::Email { error: None });
+    }
+
+    #[test]
+    fn a_chosen_kind_looks_only_for_its_protocol() {
+        let mut flow = AddAccountFlow::default();
         flow.choose_kind(AccountKind::Imap);
         flow.submit_email("martin@example.org");
         flow.survey_finished(jmap_report(false));

@@ -7,6 +7,7 @@ use std::time::SystemTime;
 use url::Url;
 
 use crate::account::{Account, AccountId, AuthMethod, DavServers, EmailAddress, ImapServers, Server};
+use crate::backend::graph::GraphBackend;
 use crate::backend::imap::{ImapAuth, ImapBackend, ImapConfig};
 use crate::backend::{Capabilities, MailBackend};
 use crate::compose::{Attachment, Draft};
@@ -89,6 +90,8 @@ pub struct Kastell {
     clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
     /// The IMAP backends of IMAP accounts, each with its connection.
     imap: Mutex<std::collections::HashMap<AccountId, Arc<ImapBackend>>>,
+    /// The Graph backends of Microsoft accounts.
+    graph: Mutex<std::collections::HashMap<AccountId, Arc<GraphBackend>>>,
     /// Accounts whose search index is being filled right now.
     indexing: Mutex<std::collections::HashSet<AccountId>>,
     /// One delta sync per account at a time, so that two callers (a push
@@ -146,6 +149,7 @@ mod crypto;
 mod dav;
 mod files;
 mod filters;
+mod graph;
 mod mail;
 mod mcp;
 mod security;
@@ -165,6 +169,7 @@ impl Kastell {
             secrets,
             clients: Mutex::new(Default::default()),
             imap: Mutex::new(Default::default()),
+            graph: Mutex::new(Default::default()),
             indexing: Mutex::new(Default::default()),
             syncing: Mutex::new(Default::default()),
             accept_invalid_certs: false,
@@ -323,27 +328,8 @@ impl Kastell {
         auth: &AuthMethod,
         kind: SecretKind,
     ) -> Result<(Credentials, Option<SystemTime>)> {
-        let AuthMethod::OAuth { client_id, token_endpoint, client_secret, .. } = auth else {
-            return Err(Error::Unauthorized);
-        };
-        let stored = self.secrets.get(owner, kind)?.ok_or(Error::Unauthorized)?;
-        let mut tokens: Tokens = serde_json::from_str(&stored)?;
-        if tokens.needs_refresh(SystemTime::now()) {
-            let refresh_token = tokens.refresh_token.as_deref().ok_or(Error::Unauthorized)?;
-            tokens =
-                match oauth::refresh(&self.http, token_endpoint, client_id, client_secret.as_deref(), refresh_token)
-                    .await
-                {
-                    // A refresh token that was revoked or ran out: sign in again.
-                    Err(Error::OAuth(message)) if message.starts_with("invalid_grant") => {
-                        return Err(Error::Unauthorized);
-                    }
-                    other => other?,
-                };
-            self.secrets.set(owner, kind, &serde_json::to_string(&tokens)?)?;
-        }
-        let expires = tokens.expires_at.map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
-        Ok((Credentials::Bearer(tokens.access_token), expires))
+        let (token, expires) = fresh_token(&self.http, self.secrets.as_ref(), owner, auth, kind).await?;
+        Ok((Credentials::Bearer(token), expires))
     }
 
     /// A connected client for the account. Sessions are reused for an hour,
@@ -384,6 +370,7 @@ impl Kastell {
                 self.imap.lock().expect("imap mutex").insert(account.id, backend.clone());
                 Ok(backend)
             }
+            Server::Graph { .. } => Ok(self.graph(account).await?),
             Server::Dav(_) => Err(Error::MissingCapability("mail".into())),
         }
     }
@@ -583,6 +570,7 @@ impl Kastell {
                 ImapBackend::check(&config).await
             }
             Server::Dav(_) => self.check_dav(account).await,
+            Server::Graph { .. } => self.graph(account).await?.me().await.map(drop),
         }
     }
 
@@ -603,6 +591,7 @@ impl Kastell {
     fn forget_connections(&self, id: AccountId) {
         self.clients.lock().expect("clients mutex").remove(&id);
         self.imap.lock().expect("imap mutex").remove(&id);
+        self.graph.lock().expect("graph mutex").remove(&id);
     }
 
     /// The names of principals, for showing whom a calendar is shared with.
@@ -621,6 +610,35 @@ impl Kastell {
         self.store().delete_account(id)?;
         self.secrets.delete_all(id)
     }
+}
+
+/// A bearer token from the keychain entry `kind`, refreshed and stored
+/// again shortly before it expires, with when it expires.
+pub(crate) async fn fresh_token(
+    http: &reqwest::Client,
+    secrets: &dyn SecretStore,
+    owner: AccountId,
+    auth: &AuthMethod,
+    kind: SecretKind,
+) -> Result<(String, Option<SystemTime>)> {
+    let AuthMethod::OAuth { client_id, token_endpoint, client_secret, .. } = auth else {
+        return Err(Error::Unauthorized);
+    };
+    let stored = secrets.get(owner, kind)?.ok_or(Error::Unauthorized)?;
+    let mut tokens: Tokens = serde_json::from_str(&stored)?;
+    if tokens.needs_refresh(SystemTime::now()) {
+        let refresh_token = tokens.refresh_token.as_deref().ok_or(Error::Unauthorized)?;
+        tokens = match oauth::refresh(http, token_endpoint, client_id, client_secret.as_deref(), refresh_token).await {
+            // A refresh token that was revoked or ran out: sign in again.
+            Err(Error::OAuth(message)) if message.starts_with("invalid_grant") => {
+                return Err(Error::Unauthorized);
+            }
+            other => other?,
+        };
+        secrets.set(owner, kind, &serde_json::to_string(&tokens)?)?;
+    }
+    let expires = tokens.expires_at.map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
+    Ok((tokens.access_token, expires))
 }
 
 /// `Email/set` patches that move the emails that are in `from` to `to`.

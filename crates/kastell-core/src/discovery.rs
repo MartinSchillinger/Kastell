@@ -380,7 +380,7 @@ pub struct ServiceReport {
 pub enum Offer {
     Jmap(Discovery),
     Imap(ImapSettings),
-    /// Microsoft Graph. Not available yet.
+    /// Microsoft Graph, with Microsoft's own sign-in.
     Microsoft,
     /// POP3. Not supported.
     Pop3,
@@ -403,7 +403,7 @@ pub struct Features {
 impl Offer {
     /// Whether Kastell can set up an account with it today.
     pub fn is_available(&self) -> bool {
-        matches!(self, Offer::Jmap(_) | Offer::Imap(_))
+        matches!(self, Offer::Jmap(_) | Offer::Imap(_) | Offer::Microsoft)
     }
 
     /// The host shown on the card.
@@ -415,7 +415,8 @@ impl Offer {
         }
     }
 
-    /// The offer as the server the sign-in needs.
+    /// The offer as the server the password or OAuth sign-in needs.
+    /// Microsoft signs in its own way (see [`crate::microsoft`]).
     pub fn found(&self) -> Option<Found> {
         match self {
             Offer::Jmap(discovery) => Some(Found::Jmap(discovery.clone())),
@@ -465,8 +466,8 @@ impl Offer {
 }
 
 impl ServiceReport {
-    /// The ways to connect, best first: JMAP, then IMAP, then what
-    /// Kastell cannot do yet.
+    /// The ways to connect, best first: JMAP, then IMAP or Microsoft
+    /// Graph, then what Kastell cannot do.
     pub fn offers(&self) -> Vec<Offer> {
         let mut offers = Vec::new();
         if let Some(discovery) = &self.jmap {
@@ -809,7 +810,7 @@ mod tests {
         let microsoft =
             ServiceReport { imap: Some(imap), hosting: Some(Hosting::Microsoft), ..ServiceReport::default() };
         assert_eq!(microsoft.offers(), [Offer::Microsoft]);
-        assert!(microsoft.available().is_empty());
+        assert_eq!(microsoft.available(), [Offer::Microsoft]);
 
         let pop3 = ServiceReport { pop3: true, ..ServiceReport::default() };
         assert_eq!(pop3.offers(), [Offer::Pop3]);

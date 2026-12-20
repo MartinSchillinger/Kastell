@@ -16,6 +16,7 @@ use kastell_core::backend::Capabilities;
 use kastell_core::discovery::{Discoverer, Found, NoSrv, Offer, Probe, ServiceReport, SystemResolver};
 use kastell_core::google::GoogleOAuth;
 use kastell_core::mail_settings::ProviderHint;
+use kastell_core::microsoft::MicrosoftOAuth;
 
 use crate::a11y::Pressable;
 use crate::flow::{AccountKind, AddAccountFlow, FlowError, ServerFields, Step};
@@ -266,6 +267,26 @@ impl AddAccountView {
         self.await_sign_in(task, cx);
     }
 
+    fn sign_in_with_microsoft(&mut self, cx: &mut Context<Self>) {
+        let microsoft = MicrosoftOAuth::configured();
+        let Some(email) = self.flow.start_microsoft(microsoft.is_some()) else {
+            cx.notify();
+            return;
+        };
+        let microsoft = microsoft.expect("checked by the flow");
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let task = state.run(async move {
+            core.add_microsoft_account(email, &microsoft, |url| {
+                if let Err(error) = open::that_detached(url.as_str()) {
+                    tracing::warn!(%error, "could not open the browser");
+                }
+            })
+            .await
+        });
+        self.await_sign_in(task, cx);
+    }
+
     fn await_sign_in(
         &mut self,
         task: impl std::future::Future<Output = kastell_core::Result<Account>> + 'static,
@@ -358,16 +379,49 @@ impl AddAccountView {
     }
 
     fn error_banner(error: Option<&FlowError>, cx: &App) -> Option<AnyElement> {
-        let message = Self::error_message(error?, cx);
+        let error = error?;
+        let message = Self::error_message(error, cx);
+        // Where an admin must allow Kastell, the page for them goes along,
+        // to read and to copy.
+        let admin_link = match error {
+            FlowError::AdminConsent { url } => Some(url.clone()),
+            _ => None,
+        };
         Some(
             div()
                 .id("error")
                 .role(Role::Alert)
                 .test_support()
                 .aria_label(message.clone())
+                .flex()
+                .flex_col()
+                .gap_2()
                 .text_color(cx.theme().danger)
                 .text_sm()
                 .child(message)
+                .children(admin_link.map(|url| {
+                    let copied = url.clone();
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .id("admin-consent-link")
+                                .text_xs()
+                                .text_color(cx.theme().foreground)
+                                .child(SharedString::from(url)),
+                        )
+                        .child(
+                            Button::new("copy-admin-link")
+                                .ghost()
+                                .small()
+                                .label(t(cx, "microsoft-copy-admin-link"))
+                                .on_click(move |_, _, cx| {
+                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copied.clone()));
+                                }),
+                        )
+                }))
                 .into_any_element(),
         )
     }
@@ -944,6 +998,20 @@ impl AddAccountView {
             Step::WaitingForBrowser { .. } => {
                 body.child(Self::status(t(cx, "add-account-oauth-waiting"), cx)).into_any_element()
             }
+            Step::Microsoft { error, .. } => body
+                .child(div().text_sm().child(t(cx, "microsoft-sign-in-hint")))
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t(cx, "microsoft-admin-hint")))
+                .children(Self::error_banner(error.as_ref(), cx))
+                .child(
+                    Button::new("microsoft-sign-in")
+                        .primary()
+                        .label(t(cx, "microsoft-sign-in-button"))
+                        .on_click(cx.listener(|this, _, _, cx| this.sign_in_with_microsoft(cx))),
+                )
+                .into_any_element(),
+            Step::WaitingForMicrosoft { .. } => {
+                body.child(Self::status(t(cx, "microsoft-waiting"), cx)).into_any_element()
+            }
             Step::SigningIn { .. } => body.child(Self::status(t(cx, "add-account-signing-in"), cx)).into_any_element(),
             Step::Summary { account } => self.render_summary(&account, cx),
             Step::Done { .. } => body.into_any_element(),
@@ -960,6 +1028,7 @@ impl Render for AddAccountView {
                 | Step::Dav { .. }
                 | Step::ChooseProtocol { .. }
                 | Step::ChooseSignIn { .. }
+                | Step::Microsoft { .. }
                 | Step::Password { .. }
         );
         // The account exists once signed in: the summary only finishes it.

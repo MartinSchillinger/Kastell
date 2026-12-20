@@ -1,0 +1,715 @@
+//! Microsoft accounts: signing in, and their calendars, contacts and
+//! vacation reply over Microsoft Graph. Mail goes through
+//! [`GraphBackend`] like any other [`MailBackend`].
+
+use std::collections::BTreeSet;
+use std::time::{Duration, SystemTime};
+
+use futures_util::future::BoxFuture;
+use serde_json::Value;
+
+use super::*;
+use crate::backend::graph::client::{GraphClient, Page, TokenSource, is_not_found};
+use crate::backend::graph::convert::id_path;
+use crate::backend::graph::pim;
+use crate::microsoft::{self, MicrosoftOAuth};
+
+/// How often a Microsoft account is checked for changes while Kastell
+/// runs: Graph has no push for desktop apps.
+pub const GRAPH_POLL: Duration = Duration::from_secs(30);
+
+/// The id Kastell gives the default contacts folder, which Graph does not
+/// list among the contact folders.
+const DEFAULT_CONTACTS: &str = "contacts";
+
+/// How far the calendars reach: a year back, two ahead.
+const CALENDAR_PAST_DAYS: i64 = 365;
+const CALENDAR_FUTURE_DAYS: i64 = 730;
+
+fn calendar_state(id: &str) -> String {
+    format!("graph-calendar:{id}")
+}
+
+fn contacts_state(id: &str) -> String {
+    format!("graph-contacts:{id}")
+}
+
+/// Whether a contact is in an address book.
+fn in_book(contact: &Contact, book: &str) -> bool {
+    contact.address_book_ids.iter().any(|(id, on)| *on && id == book)
+}
+
+/// The access token of a Microsoft account, refreshed shortly before it
+/// runs out, one refresh at a time.
+struct AccountTokens {
+    http: reqwest::Client,
+    secrets: Arc<dyn SecretStore>,
+    owner: AccountId,
+    auth: AuthMethod,
+    current: tokio::sync::Mutex<Option<(String, Option<SystemTime>)>>,
+}
+
+impl TokenSource for AccountTokens {
+    fn token(&self) -> BoxFuture<'_, Result<String>> {
+        Box::pin(async move {
+            let mut current = self.current.lock().await;
+            let soon = SystemTime::now() + Duration::from_secs(60);
+            if let Some((token, expires)) = current.as_ref()
+                && expires.is_none_or(|e| soon < e)
+            {
+                return Ok(token.clone());
+            }
+            let fresh =
+                fresh_token(&self.http, self.secrets.as_ref(), self.owner, &self.auth, SecretKind::OAuthTokens).await?;
+            *current = Some(fresh.clone());
+            Ok(fresh.0)
+        })
+    }
+}
+
+/// A sign-in error from Microsoft, made clear where an admin must act.
+fn sign_in_error(microsoft: &MicrosoftOAuth, error: Error) -> Error {
+    match error {
+        Error::OAuth(message) if microsoft::needs_admin_consent(&message) => {
+            Error::AdminConsentRequired { url: microsoft.admin_consent_url().to_string() }
+        }
+        other => other,
+    }
+}
+
+impl Kastell {
+    /// The Graph backend of a Microsoft account, connected.
+    pub(crate) async fn graph(&self, account: &Account) -> Result<Arc<GraphBackend>> {
+        let Some(api) = account.graph_api() else { return Err(Error::MissingCapability("Microsoft Graph".into())) };
+        if let Some(backend) = self.graph.lock().expect("graph mutex").get(&account.id) {
+            return Ok(backend.clone());
+        }
+        let tokens = AccountTokens {
+            http: self.http.clone(),
+            secrets: self.secrets.clone(),
+            owner: account.sign_in_account(),
+            auth: account.auth.clone(),
+            current: tokio::sync::Mutex::new(None),
+        };
+        let client = GraphClient::new(self.http.clone(), api.clone(), Arc::new(tokens));
+        let backend = Arc::new(GraphBackend::new(client, account.email.to_string()));
+        self.graph.lock().expect("graph mutex").insert(account.id, backend.clone());
+        Ok(backend)
+    }
+
+    async fn graph_client(&self, account: &Account) -> Result<GraphClient> {
+        Ok(self.graph(account).await?.client().clone())
+    }
+
+    /// Signs in to Microsoft in the browser and saves the account.
+    ///
+    /// `open_browser` is called with the URL the user must visit. Where the
+    /// organisation lets only admins allow apps, the error is
+    /// [`Error::AdminConsentRequired`] with the page for the admin.
+    pub async fn add_microsoft_account(
+        &self,
+        email: EmailAddress,
+        microsoft: &MicrosoftOAuth,
+        open_browser: impl FnOnce(&Url),
+    ) -> Result<Account> {
+        let redirect = LoopbackRedirect::bind_localhost().await?;
+        let address = email.to_string();
+        let request = oauth::authorization_request_for(
+            &microsoft.authorization_endpoint,
+            &microsoft.client_id,
+            redirect.redirect_uri(),
+            microsoft::SCOPES,
+            &[("prompt", "select_account")],
+            Some(&address),
+        );
+        open_browser(&request.url);
+        let code = tokio::time::timeout(OAUTH_TIMEOUT, redirect.wait_for_code(&request.state))
+            .await
+            .map_err(|_| Error::OAuth("no sign-in within 10 minutes".into()))?
+            .map_err(|e| sign_in_error(microsoft, e))?;
+        let tokens = oauth::exchange_code(&self.http, &microsoft.token_endpoint, &request, &code)
+            .await
+            .map_err(|e| sign_in_error(microsoft, e))?;
+        self.finish_microsoft_account(email, microsoft, tokens).await
+    }
+
+    /// Saves a Microsoft account once tokens are known: checks them with
+    /// Graph and caches the folders. Split from
+    /// [`Self::add_microsoft_account`] so it can be tested without a
+    /// browser. Nothing is saved if Graph refuses.
+    pub async fn finish_microsoft_account(
+        &self,
+        email: EmailAddress,
+        microsoft: &MicrosoftOAuth,
+        tokens: Tokens,
+    ) -> Result<Account> {
+        let mut account = Account::new(email, microsoft.server(), microsoft.auth());
+        self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
+        let saved = async {
+            let backend = self.graph(&account).await?;
+            if let (Some(name), _) = backend.me().await?
+                && !name.trim().is_empty()
+            {
+                account.display_name = name.trim().to_owned();
+            }
+            // Graph has no push: Kastell asks every half minute instead.
+            let mailboxes = backend.mailboxes().await?;
+            let store = self.store();
+            store.save_account(&account)?;
+            store.replace_mailboxes(account.id, &mailboxes)
+        }
+        .await;
+        if let Err(error) = saved {
+            self.forget_connections(account.id);
+            self.secrets.delete_all(account.id).ok();
+            return Err(error);
+        }
+        Ok(account)
+    }
+
+    /// Reports the account every [`GRAPH_POLL`] while push is on: the
+    /// delta queries find out what changed.
+    pub(super) async fn listen_graph(
+        &self,
+        account: &Account,
+        notify: &tokio::sync::mpsc::UnboundedSender<AccountId>,
+    ) -> Result<()> {
+        loop {
+            tokio::time::sleep(GRAPH_POLL).await;
+            if notify.send(account.id).is_err() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// Brings the calendars of a Microsoft account up to date.
+    pub(super) async fn sync_graph_calendars(&self, account: &Account) -> Result<bool> {
+        let client = self.graph_client(account).await?;
+        let listed: Vec<Value> =
+            client.get_all("me/calendars?$top=100&$select=id,name,hexColor,isDefaultCalendar,canEdit").await?;
+        let cached = self.store().calendars(account.id)?;
+        let calendars: Vec<Calendar> = listed
+            .iter()
+            .enumerate()
+            .filter_map(|(position, value)| {
+                let id = value["id"].as_str()?;
+                let old = cached.iter().find(|c| c.id == id);
+                let writable = value["canEdit"].as_bool().unwrap_or(true);
+                let color = value["hexColor"].as_str().filter(|c| !c.is_empty()).map(str::to_owned);
+                Some(Calendar {
+                    id: id.to_owned(),
+                    name: old.map_or_else(|| value["name"].as_str().unwrap_or_default().to_owned(), |o| o.name.clone()),
+                    color: old.and_then(|o| o.color.clone()).or(color),
+                    is_default: value["isDefaultCalendar"].as_bool().unwrap_or(position == 0),
+                    sort_order: old.map_or(position as u32, |o| o.sort_order),
+                    is_visible: old.is_none_or(|o| o.is_visible),
+                    is_subscribed: old.is_none_or(|o| o.is_subscribed),
+                    my_rights: Some(crate::model::CalendarRights {
+                        may_write_all: writable,
+                        may_write_own: writable,
+                        may_delete: false,
+                    }),
+                    share_with: None,
+                    owner: String::new(),
+                    owner_name: String::new(),
+                })
+            })
+            .collect();
+        let mut changed = calendars != cached;
+        if changed {
+            self.store().replace_calendars(account.id, "", &calendars)?;
+        }
+        let ids: BTreeSet<&str> = calendars.iter().map(|c| c.id.as_str()).collect();
+        let gone: Vec<String> = self
+            .store()
+            .events(account.id)?
+            .into_iter()
+            .filter(|e| !ids.contains(e.calendar_id().as_str()))
+            .map(|e| e.id)
+            .collect();
+        if !gone.is_empty() {
+            self.store().delete_events(account.id, "", &gone)?;
+            changed = true;
+        }
+        let zone = jiff::tz::TimeZone::system();
+        for calendar in calendars.iter().filter(|c| c.is_subscribed) {
+            changed |= self.sync_graph_calendar(account, &client, &calendar.id, &zone).await?;
+        }
+        Ok(changed)
+    }
+
+    /// One calendar's delta; starts over if Graph forgot the state.
+    async fn sync_graph_calendar(
+        &self,
+        account: &Account,
+        client: &GraphClient,
+        calendar: &str,
+        zone: &jiff::tz::TimeZone,
+    ) -> Result<bool> {
+        let key = calendar_state(calendar);
+        let stored = self.store().sync_state(account.id, &key)?;
+        let complete = stored.is_none();
+        let mut link = match stored {
+            Some(link) => link,
+            None => {
+                let now = jiff::Timestamp::now();
+                let format = |t: jiff::Timestamp| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
+                let start = format(now - jiff::SignedDuration::from_hours(24 * CALENDAR_PAST_DAYS));
+                let end = format(now + jiff::SignedDuration::from_hours(24 * CALENDAR_FUTURE_DAYS));
+                format!("me/calendars/{}/calendarView/delta?startDateTime={start}&endDateTime={end}", id_path(calendar))
+            }
+        };
+        let mut events = Vec::new();
+        let mut removed = Vec::new();
+        let delta = loop {
+            let page: Page<Value> = match client.get_page(&link, Some(200)).await {
+                Ok(page) => page,
+                Err(Error::Graph { code, .. })
+                    if !complete
+                        && (code == "SyncStateNotFound" || code == "SyncStateInvalid" || code == "HTTP 410") =>
+                {
+                    self.store().set_sync_state(account.id, &key, None)?;
+                    return Box::pin(self.sync_graph_calendar(account, client, calendar, zone)).await;
+                }
+                Err(error) => return Err(error),
+            };
+            for value in &page.value {
+                match (value.get("@removed"), value["id"].as_str()) {
+                    (Some(_), Some(id)) => removed.push(id.to_owned()),
+                    _ => events.extend(pim::event_from_graph(value, calendar, zone)),
+                }
+            }
+            match (page.delta_link, page.next_link) {
+                (Some(delta), _) => break delta,
+                (None, Some(next)) => link = next,
+                (None, None) => break link,
+            }
+        };
+        let cached: Vec<Event> =
+            self.store().events(account.id)?.into_iter().filter(|e| e.calendar_id() == calendar).collect();
+        // Series Kastell created itself come back as their occurrences.
+        removed.extend(cached.iter().filter(|e| e.data.contains_key(pim::SERIES_MASTER)).map(|e| e.id.clone()));
+        if complete {
+            removed.extend(cached.iter().filter(|e| !events.iter().any(|n| n.id == e.id)).map(|e| e.id.clone()));
+        }
+        let store = self.store();
+        store.save_events(account.id, &events)?;
+        store.delete_events(account.id, "", &removed)?;
+        store.set_sync_state(account.id, &key, Some(&delta))?;
+        Ok(!events.is_empty() || !removed.is_empty())
+    }
+
+    /// Creates or changes an event at Microsoft and caches it. An event
+    /// moved to another calendar is created there and deleted where it was.
+    pub(super) async fn save_graph_event(
+        &self,
+        account: &Account,
+        existing: Option<&Event>,
+        draft: &EventDraft,
+    ) -> Result<Event> {
+        let calendars = self.store().calendars(account.id)?;
+        let calendar = if !draft.calendar_id.is_empty() {
+            draft.calendar_id.clone()
+        } else if let Some(event) = existing {
+            event.calendar_id()
+        } else {
+            default_calendar(&calendars)
+                .ok_or_else(|| Error::MissingCapability("a writable calendar".into()))?
+                .id
+                .clone()
+        };
+        let client = self.graph_client(account).await?;
+        let moved = existing.filter(|e| e.calendar_id() != calendar);
+        let saved = match existing {
+            Some(event) if moved.is_none() => {
+                client.patch(&format!("me/events/{}", id_path(&event.id)), pim::event_to_graph(draft, false)).await?
+            }
+            _ => {
+                client
+                    .post(&format!("me/calendars/{}/events", id_path(&calendar)), pim::event_to_graph(draft, true))
+                    .await?
+            }
+        };
+        if let Some(old) = moved {
+            client.delete(&format!("me/events/{}", id_path(&old.id))).await?;
+            self.store().delete_events(account.id, "", std::slice::from_ref(&old.id))?;
+        }
+        let zone = jiff::tz::TimeZone::system();
+        let event = pim::event_from_graph(&saved, &calendar, &zone)
+            .ok_or_else(|| Error::Graph { code: "noEvent".into(), message: "Graph gave no event back".into() })?;
+        self.store().save_events(account.id, std::slice::from_ref(&event))?;
+        Ok(event)
+    }
+
+    pub(super) async fn delete_graph_event(&self, account: &Account, id: &str) -> Result<()> {
+        match self.graph_client(account).await?.delete(&format!("me/events/{}", id_path(id))).await {
+            Ok(()) => {}
+            Err(error) if is_not_found(&error) => {}
+            Err(error) => return Err(error),
+        }
+        self.store().delete_events(account.id, "", &[id.to_owned()])
+    }
+
+    /// Brings the contact folders of a Microsoft account up to date. The
+    /// default folder comes first.
+    pub(super) async fn sync_graph_contacts(&self, account: &Account) -> Result<bool> {
+        let client = self.graph_client(account).await?;
+        let folders: Vec<Value> = client.get_all("me/contactFolders?$top=100&$select=id,displayName").await?;
+        let mut books = vec![AddressBook {
+            id: DEFAULT_CONTACTS.into(),
+            name: "Contacts".into(),
+            is_default: true,
+            sort_order: 0,
+            my_rights: Some(crate::model::AddressBookRights { may_write: true }),
+            share_with: None,
+            owner: String::new(),
+            owner_name: String::new(),
+        }];
+        for folder in &folders {
+            let Some(id) = folder["id"].as_str() else { continue };
+            books.push(AddressBook {
+                id: id.to_owned(),
+                name: folder["displayName"].as_str().unwrap_or_default().to_owned(),
+                is_default: false,
+                sort_order: books.len() as u32,
+                my_rights: Some(crate::model::AddressBookRights { may_write: true }),
+                share_with: None,
+                owner: String::new(),
+                owner_name: String::new(),
+            });
+        }
+        let cached = self.store().address_books(account.id)?;
+        let mut changed = books != cached;
+        if changed {
+            self.store().replace_address_books(account.id, "", &books)?;
+        }
+        let gone: Vec<String> = self
+            .store()
+            .contacts(account.id)?
+            .into_iter()
+            .filter(|c| !books.iter().any(|b| in_book(c, &b.id)))
+            .map(|c| c.id)
+            .collect();
+        if !gone.is_empty() {
+            self.store().delete_contacts(account.id, "", &gone)?;
+            changed = true;
+        }
+        for book in &books {
+            changed |= self.sync_graph_contact_folder(account, &client, &book.id).await?;
+        }
+        Ok(changed)
+    }
+
+    async fn sync_graph_contact_folder(&self, account: &Account, client: &GraphClient, book: &str) -> Result<bool> {
+        let key = contacts_state(book);
+        let stored = self.store().sync_state(account.id, &key)?;
+        let complete = stored.is_none();
+        let mut link = stored.unwrap_or_else(|| match book {
+            DEFAULT_CONTACTS => "me/contacts/delta".to_owned(),
+            folder => format!("me/contactFolders/{}/contacts/delta", id_path(folder)),
+        });
+        let mut contacts = Vec::new();
+        let mut removed = Vec::new();
+        let delta = loop {
+            let page: Page<Value> = match client.get_page(&link, Some(200)).await {
+                Ok(page) => page,
+                Err(Error::Graph { code, .. })
+                    if !complete
+                        && (code == "SyncStateNotFound" || code == "SyncStateInvalid" || code == "HTTP 410") =>
+                {
+                    self.store().set_sync_state(account.id, &key, None)?;
+                    return Box::pin(self.sync_graph_contact_folder(account, client, book)).await;
+                }
+                Err(error) => return Err(error),
+            };
+            for value in &page.value {
+                match (value.get("@removed"), value["id"].as_str()) {
+                    (Some(_), Some(id)) => removed.push(id.to_owned()),
+                    _ => contacts.extend(pim::contact_from_graph(value, book)),
+                }
+            }
+            match (page.delta_link, page.next_link) {
+                (Some(delta), _) => break delta,
+                (None, Some(next)) => link = next,
+                (None, None) => break link,
+            }
+        };
+        if complete {
+            removed.extend(
+                self.store()
+                    .contacts(account.id)?
+                    .into_iter()
+                    .filter(|c| in_book(c, book) && !contacts.iter().any(|n| n.id == c.id))
+                    .map(|c| c.id),
+            );
+        }
+        {
+            let store = self.store();
+            store.save_contacts(account.id, &contacts)?;
+            store.delete_contacts(account.id, "", &removed)?;
+            store.set_sync_state(account.id, &key, Some(&delta))?;
+        }
+        self.learn_contact_keys(&contacts);
+        Ok(!contacts.is_empty() || !removed.is_empty())
+    }
+
+    /// Creates a contact in the default folder (`id` is `None`) or changes
+    /// one, at Microsoft, and caches it.
+    pub(super) async fn save_graph_contact(
+        &self,
+        account: &Account,
+        id: Option<&str>,
+        draft: &ContactDraft,
+    ) -> Result<Contact> {
+        let client = self.graph_client(account).await?;
+        let body = pim::contact_to_graph(draft);
+        let (saved, book) = match id {
+            Some(id) => {
+                let book = self
+                    .store()
+                    .contacts(account.id)?
+                    .into_iter()
+                    .find(|c| c.id == id)
+                    .and_then(|c| c.address_book_ids.keys().next().cloned())
+                    .unwrap_or_else(|| DEFAULT_CONTACTS.to_owned());
+                (client.patch(&format!("me/contacts/{}", id_path(id)), body).await?, book)
+            }
+            None => (client.post("me/contacts", body).await?, DEFAULT_CONTACTS.to_owned()),
+        };
+        let contact = pim::contact_from_graph(&saved, &book)
+            .ok_or_else(|| Error::Graph { code: "noContact".into(), message: "Graph gave no contact back".into() })?;
+        self.store().save_contacts(account.id, std::slice::from_ref(&contact))?;
+        self.learn_contact_keys(std::slice::from_ref(&contact));
+        Ok(contact)
+    }
+
+    pub(super) async fn delete_graph_contact(&self, account: &Account, id: &str) -> Result<()> {
+        match self.graph_client(account).await?.delete(&format!("me/contacts/{}", id_path(id))).await {
+            Ok(()) => {}
+            Err(error) if is_not_found(&error) => {}
+            Err(error) => return Err(error),
+        }
+        self.store().delete_contacts(account.id, "", &[id.to_owned()])
+    }
+
+    pub(super) async fn graph_vacation(&self, account: &Account) -> Result<Vacation> {
+        let setting: Value =
+            self.graph_client(account).await?.get("me/mailboxSettings/automaticRepliesSetting").await?;
+        Ok(pim::vacation_from_graph(&setting))
+    }
+
+    pub(super) async fn save_graph_vacation(&self, account: &Account, vacation: &Vacation) -> Result<()> {
+        self.graph_client(account).await?.patch("me/mailboxSettings", pim::vacation_to_graph(vacation)).await?;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::secrets::MemoryStore;
+    use serde_json::json;
+    use wiremock::matchers::{body_string_contains, method, path};
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+    /// A stand-in for Microsoft's sign-in and Graph on one server.
+    async fn microsoft() -> (MockServer, MicrosoftOAuth) {
+        let server = MockServer::start().await;
+        let base = Url::parse(&server.uri()).unwrap();
+        let microsoft = MicrosoftOAuth {
+            graph: base.join("/v1.0/").unwrap(),
+            token_endpoint: base.join("/common/oauth2/v2.0/token").unwrap(),
+            ..MicrosoftOAuth::new("app-1")
+        };
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "displayName": "Ada Lovelace", "mail": null, "userPrincipalName": "ada@outlook.com"
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("POST"))
+            .and(path("/v1.0/$batch"))
+            .respond_with(|request: &Request| {
+                let body: serde_json::Value = serde_json::from_slice(&request.body).unwrap();
+                let responses: Vec<_> = body["requests"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|r| match r["url"].as_str().unwrap() {
+                        "/me/mailFolders/inbox?$select=id" => {
+                            json!({"id": r["id"], "status": 200, "body": {"id": "inbox-id"}})
+                        }
+                        _ => json!({"id": r["id"], "status": 404, "body": {"error": {"code": "ErrorItemNotFound"}}}),
+                    })
+                    .collect();
+                ResponseTemplate::new(200).set_body_json(json!({"responses": responses}))
+            })
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/mailFolders"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": [
+                {"id": "inbox-id", "displayName": "Posteingang", "parentFolderId": "root"}
+            ]})))
+            .mount(&server)
+            .await;
+        (server, microsoft)
+    }
+
+    fn kastell() -> (Kastell, Arc<MemoryStore>) {
+        let secrets = Arc::new(MemoryStore::default());
+        let kastell = Kastell::new(reqwest::Client::new(), Store::open_in_memory().unwrap(), secrets.clone());
+        (kastell, secrets)
+    }
+
+    fn tokens(expires_at: Option<u64>) -> Tokens {
+        Tokens { access_token: "at-1".into(), refresh_token: Some("rt-1".into()), expires_at }
+    }
+
+    #[tokio::test]
+    async fn adds_a_microsoft_account_with_its_folders() {
+        let (_server, microsoft) = microsoft().await;
+        let (kastell, secrets) = kastell();
+        let email = EmailAddress::parse("ada@outlook.com").unwrap();
+        let account = kastell.finish_microsoft_account(email, &microsoft, tokens(None)).await.unwrap();
+        assert_eq!(account.display_name, "Ada Lovelace");
+        assert_eq!(account.graph_api(), Some(&microsoft.graph));
+        assert_eq!(kastell.accounts().unwrap(), vec![account.clone()]);
+        assert!(secrets.get(account.id, SecretKind::OAuthTokens).unwrap().is_some());
+        let mailboxes = kastell.cached_mailboxes(account.id).unwrap();
+        assert_eq!(mailboxes[0].role, Some(MailboxRole::Inbox));
+        assert!(kastell.capabilities(&account).await.unwrap().vacation);
+    }
+
+    #[tokio::test]
+    async fn a_refused_sign_in_saves_nothing() {
+        let server = MockServer::start().await;
+        Mock::given(method("GET")).and(path("/v1.0/me")).respond_with(ResponseTemplate::new(401)).mount(&server).await;
+        let microsoft = MicrosoftOAuth {
+            graph: Url::parse(&format!("{}/v1.0/", server.uri())).unwrap(),
+            ..MicrosoftOAuth::new("a")
+        };
+        let (kastell, _) = kastell();
+        let email = EmailAddress::parse("ada@outlook.com").unwrap();
+        let result = kastell.finish_microsoft_account(email, &microsoft, tokens(None)).await;
+        assert!(matches!(result, Err(Error::Unauthorized)));
+        assert!(kastell.accounts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn admin_consent_errors_carry_the_admin_page() {
+        let microsoft = MicrosoftOAuth::new("app-1");
+        let error = sign_in_error(&microsoft, Error::OAuth("access_denied: AADSTS90094: admin needed".into()));
+        let Error::AdminConsentRequired { url } = error else { panic!("admin consent expected") };
+        assert!(url.contains("adminconsent") && url.contains("app-1"));
+        assert!(matches!(sign_in_error(&microsoft, Error::Unauthorized), Error::Unauthorized));
+    }
+
+    #[tokio::test]
+    async fn calendars_contacts_and_vacation_sync_over_graph() {
+        let (server, microsoft) = microsoft().await;
+        // The token ran out: it is refreshed once, for all requests.
+        Mock::given(method("POST"))
+            .and(path("/common/oauth2/v2.0/token"))
+            .and(body_string_contains("refresh_token=rt-1"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "access_token": "at-2", "refresh_token": "rt-2", "expires_in": 3600
+            })))
+            .expect(1)
+            .mount(&server)
+            .await;
+        let base = server.uri();
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/calendars"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": [
+                {"id": "cal-1", "name": "Kalender", "hexColor": "#336699", "isDefaultCalendar": true, "canEdit": true}
+            ]})))
+            .mount(&server)
+            .await;
+        let calendar_base = base.clone();
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/calendars/cal-1/calendarView/delta"))
+            .respond_with(move |request: &Request| {
+                assert_eq!(request.headers["authorization"], "Bearer at-2");
+                if request.url.query().is_some_and(|q| q.contains("deltatoken")) {
+                    return ResponseTemplate::new(200).set_body_json(json!({
+                        "value": [{"id": "ev-1", "@removed": {"reason": "deleted"}}],
+                        "@odata.deltaLink": format!("{calendar_base}/v1.0/me/calendars/cal-1/calendarView/delta?$deltatoken=2"),
+                    }));
+                }
+                assert!(request.url.query().unwrap().contains("startDateTime"));
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "value": [{
+                        "id": "ev-1", "subject": "Planung", "isAllDay": false, "type": "singleInstance",
+                        "start": {"dateTime": "2026-12-21T09:00:00.0000000", "timeZone": "UTC"},
+                        "end": {"dateTime": "2026-12-21T10:00:00.0000000", "timeZone": "UTC"}
+                    }],
+                    "@odata.deltaLink": format!("{calendar_base}/v1.0/me/calendars/cal-1/calendarView/delta?$deltatoken=1"),
+                }))
+            })
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/contactFolders"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": []})))
+            .mount(&server)
+            .await;
+        let contacts_base = base.clone();
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/contacts/delta"))
+            .respond_with(move |_: &Request| {
+                ResponseTemplate::new(200).set_body_json(json!({
+                    "value": [{"id": "c-1", "givenName": "Bea", "surname": "Beispiel",
+                               "emailAddresses": [{"address": "bea@example.org"}]}],
+                    "@odata.deltaLink": format!("{contacts_base}/v1.0/me/contacts/delta?$deltatoken=1"),
+                }))
+            })
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/mailboxSettings/automaticRepliesSetting"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "status": "alwaysEnabled", "internalReplyMessage": "Bin weg."
+            })))
+            .mount(&server)
+            .await;
+        Mock::given(method("PATCH"))
+            .and(path("/v1.0/me/mailboxSettings"))
+            .and(body_string_contains("\"status\":\"disabled\""))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({})))
+            .expect(1)
+            .mount(&server)
+            .await;
+
+        let (kastell, secrets) = kastell();
+        let email = EmailAddress::parse("ada@outlook.com").unwrap();
+        let account = kastell.finish_microsoft_account(email, &microsoft, tokens(None)).await.unwrap();
+        let expired = serde_json::to_string(&tokens(Some(1))).unwrap();
+        secrets.set(account.id, SecretKind::OAuthTokens, &expired).unwrap();
+        kastell.forget_connections(account.id);
+
+        assert!(kastell.sync_calendars(&account).await.unwrap());
+        let events = kastell.store().events(account.id).unwrap();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].title(), "Planung");
+        assert_eq!(kastell.store().calendars(account.id).unwrap()[0].color.as_deref(), Some("#336699"));
+        // The next round follows the delta link: the event was deleted.
+        assert!(kastell.sync_calendars(&account).await.unwrap());
+        assert!(kastell.store().events(account.id).unwrap().is_empty());
+
+        assert!(kastell.sync_contacts(&account).await.unwrap());
+        let contacts = kastell.store().contacts(account.id).unwrap();
+        assert_eq!(contacts[0].name_parts(), ("Bea".to_owned(), "Beispiel".to_owned()));
+
+        let vacation = kastell.vacation(&account).await.unwrap();
+        assert!(vacation.is_enabled);
+        assert_eq!(vacation.text_body.as_deref(), Some("Bin weg."));
+        kastell.save_vacation(&account, &Vacation { is_enabled: false, ..vacation }).await.unwrap();
+        assert!(kastell.filters(&account).await.is_err(), "no inbox rules over Graph yet");
+
+        let stored: Tokens =
+            serde_json::from_str(&secrets.get(account.id, SecretKind::OAuthTokens).unwrap().unwrap()).unwrap();
+        assert_eq!(stored.refresh_token.as_deref(), Some("rt-2"));
+    }
+}

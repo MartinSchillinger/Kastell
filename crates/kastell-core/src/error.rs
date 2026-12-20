@@ -80,6 +80,15 @@ pub enum Error {
     #[error("there is already a file named {name} here")]
     FileExists { name: String, existing_id: String },
 
+    /// Microsoft Graph refused a request.
+    #[error("Microsoft Graph error {code}: {message}")]
+    Graph { code: String, message: String },
+
+    /// The organisation of a Microsoft account lets only its admins allow
+    /// apps. `url` is the page where an admin does that for Kastell.
+    #[error("an administrator of the organisation must allow Kastell first: {url}")]
+    AdminConsentRequired { url: String },
+
     /// Passwords and tokens only go over encrypted connections.
     #[error("refusing to send credentials over an unencrypted connection to {0}")]
     Insecure(String),

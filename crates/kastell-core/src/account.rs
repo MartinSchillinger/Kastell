@@ -143,6 +143,12 @@ pub enum Server {
     /// No mail: only calendars over CalDAV and/or address books over
     /// CardDAV, such as Nextcloud's or a second calendar server.
     Dav(DavServers),
+    /// Microsoft 365, Exchange Online and Outlook.com over Microsoft Graph:
+    /// mail, calendars, contacts and the vacation reply with one sign-in.
+    Graph {
+        /// The Graph API root, `https://graph.microsoft.com/v1.0/`.
+        api: Url,
+    },
 }
 
 /// The servers of an account without mail. At least one is set.
@@ -167,6 +173,7 @@ impl Server {
             Self::Dav(servers) => {
                 servers.calendars.as_ref().or(servers.contacts.as_ref()).and_then(Url::host_str).unwrap_or_default()
             }
+            Self::Graph { api } => api.host_str().unwrap_or_default(),
         }
     }
 
@@ -176,6 +183,7 @@ impl Server {
             Self::Jmap { .. } => "JMAP",
             Self::Imap(_) => "IMAP + SMTP",
             Self::Dav(_) => "CalDAV / CardDAV",
+            Self::Graph { .. } => "Microsoft Graph",
         }
     }
 }
@@ -443,6 +451,14 @@ impl Account {
         }
     }
 
+    /// The Graph API root, for Microsoft accounts.
+    pub fn graph_api(&self) -> Option<&Url> {
+        match &self.server {
+            Server::Graph { api } => Some(api),
+            _ => None,
+        }
+    }
+
     /// Whether the account has mail (all but calendar and contact accounts).
     pub fn has_mail(&self) -> bool {
         !matches!(self.server, Server::Dav(_))
@@ -484,6 +500,16 @@ impl Account {
             Server::Dav(servers) => Features {
                 calendars: servers.calendars.is_some(),
                 contacts: servers.contacts.is_some(),
+                ..Features::default()
+            },
+            // Graph searches the whole mailbox on the server; rules
+            // (messageRules) come later.
+            Server::Graph { .. } => Features {
+                mail: true,
+                calendars: true,
+                contacts: true,
+                vacation: true,
+                server_search: true,
                 ..Features::default()
             },
         }
@@ -628,6 +654,26 @@ mod tests {
         assert_eq!(calendars.server.host(), "cloud.example.org");
         let back: Account = serde_json::from_str(&serde_json::to_string(&calendars).unwrap()).unwrap();
         assert_eq!(back, calendars);
+
+        let microsoft = Account::new(
+            EmailAddress::parse("martin@outlook.com").unwrap(),
+            Server::Graph { api: Url::parse("https://graph.microsoft.com/v1.0/").unwrap() },
+            AuthMethod::OAuth {
+                client_id: "id".into(),
+                token_endpoint: Url::parse("https://login.microsoftonline.com/common/oauth2/v2.0/token").unwrap(),
+                revocation_endpoint: None,
+                client_secret: None,
+            },
+        );
+        assert_eq!(
+            microsoft.features(),
+            Features { vacation: true, server_search: true, ..mail },
+            "no filter rules over Graph yet"
+        );
+        assert_eq!(microsoft.server.host(), "graph.microsoft.com");
+        assert_eq!(microsoft.server.protocol_name(), "Microsoft Graph");
+        let back: Account = serde_json::from_str(&serde_json::to_string(&microsoft).unwrap()).unwrap();
+        assert_eq!(back, microsoft);
     }
 
     #[test]
