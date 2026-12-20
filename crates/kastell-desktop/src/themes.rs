@@ -25,9 +25,11 @@ use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeSet, try_pa
 use gpui_kit::{App, Global, Hsla, SharedString};
 use serde_json::{Map, Value};
 
-/// The built-in themes: Kastell's own pair first, then the IDE classics.
+/// The built-in themes: Kastell's own pair first, then the Stalwart pair in
+/// the colors of stalw.art, then the IDE classics.
 static BUILT_IN: &[(&str, &str)] = &[
     ("kastell", include_str!("../assets/kastell-theme.json")),
+    ("stalwart", include_str!("../assets/themes/stalwart.json")),
     ("one-dark-pro", include_str!("../assets/themes/one-dark-pro.json")),
     ("monokai", include_str!("../assets/themes/monokai.json")),
     ("dracula", include_str!("../assets/themes/dracula.json")),
@@ -634,13 +636,24 @@ mod tests {
     fn every_built_in_theme_parses_and_has_a_preview() {
         let library = ThemeLibrary::built_in();
         let names: Vec<_> = library.themes().iter().map(|t| t.name().to_string()).collect();
-        for expected in ["Kastell Light", "Kastell Dark", "Monokai", "One Dark Pro", "Dracula", "Nord", "GitHub Light"]
-        {
+        for expected in [
+            "Kastell Light",
+            "Kastell Dark",
+            "Stalwart Light",
+            "Stalwart Dark",
+            "Monokai",
+            "One Dark Pro",
+            "Dracula",
+            "Nord",
+            "GitHub Light",
+        ] {
             assert!(names.contains(&expected.to_owned()), "{expected} missing from {names:?}");
         }
         assert!(library.themes().iter().all(|t| t.built_in));
         assert_eq!(library.active(ThemeMode::Light).id, DEFAULT_LIGHT);
         assert_eq!(library.active(ThemeMode::Dark).id, DEFAULT_DARK);
+        assert!(!library.get("stalwart-light").unwrap().mode().is_dark());
+        assert!(library.get("stalwart-dark").unwrap().mode().is_dark());
         let monokai = library.get("monokai").unwrap();
         assert!(monokai.mode().is_dark());
         assert_eq!(monokai.preview.background, try_parse_color("#272822").unwrap());
