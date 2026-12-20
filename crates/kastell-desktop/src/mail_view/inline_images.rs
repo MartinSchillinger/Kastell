@@ -12,7 +12,7 @@ use gpui_kit::Context;
 use kastell_core::html::{content_id, data_url, inline_image_parts};
 
 use super::MailView;
-use crate::state::AppState;
+use crate::state::CoreTask;
 
 impl MailView {
     /// Downloads the embedded images of the open conversation in the background.
@@ -33,33 +33,28 @@ impl MailView {
             return;
         }
         let thread_id = thread.thread_id.clone();
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move {
-            let mut images = Vec::new();
-            for (cid, blob, media_type, name) in parts {
-                match core.download_attachment(&account, &blob, &media_type, &name).await {
-                    Ok(bytes) => images.push((cid, data_url(&media_type, &bytes))),
-                    // The image stays a placeholder; the part is still an attachment.
-                    Err(error) => tracing::warn!(%error, "could not load an embedded image"),
+        cx.core_task(
+            move |core| async move {
+                let mut images = Vec::new();
+                for (cid, blob, media_type, name) in parts {
+                    match core.download_attachment(&account, &blob, &media_type, &name).await {
+                        Ok(bytes) => images.push((cid, data_url(&media_type, &bytes))),
+                        // The image stays a placeholder; the part is still an attachment.
+                        Err(error) => tracing::warn!(%error, "could not load an embedded image"),
+                    }
                 }
-            }
-            images
-        });
-        cx.spawn(async move |this, cx| {
-            let images = task.await;
-            this.update(cx, |this, cx| {
+                images
+            },
+            move |this, images, cx| {
                 let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) else { return };
                 if images.is_empty() {
                     return;
                 }
                 Arc::make_mut(&mut thread.inline_images).extend(images);
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// How many embedded images of the open conversation are loaded.

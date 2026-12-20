@@ -20,7 +20,7 @@ use kastell_core::mail_settings::ProviderHint;
 use crate::a11y::Pressable;
 use crate::flow::{AccountKind, AddAccountFlow, FlowError, ServerFields, Step};
 use crate::i18n::{t, t_args};
-use crate::state::AppState;
+use crate::state::{AppState, CoreTask};
 use crate::toast;
 
 /// Events for the window that shows the dialog.
@@ -290,22 +290,17 @@ impl AddAccountView {
     fn start_summary(&mut self, account: &Account, window: &mut Window, cx: &mut Context<Self>) {
         Self::set_input(&self.account_name, account.display_name.clone(), window, cx);
         self.poll_minutes = account.sync.poll_minutes;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = account.clone();
-        let task = state.run(async move { core.capabilities(&account).await });
-        cx.spawn(async move |this, cx| {
-            let capabilities = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.capabilities(&account).await },
+            move |this, capabilities, cx| {
                 match capabilities {
                     Ok(capabilities) => this.capabilities = Some(capabilities),
                     Err(error) => tracing::warn!(%error, "could not ask the new account what it can do"),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// Signs in to Google for the calendars and contacts of a new Gmail account.

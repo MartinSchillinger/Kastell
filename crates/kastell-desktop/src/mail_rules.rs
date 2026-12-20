@@ -21,7 +21,7 @@ use kastell_core::model::{Mailbox, Rule, RuleField, RuleMailbox, Vacation};
 use crate::account_settings::settings_card;
 use crate::calendar_view::{format_date, parse_date};
 use crate::i18n::{I18n, t, t_args};
-use crate::state::AppState;
+use crate::state::{AppState, CoreTask};
 use crate::toast;
 
 /// Where a page stands with the server.
@@ -116,13 +116,11 @@ impl VacationView {
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.vacation(&account).await });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            this.update_in(cx, |this, window, cx| {
+        cx.core_task_in(
+            window,
+            move |core| async move { core.vacation(&account).await },
+            move |this, result, window, cx| {
                 match result {
                     Ok(vacation) => this.show(&vacation, window, cx),
                     Err(Error::MissingCapability(_)) => this.status = Status::Unsupported,
@@ -132,10 +130,8 @@ impl VacationView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     fn show(&mut self, vacation: &Vacation, window: &mut Window, cx: &mut Context<Self>) {
@@ -208,13 +204,10 @@ impl VacationView {
         };
         self.status = Status::Saving;
         self.error = None;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.save_vacation(&account, &vacation).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.save_vacation(&account, &vacation).await },
+            move |this, result, cx| {
                 match result {
                     Ok(()) => {
                         this.status = Status::Saved;
@@ -226,10 +219,8 @@ impl VacationView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 }
@@ -356,13 +347,11 @@ impl FiltersView {
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.filters(&account).await });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            this.update_in(cx, |this, window, cx| {
+        cx.core_task_in(
+            window,
+            move |core| async move { core.filters(&account).await },
+            move |this, result, window, cx| {
                 match result {
                     Ok(filters) => {
                         this.rows = filters.rules.iter().map(|rule| this.row(rule, window, cx)).collect();
@@ -376,10 +365,8 @@ impl FiltersView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     fn row(&self, rule: &Rule, window: &mut Window, cx: &mut Context<Self>) -> RuleRow {
@@ -491,13 +478,10 @@ impl FiltersView {
         };
         self.status = Status::Saving;
         self.error = None;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.save_filters(&account, &rules).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.save_filters(&account, &rules).await },
+            move |this, result, cx| {
                 match result {
                     Ok(()) => {
                         this.status = Status::Saved;
@@ -510,10 +494,8 @@ impl FiltersView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 

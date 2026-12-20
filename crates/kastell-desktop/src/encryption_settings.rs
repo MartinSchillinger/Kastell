@@ -24,7 +24,7 @@ use kastell_core::service::StorageKey;
 use crate::account_settings::settings_card;
 use crate::i18n::{t, t_args};
 use crate::reader::format_fingerprint;
-use crate::state::AppState;
+use crate::state::{AppState, CoreTask};
 
 /// What the page reports after an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,13 +98,10 @@ impl EncryptionView {
 
     /// Asks the server whether it stores the account's mail encrypted.
     fn load_storage(&mut self, cx: &mut Context<Self>) {
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.storage_encryption(&account).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.storage_encryption(&account).await },
+            move |this, result, cx| {
                 this.storage_busy = false;
                 match result {
                     Ok(storage) => this.storage = Some(storage),
@@ -114,10 +111,8 @@ impl EncryptionView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     /// Lets the server encrypt stored mail with the own key, after a
@@ -150,18 +145,15 @@ impl EncryptionView {
         }
         self.storage_busy = true;
         self.notice = None;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move {
-            match key {
-                Some(key) => core.enable_storage_encryption(&account, key).await,
-                None => core.disable_storage_encryption(&account).await,
-            }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move {
+                match key {
+                    Some(key) => core.enable_storage_encryption(&account, key).await,
+                    None => core.disable_storage_encryption(&account).await,
+                }
+            },
+            move |this, result, cx| {
                 let done = if key.is_some() { "storage-enabled" } else { "storage-disabled" };
                 if let Err(error) = &result {
                     this.storage_busy = false;
@@ -171,10 +163,8 @@ impl EncryptionView {
                     this.load_storage(cx);
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 
@@ -298,19 +288,14 @@ impl EncryptionView {
         }
         self.busy = true;
         self.notice = None;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.create_openpgp_key(&account) });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.create_openpgp_key(&account) },
+            move |this, result, cx| {
                 let result = result.map(|_| t(cx, "crypto-key-created"));
                 this.finish(result, cx);
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 

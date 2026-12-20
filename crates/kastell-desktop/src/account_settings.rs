@@ -24,7 +24,7 @@ use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
 use crate::mail_rules::{FiltersView, VacationView};
 use crate::security_settings::{AccountChanged, SecurityView};
-use crate::state::AppState;
+use crate::state::{AppState, CoreTask};
 use crate::toast;
 
 #[derive(Debug, Clone)]
@@ -494,13 +494,11 @@ impl AccountSettingsView {
     }
 
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.identities(&account).await });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            this.update_in(cx, |this, window, cx| {
+        cx.core_task_in(
+            window,
+            move |core| async move { core.identities(&account).await },
+            move |this, result, window, cx| {
                 this.loading = false;
                 match result {
                     Ok(identities) => {
@@ -509,10 +507,8 @@ impl AccountSettingsView {
                     Err(error) => this.error = Some(toast::load_failed(&error, cx)),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 
     pub fn storage_encryption(&self) -> Option<&StorageEncryption> {
@@ -636,13 +632,10 @@ impl AccountSettingsView {
         identity.text_signature = Some(signature);
         row.busy = true;
         row.saved = false;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.save_identity(&account, &identity).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.save_identity(&account, &identity).await },
+            move |this, result, cx| {
                 if let Some(row) = this.rows.get_mut(index) {
                     row.busy = false;
                     match result {
@@ -656,10 +649,8 @@ impl AccountSettingsView {
                     }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
         cx.notify();
     }
 
@@ -710,30 +701,25 @@ impl AccountSettingsView {
         let Some(row) = self.rows.get_mut(index) else { return };
         row.busy = true;
         let id = row.identity.id.clone();
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run({
+        let work = {
             let id = id.clone();
-            async move { core.delete_identity(&account, &id).await }
-        });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(()) => this.rows.retain(|r| r.identity.id != id),
-                    Err(error) => {
-                        if let Some(row) = this.rows.iter_mut().find(|r| r.identity.id == id) {
-                            row.busy = false;
-                        }
-                        toast::failed("error-generic", &error, cx);
+            move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
+                core.delete_identity(&account, &id).await
+            }
+        };
+        cx.core_task(work, move |this, result, cx| {
+            match result {
+                Ok(()) => this.rows.retain(|r| r.identity.id != id),
+                Err(error) => {
+                    if let Some(row) = this.rows.iter_mut().find(|r| r.identity.id == id) {
+                        row.busy = false;
                     }
+                    toast::failed("error-generic", &error, cx);
                 }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            }
+            cx.notify();
+        });
         cx.notify();
     }
 

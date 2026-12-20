@@ -1,6 +1,7 @@
 //! What can be done with conversations: move, delete, junk, flags.
 
 use super::*;
+use crate::state::CoreTask;
 
 impl MailView {
     pub(super) fn mailbox_with_role(&self, role: MailboxRole) -> Option<&Mailbox> {
@@ -149,14 +150,11 @@ impl MailView {
         value: bool,
         cx: &mut Context<Self>,
     ) {
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
         let ids = thread_ids.clone();
-        let task = state.run(async move { core.set_threads_keyword(&account, &ids, keyword, value).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.set_threads_keyword(&account, &ids, keyword, value).await },
+            move |this, result, cx| {
                 match result {
                     Ok(changed) => {
                         let apply = |email: &mut Email| {
@@ -182,9 +180,7 @@ impl MailView {
                     Err(error) => toast::core_error("set keyword", &error, cx),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
     }
 }

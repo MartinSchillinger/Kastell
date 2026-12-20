@@ -4,7 +4,7 @@ use super::*;
 
 impl Kastell {
     pub fn cached_mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>> {
-        self.store().mailboxes(account)
+        self.reads().mailboxes(account)
     }
 
     /// Fetches the mailboxes from the server and updates the cache.
@@ -19,16 +19,15 @@ impl Kastell {
 
     /// The cached conversations of a mailbox, for instant display.
     pub fn cached_listing(&self, account: AccountId, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
-        self.store().listing(account, mailbox_id, limit)
+        self.reads().listing(account, mailbox_id, limit)
     }
 
     /// Fetches the newest conversations of a mailbox and updates the cache.
     pub async fn sync_listing(&self, account: &Account, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
         let options = crate::list_view::ListOptions::default();
         let page = self.mail(account).await?.list(mailbox_id, &options, limit).await?;
-        let store = self.store();
-        store.save_page(account.id, mailbox_id, &page)?;
-        store.listing(account.id, mailbox_id, limit)
+        self.write_large(|store| store.save_page(account.id, mailbox_id, &page))?;
+        self.reads().listing(account.id, mailbox_id, limit)
     }
 
     /// Creates a folder, at the top or inside another one, and returns the
@@ -111,7 +110,7 @@ impl Kastell {
             return self.sync_listing(account, mailbox_id, limit).await;
         }
         let page = self.mail(account).await?.list(mailbox_id, &options, limit).await?;
-        self.store().save_emails(account.id, &page.emails, false)?;
+        self.write_large(|store| store.save_emails(account.id, &page.emails, false))?;
         Ok(page
             .emails
             .into_iter()
@@ -127,7 +126,7 @@ impl Kastell {
     /// while [`Self::open_thread`] asks the server. Empty if any message of
     /// it is only known by its summary.
     pub fn cached_thread(&self, account: AccountId, thread_id: &str) -> Result<Vec<Email>> {
-        self.store().thread(account, thread_id)
+        self.reads().thread(account, thread_id)
     }
 
     /// The next page of a mailbox listing, from `position` on, for a list
@@ -141,12 +140,13 @@ impl Kastell {
         limit: usize,
     ) -> Result<Vec<ListingEntry>> {
         let page = self.mail(account).await?.list_from(mailbox_id, &options, position, limit).await?;
-        let store = self.store();
-        if options.is_default() {
-            store.save_page(account.id, mailbox_id, &page)?;
-        } else {
-            store.save_emails(account.id, &page.emails, false)?;
-        }
+        self.write_large(|store| {
+            if options.is_default() {
+                store.save_page(account.id, mailbox_id, &page)
+            } else {
+                store.save_emails(account.id, &page.emails, false)
+            }
+        })?;
         Ok(page
             .emails
             .into_iter()
@@ -167,12 +167,12 @@ impl Kastell {
         };
         match fetched {
             Ok(emails) => {
-                self.store().save_emails(account.id, &emails, true)?;
+                self.write_large(|store| store.save_emails(account.id, &emails, true))?;
                 self.learn_autocrypt(&emails);
                 Ok(emails)
             }
             Err(error) => {
-                let cached = self.store().thread(account.id, thread_id)?;
+                let cached = self.reads().thread(account.id, thread_id)?;
                 if cached.is_empty() { Err(error) } else { Ok(cached) }
             }
         }
@@ -201,7 +201,7 @@ impl Kastell {
     pub async fn identities(&self, account: &Account) -> Result<Vec<Identity>> {
         if let Some(shared) = &account.shared {
             // Mail from someone else's folders is written as the user.
-            let parent = self.store().account(shared.parent)?.ok_or(Error::Unauthorized)?;
+            let parent = self.reads().account(shared.parent)?.ok_or(Error::Unauthorized)?;
             return Box::pin(self.identities(&parent)).await;
         }
         if account.features().server_identities {
@@ -313,8 +313,8 @@ impl Kastell {
     pub fn search_local(&self, account: AccountId, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
         let query = crate::search::Query::parse(text);
         // Several messages of one conversation may match; ask for more rows.
-        let hits = self.store().search_emails(&query, Some(&[account]), limit.saturating_mul(4))?;
-        let store = self.store();
+        let store = self.reads();
+        let hits = store.search_emails(&query, Some(&[account]), limit.saturating_mul(4))?;
         let mut entries: Vec<ListingEntry> = Vec::new();
         for hit in hits {
             if entries.len() == limit {
@@ -353,7 +353,7 @@ impl Kastell {
                 return Ok(local);
             }
         };
-        self.store().save_emails(account.id, &page.emails, false)?;
+        self.write_large(|store| store.save_emails(account.id, &page.emails, false))?;
         for email in page.emails {
             let thread_size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
             entries.push(ListingEntry { email, thread_size });
@@ -365,10 +365,11 @@ impl Kastell {
         if !local_only.is_empty() {
             let ids: Vec<String> = local_only.iter().map(|e| e.email.id.clone()).collect();
             let present = self.mail(account).await?.emails_with_bodies(&ids).await?;
-            let store = self.store();
-            store.save_emails(account.id, &present, true)?;
             let gone: Vec<String> = ids.into_iter().filter(|id| !present.iter().any(|e| &e.id == id)).collect();
-            store.delete_emails(account.id, &gone)?;
+            self.write_large(|store| {
+                store.save_emails(account.id, &present, true)?;
+                store.delete_emails(account.id, &gone)
+            })?;
             entries.extend(local_only.into_iter().filter(|e| !gone.contains(&e.email.id)));
         }
         entries.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
@@ -405,15 +406,16 @@ impl Kastell {
                 let (whole, partial): (Vec<_>, Vec<_>) = fetched.into_iter().partition(|(_, whole)| *whole);
                 let whole: Vec<Email> = whole.into_iter().map(|(email, _)| email).collect();
                 let partial: Vec<Email> = partial.into_iter().map(|(email, _)| email).collect();
-                let store = self.store();
-                store.save_emails(account.id, &whole, true)?;
-                store.save_indexed_emails(account.id, &partial)?;
                 let emails: Vec<&Email> = whole.iter().chain(&partial).collect();
                 // Messages gone from the server do not come back: forget them,
                 // or they would be asked for again and again.
                 let missing: Vec<String> =
                     ids.iter().filter(|id| !emails.iter().any(|e| &e.id == *id)).cloned().collect();
-                store.delete_emails(account.id, &missing)?;
+                self.write_large(|store| {
+                    store.save_emails(account.id, &whole, true)?;
+                    store.save_indexed_emails(account.id, &partial)?;
+                    store.delete_emails(account.id, &missing)
+                })?;
                 done += ids.len();
             }
             Ok(done)
@@ -429,7 +431,7 @@ impl Kastell {
     pub fn search_elsewhere(&self, except: AccountId, text: &str) -> Result<Vec<(AccountId, usize)>> {
         let query = crate::search::Query::parse(text);
         let others: Vec<AccountId> = self.accounts()?.into_iter().map(|a| a.id).filter(|id| *id != except).collect();
-        let hits = self.store().search_emails(&query, Some(&others), 5000)?;
+        let hits = self.reads().search_emails(&query, Some(&others), 5000)?;
         let mut threads: BTreeMap<AccountId, std::collections::BTreeSet<String>> = BTreeMap::new();
         for hit in hits {
             threads.entry(hit.account).or_default().insert(hit.email.thread_id);
@@ -533,10 +535,11 @@ impl Kastell {
                 self.store().set_sync_state(account.id, "Email", None)?;
                 return Box::pin(self.sync_changes_now(account)).await;
             };
-            let store = self.store();
-            store.save_emails(account.id, &changes.changed, false)?;
-            store.delete_emails(account.id, &changes.destroyed)?;
-            store.set_sync_state(account.id, "Email", Some(&changes.new_state))?;
+            self.write_large(|store| {
+                store.save_emails(account.id, &changes.changed, false)?;
+                store.delete_emails(account.id, &changes.destroyed)?;
+                store.set_sync_state(account.id, "Email", Some(&changes.new_state))
+            })?;
             outcome.created.extend(changes.changed.iter().filter(|e| changes.created.contains(&e.id)).cloned());
             outcome.changed.extend(changes.changed.into_iter().map(|e| e.id));
             outcome.destroyed.extend(changes.destroyed);
