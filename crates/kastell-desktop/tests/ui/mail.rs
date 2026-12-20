@@ -1792,3 +1792,183 @@ fn shows_a_placeholder_while_a_conversation_loads(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// The context menu of a message copies its text, shows its source and
+/// opens it in the browser; "Details" in the header lists every header
+/// field.
+#[gpui_kit::test]
+fn message_menu_details_and_source(cx: &mut TestAppContext) {
+    use kastell_desktop::mail_view::{SourceState, SourceTab};
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let (account, tag) = (account.clone(), tag.clone());
+        async move {
+            let inbox = core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.clone(): true},
+                "from": [{"name": "Ada", "email": "ada@kastell.test"}],
+                "subject": format!("Quelle {tag}"),
+                "header:X-Kastell-Probe:asText": format!("probe-{tag}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/html", "partId": "1"},
+                "bodyValues": {"1": {"value": format!("<p style=\"color:#123456\">Hallo {tag}</p>")}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            inbox
+        }
+    }));
+    let (window, main) = open_main_window_with(cx, state);
+    let subject = format!("Quelle {tag}");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    let thread = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            let found = view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject.as_str()));
+            if let Some(entry) = found {
+                *thread.borrow_mut() = entry.email.thread_id.clone();
+            }
+            found.is_some()
+        })
+    });
+    let thread = thread.into_inner();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("thread-{thread}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+
+    // "Details" lists the metadata and, once loaded, every header field.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let toggle = window.find("details-toggle-0");
+        assert_eq!(toggle.label(), Some("Details"));
+        assert_eq!(toggle.expanded(), Some(false));
+        assert!(window.try_find("details-0").is_none());
+        window.click("details-toggle-0", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("details-0").label(), Some("Details der Nachricht"));
+        assert_eq!(window.find("details-toggle-0").label(), Some("Details ausblenden"));
+        assert_eq!(window.find("details-toggle-0").expanded(), Some(true));
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| matches!(mail_view(&main, cx).read(cx).source(0), Some(SourceState::Loaded(_))))
+    });
+    cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        let Some(SourceState::Loaded(source)) = view.source(0) else { unreachable!() };
+        assert_eq!(source.header("X-Kastell-Probe").next(), Some(format!("probe-{tag}").as_str()));
+        assert!(source.html.as_deref().is_some_and(|h| h.contains("color:#123456")), "{:?}", source.html);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let from = window.find("details-0-reader-from");
+        assert_eq!(from.label(), Some("Von: Ada <ada@kastell.test>"));
+        let probe = format!("X-Kastell-Probe: probe-{tag}");
+        assert!(window.within("details-0").try_find_by_label(&probe).is_some(), "every header field is listed");
+    })
+    .unwrap();
+
+    // The menu: nothing selected yet, so "Copy" waits for "Select all".
+    let open_menu = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click("message-0", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let click_item = |cx: &mut TestAppContext, label: &str| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let item = window.within("popup-menu").find_by_label(label);
+            window.click(item.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    open_menu(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("popup-menu").label(), Some("Aktionen für die Nachricht"));
+        let menu = window.within("popup-menu");
+        assert_eq!(menu.find_by_label("Kopieren").disabled(), Some(true));
+        for label in ["Alles auswählen", "Antworten", "Details ausblenden", "Quelltext anzeigen", "Im Browser öffnen"]
+        {
+            assert!(menu.try_find_by_label(label).is_some(), "{label} is in the menu");
+        }
+    })
+    .unwrap();
+    click_item(cx, "Alles auswählen");
+    open_menu(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_ne!(window.within("popup-menu").find_by_label("Kopieren").disabled(), Some(true));
+    })
+    .unwrap();
+    click_item(cx, "Kopieren");
+    let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    assert_eq!(copied, format!("Hallo {tag}"));
+
+    // Text selected with the mouse copies with Ctrl+C.
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("vorher".into()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("details-toggle-0", cx);
+        window.render_frame(cx);
+        window.render_frame(cx);
+        let bounds = mail_view(&main, cx).read(cx).body(0).unwrap().read(cx).bounds();
+        let from = bounds.origin + gpui_kit::point(px(1.), px(4.));
+        let to = gpui_kit::point(bounds.right() - px(1.), bounds.bottom() - px(2.));
+        window.drag(from, to, cx);
+        window.render_frame(cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-c" } else { "ctrl-c" }, cx);
+    })
+    .unwrap();
+    let copied = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    assert_eq!(copied, format!("Hallo {tag}"));
+
+    // The source: the HTML as written, then the whole message.
+    open_menu(cx);
+    click_item(cx, "Quelltext anzeigen");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("source-dialog").label(), Some(format!("Quelltext: {subject}").as_str()));
+        let view = mail_view(&main, cx).read(cx);
+        let dialog = view.source_dialog().unwrap();
+        assert_eq!(dialog.tab(), SourceTab::Html);
+        assert!(
+            dialog.text(cx).contains(&format!("<p style=\"color:#123456\">Hallo {tag}</p>")),
+            "{}",
+            dialog.text(cx)
+        );
+        window.click("source-tab-raw", cx);
+        window.render_frame(cx);
+        let view = mail_view(&main, cx).read(cx);
+        let text = view.source_dialog().unwrap().text(cx);
+        assert!(text.contains(&format!("X-Kastell-Probe: probe-{tag}")), "{text}");
+        assert!(text.contains(&format!("Subject: {subject}")), "{text}");
+        window.click("source-close", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("source-dialog").is_none());
+    })
+    .unwrap();
+
+    // The browser gets the message as a page of its own, scripts off.
+    open_menu(cx);
+    click_item(cx, "Im Browser öffnen");
+    let page = cx.update(|cx| mail_view(&main, cx).read(cx).last_browser_page().map(std::path::Path::to_path_buf));
+    let page = std::fs::read_to_string(page.expect("a page was written")).unwrap();
+    assert!(page.contains("script-src 'none'"), "{page}");
+    assert!(page.contains(&format!("<title>{subject}</title>")), "{page}");
+    assert!(page.contains("color:#123456"), "the sender's styles stay: {page}");
+}

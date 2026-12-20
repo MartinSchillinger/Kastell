@@ -164,6 +164,38 @@ reader-reply-all = Reply all
 reader-forward = Forward
 reader-edit-draft = Edit draft
 
+message-label = Message from { $sender }
+message-menu = Message actions
+menu-copy = Copy
+menu-select-all = Select all
+menu-source = View source
+menu-browser = Open in browser
+
+details-show = Details
+details-hide = Hide details
+details-title = Message details
+details-reply-to = Reply to
+details-bcc = Bcc
+details-sent = Sent
+details-received = Received
+details-message-id = Message ID
+details-in-reply-to = In reply to
+details-references = References
+details-size = Size
+details-folders = Folders
+details-keywords = Keywords
+details-headers = All header lines
+
+source-title = Source: { $subject }
+source-html = HTML
+source-raw = Original
+source-text = Message source
+source-loading = Loading source …
+source-failed = Could not load the source: { $details }
+source-no-html = This message has no HTML part. "Original" shows the whole message.
+source-truncated = Cut short, the whole message is { $size }.
+dialog-close = Close
+
 compose-title = New message
 compose-from = From
 compose-to = To

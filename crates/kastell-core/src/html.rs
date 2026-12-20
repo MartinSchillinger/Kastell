@@ -181,6 +181,54 @@ pub fn text_to_html(text: &str) -> String {
         .join("\n")
 }
 
+/// A message's HTML as a page of its own for a web browser: the sender's
+/// layout and styles kept, unlike [`sanitize`]. Embedded (`cid:`) images
+/// become `data:` URLs. A Content-Security-Policy at the top keeps scripts,
+/// frames and forms from running and, unless `remote_images` allows them,
+/// anything from loading off the internet.
+pub fn browser_page(html: &str, title: &str, remote_images: RemoteImages, inline: &InlineImages) -> String {
+    let remote = match remote_images {
+        RemoteImages::Allow => " http: https:",
+        RemoteImages::Block => "",
+    };
+    let policy = format!(
+        "default-src 'none'; script-src 'none'; object-src 'none'; frame-src 'none'; form-action 'none'; \
+         base-uri 'none'; img-src data:{remote}; media-src data:{remote}; font-src data:{remote}; \
+         style-src 'unsafe-inline'{remote}"
+    );
+    let title = text_to_html(title).trim_start_matches("<p>").trim_end_matches("</p>").to_owned();
+    format!(
+        "<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"{policy}\">\n\
+         <meta name=\"referrer\" content=\"no-referrer\">\n<title>{title}</title>\n{}",
+        replace_cids(html, inline)
+    )
+}
+
+/// Swaps the `cid:` URLs whose image is known for its `data:` URL.
+fn replace_cids(html: &str, inline: &InlineImages) -> String {
+    if inline.is_empty() {
+        return html.to_owned();
+    }
+    let lower = html.to_ascii_lowercase();
+    let mut out = String::with_capacity(html.len());
+    let mut rest = 0;
+    let mut from = 0;
+    while let Some(found) = lower[from..].find("cid:") {
+        let start = from + found;
+        let end = html[start..]
+            .find(|c: char| c == '"' || c == '\'' || c == ')' || c == '>' || c.is_whitespace())
+            .map_or(html.len(), |e| start + e);
+        if let Some(url) = inline.get(&content_id(&html[start..end])) {
+            out.push_str(&html[rest..start]);
+            out.push_str(url);
+            rest = end;
+        }
+        from = end.max(start + 4);
+    }
+    out.push_str(&html[rest..]);
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -298,5 +346,26 @@ mod tests {
         let html = "<html><head><style>p{color:red}</style><script>alert(1)</script></head>\
             <body><h1>Hello</h1><p>One &amp; <b>two</b></p><div>3&nbsp;&lt;4</div><ul><li>a</li><li>b</li></ul></body></html>";
         assert_eq!(to_text(html), "Hello\nOne & two\n3 <4\na\nb");
+    }
+
+    #[test]
+    fn browser_pages_keep_styles_and_forbid_scripts() {
+        let html = r#"<html><head><style>p{color:red}</style></head><body><p style="margin:0">Hi</p>
+            <img src="cid:Logo@Example"><img src="https://tracker.example/x.gif"></body></html>"#;
+        let inline: InlineImages =
+            Arc::new(HashMap::from([("logo@example".to_owned(), data_url("image/png", b"PNG"))]));
+        let page = browser_page(html, "Grüße & <Hallo>", RemoteImages::Block, &inline);
+        assert!(page.starts_with("<meta charset=\"utf-8\">"));
+        assert!(page.contains("<title>Grüße &amp; &lt;Hallo&gt;</title>"));
+        assert!(page.contains("script-src 'none'"));
+        assert!(page.contains("img-src data:;"), "remote images stay blocked: {page}");
+        assert!(page.contains("<style>p{color:red}</style>"));
+        assert!(page.contains(r#"style="margin:0""#));
+        assert!(page.contains(r#"src="data:image/png;base64,UE5H""#));
+        assert!(page.contains("https://tracker.example/x.gif"), "the policy blocks it, the markup stays");
+
+        let allowed = browser_page(html, "x", RemoteImages::Allow, &InlineImages::default());
+        assert!(allowed.contains("img-src data: http: https:;"));
+        assert!(allowed.contains("cid:Logo@Example"), "unknown cids stay");
     }
 }

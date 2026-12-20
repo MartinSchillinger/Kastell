@@ -38,6 +38,7 @@ pub mod pacc;
 pub mod search;
 pub mod secrets;
 pub mod service;
+pub mod source;
 pub mod store;
 pub mod sync;
 pub mod totp;

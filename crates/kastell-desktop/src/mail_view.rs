@@ -5,7 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::text::TextView;
+use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
@@ -14,7 +14,7 @@ use gpui_kit::{
     ease_in_out, prelude::*, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use kastell_core::account::{Account, AccountId};
 use kastell_core::crypto::pgp_mime::Opened;
@@ -40,8 +40,10 @@ mod bar;
 mod inline_images;
 mod list;
 mod selection;
+mod source;
 mod thread;
 pub use selection::BulkAction;
+pub use source::{SourceDialog, SourceState, SourceTab};
 
 /// How many conversations are loaded per mailbox, and how many more each
 /// time the list is scrolled to its end.
@@ -74,6 +76,11 @@ pub struct OpenThread {
     pub invitations: HashMap<String, Invitation>,
     /// The email whose invitation is being answered.
     pub answering: Option<String>,
+    /// The messages whose header shows all details, by email id.
+    pub details: HashSet<String>,
+    /// The sources of messages (raw message, header fields), by email id,
+    /// as far as asked for.
+    pub sources: HashMap<String, SourceState>,
 }
 
 /// A signed or encrypted message of the open conversation.
@@ -94,6 +101,8 @@ impl OpenThread {
             protected: HashMap::new(),
             invitations: HashMap::new(),
             answering: None,
+            details: HashSet::new(),
+            sources: HashMap::new(),
         }
     }
 
@@ -324,6 +333,10 @@ struct MessageParts {
     protection: Option<AnyElement>,
     invitation: Option<AnyElement>,
     attachments: Option<AnyElement>,
+    /// The rendered body, if the message has one.
+    body: Option<Entity<TextViewState>>,
+    /// All details of the message, when the header shows them.
+    details: Option<AnyElement>,
 }
 
 fn attachment_file_name(part: &kastell_core::model::BodyPart) -> String {
@@ -421,6 +434,11 @@ pub struct MailView {
     hovered_row: Option<String>,
     /// The row the mouse just left: its time fades back in.
     left_row: Option<String>,
+    /// The rendered bodies of the open conversation, by email id.
+    bodies: HashMap<String, Entity<TextViewState>>,
+    /// The source of a message, shown over the mail view.
+    source_dialog: Option<SourceDialog>,
+    last_browser_page: Option<std::path::PathBuf>,
     _search_subscription: Subscription,
 }
 
@@ -471,6 +489,9 @@ impl MailView {
             pending_reply: None,
             hovered_row: None,
             left_row: None,
+            bodies: HashMap::new(),
+            source_dialog: None,
+            last_browser_page: None,
             _search_subscription: subscription,
         };
         this.refresh(cx);
@@ -1158,8 +1179,10 @@ impl Render for MailView {
                 .text_color(danger)
                 .child(text)
         });
+        let source = self.render_source_dialog(window, cx);
         div()
             .size_full()
+            .relative()
             .flex()
             .child(crate::layout::resizable(
                 div()
@@ -1194,6 +1217,7 @@ impl Render for MailView {
                     .when(!self.reader_has_toolbar(), |el| el.child(self.render_reader_bar(cx)))
                     .child(div().flex_1().min_h_0().child(self.render_reader(cx))),
             )
+            .children(source)
     }
 }
 

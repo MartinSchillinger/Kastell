@@ -28,6 +28,18 @@ pub fn long_date(received_at: &str, language: &str, tz: &TimeZone) -> String {
     }
 }
 
+/// A date and time to the second with its offset, for the details of a
+/// message.
+pub fn full_date(date: &str, language: &str, tz: &TimeZone) -> String {
+    let Ok(timestamp) = date.parse::<Timestamp>() else { return date.to_owned() };
+    let local = timestamp.to_zoned_datetime(tz.clone());
+    if language == "de" {
+        local.strftime("%d.%m.%Y, %H:%M:%S (UTC%:z)").to_string()
+    } else {
+        local.strftime("%Y-%m-%d %H:%M:%S (UTC%:z)").to_string()
+    }
+}
+
 /// A file size such as "4,2 MB" (German) or "4.2 MB" (English), in powers of
 /// 1000 like the file managers of all three platforms but Windows.
 pub fn file_size(bytes: u64, language: &str) -> String {
@@ -96,5 +108,13 @@ mod tests {
         ];
         assert_eq!(address_list(Some(&list)), "Ada <ada@example.org>, bob@example.org");
         assert_eq!(address_list(None), "");
+    }
+
+    #[test]
+    fn full_dates_show_seconds_and_offset() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        assert_eq!(full_date("2026-12-16T08:30:05Z", "de", &berlin), "16.12.2026, 09:30:05 (UTC+01:00)");
+        assert_eq!(full_date("2026-07-01T08:30:05+02:00", "en", &TimeZone::UTC), "2026-07-01 06:30:05 (UTC+00:00)");
+        assert_eq!(full_date("gestern", "de", &berlin), "gestern");
     }
 }

@@ -149,6 +149,8 @@ mod tests {
         ("value", "v"),
         ("names", "Monokai"),
         ("answer", "ja"),
+        ("size", "4 MB"),
+        ("sender", "Ada"),
     ];
 
     #[test]

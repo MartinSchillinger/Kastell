@@ -164,6 +164,38 @@ reader-reply-all = Allen antworten
 reader-forward = Weiterleiten
 reader-edit-draft = Entwurf bearbeiten
 
+message-label = Nachricht von { $sender }
+message-menu = Aktionen für die Nachricht
+menu-copy = Kopieren
+menu-select-all = Alles auswählen
+menu-source = Quelltext anzeigen
+menu-browser = Im Browser öffnen
+
+details-show = Details
+details-hide = Details ausblenden
+details-title = Details der Nachricht
+details-reply-to = Antwort an
+details-bcc = Blindkopie
+details-sent = Gesendet
+details-received = Empfangen
+details-message-id = Nachrichten-ID
+details-in-reply-to = Antwort auf
+details-references = Verweise
+details-size = Größe
+details-folders = Ordner
+details-keywords = Markierungen
+details-headers = Alle Kopfzeilen
+
+source-title = Quelltext: { $subject }
+source-html = HTML
+source-raw = Original
+source-text = Quelltext der Nachricht
+source-loading = Lade Quelltext …
+source-failed = Der Quelltext konnte nicht geladen werden: { $details }
+source-no-html = Diese Nachricht hat keinen HTML-Teil. Unter „Original“ steht die ganze Nachricht.
+source-truncated = Gekürzt, die ganze Nachricht ist { $size } groß.
+dialog-close = Schließen
+
 compose-title = Neue Nachricht
 compose-from = Von
 compose-to = An
