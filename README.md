@@ -222,12 +222,26 @@ server. Assistants such as Claude Desktop start it and talk to it over stdio.
 It uses the same database and keychain as Kastell, so it sees the accounts
 you added there.
 
-Tools: `list_accounts`, `list_mailboxes`, `list_messages`, `search`,
-`read_thread`, `create_draft`, `send_draft`, `delete_thread`,
-`list_calendars`, `list_events`, `create_event`, `delete_event`,
-`search_contacts`, and for accounts that keep files on the server
-`list_files`, `search_files`, `read_file` and `attach_file`. Assistants
-cannot upload, change or delete files.
+Tools:
+
+- Mail: `list_accounts`, `list_mailboxes`, `list_messages`, `search`,
+  `read_thread` (decrypts OpenPGP and S/MIME mail and checks signatures),
+  `read_attachment`, `create_draft`, `forward_message`, `send_draft` (also
+  delayed, for JMAP accounts), `cancel_send`, `discard_draft`,
+  `delete_thread`, `mark_threads`, `move_threads`, `mark_junk`,
+  `create_mailbox`, `rename_mailbox`, `delete_mailbox`
+- Calendars: `list_calendars`, `list_events`, `create_event`, `update_event`,
+  `delete_event`, `read_invitation`, `answer_invitation`
+- Contacts: `search_contacts`, `create_contact`, `update_contact`,
+  `delete_contact`
+- Vacation reply and filters: `get_vacation`, `set_vacation`,
+  `list_filters`, `set_filters`
+- Files, for accounts that keep files on the server: `list_files`,
+  `search_files`, `read_file`, `attach_file`, `save_attachment`,
+  `create_folder`, `upload_file`, `rename_file`, `move_files`, `delete_files`
+
+Assistants cannot change account security (passwords, app passwords,
+two-factor), sharing, encryption keys or the list of accounts.
 
 Each account has its own setting in Kastell (account settings, "AI
 assistants"):
@@ -235,11 +249,13 @@ assistants"):
 | Setting | Assistants may |
 | --- | --- |
 | Off | not see the account |
-| Read only (default) | list mailboxes, read and search messages, list calendars and events, find contacts, list, search and read files |
-| Drafts | also write drafts and attach files to them, and ask to send or delete messages and to add or delete events |
+| Read only (default) | list mailboxes, read and search messages and attachments, list calendars, events and invitations, find contacts, read the vacation reply and filters, list, search and read files |
+| Drafts and changes | also write and forward drafts, mark, move and sort messages, manage folders, contacts and files, and ask for the changes below |
 
-Sending, deleting and adding or deleting events always need your confirmation: Kastell shows a bar at
-the top of its window with *Allow* and *Decline*. Kastell must be running for
+Sending, deleting (messages, folders, drafts, contacts, events, files),
+adding, changing or answering events and changing the vacation reply or
+filters always need your confirmation: Kastell shows a bar at the top of its
+window with *Allow* and *Decline*. Kastell must be running for
 that; a request nobody answers expires after five minutes.
 
 To set up Claude Desktop, copy the entry shown in the account settings into
@@ -268,7 +284,7 @@ Integration tests run against a real Stalwart server in Docker:
 ```sh
 eval "$(scripts/stalwart-test-server.sh | sed 's/^/export /')"
 cargo test -p kastell-core --test stalwart
-cargo test -p kastell-mcp --test stalwart
+cargo test -p kastell-mcp --test stalwart --test stalwart_changes
 cargo test -p kastell-desktop --test ui
 scripts/stalwart-test-server.sh stop
 ```

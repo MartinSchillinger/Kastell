@@ -61,6 +61,23 @@ pub enum Action {
     CreateEvent { calendar: String, title: String, when: String },
     /// Delete an event (for a recurring one, the whole series).
     DeleteEvent { event_id: String, title: String, when: String },
+    /// Change an event. `title` and `when` are as they will be afterwards.
+    UpdateEvent { event_id: String, title: String, when: String },
+    /// Answer a meeting invitation; the server tells the organizer.
+    /// `answer` is "accepted", "tentative" or "declined".
+    AnswerInvitation { message_id: String, title: String, answer: String },
+    /// Delete a folder; its messages go to the trash.
+    DeleteMailbox { mailbox_id: String, name: String },
+    /// Throw a saved draft away.
+    DiscardDraft { draft_id: String, subject: String },
+    /// Delete a contact.
+    DeleteContact { contact_id: String, name: String },
+    /// Turn the vacation reply on (with this subject) or off.
+    SetVacation { enabled: bool, subject: String },
+    /// Replace the filter rules Kastell keeps on the server with `count` rules.
+    SetFilters { count: usize },
+    /// Delete files or folders of the file storage.
+    DeleteFiles { names: Vec<String> },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -148,6 +165,11 @@ mod tests {
         assert!(json.contains("\"type\":\"send\""));
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request);
         assert_eq!(RequestStatus::parse("approved"), Some(RequestStatus::Approved));
+
+        let action = Action::SetVacation { enabled: true, subject: "Weg".into() };
+        let json = serde_json::to_string(&action).unwrap();
+        assert!(json.contains("\"type\":\"set_vacation\""), "{json}");
+        assert_eq!(serde_json::from_str::<Action>(&json).unwrap(), action);
     }
 
     #[test]

@@ -101,4 +101,32 @@ fn asks_before_an_assistant_sends_or_deletes(cx: &mut TestAppContext) {
     })
     .unwrap();
     assert_eq!(futures_block_on(delete), RequestStatus::Approved);
+
+    // The requests of 0.8.1 read as sentences too.
+    let cases = [
+        (
+            Action::AnswerInvitation { message_id: "m".into(), title: "Planung".into(), answer: "tentative".into() },
+            "Ein KI-Assistent möchte die Einladung „Planung“ beantworten: vielleicht",
+        ),
+        (
+            Action::SetVacation { enabled: false, subject: String::new() },
+            "Ein KI-Assistent möchte die Abwesenheitsnotiz ausschalten",
+        ),
+        (
+            Action::DeleteFiles { names: vec!["a.txt".into(), "Akte".into()] },
+            "Ein KI-Assistent möchte a.txt, Akte aus deinen Dateien löschen",
+        ),
+    ];
+    for (action, expected) in cases {
+        let asked = ask(action);
+        banner_shows(cx, 1);
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let label = window.find("mcp-request").label().unwrap_or_default().to_owned();
+            assert!(label.starts_with(expected), "{label}");
+            window.click("mcp-deny", cx);
+        })
+        .unwrap();
+        assert_eq!(futures_block_on(asked), RequestStatus::Denied);
+    }
 }

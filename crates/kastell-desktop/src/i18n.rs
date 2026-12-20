@@ -148,6 +148,7 @@ mod tests {
         ("theme", "Monokai"),
         ("value", "v"),
         ("names", "Monokai"),
+        ("answer", "ja"),
     ];
 
     #[test]
