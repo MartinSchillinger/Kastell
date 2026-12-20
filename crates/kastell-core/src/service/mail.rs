@@ -96,6 +96,12 @@ impl Kastell {
         self.mail(account).await?.download(blob_id, media_type, name).await
     }
 
+    /// The source of a message: its raw form, header fields and HTML.
+    pub async fn message_source(&self, account: &Account, email: &Email) -> Result<crate::source::MessageSource> {
+        let raw = self.mail(account).await?.download(&email.blob_id, "message/rfc822", "message.eml").await?;
+        Ok(crate::source::MessageSource::parse(&raw))
+    }
+
     /// A mailbox listed with quick filter or without grouping. The default
     /// listing is synced into the cache; the others are asked from the
     /// server each time, and only their messages are cached.

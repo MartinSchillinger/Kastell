@@ -707,7 +707,8 @@ impl MailView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let actions = Self::render_actions(email, index, cx);
-        let MessageParts { protection, invitation, attachments } = parts;
+        let MessageParts { protection, invitation, attachments, body, details } = parts;
+        let details_open = details.is_some();
         let theme = cx.theme().clone();
         let language = cx.global::<I18n>().language();
         let (sender, sender_email) =
@@ -725,14 +726,36 @@ impl MailView {
         };
         let address = (!sender_email.is_empty() && sender_email != sender)
             .then(|| div().text_sm().text_color(theme.muted_foreground).truncate().child(format!("<{sender_email}>")));
-        let body = match &view.body {
-            Body::Html(html) => TextView::html(SharedString::from(format!("body-{}", view.id)), html.html.clone())
-                .selectable(true)
-                .into_any_element(),
-            Body::Preview(text) => div().child(text.clone()).into_any_element(),
+        let body = match (&view.body, body) {
+            (Body::Html(_), Some(state)) => TextView::new(&state).selectable(true).into_any_element(),
+            (Body::Html(html), None) => {
+                TextView::html(SharedString::from(format!("body-{}", view.id)), html.html.clone())
+                    .selectable(true)
+                    .into_any_element()
+            }
+            (Body::Preview(text), _) => div().child(text.clone()).into_any_element(),
         };
+        let details_label = t(cx, if details_open { "details-hide" } else { "details-show" });
+        let details_link = div()
+            .id(SharedString::from(format!("details-toggle-{index}")))
+            .role(Role::Button)
+            .test_support()
+            .pressable(cx)
+            .aria_label(details_label.clone())
+            .aria_expanded(details_open)
+            .flex_none()
+            .text_xs()
+            .text_color(theme.link)
+            .cursor_pointer()
+            .hover(|el| el.underline())
+            .child(details_label)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_details(index, cx)));
+        let view_entity = cx.entity().downgrade();
         div()
             .id(SharedString::from(format!("message-{index}")))
+            .role(Role::Group)
+            .test_support()
+            .aria_label(t_args(cx, "message-label", &[("sender", &view.from)]))
             .flex()
             .flex_col()
             .gap_4()
@@ -810,21 +833,32 @@ impl MailView {
                             .children(recipients(t(cx, "reader-to"), &view.to))
                             .children(recipients(t(cx, "reader-cc"), &view.cc)),
                     )
-                    .child(div().flex_none().text_xs().text_color(theme.muted_foreground).child(format::long_date(
-                        &view.received_at,
-                        language,
-                        &TimeZone::system(),
-                    ))),
+                    .child(
+                        div()
+                            .flex_none()
+                            .flex()
+                            .flex_col()
+                            .items_end()
+                            .gap_1()
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(format::long_date(
+                                &view.received_at,
+                                language,
+                                &TimeZone::system(),
+                            )))
+                            .child(details_link),
+                    ),
             )
+            .children(details)
             .children(protection)
             .children(invitation)
             .child(body)
             .children(attachments)
             .child(actions)
+            .context_menu(move |menu, window, cx| super::source::message_menu(menu, &view_entity, index, window, cx))
             .into_any_element()
     }
 
-    pub(super) fn render_reader(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_reader(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if !self.checked.is_empty() {
             return self.render_selection(cx);
         }
@@ -832,7 +866,8 @@ impl MailView {
             return loading::reader(t(cx, "reader-loading"), cx);
         }
         let theme = cx.theme().clone();
-        let Some(thread) = &self.thread else {
+        if self.thread.is_none() {
+            self.bodies.clear();
             return div()
                 .size_full()
                 .flex()
@@ -845,9 +880,24 @@ impl MailView {
                 .child(t(cx, "reader-empty"))
                 .into_any_element();
         };
+        let thread = self.thread.as_ref().expect("checked above");
         let shown = thread.shown();
         let views: Vec<MessageView> =
             shown.iter().map(|e| reader::message_view_with(e, thread.remote_images, &thread.inline_images)).collect();
+        self.bodies.retain(|id, _| views.iter().any(|v| &v.id == id));
+        let bodies: Vec<Option<Entity<TextViewState>>> = views
+            .iter()
+            .map(|view| match &view.body {
+                Body::Html(html) => Some(self.body_state(&view.id, &html.html, cx)),
+                Body::Preview(_) => None,
+            })
+            .collect();
+        let details: Vec<Option<AnyElement>> = shown
+            .iter()
+            .enumerate()
+            .map(|(i, email)| self.shows_details(i).then(|| self.render_details(email, i, cx)))
+            .collect();
+        let thread = self.thread.as_ref().expect("checked above");
         let blocked: usize = views.iter().map(MessageView::blocked_images).sum();
         let banner = (blocked > 0).then(|| {
             let text = t_args(cx, "reader-images-blocked", &[("count", &blocked.to_string())]);
@@ -883,17 +933,20 @@ impl MailView {
         let answering = thread.answering.is_some();
         let files = self.files;
         let emails = shown;
+        let mut bodies = bodies.into_iter();
+        let mut details = details.into_iter();
         let messages: Vec<AnyElement> = views
             .into_iter()
             .zip(&emails)
             .enumerate()
             .map(|(i, (view, email))| {
+                let (body, details) = (bodies.next().flatten(), details.next().flatten());
                 let contact =
                     contact_for(&self.contacts, email.sender().map(|a| a.email.as_str()).unwrap_or("")).cloned();
                 let protection = protections[i].as_ref().map(|p| Self::render_protection(p, i, cx));
                 let invitation = invitations[i].as_ref().map(|inv| Self::render_invitation(inv, i, answering, cx));
                 let attachments = Self::render_attachments(&view, i, files, cx);
-                let parts = MessageParts { protection, invitation, attachments };
+                let parts = MessageParts { protection, invitation, attachments, body, details };
                 Self::render_message(view, email, contact, parts, i, cx)
             })
             .collect();
