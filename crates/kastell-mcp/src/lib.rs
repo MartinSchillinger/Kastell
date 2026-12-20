@@ -1,11 +1,13 @@
-//! Kastell's MCP server: lets AI assistants such as Claude read mail,
-//! search, write drafts, look at calendars, contacts and the files kept on
-//! the server, and plan events in the accounts the user opened to them.
+//! Kastell's MCP server: lets AI assistants such as Claude read, sort and
+//! answer mail, plan events, keep contacts, set the vacation reply and
+//! filters and manage the files kept on the server, in the accounts the user
+//! opened to them.
 //!
 //! The rules come from the user's settings in Kastell (see
 //! [`kastell_core::mcp`]): each account is off, read-only (the default) or
-//! open for drafts. Sending, deleting and adding events always wait for the
-//! user to confirm the request in the Kastell window.
+//! open for drafts and changes. Sending, deleting, event changes and the
+//! vacation reply or filters always wait for the user to confirm the request
+//! in the Kastell window.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -17,7 +19,7 @@ use kastell_core::account::Account;
 use kastell_core::compose::{Draft, QuoteTexts, parse_addresses};
 use kastell_core::mcp::{Access, Action, REQUEST_TIMEOUT, RequestStatus};
 use kastell_core::model::{
-    Address, AddressBook, Calendar, Contact, Email, EventDraft, FileNode, Mailbox, MailboxRole, Repeat,
+    Address, AddressBook, Calendar, Contact, Email, EventDraft, FileNode, Identity, Mailbox, MailboxRole, Repeat,
     default_calendar, file_path, format_addresses, sort_files,
 };
 use kastell_core::service::Kastell;
@@ -28,6 +30,12 @@ use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
 use rmcp::{ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
+
+mod calendar;
+mod contacts;
+mod files;
+mod mail;
+mod rules;
 
 /// Most messages a single list or search returns.
 const MAX_LIMIT: usize = 100;
@@ -110,6 +118,10 @@ pub struct SendArgs {
     pub account: String,
     /// The draft_id returned by create_draft, or the id of a message in drafts.
     pub draft_id: String,
+    /// Minutes the server holds the message back before sending it (1 to
+    /// 1440); until then cancel_send can stop it. Only for JMAP accounts.
+    #[serde(default)]
+    pub delay_minutes: Option<u32>,
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
@@ -317,8 +329,23 @@ pub struct FullMessage {
     pub received_at: String,
     /// Plain text; HTML messages are converted to text.
     pub text: String,
-    /// File names of attachments.
-    pub attachments: Vec<String>,
+    /// Attachments; read_attachment and save_attachment take their index or name.
+    pub attachments: Vec<AttachmentInfo>,
+    /// Whether the message was encrypted (Kastell decrypted it for you).
+    pub encrypted: bool,
+    /// For signed messages: "valid", "untrusted" (S/MIME certificate not
+    /// trusted), "unknown key" or "bad". Absent when unsigned.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub signature: Option<String>,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct AttachmentInfo {
+    /// Position in the message, from 0.
+    pub index: usize,
+    pub name: String,
+    pub media_type: String,
+    pub size: u64,
 }
 
 #[derive(Debug, Serialize, JsonSchema)]
@@ -414,6 +441,19 @@ pub struct Done {
     pub result: String,
 }
 
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct Sent {
+    /// What happened, for the user.
+    pub result: String,
+    /// With email_id, what cancel_send needs while the server still holds
+    /// the message.
+    pub submission_id: String,
+    pub email_id: String,
+    /// When the server sends it (RFC 3339), for a delayed message.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_at: Option<String>,
+}
+
 #[tool_router]
 impl KastellMcp {
     pub fn new(core: Arc<Kastell>) -> Self {
@@ -422,7 +462,13 @@ impl KastellMcp {
 
     /// How long send and delete wait for the user; shorter in tests.
     pub fn with_confirm_timeout(core: Arc<Kastell>, confirm_timeout: Duration) -> Self {
-        Self { core, confirm_timeout, tool_router: Self::tool_router() }
+        let tool_router = Self::tool_router()
+            + Self::mail_router()
+            + Self::calendar_router()
+            + Self::contact_router()
+            + Self::rule_router()
+            + Self::file_router();
+        Self { core, confirm_timeout, tool_router }
     }
 
     #[tool(
@@ -481,7 +527,11 @@ impl KastellMcp {
         if emails.is_empty() {
             return Err(format!("There is no conversation {}.", args.thread_id));
         }
-        Ok(Json(Thread { thread_id: args.thread_id, messages: emails.iter().map(full_message).collect() }))
+        let mut messages = Vec::with_capacity(emails.len());
+        for email in &emails {
+            messages.push(self.full_message(&account, email).await);
+        }
+        Ok(Json(Thread { thread_id: args.thread_id, messages }))
     }
 
     #[tool(description = "Save a new message or a reply in the drafts folder. Needs draft access. \
@@ -489,12 +539,7 @@ impl KastellMcp {
     async fn create_draft(&self, Parameters(args): Parameters<DraftArgs>) -> Result<Json<DraftCreated>, String> {
         let (account, _) = self.account(&args.account, Access::Draft)?;
         let identities = self.core.identities(&account).await.map_err(error)?;
-        let own = account.email.to_string().to_ascii_lowercase();
-        let identity = identities
-            .iter()
-            .find(|i| i.email.to_ascii_lowercase() == own)
-            .or_else(|| identities.first())
-            .ok_or("The account has no sender identity.")?;
+        let identity = own_identity(&account, &identities)?;
 
         let mut draft = match &args.reply_to_message_id {
             Some(id) => {
@@ -528,18 +573,18 @@ impl KastellMcp {
         Ok(Json(DraftCreated { draft_id, to: format_addresses(&draft.to), subject: draft.subject }))
     }
 
-    #[tool(description = "Ask to send a saved draft. Needs draft access. The user must confirm in the Kastell \
-        window; this waits up to five minutes for the answer.")]
-    async fn send_draft(&self, Parameters(args): Parameters<SendArgs>) -> Result<Json<Done>, String> {
+    #[tool(description = "Ask to send a saved draft, now or after a delay. Needs draft access. The user must \
+        confirm in the Kastell window; this waits up to five minutes for the answer.")]
+    async fn send_draft(&self, Parameters(args): Parameters<SendArgs>) -> Result<Json<Sent>, String> {
         let (account, _) = self.account(&args.account, Access::Draft)?;
-        let drafts = self.core.mailbox_with_role(&account, MailboxRole::Drafts).await.map_err(error)?;
-        let email = self
-            .core
-            .email(&account, &args.draft_id)
-            .await
-            .map_err(error)?
-            .filter(|e| e.is_in(&drafts))
-            .ok_or_else(|| format!("There is no draft {}.", args.draft_id))?;
+        let delay = args.delay_minutes.unwrap_or(0);
+        if delay > 1440 {
+            return Err("Delay sending by at most 1440 minutes (a day).".into());
+        }
+        if delay > 0 && !account.is_jmap() {
+            return Err("Only JMAP accounts can hold a message back on the server.".into());
+        }
+        let email = self.draft_email(&account, &args.draft_id).await?;
         let identities = self.core.identities(&account).await.map_err(error)?;
         let draft = Draft::from_saved(&email, &identities).ok_or("The account has no sender identity.")?;
         if !draft.has_recipients() {
@@ -551,8 +596,14 @@ impl KastellMcp {
             subject: draft.subject.clone(),
         };
         self.confirmed(&account, action).await?;
-        self.core.send(&account, &draft, 0).await.map_err(error)?;
-        Ok(Json(Done { result: format!("Sent \"{}\" to {}.", draft.subject, format_addresses(&draft.to)) }))
+        let sent = self.core.send(&account, &draft, delay * 60).await.map_err(error)?;
+        let to = format_addresses(&draft.to);
+        let result = match (&sent.send_at, delay) {
+            (_, 0) => format!("Sent \"{}\" to {to}.", draft.subject),
+            (Some(at), _) => format!("\"{}\" goes to {to} at {at}.", draft.subject),
+            (None, _) => format!("\"{}\" goes to {to} in {delay} minutes.", draft.subject),
+        };
+        Ok(Json(Sent { result, submission_id: sent.submission_id, email_id: sent.email_id, send_at: sent.send_at }))
     }
 
     #[tool(description = "Ask to move a conversation to the trash (or delete it for good when it is in the \
@@ -831,14 +882,7 @@ impl KastellMcp {
             return Err(format!("{} is a folder; only files can be attached.", args.file));
         }
         let attachment = self.core.file_as_attachment(file).map_err(error)?;
-        let drafts = self.core.mailbox_with_role(&account, MailboxRole::Drafts).await.map_err(error)?;
-        let email = self
-            .core
-            .email(&account, &args.draft_id)
-            .await
-            .map_err(error)?
-            .filter(|e| e.is_in(&drafts))
-            .ok_or_else(|| format!("There is no draft {}.", args.draft_id))?;
+        let email = self.draft_email(&account, &args.draft_id).await?;
         let identities = self.core.identities(&account).await.map_err(error)?;
         let mut draft = Draft::from_saved(&email, &identities).ok_or("The account has no sender identity.")?;
         draft.attachments.push(attachment);
@@ -855,8 +899,9 @@ impl ServerHandler for KastellMcp {
             .with_instructions(
                 "Kastell gives access to the user's email accounts, calendars, contacts and the files some \
                  accounts keep on their server. Start with list_accounts. Reading is always allowed for \
-                 listed accounts. Drafts and attaching files to them need draft access. \
-                 Sending, deleting and adding events need draft access and the user's confirmation in the \
+                 listed accounts. Every change (drafts, marking, moving, folders, contacts, files) needs \
+                 draft access. Sending, deleting, discarding drafts, adding, changing or answering events \
+                 and changing the vacation reply or filters also need the user's confirmation in the \
                  Kastell window.",
             )
     }
@@ -914,6 +959,58 @@ impl KastellMcp {
         }
         self.core.sync_files(account).await.map_err(error)?;
         self.core.cached_files(account.id).map_err(error)
+    }
+
+    /// A saved draft of the account.
+    async fn draft_email(&self, account: &Account, id: &str) -> Result<Email, String> {
+        let drafts = self.core.mailbox_with_role(account, MailboxRole::Drafts).await.map_err(error)?;
+        self.core
+            .email(account, id)
+            .await
+            .map_err(error)?
+            .filter(|e| e.is_in(&drafts))
+            .ok_or_else(|| format!("There is no draft {id}."))
+    }
+
+    /// A message of the account by id.
+    async fn message(&self, account: &Account, id: &str) -> Result<Email, String> {
+        self.core.email(account, id.trim()).await.map_err(error)?.ok_or_else(|| format!("There is no message {id}."))
+    }
+
+    /// A message for an assistant, decrypted and with its signature checked
+    /// when it is protected. Decrypted content is not stored.
+    async fn full_message(&self, account: &Account, email: &Email) -> FullMessage {
+        let mut message = full_message(email);
+        match self.core.open_protected(account, email).await {
+            Ok(None) => {}
+            Ok(Some(opened)) => {
+                message.encrypted = opened.encrypted;
+                message.signature = signature(&opened.signature);
+                if let Some(subject) = opened.subject {
+                    message.subject = subject;
+                }
+                message.text = opened
+                    .text
+                    .or_else(|| opened.html.map(|html| kastell_core::html::to_text(&html)))
+                    .unwrap_or_default();
+                message.attachments = opened
+                    .attachments
+                    .iter()
+                    .enumerate()
+                    .map(|(index, a)| AttachmentInfo {
+                        index,
+                        name: a.name.clone(),
+                        media_type: a.media_type.clone(),
+                        size: a.data.len() as u64,
+                    })
+                    .collect();
+            }
+            Err(e) => {
+                message.encrypted = kastell_core::crypto::looks_protected(email);
+                message.text = format!("[Kastell could not open this protected message: {e}]");
+            }
+        }
+        message
     }
 
     /// Asks the user and turns anything but approval into an error.
@@ -978,8 +1075,43 @@ fn full_message(email: &Email) -> FullMessage {
         subject: email.subject.clone().unwrap_or_default(),
         received_at: email.received_at.clone(),
         text,
-        attachments: email.attachments.iter().filter_map(|a| a.name.clone()).collect(),
+        attachments: email
+            .attachments
+            .iter()
+            .enumerate()
+            .map(|(index, part)| AttachmentInfo {
+                index,
+                name: part.name.clone().unwrap_or_else(|| "attachment".into()),
+                media_type: part.media_type.clone(),
+                size: part.size,
+            })
+            .collect(),
+        encrypted: false,
+        signature: None,
     }
+}
+
+fn signature(status: &kastell_core::crypto::SignatureStatus) -> Option<String> {
+    use kastell_core::crypto::SignatureStatus;
+    let emails =
+        |emails: &[String]| if emails.is_empty() { String::new() } else { format!(" ({})", emails.join(", ")) };
+    match status {
+        SignatureStatus::Unsigned => None,
+        SignatureStatus::Valid { emails: e, .. } => Some(format!("valid{}", emails(e))),
+        SignatureStatus::Untrusted { emails: e, .. } => Some(format!("untrusted{}", emails(e))),
+        SignatureStatus::UnknownKey { .. } => Some("unknown key".into()),
+        SignatureStatus::Bad => Some("bad".into()),
+    }
+}
+
+/// The identity whose address is the account's, else the first.
+fn own_identity<'a>(account: &Account, identities: &'a [Identity]) -> Result<&'a Identity, String> {
+    let own = account.email.to_string().to_ascii_lowercase();
+    identities
+        .iter()
+        .find(|i| i.email.to_ascii_lowercase() == own)
+        .or_else(|| identities.first())
+        .ok_or_else(|| "The account has no sender identity.".to_owned())
 }
 
 /// A file or folder by id, or by its path from the top ("a/b/c.txt").

@@ -5,73 +5,11 @@
 
 mod common;
 
-use std::sync::Arc;
 use std::time::Duration;
 
-use common::Session;
-use kastell_core::account::{Account, EmailAddress};
-use kastell_core::http::{self, HttpOptions};
+use common::{Session, answer_next, find, signed_in, subjects, tag};
 use kastell_core::mcp::{Access, Action};
-use kastell_core::secrets::MemoryStore;
-use kastell_core::service::Kastell;
-use kastell_core::store::Store;
 use serde_json::{Value, json};
-use url::Url;
-
-async fn signed_in() -> Option<(Arc<Kastell>, Account)> {
-    let get = |name| std::env::var(name).ok();
-    let Some(url) = get("KASTELL_TEST_JMAP_URL") else {
-        eprintln!("KASTELL_TEST_JMAP_URL not set, skipping Stalwart integration test");
-        return None;
-    };
-    let email = get("KASTELL_TEST_EMAIL").expect("KASTELL_TEST_EMAIL");
-    let password = get("KASTELL_TEST_PASSWORD").expect("KASTELL_TEST_PASSWORD");
-    // The test server uses a self-signed certificate.
-    let http = http::client(&HttpOptions { accept_invalid_certs: true }).unwrap();
-    let core = Kastell::new(http, Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()));
-    let account = core
-        .add_password_account(EmailAddress::parse(&email).unwrap(), Url::parse(&url).unwrap(), email.clone(), password)
-        .await
-        .unwrap();
-    Some((Arc::new(core), account))
-}
-
-fn tag() -> String {
-    format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos())
-}
-
-/// Plays the user in the Kastell window: waits for the next request and
-/// answers it. Returns what was asked.
-fn answer_next(core: &Arc<Kastell>, approve: bool) -> tokio::task::JoinHandle<Action> {
-    let core = core.clone();
-    tokio::spawn(async move {
-        for _ in 0..100 {
-            if let Some(request) = core.pending_mcp_requests().unwrap().into_iter().next() {
-                assert!(core.decide_mcp_request(&request.id, approve).unwrap());
-                return request.action;
-            }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        }
-        panic!("no confirmation request arrived");
-    })
-}
-
-/// Searches until a message with the subject is found.
-async fn find(session: &Session, account: &str, subject: &str) -> Value {
-    for _ in 0..40 {
-        let found = session.call("search", json!({ "account": account, "query": subject })).await.unwrap();
-        let hit = found["messages"].as_array().unwrap().iter().find(|m| m["subject"] == subject).cloned();
-        if let Some(message) = hit {
-            return message;
-        }
-        tokio::time::sleep(Duration::from_millis(250)).await;
-    }
-    panic!("{subject:?} was not found");
-}
-
-fn subjects(listing: &Value) -> Vec<String> {
-    listing["messages"].as_array().unwrap().iter().map(|m| m["subject"].as_str().unwrap().to_owned()).collect()
-}
 
 #[tokio::test]
 async fn reads_mailboxes_and_refuses_drafts_by_default() {

@@ -258,6 +258,38 @@ impl MainWindow {
             Action::DeleteEvent { title, when, .. } => {
                 t_args(cx, "mcp-request-delete-event", &[("subject", title), ("date", when), ("account", &account)])
             }
+            Action::UpdateEvent { title, when, .. } => {
+                t_args(cx, "mcp-request-update-event", &[("subject", title), ("date", when), ("account", &account)])
+            }
+            Action::AnswerInvitation { title, answer, .. } => {
+                let answer = t(cx, &format!("mcp-answer-{answer}"));
+                t_args(
+                    cx,
+                    "mcp-request-answer-invitation",
+                    &[("subject", title), ("answer", &answer), ("account", &account)],
+                )
+            }
+            Action::DeleteMailbox { name, .. } => {
+                t_args(cx, "mcp-request-delete-mailbox", &[("name", name), ("account", &account)])
+            }
+            Action::DiscardDraft { subject, .. } => {
+                t_args(cx, "mcp-request-discard-draft", &[("subject", subject), ("account", &account)])
+            }
+            Action::DeleteContact { name, .. } => {
+                t_args(cx, "mcp-request-delete-contact", &[("name", name), ("account", &account)])
+            }
+            Action::SetVacation { enabled: true, subject } => {
+                t_args(cx, "mcp-request-vacation-on", &[("subject", subject), ("account", &account)])
+            }
+            Action::SetVacation { enabled: false, .. } => {
+                t_args(cx, "mcp-request-vacation-off", &[("account", &account)])
+            }
+            Action::SetFilters { count } => {
+                t_args(cx, "mcp-request-filters", &[("count", &count.to_string()), ("account", &account)])
+            }
+            Action::DeleteFiles { names } => {
+                t_args(cx, "mcp-request-delete-files", &[("names", &names.join(", ")), ("account", &account)])
+            }
         };
         let more = (self.mcp_requests.len() > 1).then(|| {
             let count = (self.mcp_requests.len() - 1).to_string();
