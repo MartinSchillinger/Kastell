@@ -65,10 +65,116 @@ impl KeychainStore {
         Self { service: "de.kastell.mail".into() }
     }
 
-    fn entry(&self, account: AccountId, kind: SecretKind) -> Result<keyring::Entry> {
-        keyring::Entry::new(&self.service, &format!("{account}/{}", kind.key()))
-            .map_err(|e| Error::Secrets(e.to_string()))
+    fn entry(&self, name: &str) -> Result<keyring::Entry> {
+        keyring::Entry::new(&self.service, name).map_err(|e| Error::Secrets(e.to_string()))
     }
+}
+
+impl Slots for KeychainStore {
+    fn read(&self, name: &str) -> Result<Option<String>> {
+        match self.entry(name)?.get_password() {
+            Ok(secret) => Ok(Some(secret)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(e) => Err(Error::Secrets(e.to_string())),
+        }
+    }
+
+    fn write(&self, name: &str, value: &str) -> Result<()> {
+        self.entry(name)?.set_password(value).map_err(|e| Error::Secrets(e.to_string()))
+    }
+
+    fn remove(&self, name: &str) -> Result<()> {
+        match self.entry(name)?.delete_credential() {
+            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Err(e) => Err(Error::Secrets(e.to_string())),
+        }
+    }
+}
+
+/// Named slots of a keychain, each holding one short string.
+trait Slots {
+    fn read(&self, name: &str) -> Result<Option<String>>;
+    fn write(&self, name: &str, value: &str) -> Result<()>;
+    fn remove(&self, name: &str) -> Result<()>;
+}
+
+/// The most UTF-16 code units Kastell puts into one keychain slot. Windows
+/// Credential Manager takes at most 2560 bytes, which is 1280 UTF-16 units;
+/// a Microsoft token set is several times that.
+const SLOT_UNITS: usize = 1200;
+
+/// What the first slot holds when a secret is split over several.
+const PARTS_MARKER: &str = "kastell-parts:";
+
+fn slot_name(account: AccountId, kind: SecretKind) -> String {
+    format!("{account}/{}", kind.key())
+}
+
+fn part_name(name: &str, part: usize) -> String {
+    format!("{name}#{part}")
+}
+
+/// How many extra slots a stored secret occupies.
+fn parts_of(head: &str) -> usize {
+    head.strip_prefix(PARTS_MARKER).and_then(|n| n.parse().ok()).unwrap_or(0)
+}
+
+/// Splits a secret at character boundaries into pieces that fit a slot.
+fn pieces(secret: &str) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let (mut start, mut units) = (0, 0);
+    for (at, c) in secret.char_indices() {
+        if units + c.len_utf16() > SLOT_UNITS {
+            pieces.push(&secret[start..at]);
+            (start, units) = (at, 0);
+        }
+        units += c.len_utf16();
+    }
+    pieces.push(&secret[start..]);
+    pieces
+}
+
+fn read_secret(slots: &impl Slots, name: &str) -> Result<Option<String>> {
+    let Some(head) = slots.read(name)? else { return Ok(None) };
+    let parts = parts_of(&head);
+    if parts == 0 {
+        return Ok(Some(head));
+    }
+    let mut secret = String::new();
+    for part in 1..=parts {
+        match slots.read(&part_name(name, part))? {
+            Some(piece) => secret.push_str(&piece),
+            None => return Err(Error::Secrets(format!("part {part} of {parts} is missing"))),
+        }
+    }
+    Ok(Some(secret))
+}
+
+fn write_secret(slots: &impl Slots, name: &str, secret: &str) -> Result<()> {
+    let before = slots.read(name)?.map_or(0, |head| parts_of(&head));
+    let pieces = pieces(secret);
+    let parts = if pieces.len() == 1 && !secret.starts_with(PARTS_MARKER) { 0 } else { pieces.len() };
+    if parts == 0 {
+        slots.write(name, secret)?;
+    } else {
+        for (part, piece) in pieces.iter().enumerate() {
+            slots.write(&part_name(name, part + 1), piece)?;
+        }
+        slots.write(name, &format!("{PARTS_MARKER}{parts}"))?;
+    }
+    for part in parts + 1..=before {
+        slots.remove(&part_name(name, part))?;
+    }
+    Ok(())
+}
+
+fn delete_secret(slots: &impl Slots, name: &str) -> Result<()> {
+    let parts = slots.read(name)?.map_or(0, |head| parts_of(&head));
+    slots.remove(name)?;
+    for part in 1..=parts {
+        slots.remove(&part_name(name, part))?;
+    }
+    Ok(())
 }
 
 impl Default for KeychainStore {
@@ -90,22 +196,15 @@ fn off_runtime<T: Send>(call: impl FnOnce() -> T + Send) -> T {
 
 impl SecretStore for KeychainStore {
     fn get(&self, account: AccountId, kind: SecretKind) -> Result<Option<String>> {
-        off_runtime(|| match self.entry(account, kind)?.get_password() {
-            Ok(secret) => Ok(Some(secret)),
-            Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(Error::Secrets(e.to_string())),
-        })
+        off_runtime(|| read_secret(self, &slot_name(account, kind)))
     }
 
     fn set(&self, account: AccountId, kind: SecretKind, secret: &str) -> Result<()> {
-        off_runtime(|| self.entry(account, kind)?.set_password(secret).map_err(|e| Error::Secrets(e.to_string())))
+        off_runtime(|| write_secret(self, &slot_name(account, kind), secret))
     }
 
     fn delete(&self, account: AccountId, kind: SecretKind) -> Result<()> {
-        off_runtime(|| match self.entry(account, kind)?.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
-            Err(e) => Err(Error::Secrets(e.to_string())),
-        })
+        off_runtime(|| delete_secret(self, &slot_name(account, kind)))
     }
 }
 
@@ -149,6 +248,59 @@ mod keychain_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A keychain that refuses what Windows refuses.
+    #[derive(Default)]
+    struct Small(Mutex<HashMap<String, String>>);
+
+    impl Slots for Small {
+        fn read(&self, name: &str) -> Result<Option<String>> {
+            Ok(self.0.lock().unwrap().get(name).cloned())
+        }
+        fn write(&self, name: &str, value: &str) -> Result<()> {
+            if value.encode_utf16().count() * 2 > 2560 {
+                return Err(Error::Secrets("longer than the platform limit".into()));
+            }
+            self.0.lock().unwrap().insert(name.into(), value.into());
+            Ok(())
+        }
+        fn remove(&self, name: &str) -> Result<()> {
+            self.0.lock().unwrap().remove(name);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn long_secrets_are_split_over_several_slots() {
+        let slots = Small::default();
+        let long: String = (0..9000).map(|i| char::from(b'a' + (i % 26) as u8)).collect();
+        write_secret(&slots, "a/oauth-tokens", &long).unwrap();
+        assert_eq!(slots.0.lock().unwrap().len(), 9);
+        assert_eq!(read_secret(&slots, "a/oauth-tokens").unwrap().as_deref(), Some(long.as_str()));
+
+        // A shorter secret takes the place of the parts.
+        write_secret(&slots, "a/oauth-tokens", "short").unwrap();
+        assert_eq!(slots.0.lock().unwrap().len(), 1);
+        assert_eq!(read_secret(&slots, "a/oauth-tokens").unwrap().as_deref(), Some("short"));
+
+        write_secret(&slots, "a/oauth-tokens", &long).unwrap();
+        delete_secret(&slots, "a/oauth-tokens").unwrap();
+        assert!(slots.0.lock().unwrap().is_empty());
+        assert_eq!(read_secret(&slots, "a/oauth-tokens").unwrap(), None);
+    }
+
+    #[test]
+    fn pieces_keep_characters_whole() {
+        let wide = "ü😀".repeat(1000);
+        let pieces = pieces(&wide);
+        assert!(pieces.len() > 1);
+        assert!(pieces.iter().all(|p| p.encode_utf16().count() <= SLOT_UNITS));
+        assert_eq!(pieces.concat(), wide);
+        // A secret that looks like the marker is still stored as parts.
+        let slots = Small::default();
+        write_secret(&slots, "b", "kastell-parts:3").unwrap();
+        assert_eq!(read_secret(&slots, "b").unwrap().as_deref(), Some("kastell-parts:3"));
+    }
 
     #[test]
     fn memory_store_keeps_accounts_and_kinds_apart() {
