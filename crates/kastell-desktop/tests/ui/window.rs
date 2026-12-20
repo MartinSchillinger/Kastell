@@ -63,7 +63,7 @@ fn sidebar_width_can_be_dragged(cx: &mut TestAppContext) {
     };
     let start = compose_width(cx);
     cx.update_window(window.into(), |_, window, cx| {
-        let button = window.find("compose-button").bounds();
+        let button = window.within("new-button").find("popup").bounds();
         let edge = point(button.right() + px(10.), button.center().y);
         window.drag(edge, point(edge.x + px(80.), edge.y), cx);
         window.render_frame(cx);
@@ -76,7 +76,7 @@ fn sidebar_width_can_be_dragged(cx: &mut TestAppContext) {
 
     cx.update_window(window.into(), |_, window, cx| {
         use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
-        let button = window.find("compose-button").bounds();
+        let button = window.within("new-button").find("popup").bounds();
         let position = point(button.right() + px(10.), button.center().y);
         for click_count in [1, 2] {
             let (modifiers, button) = (Modifiers::default(), MouseButton::Left);

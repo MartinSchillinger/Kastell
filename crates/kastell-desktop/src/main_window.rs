@@ -622,6 +622,14 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// Opens the calendar with the editor for a new event.
+    pub fn new_event(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_calendar(cx);
+        if let Some(view) = &self.calendar {
+            view.update(cx, |view, cx| view.new_event(window, cx));
+        }
+    }
+
     pub fn section(&self) -> Section {
         self.section
     }
@@ -657,6 +665,14 @@ impl MainWindow {
             view.update(cx, |view, cx| view.set_accounts(choices, cx));
         }
         cx.notify();
+    }
+
+    /// Opens the contacts with the editor for a new contact.
+    pub fn new_contact(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_contacts(window, cx);
+        if let Some((view, _)) = &self.contacts {
+            view.update(cx, |view, cx| view.new_contact(window, cx));
+        }
     }
 
     /// The accounts with address books, for the choice in the contacts.

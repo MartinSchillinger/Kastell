@@ -129,12 +129,7 @@ impl MainWindow {
                 this.show_settings(SettingsPage::About, window, cx);
                 this.check_for_updates(cx);
             }))
-            .on_action(cx.listener(|this, _: &NewContact, window, cx| {
-                this.show_contacts(window, cx);
-                if let Some((view, _)) = &this.contacts {
-                    view.update(cx, |view, cx| view.new_contact(window, cx));
-                }
-            }))
+            .on_action(cx.listener(|this, _: &NewContact, window, cx| this.new_contact(window, cx)))
             .on_action(cx.listener(|this, _: &CalendarPrevious, _, cx| this.page_calendar(-1, cx)))
             .on_action(cx.listener(|this, _: &CalendarNext, _, cx| this.page_calendar(1, cx)))
             .on_action(cx.listener(|this, _: &CalendarToday, _, cx| {
@@ -146,12 +141,7 @@ impl MainWindow {
                 cx.listener(|this, _: &CalendarMonthView, _, cx| this.show_calendar_mode(CalendarMode::Month, cx)),
             )
             .on_action(cx.listener(|this, _: &CalendarYearView, _, cx| this.show_calendar_mode(CalendarMode::Year, cx)))
-            .on_action(cx.listener(|this, _: &NewEvent, window, cx| {
-                this.show_calendar(cx);
-                if let Some(view) = &this.calendar {
-                    view.update(cx, |view, cx| view.new_event(window, cx));
-                }
-            }))
+            .on_action(cx.listener(|this, _: &NewEvent, window, cx| this.new_event(window, cx)))
     }
 
     pub(super) fn render_palette(&self, cx: &mut Context<Self>) -> Option<AnyElement> {

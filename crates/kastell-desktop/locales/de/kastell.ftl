@@ -156,6 +156,8 @@ reader-load-images = Bilder laden
 error-load = Konnte nicht geladen werden: { $details }
 
 sidebar-compose = Neue Nachricht
+sidebar-new = Neu
+sidebar-new-menu = Neue Nachricht, neuer Kontakt oder neuer Termin
 
 reader-reply = Antworten
 reader-reply-all = Allen antworten
