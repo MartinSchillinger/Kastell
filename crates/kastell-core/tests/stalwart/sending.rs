@@ -347,6 +347,7 @@ async fn filters_sort_incoming_mail_and_vacation_round_trips() {
         to_date: Some("2099-01-15T00:00:00Z".into()),
         subject: Some("Bin weg".into()),
         text_body: Some("Ich bin im Urlaub.".into()),
+        html_body: None,
     };
     kastell.save_vacation(&account, &vacation).await.unwrap();
     assert_eq!(kastell.vacation(&account).await.unwrap(), vacation);
@@ -408,6 +409,7 @@ async fn imap_accounts_keep_filters_and_vacation_over_managesieve() {
         to_date: Some("2099-01-15T00:00:00Z".into()),
         subject: Some("Bin weg".into()),
         text_body: Some("Ich bin \"im\" Urlaub.".into()),
+        html_body: None,
     };
     kastell.save_vacation(&account, &vacation).await.unwrap();
     assert_eq!(kastell.vacation(&account).await.unwrap(), vacation);

@@ -59,6 +59,7 @@ const fn primary(mac: &'static str, other: &'static str) -> &'static str {
 
 /// Registers the shortcuts. Call once at start.
 pub fn bind_keys(cx: &mut App) {
+    crate::rich_text::bind_keys(cx);
     let context = Some(CONTEXT);
     cx.bind_keys([
         KeyBinding::new(primary("cmd-shift-p", "ctrl-shift-p"), CommandPalette, context),

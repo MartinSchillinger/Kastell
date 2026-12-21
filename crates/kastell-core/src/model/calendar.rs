@@ -231,8 +231,25 @@ impl Event {
         text(self.data.get("title"))
     }
 
+    /// The description as stored: text, or HTML when
+    /// [`Self::description_html`] says so.
     pub fn description(&self) -> String {
         text(self.data.get("description"))
+    }
+
+    /// The description, if it is HTML (`descriptionContentType`
+    /// `text/html`, as Microsoft 365 events have it).
+    pub fn description_html(&self) -> Option<String> {
+        let kind = self.data.get("descriptionContentType").and_then(Value::as_str).unwrap_or_default();
+        kind.trim().to_ascii_lowercase().starts_with("text/html").then(|| self.description())
+    }
+
+    /// The description as plain text.
+    pub fn description_text(&self) -> String {
+        match self.description_html() {
+            Some(html) => crate::richtext::html_to_text(&html).trim().to_owned(),
+            None => self.description(),
+        }
     }
 
     pub fn location(&self) -> String {
@@ -490,11 +507,19 @@ pub struct EventDraft {
     /// IANA name, `None` for floating times.
     pub time_zone: Option<String>,
     pub location: String,
+    /// The description as plain text.
     pub description: String,
+    /// The description as HTML, which wins over [`Self::description`].
+    pub description_html: Option<String>,
     pub repeat: Repeat,
 }
 
 impl EventDraft {
+    /// The HTML description, unless it holds no text.
+    pub fn html_description(&self) -> Option<&str> {
+        self.description_html.as_deref().filter(|html| !crate::richtext::html_to_text(html).trim().is_empty())
+    }
+
     pub fn from_event(event: &Event, zone: &TimeZone) -> Self {
         let all_day = event.is_all_day();
         let start = event.local_start().unwrap_or_default();
@@ -511,7 +536,8 @@ impl EventDraft {
             end,
             time_zone,
             location: event.location(),
-            description: event.description(),
+            description: event.description_text(),
+            description_html: event.description_html(),
             repeat: event.repeat(),
         }
     }
@@ -521,8 +547,15 @@ impl EventDraft {
     pub fn properties(&self) -> Map<String, Value> {
         let mut properties = Map::new();
         properties.insert("title".into(), json!(self.title.trim()));
-        let description = self.description.trim();
-        properties.insert("description".into(), if description.is_empty() { Value::Null } else { json!(description) });
+        let (description, content_type) = match self.html_description() {
+            Some(html) => (json!(html), json!("text/html")),
+            None => {
+                let text = self.description.trim();
+                (if text.is_empty() { Value::Null } else { json!(text) }, Value::Null)
+            }
+        };
+        properties.insert("description".into(), description);
+        properties.insert("descriptionContentType".into(), content_type);
         let location = self.location.trim();
         properties.insert(
             "locations".into(),
@@ -764,6 +797,7 @@ mod tests {
             time_zone: Some("Europe/Berlin".into()),
             location: String::new(),
             description: String::new(),
+            description_html: None,
             repeat: Repeat::Yearly,
         };
         let created = draft.new_event();

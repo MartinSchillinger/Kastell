@@ -553,6 +553,12 @@ pub fn event_to_ical(event: &crate::model::Event) -> Result<String> {
         data.remove(key);
     }
     data.insert("@type".into(), "Event".into());
+    // calcard writes an HTML description only as STYLED-DESCRIPTION, which
+    // few CalDAV clients read; DESCRIPTION with the text reaches them all.
+    if let Some(html) = event.description_html() {
+        data.remove("descriptionContentType");
+        data.insert("description".into(), crate::richtext::html_to_text(&html).trim().into());
+    }
     // calcard reads the JSCalendar 2.0 form with a single rule.
     if let Some(serde_json::Value::Array(rules)) = data.remove("recurrenceRules")
         && let Some(rule) = rules.into_iter().next()
@@ -649,6 +655,7 @@ EMAIL;TYPE=work:erika@example.com\r\nTEL:+49 1\r\nEND:VCARD\r\n";
             time_zone: Some("Europe/Berlin".into()),
             location: "Raum 5".into(),
             description: "Alles".into(),
+            description_html: None,
             repeat: Repeat::Monthly,
         };
         let mut data: serde_json::Map<String, serde_json::Value> =
@@ -665,6 +672,13 @@ EMAIL;TYPE=work:erika@example.com\r\nTEL:+49 1\r\nEND:VCARD\r\n";
         let back = events_from_ical(&resource(&ics), &collection);
         let berlin = jiff::tz::TimeZone::get("Europe/Berlin").unwrap();
         assert_eq!(EventDraft::from_event(&back[0], &berlin), draft);
+
+        // An HTML description reaches CalDAV as text every client reads.
+        let mut html = event.clone();
+        html.data.insert("description".into(), "<div>Alles <b>klar</b></div><ul><li>Punkt</li></ul>".into());
+        html.data.insert("descriptionContentType".into(), "text/html".into());
+        let ics = event_to_ical(&html).unwrap();
+        assert!(ics.contains("DESCRIPTION:Alles klar\\n\\n- Punkt") && !ics.contains("STYLED"), "{ics}");
 
         let card = ContactDraft {
             given: "Ada".into(),

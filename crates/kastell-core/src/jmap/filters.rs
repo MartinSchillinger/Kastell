@@ -43,6 +43,7 @@ impl JmapClient {
             "toDate": vacation.to_date,
             "subject": vacation.subject,
             "textBody": vacation.text_body,
+            "htmlBody": vacation.html_body,
         });
         let call = MethodCall(
             "VacationResponse/set".into(),

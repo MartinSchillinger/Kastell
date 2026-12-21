@@ -34,6 +34,7 @@ pub mod main_window;
 pub mod notifications;
 pub mod reader;
 pub mod remote_images;
+pub mod rich_text;
 pub mod security_settings;
 pub mod share_folder;
 pub mod sidebar_settings;

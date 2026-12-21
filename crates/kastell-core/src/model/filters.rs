@@ -44,6 +44,9 @@ pub struct Vacation {
     pub subject: Option<String>,
     #[serde(default)]
     pub text_body: Option<String>,
+    /// The reply as HTML, where the server keeps one (JMAP, Microsoft 365).
+    #[serde(default)]
+    pub html_body: Option<String>,
 }
 
 /// What part of a message a rule looks at.

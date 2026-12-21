@@ -160,7 +160,7 @@ impl Kastell {
         }
         let from = draft.from.as_ref().ok_or_else(|| Error::Crypto("a message needs a sender".into()))?;
         let envelope = draft.mime_envelope();
-        let content = Content { text: draft.body.clone(), html: None, attachments };
+        let content = Content { text: draft.body.clone(), html: draft.html.clone(), attachments };
         if draft.smime {
             return self.keyring(|keyring| smime_message(keyring, account, draft, from, &envelope, &content));
         }

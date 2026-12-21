@@ -535,7 +535,7 @@ impl CalendarView {
             let calendar = source.and_then(|s| s.calendar(&owned_key(owner, &occurrence.calendar_id)));
             let description = source
                 .and_then(|s| s.events.iter().find(|e| owned_key(&e.owner, &e.id) == occurrence.key))
-                .map(Event::description)
+                .map(Event::description_text)
                 .unwrap_or_default();
             let tag = match (source, calendar) {
                 (Some(source), Some(calendar)) => format!("{} · {}", source.account.display_name, calendar.name),

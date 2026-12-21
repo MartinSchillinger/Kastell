@@ -126,6 +126,7 @@ impl KastellMcp {
             to_date: last.map(|d| d.tomorrow().map_err(|e| e.to_string()).and_then(start_of)).transpose()?,
             subject: nonempty(&args.subject).map(str::to_owned),
             text_body: text,
+            html_body: None,
         };
         let subject = vacation.subject.clone().unwrap_or_default();
         self.confirmed(&account, Action::SetVacation { enabled: args.enabled, subject }).await?;

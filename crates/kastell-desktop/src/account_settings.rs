@@ -6,7 +6,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
@@ -23,6 +23,7 @@ use crate::connection_settings::ConnectionView;
 use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
 use crate::mail_rules::{FiltersView, VacationView};
+use crate::rich_text::RichTextEditor;
 use crate::security_settings::{AccountChanged, SecurityView};
 use crate::state::{AppState, CoreTask};
 use crate::toast;
@@ -107,7 +108,7 @@ struct IdentityRow {
     name: Entity<InputState>,
     /// Where answers go (`Reply-To`), as typed: addresses separated by commas.
     reply_to: Entity<InputState>,
-    signature: Entity<TextareaState>,
+    signature: Entity<RichTextEditor>,
     busy: bool,
     saved: bool,
 }
@@ -597,12 +598,21 @@ impl AccountSettingsView {
 
     fn row(identity: Identity, window: &mut Window, cx: &mut Context<Self>) -> IdentityRow {
         let name = identity.name.clone();
-        let signature = identity.text_signature.clone().unwrap_or_default();
+        let index = SharedString::from(format!("identity-signature-text-{}", identity.id));
+        let html = identity.html_signature.clone().filter(|h| !h.trim().is_empty());
+        let text = identity.text_signature.clone().unwrap_or_default();
         let reply_to = format_addresses(identity.reply_to.as_deref().unwrap_or_default());
         IdentityRow {
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
             reply_to: cx.new(|cx| InputState::new(window, cx).default_value(reply_to)),
-            signature: cx.new(|cx| TextareaState::new(window, cx).default_value(signature)),
+            signature: cx.new(|cx| {
+                let mut editor = RichTextEditor::new(index, t(cx, "settings-signature"), window, cx);
+                match &html {
+                    Some(html) => editor.set_html(html, cx),
+                    None => editor.set_text(&text, cx),
+                }
+                editor
+            }),
             identity,
             busy: false,
             saved: false,
@@ -628,8 +638,13 @@ impl AccountSettingsView {
             }
         };
         let Some(row) = self.rows.get_mut(index) else { return };
-        let signature = row.signature.read(cx).value().to_string();
-        identity.text_signature = Some(signature);
+        // An untouched signature stays as it is: the editor cannot show
+        // everything an HTML signature from elsewhere may hold.
+        let signature = row.signature.read(cx);
+        if signature.is_dirty() {
+            identity.text_signature = Some(signature.text());
+            identity.html_signature = (!signature.is_plain()).then(|| signature.html());
+        }
         row.busy = true;
         row.saved = false;
         let account = self.account.clone();
@@ -787,8 +802,12 @@ impl AccountSettingsView {
                             .test_support()
                             .role(Role::Group)
                             .flex_1()
-                            .h(px(96.))
-                            .child(Textarea::new(&row.signature).aria_label(t(cx, "settings-signature")).h_full()),
+                            .h(px(170.))
+                            .p_2()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(cx.theme().input)
+                            .child(row.signature.clone()),
                     ),
             )
             .child(

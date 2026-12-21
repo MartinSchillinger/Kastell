@@ -12,7 +12,7 @@ use std::ops::Deref;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, Focusable, FontWeight, Hsla, IntoElement, MouseButton,
@@ -147,7 +147,10 @@ pub struct Editor {
     pub end_date: Entity<InputState>,
     pub end_time: Entity<InputState>,
     pub location: Entity<InputState>,
-    pub description: Entity<TextareaState>,
+    pub description: Entity<crate::rich_text::RichTextEditor>,
+    /// The description as it came, kept as it is unless it is edited:
+    /// the editor cannot show everything HTML can.
+    pub original_description: (String, Option<String>),
     pub all_day: bool,
     pub repeat: Repeat,
     pub calendar_id: String,
@@ -191,6 +194,12 @@ impl Editor {
         if end < start || (!self.all_day && end == start) {
             return Err(FormError::Order);
         }
+        let editor = self.description.read(cx);
+        let description = if editor.is_dirty() {
+            (editor.text().trim().to_owned(), (!editor.is_plain()).then(|| editor.html()))
+        } else {
+            self.original_description.clone()
+        };
         Ok(EventDraft {
             title,
             calendar_id: self.calendar_id.clone(),
@@ -199,7 +208,8 @@ impl Editor {
             end,
             time_zone: self.time_zone.clone(),
             location: value(&self.location),
-            description: self.description.read(cx).value().to_string(),
+            description: description.0,
+            description_html: description.1,
             repeat: self.repeat,
         })
     }
