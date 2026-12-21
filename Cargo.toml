@@ -26,7 +26,7 @@ keyring = "4"
 rand = "0.10"
 reqwest-websocket = "0.6"
 cms = { version = "0.2.3", features = ["builder"] }
-x509-cert = { version = "0.2.5", features = ["builder", "pem"] }
+x509-cert = { version = "0.3.2", features = ["builder", "pem"] }
 rsa = { version = "0.9", features = ["sha2"] }
 pkcs8 = { version = "0.10", features = ["encryption", "pem"] }
 p12-keystore = "0.4"
