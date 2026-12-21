@@ -600,14 +600,14 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
         assert_eq!(window.find("vacation").label(), Some("Abwesenheit"));
         window.click("vacation-enabled", cx);
         // Turned on without a text: not saved.
-        body.update(cx, |body, cx| body.set_value("", window, cx));
+        body.update(cx, |body, cx| body.set_text("", cx));
         window.click("vacation-save", cx);
         window.render_frame(cx);
         assert_eq!(window.find("vacation-error").label(), Some("Bitte gib einen Text für die Antwort ein."));
         replace(window, cx, "vacation-from".into(), "01.01.2099");
         replace(window, cx, "vacation-to".into(), "15.01.2099");
         replace(window, cx, "vacation-subject".into(), &format!("Weg {tag}"));
-        body.update(cx, |body, cx| body.set_value("Bin im Urlaub.", window, cx));
+        body.update(cx, |body, cx| body.set_text("Bin im Urlaub.", cx));
         window.click("vacation-save", cx);
     })
     .unwrap();

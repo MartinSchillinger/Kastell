@@ -249,7 +249,7 @@ impl GraphBackend {
     async fn payload(&self, draft: &Draft) -> Result<Payload> {
         let attachments = self.attachment_data(draft).await?;
         let envelope = draft.mime_envelope();
-        let content = Content { text: draft.body.clone(), html: None, attachments: attachments.clone() };
+        let content = Content { text: draft.body.clone(), html: draft.html.clone(), attachments: attachments.clone() };
         let bcc: Vec<_> = draft.bcc.iter().map(|a| MimeMailbox::new(a.name.as_deref(), &a.email)).collect();
         let raw = pgp_mime::build_plain(&envelope, &content, &bcc)?;
         if raw.len() <= MIME_LIMIT {
@@ -390,7 +390,10 @@ async fn large_draft(client: &GraphClient, draft: &Draft, attachments: &[MimeAtt
     let recipients = |list: &[Address]| list.iter().map(convert::recipient).collect::<Vec<_>>();
     let mut message = json!({
         "subject": draft.subject,
-        "body": {"contentType": "text", "content": draft.body},
+        "body": match &draft.html {
+            Some(html) => json!({"contentType": "html", "content": html}),
+            None => json!({"contentType": "text", "content": draft.body}),
+        },
         "toRecipients": recipients(&draft.to),
         "ccRecipients": recipients(&draft.cc),
         "bccRecipients": recipients(&draft.bcc),

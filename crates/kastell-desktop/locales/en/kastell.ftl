@@ -982,3 +982,24 @@ sync-last = { $count ->
    *[other] Last synced: { $count } minutes ago
 }
 mail-bar = Action bar
+
+# WYSIWYG editor
+rich-toolbar = Formatting
+rich-bold = Bold
+rich-italic = Italic
+rich-underline = Underline
+rich-strike = Strikethrough
+rich-heading = Heading
+rich-normal = Normal text
+rich-heading-1 = Heading 1
+rich-heading-2 = Heading 2
+rich-heading-3 = Heading 3
+rich-bullets = Bulleted list
+rich-numbers = Numbered list
+rich-quote = Quote
+rich-link = Link
+rich-link-url = Link address
+rich-link-apply = Apply
+rich-link-remove = Remove link
+rich-link-cancel = Cancel
+rich-clear = Clear formatting

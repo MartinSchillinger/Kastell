@@ -36,6 +36,7 @@ async fn creates_repeats_moves_and_deletes_events() {
         time_zone: Some("Europe/Berlin".into()),
         location: "Raum 3".into(),
         description: "Wochenplanung".into(),
+        description_html: None,
         repeat: Repeat::Weekly,
     };
     let created = kastell.save_event(&account, None, &draft).await.unwrap();
@@ -106,6 +107,7 @@ async fn manages_calendars() {
         time_zone: Some("Europe/Berlin".into()),
         location: String::new(),
         description: String::new(),
+        description_html: None,
         repeat: Repeat::Never,
     };
     let event = kastell.save_event(&account, None, &draft).await.unwrap();
@@ -157,6 +159,7 @@ async fn shares_calendars_with_another_user() {
         time_zone: Some("Europe/Berlin".into()),
         location: String::new(),
         description: String::new(),
+        description_html: None,
         repeat: Repeat::Never,
     };
     let event = peer.save_event_in(&peer_account, &shared.owner, None, &draft).await.unwrap();

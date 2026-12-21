@@ -35,6 +35,7 @@ pub mod microsoft;
 pub mod model;
 pub mod oauth;
 pub mod pacc;
+pub mod richtext;
 pub mod search;
 pub mod secrets;
 pub mod service;

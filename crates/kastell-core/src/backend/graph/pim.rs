@@ -40,9 +40,15 @@ pub fn event_from_graph(value: &Value, calendar_id: &str, zone: &TimeZone) -> Op
     data.insert("@type".into(), json!("Event"));
     data.insert("uid".into(), json!(value["iCalUId"].as_str().unwrap_or(&id)));
     data.insert("title".into(), json!(value["subject"].as_str().unwrap_or_default()));
+    // Outlook keeps descriptions as HTML; an empty one is a bare page.
     let body = value["body"]["content"].as_str().unwrap_or_default().trim();
-    if !body.is_empty() {
+    let html = value["body"]["contentType"].as_str().is_some_and(|t| t.eq_ignore_ascii_case("html"));
+    let has_text = if html { !crate::richtext::html_to_text(body).trim().is_empty() } else { !body.is_empty() };
+    if has_text {
         data.insert("description".into(), json!(body));
+        if html {
+            data.insert("descriptionContentType".into(), json!("text/html"));
+        }
     }
     let location = value["location"]["displayName"].as_str().unwrap_or_default().trim();
     if !location.is_empty() {
@@ -129,7 +135,10 @@ fn graph_time(local: DateTime, zone: Option<&str>) -> Value {
 pub fn event_to_graph(draft: &EventDraft, new: bool) -> Value {
     let mut event = json!({
         "subject": draft.title.trim(),
-        "body": {"contentType": "text", "content": draft.description.trim()},
+        "body": match draft.html_description() {
+            Some(html) => json!({"contentType": "html", "content": html}),
+            None => json!({"contentType": "text", "content": draft.description.trim()}),
+        },
         "location": {"displayName": draft.location.trim()},
         "isAllDay": draft.all_day,
     });
@@ -296,6 +305,7 @@ pub fn vacation_from_graph(value: &Value) -> Vacation {
         to_date: date("scheduledEndDateTime"),
         subject: None,
         text_body: message.map(plain_text).filter(|t| !t.is_empty()),
+        html_body: message.filter(|m| m.contains('<') && !plain_text(m).is_empty()).map(str::to_owned),
     }
 }
 
@@ -313,9 +323,10 @@ pub fn vacation_to_graph(vacation: &Vacation) -> Value {
         (true, Some(_), Some(_)) => "scheduled",
         (true, _, _) => "alwaysEnabled",
     };
-    let text = vacation.text_body.clone().unwrap_or_default();
-    let html =
-        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").lines().collect::<Vec<_>>().join("<br>");
+    let html = vacation.html_body.clone().unwrap_or_else(|| {
+        let text = vacation.text_body.clone().unwrap_or_default();
+        text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").lines().collect::<Vec<_>>().join("<br>")
+    });
     let mut setting = json!({
         "status": status,
         "externalAudience": "all",
@@ -392,6 +403,7 @@ mod tests {
             time_zone: Some("Europe/Berlin".into()),
             location: String::new(),
             description: "Agenda".into(),
+            description_html: None,
             repeat: Repeat::Weekly,
         };
         let event = event_to_graph(&draft, true);
@@ -450,6 +462,33 @@ mod tests {
     }
 
     #[test]
+    fn event_descriptions_stay_html() {
+        let zone = TimeZone::UTC;
+        let base = json!({
+            "id": "e1", "subject": "Planung",
+            "start": {"dateTime": "2026-12-21T09:00:00.0000000", "timeZone": "UTC"},
+            "end": {"dateTime": "2026-12-21T10:00:00.0000000", "timeZone": "UTC"},
+        });
+        let mut value = base.clone();
+        value["body"] =
+            json!({"contentType": "html", "content": "<html><body><p>Agenda <b>wichtig</b></p></body></html>"});
+        let event = event_from_graph(&value, "cal", &zone).unwrap();
+        assert!(event.description_html().unwrap().contains("<b>wichtig</b>"));
+        assert_eq!(event.description_text(), "Agenda wichtig");
+        let draft = EventDraft::from_event(&event, &zone);
+        assert_eq!(event_to_graph(&draft, false)["body"]["contentType"], "html");
+
+        // Outlook sends a bare page for an event without description.
+        let mut empty = base.clone();
+        empty["body"] = json!({"contentType": "html", "content": "<html><head><meta charset=\"utf-8\"></head><body></body></html>"});
+        let event = event_from_graph(&empty, "cal", &zone).unwrap();
+        assert_eq!(event.description(), "");
+        assert!(event.description_html().is_none());
+        let draft = EventDraft::from_event(&event, &zone);
+        assert_eq!(event_to_graph(&draft, false)["body"]["contentType"], "text");
+    }
+
+    #[test]
     fn vacation_replies_map_both_ways() {
         let vacation = vacation_from_graph(&json!({
             "status": "scheduled",
@@ -461,11 +500,15 @@ mod tests {
         assert_eq!(vacation.from_date.as_deref(), Some("2026-12-23T00:00:00Z"));
         assert_eq!(vacation.text_body.as_deref(), Some("Bin im Urlaub.\nAb 6.1. wieder da & erreichbar"));
 
+        // The HTML is kept and goes back as it came.
+        assert!(vacation.html_body.as_deref().unwrap().contains("<p>Bin im Urlaub.</p>"));
         let setting = vacation_to_graph(&vacation);
         assert_eq!(setting["automaticRepliesSetting"]["status"], "scheduled");
         assert_eq!(setting["automaticRepliesSetting"]["scheduledEndDateTime"]["dateTime"], "2027-01-06T00:00:00");
+        assert_eq!(setting["automaticRepliesSetting"]["externalReplyMessage"], vacation.html_body.clone().unwrap());
+        let plain = Vacation { html_body: None, ..vacation.clone() };
         assert_eq!(
-            setting["automaticRepliesSetting"]["externalReplyMessage"],
+            vacation_to_graph(&plain)["automaticRepliesSetting"]["externalReplyMessage"],
             "Bin im Urlaub.<br>Ab 6.1. wieder da &amp; erreichbar"
         );
         let open = Vacation { from_date: None, to_date: None, ..vacation.clone() };

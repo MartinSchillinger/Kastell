@@ -26,6 +26,7 @@ async fn imap_accounts_read_calendars_and_contacts_over_dav() {
         time_zone: Some("Europe/Berlin".into()),
         location: "Raum 5".into(),
         description: String::new(),
+        description_html: None,
         repeat: Repeat::Weekly,
     };
     let event = jmap.save_event(&jmap_account, None, &draft).await.unwrap();
@@ -104,6 +105,7 @@ async fn dav_only_accounts_sync_calendars_and_contacts() {
         time_zone: None,
         location: String::new(),
         description: String::new(),
+        description_html: None,
         repeat: Repeat::Never,
     };
     let event = kastell.save_event(&account, None, &draft).await.unwrap();
@@ -207,6 +209,7 @@ async fn imap_accounts_write_events_and_contacts_over_dav() {
         time_zone: Some("Europe/Berlin".into()),
         location: String::new(),
         description: String::new(),
+        description_html: None,
         repeat: Repeat::Never,
     };
     let created = kastell.save_event(&account, None, &draft).await.unwrap();

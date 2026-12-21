@@ -138,7 +138,11 @@ impl ImapBackend {
     /// the drafts folder (with Bcc), with the same message id.
     async fn build(&self, draft: &Draft) -> Result<(Vec<u8>, Vec<u8>)> {
         let envelope = draft.mime_envelope();
-        let content = Content { text: draft.body.clone(), html: None, attachments: self.attachment_data(draft).await? };
+        let content = Content {
+            text: draft.body.clone(),
+            html: draft.html.clone(),
+            attachments: self.attachment_data(draft).await?,
+        };
         let bcc: Vec<_> = draft.bcc.iter().map(|a| MimeMailbox::new(a.name.as_deref(), &a.email)).collect();
         Ok((pgp_mime::build_plain(&envelope, &content, &[])?, pgp_mime::build_plain(&envelope, &content, &bcc)?))
     }

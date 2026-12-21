@@ -26,7 +26,11 @@ pub struct Draft {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub reply_to: Vec<Address>,
     pub subject: String,
+    /// The text of the message; with [`Self::html`] its plain-text version.
     pub body: String,
+    /// The HTML of the message, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub html: Option<String>,
     pub in_reply_to: Vec<String>,
     pub references: Vec<String>,
     pub attachments: Vec<Attachment>,
@@ -64,8 +68,27 @@ impl Draft {
             bcc: identity.bcc.clone().unwrap_or_default(),
             reply_to: identity.reply_to.clone().unwrap_or_default(),
             body: signature_block(identity),
+            html: html_signature(identity)
+                .map(|signature| format!("<div><br></div><div><br></div><div>--&nbsp;</div>{signature}")),
             ..Self::default()
         }
+    }
+
+    /// The HTML of the message, made from the text if it has none.
+    pub fn html_or_text(&self) -> String {
+        self.html.clone().unwrap_or_else(|| crate::richtext::text_to_html(&self.body))
+    }
+
+    /// Puts `text` at the top of the message, above the signature.
+    pub fn prepend_text(&mut self, text: &str) {
+        let text = text.trim_end();
+        if text.is_empty() {
+            return;
+        }
+        if let Some(html) = &self.html {
+            self.html = Some(format!("{}{html}", crate::richtext::text_to_html(text)));
+        }
+        self.body = format!("{text}{}", self.body);
     }
 
     /// A reply. With `all`, everyone else on the original is copied, except
@@ -101,8 +124,19 @@ impl Draft {
 
         let name = original.sender().map(|a| a.display().to_owned()).unwrap_or_default();
         let header = texts.reply_header.replace("{date}", date).replace("{name}", &name);
-        let quoted = quote(&original.text().unwrap_or_else(|| original.preview.clone()));
-        draft.body = format!("\n\n{header}\n{quoted}{}", draft.body);
+        let text = original.text().unwrap_or_else(|| {
+            original.html().map(|h| crate::html::to_text(&h)).unwrap_or_else(|| original.preview.clone())
+        });
+        if original.html().is_some() || draft.html.is_some() {
+            let quoted = original_html(original, &text);
+            draft.html = Some(format!(
+                "<div><br></div><div><br></div><div>{}</div>{}{quoted}</blockquote>{}",
+                escape_html(&header),
+                crate::richtext::QUOTE_OPEN,
+                draft.html_or_text()
+            ));
+        }
+        draft.body = format!("\n\n{header}\n{}{}", quote(&text), draft.body);
         draft
     }
 
@@ -113,13 +147,20 @@ impl Draft {
         draft.attachments = attachments_of(original);
         let from = crate::model::format_addresses(original.from.as_deref().unwrap_or_default());
         let to = crate::model::format_addresses(original.to.as_deref().unwrap_or_default());
-        let text = original.text().unwrap_or_else(|| original.preview.clone());
-        draft.body = format!(
-            "\n\n{}\nFrom: {from}\nTo: {to}\nSubject: {}\n\n{text}{}",
-            texts.forward_header,
-            original.subject.as_deref().unwrap_or_default(),
-            draft.body
-        );
+        let text = original.text().unwrap_or_else(|| {
+            original.html().map(|h| crate::html::to_text(&h)).unwrap_or_else(|| original.preview.clone())
+        });
+        let subject = original.subject.as_deref().unwrap_or_default();
+        let header = format!("{}\nFrom: {from}\nTo: {to}\nSubject: {subject}", texts.forward_header);
+        if original.html().is_some() || draft.html.is_some() {
+            draft.html = Some(format!(
+                "<div><br></div><div><br></div>{}<div><br></div>{}{}",
+                crate::richtext::text_to_html(&header),
+                original_html(original, &text),
+                draft.html_or_text()
+            ));
+        }
+        draft.body = format!("\n\n{header}\n\n{text}{}", draft.body);
         draft
     }
 
@@ -137,7 +178,8 @@ impl Draft {
             bcc: email.bcc.clone().unwrap_or_default(),
             reply_to: email.reply_to.clone().unwrap_or_default(),
             subject: email.subject.clone().unwrap_or_default(),
-            body: email.text().unwrap_or_default(),
+            body: email.text().or_else(|| email.html().map(|h| crate::html::to_text(&h))).unwrap_or_default(),
+            html: email.html(),
             in_reply_to: email.in_reply_to.clone().unwrap_or_default(),
             references: email.references.clone().unwrap_or_default(),
             attachments: attachments_of(email),
@@ -196,10 +238,20 @@ impl Draft {
             "bodyValues": {"body": {"value": self.body}},
         });
         let text_part = json!({"partId": "body", "type": "text/plain"});
-        if self.attachments.is_empty() {
-            email["textBody"] = json!([text_part]);
+        let body = match &self.html {
+            Some(html) => {
+                email["bodyValues"]["html"] = json!({"value": html});
+                let html_part = json!({"partId": "html", "type": "text/html"});
+                json!({"type": "multipart/alternative", "subParts": [text_part, html_part]})
+            }
+            None => text_part,
+        };
+        if self.attachments.is_empty() && self.html.is_none() {
+            email["textBody"] = json!([body]);
+        } else if self.attachments.is_empty() {
+            email["bodyStructure"] = body;
         } else {
-            let mut parts = vec![text_part];
+            let mut parts = vec![body];
             parts.extend(self.attachments.iter().map(
                 |a| json!({"blobId": a.blob_id, "type": a.media_type, "name": a.name, "disposition": "attachment"}),
             ));
@@ -238,10 +290,29 @@ fn attachments_of(email: &Email) -> Vec<Attachment> {
 
 /// The signature with the conventional "-- " separator, or nothing.
 fn signature_block(identity: &Identity) -> String {
-    match identity.text_signature.as_deref().map(str::trim) {
+    let text = identity.text_signature.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned);
+    match text.or_else(|| html_signature(identity).map(|html| crate::html::to_text(&html))) {
         Some(signature) if !signature.is_empty() => format!("\n\n-- \n{signature}"),
         _ => String::new(),
     }
+}
+
+/// The signature as HTML: the HTML signature, or the text one marked up.
+fn html_signature(identity: &Identity) -> Option<String> {
+    identity.html_signature.as_deref().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned)
+}
+
+/// The original's HTML, safe to send on (no scripts or styles), or its text
+/// marked up.
+fn original_html(original: &Email, text: &str) -> String {
+    match original.html() {
+        Some(html) => crate::html::sanitize(&html, crate::html::RemoteImages::Allow).html,
+        None => crate::richtext::text_to_html(text),
+    }
+}
+
+fn escape_html(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// Adds a prefix like "Re:" unless the subject already has one of `known`.
@@ -420,6 +491,57 @@ mod tests {
         assert_eq!(draft.bcc[0].email, "archiv@example.org");
         assert_eq!(draft.attachments.len(), 1);
         assert!(Draft::from_saved(&saved, &[]).is_none());
+    }
+
+    #[test]
+    fn html_signature_and_html_original_make_an_html_reply() {
+        let mut identity = identity();
+        identity.text_signature = None;
+        identity.html_signature = Some("<div><b>Martin</b></div>".into());
+        let draft = Draft::new(&identity);
+        assert_eq!(draft.body, "\n\n-- \nMartin");
+        assert_eq!(
+            draft.html.as_deref(),
+            Some("<div><br></div><div><br></div><div>--&nbsp;</div><div><b>Martin</b></div>")
+        );
+
+        let mut mail = original();
+        mail.html_body = vec![serde_json::from_value(json!({"partId": "2", "type": "text/html"})).unwrap()];
+        mail.body_values.insert(
+            "2".into(),
+            serde_json::from_value(json!({"value": "<p>Zeile <i>1</i></p><script>x()</script>"})).unwrap(),
+        );
+        let reply = Draft::reply(&mail, &self::identity(), false, &texts(), "16.12.2026");
+        let html = reply.html.as_deref().unwrap();
+        assert!(html.contains("<div>Am 16.12.2026 schrieb Ada:</div><blockquote"), "{html}");
+        assert!(html.contains("<i>1</i>") && !html.contains("script"), "{html}");
+        assert!(html.ends_with("<div>--&nbsp;</div><div>Martin Schillinger</div><div>Kastell</div>"), "{html}");
+        let doc = crate::richtext::Document::from_html(html);
+        assert!(doc.blocks.iter().any(|b| b.quote == 1 && b.text == "Zeile 1"));
+
+        // A plain reply to a plain message stays plain.
+        assert!(Draft::reply(&original(), &self::identity(), false, &texts(), "x").html.is_none());
+    }
+
+    #[test]
+    fn html_goes_along_as_alternative_and_text_is_prepended_to_both() {
+        let mut draft = Draft::new(&identity());
+        draft.html = Some("<div>Hallo</div>".into());
+        draft.prepend_text("Oben\n");
+        assert_eq!(draft.html.as_deref(), Some("<div>Oben</div><div>Hallo</div>"));
+        assert!(draft.body.starts_with("Oben\n\n-- "));
+        let email = draft.to_email_object("drafts", true);
+        assert_eq!(email["bodyStructure"]["type"], "multipart/alternative");
+        assert_eq!(email["bodyStructure"]["subParts"][1]["type"], "text/html");
+        assert_eq!(email["bodyValues"]["html"]["value"], "<div>Oben</div><div>Hallo</div>");
+        draft.attachments.push(Attachment {
+            blob_id: "b".into(),
+            name: "a".into(),
+            media_type: "text/plain".into(),
+            size: 1,
+        });
+        let email = draft.to_email_object("drafts", true);
+        assert_eq!(email["bodyStructure"]["subParts"][0]["type"], "multipart/alternative");
     }
 
     #[test]

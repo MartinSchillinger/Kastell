@@ -556,7 +556,7 @@ impl KastellMcp {
             }
             None => Draft::new(identity),
         };
-        draft.body = format!("{}{}", args.body.trim_end(), draft.body);
+        draft.prepend_text(&args.body);
         if let Some(to) = nonempty(&args.to) {
             draft.to = addresses(to)?;
         }
@@ -675,7 +675,7 @@ impl KastellMcp {
                 None if calendar.is_some_and(|c| !c.shows_events()) => continue,
                 _ => {}
             }
-            let (title, location, description) = (event.title(), event.location(), event.description());
+            let (title, location, description) = (event.title(), event.location(), event.description_text());
             let text = format!("{title}\n{location}\n{description}").to_lowercase();
             if !query.is_empty() && !text.contains(&query) {
                 continue;
@@ -776,6 +776,7 @@ impl KastellMcp {
             time_zone: if all_day { None } else { time_zone },
             location: args.location.unwrap_or_default().trim().to_owned(),
             description: args.description.unwrap_or_default().trim().to_owned(),
+            description_html: None,
             repeat: Repeat::Never,
         };
         let shown = if all_day { start.date().to_string() } else { start.strftime("%Y-%m-%d %H:%M").to_string() };

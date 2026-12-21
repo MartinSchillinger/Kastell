@@ -265,6 +265,7 @@ fn shows_the_calendars_of_all_accounts(cx: &mut TestAppContext) {
         time_zone: None,
         location: String::new(),
         description: String::new(),
+        description_html: None,
         repeat: kastell_core::model::Repeat::Never,
     };
     let event = futures_block_on(state.run({
@@ -354,6 +355,7 @@ fn manages_calendars_in_the_sidebar(cx: &mut TestAppContext) {
         time_zone: None,
         location: String::new(),
         description: String::new(),
+        description_html: None,
         repeat: kastell_core::model::Repeat::Never,
     };
     let event = futures_block_on(state.run({
@@ -485,6 +487,7 @@ fn shares_a_calendar_with_another_user(cx: &mut TestAppContext) {
         time_zone: None,
         location: String::new(),
         description: String::new(),
+        description_html: None,
         repeat: kastell_core::model::Repeat::Never,
     };
     let event = futures_block_on(state.run({

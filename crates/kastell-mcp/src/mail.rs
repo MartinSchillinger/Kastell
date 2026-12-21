@@ -281,7 +281,7 @@ impl KastellMcp {
             forward_header: "---------- Forwarded message ----------".into(),
         };
         let mut draft = Draft::forward(&original, identity, &texts);
-        draft.body = format!("{}{}", args.body.as_deref().unwrap_or_default().trim_end(), draft.body);
+        draft.prepend_text(args.body.as_deref().unwrap_or_default());
         draft.to = addresses(&args.to)?;
         if draft.to.is_empty() {
             return Err("Say whom to forward the message to.".into());

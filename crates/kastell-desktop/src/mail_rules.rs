@@ -5,7 +5,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::input::{Input, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, SharedString,
@@ -21,6 +21,7 @@ use kastell_core::model::{Mailbox, Rule, RuleField, RuleMailbox, Vacation};
 use crate::account_settings::settings_card;
 use crate::calendar_view::{format_date, parse_date};
 use crate::i18n::{I18n, t, t_args};
+use crate::rich_text::RichTextEditor;
 use crate::state::{AppState, CoreTask};
 use crate::toast;
 
@@ -77,7 +78,7 @@ pub struct VacationView {
     from: Entity<InputState>,
     to: Entity<InputState>,
     subject: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<RichTextEditor>,
     error: Option<SharedString>,
 }
 
@@ -96,7 +97,7 @@ impl VacationView {
         let from = input(Some(placeholder.clone()), window, cx);
         let to = input(Some(placeholder), window, cx);
         let subject = input(None, window, cx);
-        let body = cx.new(|cx| TextareaState::new(window, cx));
+        let body = cx.new(|cx| RichTextEditor::new("vacation-body", t(cx, "vacation-body"), window, cx));
         let mut this = Self { account, status: Status::Loading, enabled: false, from, to, subject, body, error: None };
         this.load(window, cx);
         this
@@ -111,7 +112,7 @@ impl VacationView {
     }
 
     /// The text of the reply.
-    pub fn body(&self) -> &Entity<TextareaState> {
+    pub fn body(&self) -> &Entity<RichTextEditor> {
         &self.body
     }
 
@@ -142,11 +143,13 @@ impl VacationView {
         };
         let (from, to) = (date(vacation.from_date.as_deref(), false), date(vacation.to_date.as_deref(), true));
         let subject = vacation.subject.clone().unwrap_or_default();
-        let body = vacation.text_body.clone().unwrap_or_default();
         self.from.update(cx, |input, cx| input.set_value(from, window, cx));
         self.to.update(cx, |input, cx| input.set_value(to, window, cx));
         self.subject.update(cx, |input, cx| input.set_value(subject, window, cx));
-        self.body.update(cx, |input, cx| input.set_value(body, window, cx));
+        self.body.update(cx, |editor, cx| match &vacation.html_body {
+            Some(html) => editor.set_html(html, cx),
+            None => editor.set_text(vacation.text_body.as_deref().unwrap_or_default(), cx),
+        });
         self.enabled = vacation.is_enabled;
         self.status = Status::Ready;
     }
@@ -177,7 +180,8 @@ impl VacationView {
             return Err("vacation-error-order");
         }
         let text = |value: String| Some(value.trim().to_owned()).filter(|v| !v.is_empty());
-        let body = text(self.body.read(cx).value().to_string());
+        let editor = self.body.read(cx);
+        let body = text(editor.text());
         if self.enabled && body.is_none() {
             return Err("vacation-error-body");
         }
@@ -186,6 +190,7 @@ impl VacationView {
             from_date: from.and_then(|d| day_start(d, &zone)),
             to_date: to.and_then(|d| d.checked_add(1.day()).ok()).and_then(|d| day_start(d, &zone)),
             subject: text(self.subject.read(cx).value().to_string()),
+            html_body: body.as_ref().and_then(|_| (!editor.is_plain()).then(|| editor.html())),
             text_body: body,
         })
     }
@@ -267,12 +272,13 @@ impl Render for VacationView {
                     .child(field("vacation-subject", "vacation-subject", &self.subject, cx))
                     .child(
                         div().flex().flex_col().gap_1().child(label(t(cx, "vacation-body"))).child(
-                            div().h(px(140.)).child(
-                                Textarea::new(&self.body)
-                                    .accessibility_id("vacation-body")
-                                    .aria_label(t(cx, "vacation-body"))
-                                    .h_full(),
-                            ),
+                            div()
+                                .h(px(200.))
+                                .p_2()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(cx.theme().input)
+                                .child(self.body.clone()),
                         ),
                     )
                     .children(status)

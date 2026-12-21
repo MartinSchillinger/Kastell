@@ -10,7 +10,7 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
@@ -26,6 +26,7 @@ use kastell_core::model::{Address, Email, FileNode, Identity, SentMessage, forma
 use crate::a11y::Pressable;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
+use crate::rich_text::{RichTextEditor, RichTextEvent};
 use crate::state::{AppState, CoreTask};
 use crate::toast;
 
@@ -131,7 +132,7 @@ pub struct ComposeView {
     cc: Entity<InputState>,
     bcc: Entity<InputState>,
     subject: Entity<InputState>,
-    body: Entity<TextareaState>,
+    body: Entity<RichTextEditor>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -143,7 +144,7 @@ impl ComposeView {
         let cc = cx.new(|cx| InputState::new(window, cx));
         let bcc = cx.new(|cx| InputState::new(window, cx));
         let subject = cx.new(|cx| InputState::new(window, cx));
-        let body = cx.new(|cx| TextareaState::new(window, cx));
+        let body = cx.new(|cx| RichTextEditor::new("compose-body-text", t(cx, "compose-body"), window, cx));
         let mut subscriptions: Vec<Subscription> = [(&to, Field::To), (&cc, Field::Cc), (&bcc, Field::Bcc)]
             .into_iter()
             .map(|(input, field)| {
@@ -153,7 +154,7 @@ impl ComposeView {
             })
             .collect();
         subscriptions.push(cx.subscribe(&subject, |this, _, event: &InputEvent, cx| this.on_input(event, cx)));
-        subscriptions.push(cx.subscribe(&body, |this, _, event: &InputEvent, cx| this.on_input(event, cx)));
+        subscriptions.push(cx.subscribe(&body, |this, _, _: &RichTextEvent, cx| this.changed(cx)));
         let mut this = Self {
             account,
             mode: Some(mode),
@@ -208,12 +209,15 @@ impl ComposeView {
                 text.split([',', ';']).filter_map(|part| parse_addresses(part).ok()).flatten().collect()
             })
         };
+        let body = self.body.read(cx);
         Draft {
             to: addresses(&self.to),
             cc: addresses(&self.cc),
             bcc: addresses(&self.bcc),
             subject: self.subject.read(cx).value().to_string(),
-            body: self.body.read(cx).value().to_string(),
+            body: body.text(),
+            // Plain text goes as plain text; formatting makes it HTML mail.
+            html: (!body.is_plain()).then(|| body.html()),
             ..self.draft.clone()
         }
     }
@@ -265,11 +269,10 @@ impl ComposeView {
             ComposeMode::New => Draft::new(&identity),
             ComposeMode::To(recipients) => Draft { to: recipients, ..Draft::new(&identity) },
             ComposeMode::Mailto(link) => {
-                let draft = Draft::new(&identity);
+                let mut draft = Draft::new(&identity);
                 // The link's text goes above the signature.
-                let body =
-                    if link.body.is_empty() { draft.body.clone() } else { format!("{}{}", link.body, draft.body) };
-                Draft { to: link.to, cc: link.cc, bcc: link.bcc, subject: link.subject, body, ..draft }
+                draft.prepend_text(&link.body);
+                Draft { to: link.to, cc: link.cc, bcc: link.bcc, subject: link.subject, ..draft }
             }
             ComposeMode::Reply { original, all } => {
                 let date = format::long_date(&original.received_at, language, &TimeZone::system());
@@ -301,8 +304,10 @@ impl ComposeView {
         for (input, value) in fields {
             input.update(cx, |state, cx| state.set_value(value, window, cx));
         }
-        let body = draft.body.clone();
-        self.body.update(cx, |state, cx| state.set_value(body, window, cx));
+        self.body.update(cx, |editor, cx| match &draft.html {
+            Some(html) => editor.set_html(html, cx),
+            None => editor.set_text(&draft.body, cx),
+        });
         self.draft = draft;
         self.status = Status::Editing;
         let focus = if self.draft.to.is_empty() { self.to.focus_handle(cx) } else { self.body.focus_handle(cx) };
@@ -1003,12 +1008,7 @@ impl Render for ComposeView {
                     .border_t_1()
                     .border_color(border)
                     .pt_2()
-                    .child(
-                        Textarea::new(&self.body)
-                            .accessibility_id("compose-body-text")
-                            .aria_label(t(cx, "compose-body"))
-                            .h_full(),
-                    ),
+                    .child(self.body.clone()),
             )
             .children(self.render_attachments(cx))
             .children(missing_keys)

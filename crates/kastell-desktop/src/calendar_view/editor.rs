@@ -24,8 +24,20 @@ impl CalendarView {
         let end_date = input(format_date(draft.end.date(), language), window, cx);
         let end_time = input(time(draft.end), window, cx);
         let location = input(draft.location.clone(), window, cx);
-        let text = draft.description.clone();
-        let description = cx.new(|cx| TextareaState::new(window, cx).default_value(text));
+        let original_description = (draft.description.clone(), draft.description_html.clone());
+        let description = cx.new(|cx| {
+            let mut editor = crate::rich_text::RichTextEditor::new(
+                "calendar-description",
+                t(cx, "calendar-description"),
+                window,
+                cx,
+            );
+            match &original_description {
+                (_, Some(html)) => editor.set_html(html, cx),
+                (text, None) => editor.set_text(text, cx),
+            }
+            editor
+        });
         window.focus(&title.focus_handle(cx), cx);
         self.editor = Some(Editor {
             event,
@@ -38,6 +50,7 @@ impl CalendarView {
             end_time,
             location,
             description,
+            original_description,
             all_day: draft.all_day,
             repeat: draft.repeat,
             calendar_id: draft.calendar_id,
@@ -85,6 +98,7 @@ impl CalendarView {
             time_zone: self.zone.iana_name().map(str::to_owned),
             location: String::new(),
             description: String::new(),
+            description_html: None,
             repeat: Repeat::Never,
         };
         self.open_editor(account, String::new(), draft, None, window, cx);
@@ -324,7 +338,7 @@ impl CalendarView {
                     .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx)))
                     .into_any_element()
             };
-            div().pt_4().border_t_1().border_color(theme.border).child(control)
+            div().child(control)
         });
         let form = div()
             .id("calendar-editor")
@@ -388,49 +402,60 @@ impl CalendarView {
                             .gap_1()
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-description")))
                             .child(
-                                div().h(px(120.)).child(
-                                    Textarea::new(&editor.description)
-                                        .accessibility_id("calendar-description")
-                                        .aria_label(t(cx, "calendar-description"))
-                                        .h_full(),
-                                ),
+                                div()
+                                    .h(px(200.))
+                                    .p_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(cx.theme().input)
+                                    .child(editor.description.clone()),
                             ),
-                    )
-                    .children(self.render_error(cx))
-                    .when(read_only, |el| {
+                    ),
+            );
+        // Saving stays in view however long the form is.
+        let footer = div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .px_6()
+            .py_4()
+            .border_t_1()
+            .border_color(theme.border)
+            .children(self.render_error(cx))
+            .when(read_only, |el| {
+                el.child(
+                    div()
+                        .id("calendar-read-only")
+                        .role(Role::Status)
+                        .test_support()
+                        .aria_label(t(cx, "calendar-read-only"))
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(t(cx, "calendar-read-only")),
+                )
+            })
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .when(!read_only, |el| {
                         el.child(
-                            div()
-                                .id("calendar-read-only")
-                                .role(Role::Status)
-                                .test_support()
-                                .aria_label(t(cx, "calendar-read-only"))
-                                .text_sm()
-                                .text_color(theme.muted_foreground)
-                                .child(t(cx, "calendar-read-only")),
+                            Button::new("calendar-save")
+                                .primary()
+                                .label(t(cx, if self.busy { "contacts-saving" } else { "settings-save" }))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
                         )
                     })
                     .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .when(!read_only, |el| {
-                                el.child(
-                                    Button::new("calendar-save")
-                                        .primary()
-                                        .label(t(cx, if self.busy { "contacts-saving" } else { "settings-save" }))
-                                        .disabled(self.busy)
-                                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                                )
-                            })
-                            .child(
-                                Button::new("calendar-cancel")
-                                    .ghost()
-                                    .label(t(cx, "add-account-cancel"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
-                            ),
-                    )
-                    .children(delete),
-            );
+                        Button::new("calendar-cancel")
+                            .ghost()
+                            .label(t(cx, "add-account-cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+                    ),
+            )
+            .children(delete);
         // A dialog over the calendar, closed with its button or Escape.
         div()
             .absolute()
@@ -482,7 +507,8 @@ impl CalendarView {
                                     .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
                             ),
                     )
-                    .child(form),
+                    .child(form)
+                    .child(footer),
             )
             .into_any_element()
     }

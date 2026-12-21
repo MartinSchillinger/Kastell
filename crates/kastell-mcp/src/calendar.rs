@@ -107,6 +107,7 @@ impl KastellMcp {
         }
         if let Some(description) = &args.description {
             description.trim().clone_into(&mut draft.description);
+            draft.description_html = None;
         }
         let start = nonempty(&args.start).map(when).transpose()?;
         let end = nonempty(&args.end).map(when).transpose()?;
@@ -177,7 +178,7 @@ impl KastellMcp {
             end,
             all_day: invitation.event.is_all_day(),
             location: invitation.event.location(),
-            description: invitation.event.description(),
+            description: invitation.event.description_text(),
             organizer,
             answer: invitation.reply().map(|r| r.as_str().to_owned()),
             can_answer: invitation.is_open(),

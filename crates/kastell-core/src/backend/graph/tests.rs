@@ -278,6 +278,7 @@ fn draft(body: &str) -> Draft {
         reply_to: Vec::new(),
         subject: "Hallo".into(),
         body: body.into(),
+        html: None,
         in_reply_to: Vec::new(),
         references: Vec::new(),
         attachments: Vec::new(),
