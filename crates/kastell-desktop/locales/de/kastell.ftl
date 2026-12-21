@@ -443,6 +443,7 @@ calendar-repeat-monthly = Monatlich
 calendar-repeat-yearly = Jährlich
 calendar-repeat-custom = Eigene Regel
 calendar-calendar = Kalender
+calendar-calendar-menu = Kalender wählen
 calendar-location = Ort
 calendar-description = Beschreibung
 calendar-delete = Termin löschen
@@ -554,6 +555,9 @@ mcp-card = Zugriff für Assistenten
 appearance-card = Hell oder dunkel
 quick-actions-card = Schnellaktionen in der Nachrichtenliste
 quick-actions-hint = Zeigt diese Knöpfe statt der Uhrzeit, solange die Maus über einer Nachricht steht.
+event-dialog-card = Termindialog
+event-dialog-hint = So sieht das Fenster aus, in dem du Termine anlegst und bearbeitest.
+event-dialog-tinted = Ganzer Dialog in der Farbe des Kalenders
 quick-action-read = Gelesen / ungelesen
 quick-actions-label = Schnellaktionen
 

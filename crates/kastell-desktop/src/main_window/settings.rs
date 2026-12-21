@@ -601,12 +601,25 @@ impl MainWindow {
             div().flex().flex_col().gap_2().children(actions),
             cx,
         );
+        let tinted = crate::calendar_settings::calendar_settings(cx).tinted_editor;
+        let event_dialog = settings_card(
+            "event-dialog-settings",
+            t(cx, "event-dialog-card"),
+            Some(t(cx, "event-dialog-hint")),
+            Checkbox::new("event-dialog-tinted").label(t(cx, "event-dialog-tinted")).checked(tinted).on_click(
+                cx.listener(|_, _, _, cx| {
+                    crate::calendar_settings::update_calendar_settings(cx, |s| s.tinted_editor = !s.tinted_editor);
+                    cx.notify();
+                }),
+            ),
+            cx,
+        );
         settings_page(
             "appearance-page",
             t(cx, "appearance-label"),
             t(cx, "appearance-label"),
             None,
-            vec![card.into_any_element(), quick.into_any_element()],
+            vec![card.into_any_element(), quick.into_any_element(), event_dialog.into_any_element()],
             cx,
         )
     }
