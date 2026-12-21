@@ -5726,7 +5726,7 @@ dependencies = [
  "calcard",
  "cbc 0.1.2",
  "cms 0.2.3",
- "const-oid 0.9.6",
+ "const-oid 0.10.3",
  "data-encoding",
  "der 0.7.10",
  "dirs 7.0.0",
