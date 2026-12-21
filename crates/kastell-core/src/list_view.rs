@@ -9,6 +9,15 @@ use crate::store::ListingEntry;
 /// How many pinned conversations a list shows at most.
 pub const PINNED_LIMIT: usize = 100;
 
+/// Separates the mailbox id from the view in the key of a cached list
+/// other than the default one. Mailbox ids do not contain it.
+pub const VIEW_SEPARATOR: char = '\u{1f}';
+
+/// What the cache keys of the other views of a mailbox start with.
+pub fn view_prefix(mailbox_id: &str) -> String {
+    format!("{mailbox_id}{VIEW_SEPARATOR}")
+}
+
 /// The quick filters above the message list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum QuickFilter {
@@ -70,6 +79,21 @@ impl ListOptions {
             QuickFilter::Pinned => filter["hasKeyword"] = json!(keyword::PINNED),
         }
         filter
+    }
+
+    /// Where the list of `mailbox_id` in this view is cached: the default
+    /// view under the mailbox id itself, every other one under the id with
+    /// the view after [`VIEW_SEPARATOR`]. `None` for the pinned messages,
+    /// which are read from the cached messages themselves.
+    pub fn cache_key(&self, mailbox_id: &str) -> Option<String> {
+        match self.filter {
+            QuickFilter::Pinned => None,
+            _ if self.is_default() => Some(mailbox_id.to_owned()),
+            filter => {
+                let grouping = if self.grouped { "threads" } else { "messages" };
+                Some(format!("{}{}:{grouping}", view_prefix(mailbox_id), filter.as_str()))
+            }
+        }
     }
 
     /// Whether a message passes the quick filter, for showing the cache

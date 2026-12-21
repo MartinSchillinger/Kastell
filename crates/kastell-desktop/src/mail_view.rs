@@ -141,8 +141,8 @@ pub enum MailViewEvent {
     },
 }
 
-/// The cached listing of a mailbox, narrowed to the quick filter, for
-/// showing something right away while the server is asked.
+/// The cached list of a mailbox in the view shown, for showing something
+/// right away while the server is asked.
 fn cached_listing(
     core: &kastell_core::service::Kastell,
     account: &Account,
@@ -150,9 +150,10 @@ fn cached_listing(
     options: ListOptions,
     limit: usize,
 ) -> Vec<ListingEntry> {
-    let mut listing = core.cached_listing(account.id, mailbox_id, limit).unwrap_or_default();
-    listing.retain(|e| options.matches(&e.email));
-    listing
+    core.cached_view(account.id, mailbox_id, options, limit).unwrap_or_else(|error| {
+        tracing::warn!(%error, "could not read the cached list");
+        Vec::new()
+    })
 }
 
 /// Whether two loads of a conversation hold the same messages.

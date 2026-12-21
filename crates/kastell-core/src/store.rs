@@ -571,15 +571,17 @@ impl Store {
         Ok(())
     }
 
-    /// Removes conversations from the cached listing of a mailbox, after
-    /// they were moved away or deleted.
+    /// Removes conversations from the cached lists of a mailbox, in every
+    /// view, after they were moved away or deleted.
     pub fn remove_from_listing(&self, account: AccountId, mailbox_id: &str, thread_ids: &[String]) -> Result<()> {
         let tx = self.write()?;
+        let views = crate::list_view::view_prefix(mailbox_id);
         for thread in thread_ids {
             tx.execute(
-                "DELETE FROM mailbox_listing WHERE account_id = ?1 AND mailbox_id = ?2 AND email_id IN
-                     (SELECT id FROM emails WHERE account_id = ?1 AND thread_id = ?3)",
-                params![account.to_string(), mailbox_id, thread],
+                "DELETE FROM mailbox_listing WHERE account_id = ?1
+                     AND (mailbox_id = ?2 OR substr(mailbox_id, 1, length(?4)) = ?4)
+                     AND email_id IN (SELECT id FROM emails WHERE account_id = ?1 AND thread_id = ?3)",
+                params![account.to_string(), mailbox_id, thread, views],
             )?;
         }
         tx.commit()?;
@@ -1459,6 +1461,27 @@ mod tests {
         // A fresh first page replaces everything after it.
         store.save_page(acc.id, "inbox", &page(0, vec![email("e4", "t4", "4", None)])).unwrap();
         assert_eq!(store.listing(acc.id, "inbox", 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn moved_conversations_leave_every_cached_view_of_the_mailbox() {
+        use crate::list_view::{ListOptions, QuickFilter};
+        let store = Store::open_in_memory().unwrap();
+        let acc = account("a@example.org");
+        store.save_account(&acc).unwrap();
+        let unread = ListOptions { filter: QuickFilter::Unread, grouped: true }.cache_key("inbox").unwrap();
+        let other = ListOptions { filter: QuickFilter::Unread, grouped: true }.cache_key("inbox2").unwrap();
+        let emails = vec![email("e2", "t2", "2", None), email("e1", "t1", "1", None)];
+        for key in ["inbox", unread.as_str(), other.as_str()] {
+            store.save_page(acc.id, key, &page(0, emails.clone())).unwrap();
+        }
+        store.remove_from_listing(acc.id, "inbox", &["t2".into()]).unwrap();
+        let ids = |key: &str| -> Vec<String> {
+            store.listing(acc.id, key, 10).unwrap().into_iter().map(|e| e.email.id).collect()
+        };
+        assert_eq!(ids("inbox"), ["e1"]);
+        assert_eq!(ids(&unread), ["e1"]);
+        assert_eq!(ids(&other), ["e2", "e1"], "another mailbox whose id starts the same stays");
     }
 
     #[test]

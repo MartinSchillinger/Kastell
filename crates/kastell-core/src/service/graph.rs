@@ -829,4 +829,63 @@ mod tests {
             serde_json::from_str(&secrets.get(account.id, SecretKind::OAuthTokens).unwrap().unwrap()).unwrap();
         assert_eq!(stored.refresh_token.as_deref(), Some("rt-2"));
     }
+
+    #[tokio::test]
+    async fn every_list_view_is_cached_for_the_next_visit() {
+        use crate::list_view::{ListOptions, QuickFilter};
+        let (server, microsoft) = microsoft().await;
+        let message = |id: &str, conversation: &str, received: &str, read: bool| {
+            json!({"id": id, "conversationId": conversation, "parentFolderId": "inbox-id",
+                   "receivedDateTime": received, "subject": format!("Betreff {id}"),
+                   "from": {"emailAddress": {"name": "Bea", "address": "bea@example.org"}},
+                   "isRead": read, "bodyPreview": "Hallo"})
+        };
+        let all = json!([
+            message("m3", "c1", "2026-12-20T12:00:00Z", false),
+            message("m2", "c2", "2026-12-20T11:00:00Z", true),
+            message("m1", "c1", "2026-12-20T10:00:00Z", true),
+        ]);
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/mailFolders/inbox-id/messages"))
+            .respond_with(move |request: &Request| {
+                let unread = request.url.query_pairs().any(|(k, v)| k == "$filter" && v.contains("isRead eq false"));
+                let value: Vec<_> =
+                    all.as_array().unwrap().iter().filter(|m| !unread || m["isRead"] == false).cloned().collect();
+                ResponseTemplate::new(200).set_body_json(json!({"value": value}))
+            })
+            .mount(&server)
+            .await;
+        let (kastell, _) = kastell();
+        let email = EmailAddress::parse("ada@outlook.com").unwrap();
+        let account = kastell.finish_microsoft_account(email, &microsoft, tokens(None)).await.unwrap();
+        let messages = ListOptions { filter: QuickFilter::All, grouped: false };
+        let unread = ListOptions { filter: QuickFilter::Unread, grouped: true };
+        let ids = |listing: Vec<ListingEntry>| -> Vec<String> { listing.into_iter().map(|e| e.email.id).collect() };
+
+        // Seen only with every message on its own: nothing of the default
+        // list is cached, the view itself is.
+        assert!(kastell.cached_view(account.id, "inbox-id", messages, 50).unwrap().is_empty());
+        kastell.list_mailbox(&account, "inbox-id", messages, 50).await.unwrap();
+        assert!(kastell.cached_listing(account.id, "inbox-id", 50).unwrap().is_empty());
+        let cached = kastell.cached_view(account.id, "inbox-id", messages, 50).unwrap();
+        assert!(cached.iter().all(|e| e.thread_size == 1));
+        assert_eq!(ids(cached), ["m3", "m2", "m1"]);
+
+        // Before the unread view was ever loaded, the default list stands in
+        // for it, narrowed to unread messages; then its own list.
+        kastell.list_mailbox(&account, "inbox-id", ListOptions::default(), 50).await.unwrap();
+        assert_eq!(ids(kastell.cached_view(account.id, "inbox-id", unread, 50).unwrap()), ["m3"]);
+        kastell.list_mailbox(&account, "inbox-id", unread, 50).await.unwrap();
+        assert_eq!(ids(kastell.cached_view(account.id, "inbox-id", unread, 50).unwrap()), ["m3"]);
+        assert_eq!(ids(kastell.cached_view(account.id, "inbox-id", ListOptions::default(), 50).unwrap()), ["m3", "m2"]);
+
+        // A message read since leaves the cached unread list.
+        kastell
+            .store()
+            .update_email(account.id, "m3", |e| {
+                e.keywords.insert(crate::model::keyword::SEEN.into(), true);
+            })
+            .unwrap();
+        assert!(kastell.cached_view(account.id, "inbox-id", unread, 50).unwrap().is_empty());
+    }
 }

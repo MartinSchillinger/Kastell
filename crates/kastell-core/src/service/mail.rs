@@ -22,6 +22,33 @@ impl Kastell {
         self.reads().listing(account, mailbox_id, limit)
     }
 
+    /// The cached list of a mailbox in a view (quick filter, grouping), for
+    /// showing it at once while [`Self::list_mailbox`] asks the server: the
+    /// view's own list as last loaded, or else the default list narrowed to
+    /// the view.
+    pub fn cached_view(
+        &self,
+        account: AccountId,
+        mailbox_id: &str,
+        options: crate::list_view::ListOptions,
+        limit: usize,
+    ) -> Result<Vec<ListingEntry>> {
+        let reads = self.reads();
+        let mut listing = match options.cache_key(mailbox_id) {
+            Some(key) if !options.is_default() => reads.listing(account, &key, limit)?,
+            _ => Vec::new(),
+        };
+        if listing.is_empty() {
+            listing = reads.listing(account, mailbox_id, limit)?;
+        }
+        // Messages read or unflagged since the list was saved leave it.
+        listing.retain(|e| options.matches(&e.email));
+        if !options.grouped {
+            listing.iter_mut().for_each(|e| e.thread_size = 1);
+        }
+        Ok(listing)
+    }
+
     /// Fetches the newest conversations of a mailbox and updates the cache.
     pub async fn sync_listing(&self, account: &Account, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
         let options = crate::list_view::ListOptions::default();
@@ -102,9 +129,9 @@ impl Kastell {
         Ok(crate::source::MessageSource::parse(&raw))
     }
 
-    /// A mailbox listed with quick filter or without grouping. The default
-    /// listing is synced into the cache; the others are asked from the
-    /// server each time, and only their messages are cached.
+    /// A mailbox listed with quick filter or without grouping. Every view
+    /// keeps its list in the cache, for [`Self::cached_view`]; the pinned
+    /// messages only keep the messages.
     pub async fn list_mailbox(
         &self,
         account: &Account,
@@ -116,7 +143,10 @@ impl Kastell {
             return self.sync_listing(account, mailbox_id, limit).await;
         }
         let page = self.mail(account).await?.list(mailbox_id, &options, limit).await?;
-        self.write_large(|store| store.save_emails(account.id, &page.emails, false))?;
+        self.write_large(|store| match options.cache_key(mailbox_id) {
+            Some(key) => store.save_page(account.id, &key, &page),
+            None => store.save_emails(account.id, &page.emails, false),
+        })?;
         Ok(page
             .emails
             .into_iter()
@@ -157,7 +187,7 @@ impl Kastell {
     }
 
     /// The next page of a mailbox listing, from `position` on, for a list
-    /// scrolled to its end. The default listing keeps it in the cache.
+    /// scrolled to its end. The cached list of the view keeps it.
     pub async fn list_more(
         &self,
         account: &Account,
@@ -167,12 +197,9 @@ impl Kastell {
         limit: usize,
     ) -> Result<Vec<ListingEntry>> {
         let page = self.mail(account).await?.list_from(mailbox_id, &options, position, limit).await?;
-        self.write_large(|store| {
-            if options.is_default() {
-                store.save_page(account.id, mailbox_id, &page)
-            } else {
-                store.save_emails(account.id, &page.emails, false)
-            }
+        self.write_large(|store| match options.cache_key(mailbox_id) {
+            Some(key) => store.save_page(account.id, &key, &page),
+            None => store.save_emails(account.id, &page.emails, false),
         })?;
         Ok(page
             .emails
