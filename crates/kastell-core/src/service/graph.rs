@@ -28,12 +28,15 @@ const CALENDAR_FUTURE_DAYS: i64 = 730;
 
 /// The delta link of a calendar. Version 2 since 0.9.2: occurrences of
 /// series synced before came without their title, so they sync again.
+/// Version 3 since 0.10.1: events synced before kept their HTML
+/// description without its content type.
 fn calendar_state(id: &str) -> String {
-    format!("graph-calendar-v2:{id}")
+    format!("graph-calendar-v3:{id}")
 }
 
-fn old_calendar_state(id: &str) -> String {
-    format!("graph-calendar:{id}")
+/// Delta links of earlier versions, dropped on the next complete sync.
+fn old_calendar_states(id: &str) -> [String; 2] {
+    [format!("graph-calendar:{id}"), format!("graph-calendar-v2:{id}")]
 }
 
 /// The series masters of a calendar (see [`pim::series_summary`]), as a
@@ -262,7 +265,9 @@ impl Kastell {
         let stored = self.store().sync_state(account.id, &key)?;
         let complete = stored.is_none();
         if complete {
-            self.store().set_sync_state(account.id, &old_calendar_state(calendar), None)?;
+            for old in old_calendar_states(calendar) {
+                self.store().set_sync_state(account.id, &old, None)?;
+            }
         }
         let mut series = match complete {
             true => Map::new(),
