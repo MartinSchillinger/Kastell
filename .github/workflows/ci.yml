@@ -59,7 +59,7 @@ jobs:
       - name: Run integration tests
         run: |
           cargo test --locked -p kastell-core --test stalwart
-          cargo test --locked -p kastell-mcp --test stalwart
+          cargo test --locked -p kastell-mcp --test stalwart --test stalwart_changes
           cargo test --locked -p kastell-desktop --test ui
       - name: Stalwart logs
         if: failure()
