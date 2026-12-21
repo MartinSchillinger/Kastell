@@ -226,6 +226,13 @@ pub enum Repeat {
     Custom,
 }
 
+/// Whether a text is an HTML page rather than text: it starts with a
+/// doctype or an `<html>` element.
+fn is_html_page(text: &str) -> bool {
+    let start: String = text.trim_start().chars().take(14).collect::<String>().to_ascii_lowercase();
+    start.starts_with("<!doctype html") || start.starts_with("<html")
+}
+
 impl Event {
     pub fn title(&self) -> String {
         text(self.data.get("title"))
@@ -238,10 +245,17 @@ impl Event {
     }
 
     /// The description, if it is HTML (`descriptionContentType`
-    /// `text/html`, as Microsoft 365 events have it).
+    /// `text/html`, as Microsoft 365 events have it). A description without
+    /// a content type that is a whole HTML page counts as HTML too: events
+    /// cached before 0.10.0 and some servers leave the type out.
     pub fn description_html(&self) -> Option<String> {
-        let kind = self.data.get("descriptionContentType").and_then(Value::as_str).unwrap_or_default();
-        kind.trim().to_ascii_lowercase().starts_with("text/html").then(|| self.description())
+        let kind = self.data.get("descriptionContentType").and_then(Value::as_str);
+        let description = self.description();
+        let html = match kind {
+            Some(kind) => kind.trim().to_ascii_lowercase().starts_with("text/html"),
+            None => is_html_page(&description),
+        };
+        html.then_some(description)
     }
 
     /// The description as plain text.
@@ -664,6 +678,21 @@ mod tests {
 
     fn ts(s: &str) -> Timestamp {
         s.parse().unwrap()
+    }
+
+    #[test]
+    fn html_pages_without_a_content_type_count_as_html() {
+        let page = "<html><head>\n<meta name=\"Generator\" content=\"Microsoft Exchange Server\">\n<!-- converted from text -->\n<style><!-- .EmailQuote { margin-left: 1pt; } --></style></head>\n<body>\n<font size=\"2\"><span style=\"font-size:11pt;\"><div class=\"PlainText\">Kuchen mitbringen</div></span></font>\n</body>\n</html>";
+        let cached = event(json!({"id": "e", "description": page}));
+        assert_eq!(cached.description_html().as_deref(), Some(page));
+        assert_eq!(cached.description_text(), "Kuchen mitbringen");
+        let empty =
+            event(json!({"id": "e", "description": "<!DOCTYPE html><html><body><div>&nbsp;</div></body></html>"}));
+        assert_eq!(empty.description_text(), "");
+        let text = event(json!({"id": "e", "description": "<b> bleibt Text"}));
+        assert_eq!(text.description_html(), None);
+        let typed = event(json!({"id": "e", "description": "<html>x</html>", "descriptionContentType": "text/plain"}));
+        assert_eq!(typed.description_html(), None);
     }
 
     fn berlin() -> TimeZone {
