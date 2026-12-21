@@ -65,11 +65,14 @@ async fn answers_and_cancels_invitations() {
     let calendar = organizer.calendars().await.unwrap()[0].id.clone();
     let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let (title, uid) = (format!("Planung {tag}"), format!("{tag}@kastell.test"));
+    // Stalwart sends no invitations for meetings that are already over, so
+    // a fixed date would break the test once it has passed.
+    let start = (jiff::ZonedDateTime::now().date() + jiff::ToSpan::days(30)).at(10, 0, 0, 0);
     let created = calendar_set(
         &organizer,
         json!({"create": {"n": {
             "@type": "Event", "uid": uid, "calendarIds": {calendar: true}, "title": title,
-            "start": "2026-12-21T10:00:00", "timeZone": "Europe/Berlin", "duration": "PT1H",
+            "start": start.to_string(), "timeZone": "Europe/Berlin", "duration": "PT1H",
             "organizerCalendarAddress": format!("mailto:{peer}"),
             "participants": {
                 "o": {"@type": "Participant", "name": "Bea", "calendarAddress": format!("mailto:{peer}"),
