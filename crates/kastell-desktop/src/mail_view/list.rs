@@ -390,18 +390,20 @@ impl MailView {
                 .has_attachment
                 .then(|| Icon::new(IconName::Paperclip).xsmall().text_color(theme.muted_foreground));
             let flag = email.is_flagged().then(|| Icon::new(IconName::StarFill).small().text_color(theme.warning));
-            let mut pin = pinned.then(|| {
+            let date_color = if unread { theme.primary } else { theme.muted_foreground };
+            let hovered = self.hovered_row.as_deref() == Some(row_id.as_str());
+            let quick = if hovered { self.render_quick_actions(email, cx) } else { None };
+            // The pin shows before the time; under the mouse the quick
+            // actions take its place, with the one that unpins.
+            let pin = (pinned && quick.is_none()).then(|| {
                 div()
                     .id(SharedString::from(format!("pinned-{}", email.id)))
                     .role(Role::Image)
                     .test_support()
                     .flex_none()
                     .aria_label(t(cx, "list-pinned"))
-                    .child(Icon::new(IconName::Pin).xsmall().text_color(theme.muted_foreground))
+                    .child(Icon::new(IconName::Pin).xsmall().text_color(theme.primary))
             });
-            let date_color = if unread { theme.primary } else { theme.muted_foreground };
-            let hovered = self.hovered_row.as_deref() == Some(row_id.as_str());
-            let quick = if hovered { self.render_quick_actions(email, cx) } else { None };
             let just_left = self.left_row.as_deref() == Some(row_id.as_str());
             let hover_key = row_id.clone();
             // The checkbox shows while the mouse is over the row or while
@@ -499,30 +501,32 @@ impl MailView {
                                             })
                                             .children(count),
                                     )
-                                    .child(match quick {
-                                        Some(actions) => actions,
-                                        None => {
-                                            let date = div()
-                                                .id(SharedString::from(format!("list-date-{}", email.id)))
-                                                .role(Role::Paragraph)
-                                                .test_support()
-                                                .flex_none()
-                                                .text_xs()
-                                                .text_color(date_color)
-                                                .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                                .child(format::short_date(&email.received_at, language, now, &tz));
-                                            if just_left {
-                                                date.with_animation(
-                                                    SharedString::from(format!("date-in-{}", email.id)),
-                                                    Animation::new(QUICK_FADE).with_easing(ease_in_out),
-                                                    |date, delta| date.opacity(delta),
-                                                )
-                                                .into_any_element()
-                                            } else {
-                                                date.into_any_element()
+                                    .child(div().flex().flex_none().items_center().gap_1().children(pin).child(
+                                        match quick {
+                                            Some(actions) => actions,
+                                            None => {
+                                                let date = div()
+                                                    .id(SharedString::from(format!("list-date-{}", email.id)))
+                                                    .role(Role::Paragraph)
+                                                    .test_support()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .text_color(date_color)
+                                                    .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                                    .child(format::short_date(&email.received_at, language, now, &tz));
+                                                if just_left {
+                                                    date.with_animation(
+                                                        SharedString::from(format!("date-in-{}", email.id)),
+                                                        Animation::new(QUICK_FADE).with_easing(ease_in_out),
+                                                        |date, delta| date.opacity(delta),
+                                                    )
+                                                    .into_any_element()
+                                                } else {
+                                                    date.into_any_element()
+                                                }
                                             }
-                                        }
-                                    }),
+                                        },
+                                    )),
                             )
                             .child(
                                 div()
@@ -538,9 +542,7 @@ impl MailView {
                                             .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
                                             .child(subject),
                                     )
-                                    .when(compact, |el| {
-                                        el.children(attachment.clone()).children(flag.clone()).children(pin.take())
-                                    }),
+                                    .when(compact, |el| el.children(attachment.clone()).children(flag.clone())),
                             )
                             .when(!compact, |el| {
                                 el.child(
@@ -559,8 +561,7 @@ impl MailView {
                                                 .child(one_line(&email.preview)),
                                         )
                                         .children(attachment)
-                                        .children(flag)
-                                        .children(pin),
+                                        .children(flag),
                                 )
                             }),
                     )
