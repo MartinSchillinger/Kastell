@@ -38,6 +38,8 @@ icon_assets!(
         Paperclip,
         Pencil,
         Phone,
+        Pin,
+        PinOff,
         RefreshCw,
         Reply,
         ReplyAll,
@@ -118,6 +120,8 @@ mod tests {
             IconName::RefreshCw,
             IconName::ArrowLeft,
             IconName::Copy,
+            IconName::Pin,
+            IconName::PinOff,
             // From the default set.
             IconName::Calendar,
             IconName::ChevronLeft,

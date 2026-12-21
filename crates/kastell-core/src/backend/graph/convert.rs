@@ -123,7 +123,7 @@ impl GraphMessage {
             keywords.insert(keyword::DRAFT.to_owned(), true);
         }
         for category in &self.categories {
-            keywords.insert(category.to_lowercase(), true);
+            keywords.insert(keyword_for_category(category), true);
         }
         keywords
     }
@@ -254,10 +254,29 @@ pub fn keyword_patch(keyword: &str, value: bool) -> Option<Value> {
     }
 }
 
+/// The category that keeps pinned messages: Graph has no place of its own
+/// for Kastell's pin, and a category also follows the message to Outlook.
+pub const PINNED_CATEGORY: &str = "Pinned";
+
 /// Whether a keyword is one of the user's own (a category in Outlook),
 /// not one with a meaning of its own (`$seen`, `$junk`, …).
 pub fn is_category(keyword: &str) -> bool {
     !keyword.starts_with('$')
+}
+
+/// The category a keyword is kept in: the user's own keywords, and the
+/// pin. Other keywords with a meaning of their own have none.
+pub fn category_for_keyword(keyword: &str) -> Option<String> {
+    if keyword == keyword::PINNED {
+        Some(PINNED_CATEGORY.to_owned())
+    } else {
+        is_category(keyword).then(|| keyword.to_owned())
+    }
+}
+
+/// The keyword a category stands for.
+pub fn keyword_for_category(category: &str) -> String {
+    if category.eq_ignore_ascii_case(PINNED_CATEGORY) { keyword::PINNED.to_owned() } else { category.to_lowercase() }
 }
 
 /// A recipient as Graph writes it.
@@ -359,6 +378,11 @@ Content-Disposition: attachment; filename=plan.pdf\r\n\r\n%PDF\r\n--b--\r\n";
         assert_eq!(keyword_patch(keyword::FLAGGED, true), Some(json!({"flag": {"flagStatus": "flagged"}})));
         assert_eq!(keyword_patch(keyword::ANSWERED, true), None);
         assert!(is_category("rot") && !is_category(keyword::JUNK));
+        assert_eq!(category_for_keyword(keyword::PINNED).as_deref(), Some("Pinned"));
+        assert_eq!(category_for_keyword("rot").as_deref(), Some("rot"));
+        assert_eq!(category_for_keyword(keyword::JUNK), None);
+        assert_eq!(keyword_for_category("pinned"), keyword::PINNED, "the pin comes back as the keyword");
+        assert_eq!(keyword_for_category("Rot"), "rot");
         assert_eq!(odata_string("O'Brien"), "'O''Brien'");
         assert_eq!(id_path("AA/b+c="), "AA%2Fb%2Bc%3D");
         assert_eq!(id_path("inbox-id_1"), "inbox-id_1");

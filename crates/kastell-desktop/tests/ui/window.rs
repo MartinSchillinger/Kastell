@@ -520,7 +520,7 @@ fn shortcuts_and_the_command_palette_run_commands(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.press(&primary("1"), cx);
         window.render_frame(cx);
-        first = main.read(cx).mail_view().unwrap().read(cx).listing()[0].email.thread_id.clone();
+        first = main.read(cx).mail_view().unwrap().read(cx).rows()[0].0.email.thread_id.clone();
         window.press("alt-down", cx);
     })
     .unwrap();

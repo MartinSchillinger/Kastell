@@ -7,6 +7,7 @@ impl MailView {
     /// The buttons that take the place of the time while the mouse is over a row.
     pub(super) fn render_quick_actions(&self, email: &Email, cx: &mut Context<Self>) -> Option<AnyElement> {
         let actions = list_settings(cx).quick_actions;
+        let pinned = self.is_pinned(&email.thread_id);
         let in_junk = self.searching.is_none() && self.is_junk(&self.mailbox_id);
         let has_archive = self.quick_archive().is_some();
         let flagged = email.is_flagged();
@@ -28,6 +29,10 @@ impl MailView {
                 QuickAction::Read => (IconName::Mail, "action-unread"),
                 QuickAction::Flag if flagged => (IconName::StarFill, "action-unflag"),
                 QuickAction::Flag => (IconName::Star, "action-flag"),
+                // A search shows no pinned conversations on top.
+                QuickAction::Pin if self.searching.is_some() => continue,
+                QuickAction::Pin if pinned => (IconName::PinOff, "action-unpin"),
+                QuickAction::Pin => (IconName::Pin, "action-pin"),
                 QuickAction::Archive if !has_archive => continue,
                 QuickAction::Archive => (IconName::Archive, "action-archive"),
                 QuickAction::Junk if in_junk => (IconName::ShieldCheck, "action-not-junk"),
@@ -299,15 +304,17 @@ impl MailView {
         let language = cx.global::<I18n>().language();
         let (now, tz) = (Timestamp::now(), TimeZone::system());
         let mut list = div().id("message-list").role(Role::List).flex().flex_col();
+        let rows = self.rows();
 
-        if self.listing.is_empty() && self.loading {
+        if rows.is_empty() && self.loading {
             list = list.child(loading::list(self.density, t(cx, "list-loading"), cx));
-        } else if self.listing.is_empty() {
+        } else if rows.is_empty() {
             let key = match (self.searching.is_some(), self.options.filter) {
                 (true, _) => "search-empty",
                 (false, QuickFilter::All) => "list-empty",
                 (false, QuickFilter::Unread) => "list-empty-unread",
                 (false, QuickFilter::Flagged) => "list-empty-flagged",
+                (false, QuickFilter::Pinned) => "list-empty",
             };
             list = list.child(div().p_4().text_sm().text_color(theme.muted_foreground).child(t(cx, key)));
         }
@@ -315,7 +322,10 @@ impl MailView {
         let density = self.density;
         let compact = density == Density::Compact;
         let view = cx.entity().downgrade();
-        for entry in &self.listing {
+        // Pinned rows are tinted, and a stronger line ends them.
+        let pinned_tint = theme.primary.opacity(0.06);
+        for (index, &(entry, pinned)) in rows.iter().enumerate() {
+            let last_pinned = pinned && !rows.get(index + 1).is_some_and(|(_, next)| *next);
             let email = &entry.email;
             let thread_id = email.thread_id.clone();
             let menu_thread = thread_id.clone();
@@ -380,6 +390,15 @@ impl MailView {
                 .has_attachment
                 .then(|| Icon::new(IconName::Paperclip).xsmall().text_color(theme.muted_foreground));
             let flag = email.is_flagged().then(|| Icon::new(IconName::StarFill).small().text_color(theme.warning));
+            let mut pin = pinned.then(|| {
+                div()
+                    .id(SharedString::from(format!("pinned-{}", email.id)))
+                    .role(Role::Image)
+                    .test_support()
+                    .flex_none()
+                    .aria_label(t(cx, "list-pinned"))
+                    .child(Icon::new(IconName::Pin).xsmall().text_color(theme.muted_foreground))
+            });
             let date_color = if unread { theme.primary } else { theme.muted_foreground };
             let hovered = self.hovered_row.as_deref() == Some(row_id.as_str());
             let quick = if hovered { self.render_quick_actions(email, cx) } else { None };
@@ -404,9 +423,11 @@ impl MailView {
                     .when(compact, |el| el.py_2())
                     .when(!compact, |el| el.py_3())
                     .relative()
-                    .border_b_1()
+                    .when(!last_pinned, |el| el.border_b_1())
+                    .when(last_pinned, |el| el.border_b_2())
                     .border_color(theme.border)
                     .cursor_pointer()
+                    .when(pinned && !selected, |el| el.bg(pinned_tint))
                     .when(selected, |el| {
                         el.bg(theme.list_active).child(
                             div()
@@ -517,7 +538,9 @@ impl MailView {
                                             .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
                                             .child(subject),
                                     )
-                                    .when(compact, |el| el.children(attachment.clone()).children(flag.clone())),
+                                    .when(compact, |el| {
+                                        el.children(attachment.clone()).children(flag.clone()).children(pin.take())
+                                    }),
                             )
                             .when(!compact, |el| {
                                 el.child(
@@ -536,7 +559,8 @@ impl MailView {
                                                 .child(one_line(&email.preview)),
                                         )
                                         .children(attachment)
-                                        .children(flag),
+                                        .children(flag)
+                                        .children(pin),
                                 )
                             }),
                     )

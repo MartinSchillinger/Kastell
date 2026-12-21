@@ -1496,7 +1496,7 @@ fn shows_quick_actions_under_the_mouse(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let chosen: Vec<_> = kastell_desktop::list_settings::list_settings(cx).quick_actions.iter().collect();
         use kastell_desktop::list_settings::QuickAction;
-        assert_eq!(chosen, [QuickAction::Reply, QuickAction::Flag, QuickAction::Delete]);
+        assert_eq!(chosen, [QuickAction::Reply, QuickAction::Flag, QuickAction::Pin, QuickAction::Delete]);
     });
     let found = std::cell::RefCell::new(None);
     wait_until(cx, |cx| {
@@ -1568,6 +1568,71 @@ fn shows_quick_actions_under_the_mouse(cx: &mut TestAppContext) {
 
 /// An invitation shows as a card; answering it adds the meeting to the
 /// calendar with the answer.
+/// The pin quick action keeps a conversation above all newer ones, set
+/// apart, until it is taken off again.
+#[gpui_kit::test]
+fn pins_conversations_to_the_top(cx: &mut TestAppContext) {
+    use kastell_core::model::MailboxRole;
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let (old, new) = (format!("Alt {tag}"), format!("Neu {tag}"));
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let account = account.clone();
+        async move { core.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap() }
+    }));
+    deliver(&state, &account, &inbox, &old);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    deliver(&state, &account, &inbox, &new);
+    let (window, main) = open_main_window_with(cx, state.clone());
+    let entry = |cx: &mut TestAppContext, subject: &str| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject)).cloned()
+        })
+    };
+    wait_until(cx, |cx| entry(cx, &old).is_some() && entry(cx, &new).is_some());
+    let old_entry = entry(cx, &old).unwrap();
+    let (thread, email_id) = (old_entry.email.thread_id.clone(), old_entry.email.id.clone());
+    let first_row = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            view.rows().first().map(|(e, pinned)| (e.email.thread_id.clone(), *pinned))
+        })
+    };
+    assert_ne!(first_row(cx).map(|(t, _)| t), Some(thread.clone()), "newer mail comes first");
+
+    let row = gpui_kit::SharedString::from(format!("thread-{thread}"));
+    let pin = gpui_kit::SharedString::from(format!("quick-pin-{thread}"));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.hover(row.clone(), cx);
+        window.render_frame(cx);
+        window.click(pin.clone(), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| first_row(cx) == Some((thread.clone(), true)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(gpui_kit::SharedString::from(format!("pinned-{email_id}"))).is_some());
+    })
+    .unwrap();
+    // The server keeps the pin, so it is still on top after a refresh.
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.refresh(cx)));
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    wait_until(cx, |cx| first_row(cx) == Some((thread.clone(), true)));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.hover(row.clone(), cx);
+        window.render_frame(cx);
+        window.click(pin.clone(), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).is_pinned(&thread)));
+    assert_ne!(first_row(cx).map(|(t, _)| t), Some(thread.clone()), "back in its place");
+}
+
 #[gpui_kit::test]
 fn answers_a_meeting_invitation(cx: &mut TestAppContext) {
     let Some((state, account)) = stalwart_account() else { return };

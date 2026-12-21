@@ -582,6 +582,7 @@ impl MainWindow {
                 crate::list_settings::QuickAction::ReplyAll => "reader-reply-all",
                 crate::list_settings::QuickAction::Read => "quick-action-read",
                 crate::list_settings::QuickAction::Flag => "action-flag",
+                crate::list_settings::QuickAction::Pin => "action-pin",
                 crate::list_settings::QuickAction::Archive => "action-archive",
                 crate::list_settings::QuickAction::Junk => "action-junk",
                 crate::list_settings::QuickAction::Delete => "action-delete",
