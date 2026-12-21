@@ -151,6 +151,7 @@ mod tests {
         ("answer", "ja"),
         ("size", "4 MB"),
         ("sender", "Ada"),
+        ("target", "bea@example.com"),
     ];
 
     #[test]

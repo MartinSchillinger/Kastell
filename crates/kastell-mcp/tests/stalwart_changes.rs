@@ -263,6 +263,77 @@ async fn changes_events_and_answers_invitations() {
     assert!(error.unwrap_err().contains("no invitation"));
 }
 
+/// move_event takes an event to a calendar of another account.
+#[tokio::test]
+async fn moves_events_to_another_account() {
+    let Some((core, account)) = signed_in().await else { return };
+    let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+    let password = std::env::var("KASTELL_TEST_PASSWORD").unwrap();
+    let url = std::env::var("KASTELL_TEST_JMAP_URL").unwrap();
+    let peer = core
+        .add_password_account(
+            kastell_core::account::EmailAddress::parse(&peer_email).unwrap(),
+            url::Url::parse(&url).unwrap(),
+            peer_email.clone(),
+            password,
+        )
+        .await
+        .unwrap();
+    core.set_mcp_access(account.id, Access::Draft).unwrap();
+    core.set_mcp_access(peer.id, Access::Draft).unwrap();
+    let session = Session::start(core.clone(), Duration::from_secs(20)).await;
+    let email = account.email.to_string();
+    let title = format!("MCP umziehen {}", tag());
+
+    let user = answer_next(&core, true);
+    let created = session
+        .call("create_event", json!({ "account": email, "title": title, "start": "2027-10-05T09:00" }))
+        .await
+        .unwrap();
+    user.await.unwrap();
+    let calendars = session.call("list_calendars", json!({ "account": peer_email })).await.unwrap();
+    let target = calendars["calendars"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["default"] == true)
+        .expect("a default calendar")
+        .clone();
+
+    let user = answer_next(&core, true);
+    let moved = session
+        .call(
+            "move_event",
+            json!({ "account": email, "event_id": created["event_id"], "to_account": peer_email,
+                "calendar": target["id"] }),
+        )
+        .await
+        .unwrap();
+    let Action::MoveEvent { title: asked, to, .. } = user.await.unwrap() else { panic!("a move request") };
+    assert_eq!((asked.as_str(), to.as_str()), (title.as_str(), peer_email.as_str()));
+    assert_eq!(moved["account"], peer_email.as_str());
+    let listed = |account: &str| {
+        let (session, title) = (&session, &title);
+        let account = account.to_owned();
+        async move {
+            let found = session
+                .call(
+                    "list_events",
+                    json!({ "account": account, "from": "2027-10-05", "to": "2027-10-06", "query": "mcp umziehen" }),
+                )
+                .await
+                .unwrap();
+            found["events"].as_array().unwrap().iter().filter(|e| e["title"] == title.as_str()).count()
+        }
+    };
+    assert_eq!(listed(&email).await, 0, "gone from the first account");
+    assert_eq!(listed(&peer_email).await, 1, "in the other one");
+
+    let user = answer_next(&core, true);
+    session.call("delete_event", json!({ "account": peer_email, "event_id": moved["event_id"] })).await.unwrap();
+    user.await.unwrap();
+}
+
 #[tokio::test]
 async fn adds_changes_and_deletes_contacts() {
     let Some((core, account)) = signed_in().await else { return };

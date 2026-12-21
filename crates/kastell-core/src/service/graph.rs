@@ -407,10 +407,59 @@ impl Kastell {
             client.delete(&format!("me/events/{}", id_path(&old.id))).await?;
             self.store().delete_events(account.id, "", std::slice::from_ref(&old.id))?;
         }
+        self.cache_graph_event(account, &calendar, &saved)
+    }
+
+    /// The copy of an event from another account at Microsoft (see
+    /// [`Self::move_event`]).
+    pub(super) async fn copy_graph_event(
+        &self,
+        account: &Account,
+        original: &Event,
+        draft: &EventDraft,
+    ) -> Result<Event> {
+        let calendar = match draft.calendar_id.is_empty() {
+            false => draft.calendar_id.clone(),
+            true => default_calendar(&self.store().calendars(account.id)?)
+                .ok_or_else(|| Error::MissingCapability("a writable calendar".into()))?
+                .id
+                .clone(),
+        };
+        let body = pim::event_copy_to_graph(draft, &draft.copy_of(original)).ok_or_else(|| Error::Graph {
+            code: "unsupportedRecurrence".into(),
+            message: "Microsoft can't repeat an event like this".into(),
+        })?;
+        let client = self.graph_client(account).await?;
+        let saved = client.post(&format!("me/calendars/{}/events", id_path(&calendar)), body).await?;
+        self.cache_graph_event(account, &calendar, &saved)
+    }
+
+    /// Where a Microsoft series starts (local time), if `account` is a
+    /// Microsoft account and the series is still there.
+    pub(super) async fn graph_series_start(
+        &self,
+        account: &Account,
+        series: &str,
+    ) -> Result<Option<jiff::civil::DateTime>> {
+        if !matches!(account.server, Server::Graph { .. }) {
+            return Ok(None);
+        }
+        let client = self.graph_client(account).await?;
+        match client.get::<Value>(&format!("me/events/{}", id_path(series))).await {
+            Ok(master) => {
+                Ok(pim::event_from_graph(&master, "", &jiff::tz::TimeZone::system()).and_then(|e| e.local_start()))
+            }
+            Err(error) if is_not_found(&error) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    /// Caches an event Graph gave back after it was written.
+    fn cache_graph_event(&self, account: &Account, calendar: &str, saved: &Value) -> Result<Event> {
         let zone = jiff::tz::TimeZone::system();
-        let series = self.graph_series(account, &calendar)?;
+        let series = self.graph_series(account, calendar)?;
         let master = saved["seriesMasterId"].as_str().and_then(|id| series.get(id));
-        let event = pim::event_in_series(&saved, master, &calendar, &zone)
+        let event = pim::event_in_series(saved, master, calendar, &zone)
             .ok_or_else(|| Error::Graph { code: "noEvent".into(), message: "Graph gave no event back".into() })?;
         self.store().save_events(account.id, std::slice::from_ref(&event))?;
         Ok(event)

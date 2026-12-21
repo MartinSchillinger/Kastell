@@ -63,6 +63,10 @@ pub enum Action {
     DeleteEvent { event_id: String, title: String, when: String },
     /// Change an event. `title` and `when` are as they will be afterwards.
     UpdateEvent { event_id: String, title: String, when: String },
+    /// Move an event (for a recurring one, the whole series) to the
+    /// calendar `calendar` of the account `to` (an address), which may be
+    /// another account.
+    MoveEvent { event_id: String, title: String, calendar: String, to: String },
     /// Answer a meeting invitation; the server tells the organizer.
     /// `answer` is "accepted", "tentative" or "declined".
     AnswerInvitation { message_id: String, title: String, answer: String },

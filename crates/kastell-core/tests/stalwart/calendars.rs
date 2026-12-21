@@ -66,6 +66,105 @@ async fn creates_repeats_moves_and_deletes_events() {
     assert!(find(&other.cached_events(other_account.id).unwrap(), &created.id).is_none());
 }
 
+/// An event moves to a calendar of another account: from one user's JMAP
+/// account to another user's, and on to a CalDAV account. It keeps the rule
+/// and the alert the form doesn't show and is gone where it was.
+#[tokio::test]
+async fn moves_events_to_other_accounts() {
+    use kastell_core::model::default_calendar;
+    use serde_json::json;
+    let Some(server) = server() else { return };
+    let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+    let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+        .accepting_invalid_certs(true);
+    let add = |email: &str| {
+        let address = EmailAddress::parse(email).unwrap();
+        kastell.add_password_account(address, server.session_url.clone(), email.to_owned(), server.password.clone())
+    };
+    let account = add(&server.email).await.unwrap();
+    let peer = add(&peer_email).await.unwrap();
+    kastell.sync_calendars(&account).await.unwrap();
+    kastell.sync_calendars(&peer).await.unwrap();
+    let default_of = |id| {
+        let own: Vec<_> = kastell.cached_calendars(id).unwrap().into_iter().filter(|c| c.owner.is_empty()).collect();
+        default_calendar(&own).unwrap().id.clone()
+    };
+
+    // Twice a week, six times, with a reminder: more than the form shows.
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let rules = json!([{
+        "@type": "RecurrenceRule", "frequency": "weekly", "count": 6,
+        "byDay": [{"@type": "NDay", "day": "mo"}, {"@type": "NDay", "day": "th"}],
+    }]);
+    let alerts = json!({"a1": {"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}}});
+    let client = kastell.connect(&account).await.unwrap();
+    let id = client
+        .create_event_from(json!({
+            "@type": "Event",
+            "calendarIds": {default_of(account.id): true},
+            "title": format!("Chorprobe {tag}"),
+            "start": "2027-03-01T18:00:00",
+            "timeZone": "Europe/Berlin",
+            "duration": "PT1H30M",
+            "recurrenceRules": rules,
+            "alerts": alerts,
+        }))
+        .await
+        .unwrap();
+    kastell.sync_calendars(&account).await.unwrap();
+    let event = find(&kastell.cached_events(account.id).unwrap(), &id).cloned().expect("the new event");
+    let berlin = TimeZone::get("Europe/Berlin").unwrap();
+    assert_eq!(event.repeat(), Repeat::Custom);
+
+    let draft = EventDraft {
+        title: format!("Chorprobe (Bea) {tag}"),
+        calendar_id: default_of(peer.id),
+        ..EventDraft::from_event(&event, &berlin)
+    };
+    let moved = kastell.move_event(&account, &event, &peer, "", &draft).await.unwrap();
+    assert_eq!(moved.title(), draft.title);
+    assert_eq!(moved.calendar_id(), draft.calendar_id);
+    let days = |e: &Event| e.data["recurrenceRules"][0]["byDay"].as_array().map(|d| d.len());
+    assert_eq!(days(&moved), Some(2), "the rule came along: {:?}", moved.data.get("recurrenceRules"));
+    assert_eq!(moved.data["recurrenceRules"][0]["count"], 6);
+    assert!(moved.data.get("alerts").and_then(|a| a.as_object()).is_some_and(|a| a.len() == 1), "and the alert");
+    assert!(find(&kastell.cached_events(account.id).unwrap(), &id).is_none(), "gone from the cache");
+    kastell.sync_calendars(&account).await.unwrap();
+    assert!(find(&kastell.cached_events(account.id).unwrap(), &id).is_none(), "and from the server");
+    kastell.sync_calendars(&peer).await.unwrap();
+    assert!(find(&kastell.cached_events(peer.id).unwrap(), &moved.id).is_some());
+
+    // On to the first user's calendars over CalDAV.
+    let origin = url::Url::parse(&server.session_url.origin().ascii_serialization()).unwrap();
+    let servers = kastell_core::account::DavServers { calendars: Some(origin), contacts: None };
+    let address = EmailAddress::parse(&server.email).unwrap();
+    let dav = kastell.add_dav_account(address, servers, server.email.clone(), server.password.clone()).await.unwrap();
+    kastell.sync_calendars(&dav).await.unwrap();
+    // The JMAP default calendar, as CalDAV sees it: others come and go
+    // while the other tests run.
+    let default_name = kastell
+        .cached_calendars(account.id)
+        .unwrap()
+        .into_iter()
+        .find(|c| c.id == default_of(account.id))
+        .unwrap()
+        .name;
+    let home = kastell.cached_calendars(dav.id).unwrap().into_iter().find(|c| c.name == default_name).unwrap();
+    let back = EventDraft { calendar_id: home.id, ..EventDraft::from_event(&moved, &berlin) };
+    let over_dav = kastell.move_event(&peer, &moved, &dav, "", &back).await.unwrap();
+    assert!(find(&kastell.cached_events(peer.id).unwrap(), &moved.id).is_none());
+    kastell.sync_calendars(&dav).await.unwrap();
+    let again = kastell
+        .cached_events(dav.id)
+        .unwrap()
+        .into_iter()
+        .find(|e| e.title() == draft.title)
+        .expect("the CalDAV server has it");
+    assert_eq!(days(&again), Some(2));
+    assert_eq!(EventDraft::from_event(&again, &berlin).start, draft.start);
+    kastell.delete_event(&dav, &over_dav.id).await.unwrap();
+}
+
 /// Calendars can be added, renamed, coloured, hidden, switched off and
 /// deleted with their events. (Changing the default calendar is left
 /// out: other tests rely on it while they run.)

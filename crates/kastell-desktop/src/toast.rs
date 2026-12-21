@@ -65,6 +65,9 @@ pub fn error_text(error: &kastell_core::Error, cx: &App) -> SharedString {
         Error::Insecure(host) => t_args(cx, "error-insecure", &[("host", host)]),
         Error::Http(http) if http.is_connect() || http.is_timeout() => t(cx, "error-offline"),
         Error::NotSent { source, .. } => t_args(cx, "error-send", &[("details", &error_text(source, cx))]),
+        Error::NotMoved { source, .. } => {
+            t_args(cx, "calendar-error-move-delete", &[("details", &error_text(source, cx))])
+        }
         other => t_args(cx, "error-generic", &[("details", &other.to_string())]),
     }
 }

@@ -251,6 +251,11 @@ impl MainWindow {
             Action::UpdateEvent { title, when, .. } => {
                 t_args(cx, "mcp-request-update-event", &[("subject", title), ("date", when), ("account", &account)])
             }
+            Action::MoveEvent { title, calendar, to, .. } => t_args(
+                cx,
+                "mcp-request-move-event",
+                &[("subject", title), ("name", calendar), ("target", to), ("account", &account)],
+            ),
             Action::AnswerInvitation { title, answer, .. } => {
                 let answer = t(cx, &format!("mcp-answer-{answer}"));
                 t_args(
