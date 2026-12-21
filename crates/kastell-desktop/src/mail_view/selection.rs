@@ -27,6 +27,8 @@ pub enum BulkAction {
     Unread,
     Flag,
     Unflag,
+    Pin,
+    Unpin,
     Archive,
     Junk,
     NotJunk,
@@ -41,6 +43,8 @@ impl BulkAction {
             Self::Unread => "bulk-unread",
             Self::Flag => "bulk-flag",
             Self::Unflag => "bulk-unflag",
+            Self::Pin => "bulk-pin",
+            Self::Unpin => "bulk-unpin",
             Self::Archive => "bulk-archive",
             Self::Junk => "bulk-junk",
             Self::NotJunk => "bulk-not-junk",
@@ -54,6 +58,8 @@ impl BulkAction {
             Self::Unread => IconName::Mail,
             Self::Flag => IconName::Star,
             Self::Unflag => IconName::StarFill,
+            Self::Pin => IconName::Pin,
+            Self::Unpin => IconName::PinOff,
             Self::Archive => IconName::Archive,
             Self::Junk => IconName::ShieldAlert,
             Self::NotJunk => IconName::ShieldCheck,
@@ -68,6 +74,8 @@ impl BulkAction {
             Self::Unread => "action-unread",
             Self::Flag => "action-flag",
             Self::Unflag => "action-unflag",
+            Self::Pin => "action-pin",
+            Self::Unpin => "action-unpin",
             Self::Archive => "action-archive",
             Self::Junk => "action-junk",
             Self::NotJunk => "action-not-junk",
@@ -80,7 +88,8 @@ impl MailView {
     /// The actions that fit the chosen conversations, in the order shown:
     /// read or unread and star or no star depending on what is chosen.
     pub fn bulk_actions(&self) -> Vec<BulkAction> {
-        let chosen = self.listing.iter().filter(|e| self.checked.contains(&e.email.thread_id));
+        let rows = self.rows();
+        let chosen = rows.iter().map(|(e, _)| e).filter(|e| self.checked.contains(&e.email.thread_id));
         let (mut any_unread, mut all_flagged, mut any) = (false, true, false);
         for entry in chosen {
             any = true;
@@ -91,6 +100,10 @@ impl MailView {
             if any_unread { BulkAction::Read } else { BulkAction::Unread },
             if any && all_flagged { BulkAction::Unflag } else { BulkAction::Flag },
         ];
+        if self.searching.is_none() {
+            let all_pinned = self.checked.iter().all(|id| self.is_pinned(id));
+            actions.push(if all_pinned { BulkAction::Unpin } else { BulkAction::Pin });
+        }
         if self.quick_archive().is_some() {
             actions.push(BulkAction::Archive);
         }
@@ -111,6 +124,8 @@ impl MailView {
             BulkAction::Unread => self.set_threads_keyword(ids, keyword::SEEN, false, cx),
             BulkAction::Flag => self.set_threads_keyword(ids, keyword::FLAGGED, true, cx),
             BulkAction::Unflag => self.set_threads_keyword(ids, keyword::FLAGGED, false, cx),
+            BulkAction::Pin => self.set_threads_keyword(ids, keyword::PINNED, true, cx),
+            BulkAction::Unpin => self.set_threads_keyword(ids, keyword::PINNED, false, cx),
             BulkAction::Archive => {
                 if let Some(archive) = self.quick_archive() {
                     self.move_threads(ids, archive, cx);
@@ -133,8 +148,9 @@ impl MailView {
 
     /// The conversations of the list, each once, in list order.
     fn listed_threads(&self) -> Vec<String> {
-        let mut ids: Vec<String> = Vec::with_capacity(self.listing.len());
-        for entry in &self.listing {
+        let rows = self.rows();
+        let mut ids: Vec<String> = Vec::with_capacity(rows.len());
+        for (entry, _) in rows {
             if !ids.contains(&entry.email.thread_id) {
                 ids.push(entry.email.thread_id.clone());
             }
@@ -155,7 +171,8 @@ impl MailView {
     }
 
     fn all_checked(&self) -> bool {
-        !self.listing.is_empty() && self.listing.iter().all(|e| self.checked.contains(&e.email.thread_id))
+        let rows = self.rows();
+        !rows.is_empty() && rows.iter().all(|(e, _)| self.checked.contains(&e.email.thread_id))
     }
 
     /// The checkbox of a row: adds the conversation to the choice or takes
@@ -273,6 +290,8 @@ mod tests {
             BulkAction::Unread,
             BulkAction::Flag,
             BulkAction::Unflag,
+            BulkAction::Pin,
+            BulkAction::Unpin,
             BulkAction::Archive,
             BulkAction::Junk,
             BulkAction::NotJunk,

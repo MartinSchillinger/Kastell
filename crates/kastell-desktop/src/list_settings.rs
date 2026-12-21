@@ -43,6 +43,7 @@ pub enum QuickAction {
     ReplyAll,
     Read,
     Flag,
+    Pin,
     Archive,
     Junk,
     Delete,
@@ -50,11 +51,12 @@ pub enum QuickAction {
 
 impl QuickAction {
     /// Every action, in the order the row shows them.
-    pub const ALL: [QuickAction; 7] = [
+    pub const ALL: [QuickAction; 8] = [
         QuickAction::Reply,
         QuickAction::ReplyAll,
         QuickAction::Read,
         QuickAction::Flag,
+        QuickAction::Pin,
         QuickAction::Archive,
         QuickAction::Junk,
         QuickAction::Delete,
@@ -66,6 +68,7 @@ impl QuickAction {
             QuickAction::ReplyAll => "reply-all",
             QuickAction::Read => "read",
             QuickAction::Flag => "flag",
+            QuickAction::Pin => "pin",
             QuickAction::Archive => "archive",
             QuickAction::Junk => "junk",
             QuickAction::Delete => "delete",
@@ -83,7 +86,7 @@ pub struct QuickActions(Vec<QuickAction>);
 
 impl Default for QuickActions {
     fn default() -> Self {
-        Self(vec![QuickAction::Flag, QuickAction::Delete])
+        Self(vec![QuickAction::Flag, QuickAction::Pin, QuickAction::Delete])
     }
 }
 
@@ -147,14 +150,33 @@ impl ListSettings {
 
     pub fn parse(text: &str) -> Self {
         let mut settings = Self::default();
+        let mut offered: Option<Vec<QuickAction>> = None;
+        let mut chosen = false;
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
             match key.trim() {
                 "density" => settings.density = Density::parse(value).unwrap_or_default(),
                 "filter" => settings.options.filter = QuickFilter::parse(value).unwrap_or_default(),
                 "grouped" => settings.options.grouped = value.trim() != "false",
-                "quick_actions" => settings.quick_actions = QuickActions::parse(value),
+                "quick_actions" => {
+                    settings.quick_actions = QuickActions::parse(value);
+                    chosen = true;
+                }
+                "quick_actions_offered" => {
+                    offered = Some(value.split(',').filter_map(QuickAction::parse).collect());
+                }
                 _ => {}
+            }
+        }
+        // A quick action that is new since the choice was saved shows like
+        // on a first start, if it is one shown from the start.
+        if chosen {
+            let offered =
+                offered.unwrap_or_else(|| QuickAction::ALL.into_iter().filter(|a| *a != QuickAction::Pin).collect());
+            for action in QuickActions::default().iter().filter(|a| !offered.contains(a)) {
+                if !settings.quick_actions.contains(action) {
+                    settings.quick_actions.toggle(action);
+                }
             }
         }
         settings
@@ -162,11 +184,12 @@ impl ListSettings {
 
     pub fn to_text(&self) -> String {
         format!(
-            "density={}\nfilter={}\ngrouped={}\nquick_actions={}\n",
+            "density={}\nfilter={}\ngrouped={}\nquick_actions={}\nquick_actions_offered={}\n",
             self.density.as_str(),
             self.options.filter.as_str(),
             self.options.grouped,
-            self.quick_actions.to_text()
+            self.quick_actions.to_text(),
+            QuickActions::new(QuickAction::ALL).to_text()
         )
     }
 
@@ -212,11 +235,12 @@ mod tests {
     #[test]
     fn quick_actions_can_be_chosen_and_all_turned_off() {
         let mut actions = QuickActions::default();
-        assert_eq!(actions.iter().collect::<Vec<_>>(), [QuickAction::Flag, QuickAction::Delete]);
+        assert_eq!(actions.iter().collect::<Vec<_>>(), [QuickAction::Flag, QuickAction::Pin, QuickAction::Delete]);
         actions.toggle(QuickAction::Reply);
         actions.toggle(QuickAction::Flag);
-        assert_eq!(actions.iter().collect::<Vec<_>>(), [QuickAction::Reply, QuickAction::Delete]);
+        assert_eq!(actions.iter().collect::<Vec<_>>(), [QuickAction::Reply, QuickAction::Pin, QuickAction::Delete]);
         actions.toggle(QuickAction::Reply);
+        actions.toggle(QuickAction::Pin);
         actions.toggle(QuickAction::Delete);
         assert!(actions.is_empty());
         let settings = ListSettings { quick_actions: actions, ..Default::default() };
@@ -229,5 +253,20 @@ mod tests {
         assert_eq!(read.density, Density::Medium);
         assert_eq!(read.options, ListOptions::default());
         assert_eq!(read.quick_actions, QuickActions::default());
+    }
+
+    #[test]
+    fn a_new_default_quick_action_shows_once_for_saved_choices() {
+        // Saved before pinning came: the pin is added to the choice.
+        let old = ListSettings::parse("quick_actions=flag,delete\n");
+        assert_eq!(
+            old.quick_actions.iter().collect::<Vec<_>>(),
+            [QuickAction::Flag, QuickAction::Pin, QuickAction::Delete]
+        );
+        // Turned off later: it stays off.
+        let mut settings = old;
+        settings.quick_actions.toggle(QuickAction::Pin);
+        let read = ListSettings::parse(&settings.to_text());
+        assert_eq!(read.quick_actions.iter().collect::<Vec<_>>(), [QuickAction::Flag, QuickAction::Delete]);
     }
 }

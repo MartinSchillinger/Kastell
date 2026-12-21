@@ -503,6 +503,7 @@ fn list_filter(filter: QuickFilter) -> &'static str {
         QuickFilter::All => "",
         QuickFilter::Unread => "&$filter=receivedDateTime ge 1900-01-01T00:00:00Z and isRead eq false",
         QuickFilter::Flagged => "&$filter=receivedDateTime ge 1900-01-01T00:00:00Z and flag/flagStatus eq 'flagged'",
+        QuickFilter::Pinned => "&$filter=receivedDateTime ge 1900-01-01T00:00:00Z and categories/any(c:c eq 'Pinned')",
     }
 }
 
@@ -684,10 +685,9 @@ impl MailBackend for GraphBackend {
                     .collect();
                 return self.for_each(requests).await;
             }
-            if !convert::is_category(keyword) {
-                // Answered, forwarded and the spam marks have no place in Graph.
-                return Ok(());
-            }
+            // Answered, forwarded and the spam marks have no place in Graph.
+            let Some(keyword) = convert::category_for_keyword(keyword) else { return Ok(()) };
+            let keyword = keyword.as_str();
             // Categories: read each message's list, then write it back.
             let reads = ids
                 .iter()

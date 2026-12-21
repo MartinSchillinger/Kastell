@@ -183,9 +183,11 @@ fn list_menu(
     let Some(entity) = view.upgrade() else { return menu };
     let this = entity.read(cx);
     let targets = this.menu_targets(thread_id);
-    let entries: Vec<&ListingEntry> = this.listing.iter().filter(|e| targets.contains(&e.email.thread_id)).collect();
+    let entries: Vec<&ListingEntry> =
+        this.rows().into_iter().map(|(e, _)| e).filter(|e| targets.contains(&e.email.thread_id)).collect();
     let any_unread = entries.iter().any(|e| e.email.is_unread());
     let all_flagged = !entries.is_empty() && entries.iter().all(|e| e.email.is_flagged());
+    let all_pinned = !targets.is_empty() && targets.iter().all(|id| this.is_pinned(id));
     let source = if this.searching.is_none() { Some(this.mailbox_id.clone()) } else { None };
     let archive =
         this.mailbox_with_role(MailboxRole::Archive).filter(|m| Some(&m.id) != source.as_ref()).map(|m| m.id.clone());
@@ -230,6 +232,12 @@ fn list_menu(
     let ids = targets.clone();
     menu = menu.item(item(flag_key, IconName::Star, cx).on_click(act(Box::new(move |this, cx| {
         this.set_threads_keyword(ids.clone(), keyword::FLAGGED, flag_value, cx)
+    }))));
+    let (pin_key, pin_icon, pin_value) =
+        if all_pinned { ("action-unpin", IconName::PinOff, false) } else { ("action-pin", IconName::Pin, true) };
+    let ids = targets.clone();
+    menu = menu.item(item(pin_key, pin_icon, cx).on_click(act(Box::new(move |this, cx| {
+        this.set_threads_keyword(ids.clone(), keyword::PINNED, pin_value, cx)
     }))));
     menu = menu.separator();
     let move_ids = targets.clone();
@@ -394,6 +402,9 @@ pub struct MailView {
     mailbox_id: String,
     mailboxes: Vec<Mailbox>,
     listing: Vec<ListingEntry>,
+    /// The pinned conversations of the mailbox (or pinned messages, when
+    /// the list shows every message on its own), shown above all others.
+    pinned: Vec<ListingEntry>,
     loading: bool,
     /// How many conversations the list asks for: a page more each time it
     /// is scrolled to its end.
@@ -454,6 +465,7 @@ impl MailView {
         let core = cx.global::<AppState>().core.clone();
         let settings = list_settings(cx);
         let listing = cached_listing(&core, &account, &mailbox_id, settings.options, PAGE_SIZE);
+        let pinned = core.cached_pinned(account.id, &mailbox_id, settings.options.grouped).unwrap_or_default();
         let mailboxes = core.cached_mailboxes(account.id).unwrap_or_default();
         let contacts = core.cached_contacts(account.id).unwrap_or_default();
         let placeholder = t(cx, "search-placeholder");
@@ -470,6 +482,7 @@ impl MailView {
             loading: listing.is_empty(),
             older: if listing.len() >= PAGE_SIZE { Older::Maybe } else { Older::None },
             listing,
+            pinned,
             limit: PAGE_SIZE,
             older_pages: 0,
             error: None,
@@ -521,15 +534,18 @@ impl MailView {
 
     /// Runs a quick action of a row on that row's conversation.
     pub fn run_quick_action(&mut self, action: QuickAction, thread_id: String, cx: &mut Context<Self>) {
-        let entries: Vec<&ListingEntry> = self.listing.iter().filter(|e| e.email.thread_id == thread_id).collect();
+        let entries: Vec<&ListingEntry> =
+            self.rows().into_iter().map(|(e, _)| e).filter(|e| e.email.thread_id == thread_id).collect();
         let unread = entries.iter().any(|e| e.email.is_unread());
         let flagged = !entries.is_empty() && entries.iter().all(|e| e.email.is_flagged());
+        let pinned = self.is_pinned(&thread_id);
         let ids = vec![thread_id.clone()];
         match action {
             QuickAction::Reply => self.answer_thread(thread_id, ReplyKind::Reply, cx),
             QuickAction::ReplyAll => self.answer_thread(thread_id, ReplyKind::ReplyAll, cx),
             QuickAction::Read => self.set_threads_keyword(ids, keyword::SEEN, unread, cx),
             QuickAction::Flag => self.set_threads_keyword(ids, keyword::FLAGGED, !flagged, cx),
+            QuickAction::Pin => self.set_threads_keyword(ids, keyword::PINNED, !pinned, cx),
             QuickAction::Archive => {
                 if let Some(archive) = self.quick_archive() {
                     self.move_threads(ids, archive, cx);
@@ -630,6 +646,7 @@ impl MailView {
         let core = cx.global::<AppState>().core.clone();
         self.limit = PAGE_SIZE;
         self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options, self.limit);
+        self.pinned = core.cached_pinned(self.account.id, &self.mailbox_id, self.options.grouped).unwrap_or_default();
         self.refresh(cx);
     }
 
@@ -663,6 +680,7 @@ impl MailView {
             let core = cx.global::<AppState>().core.clone();
             self.limit = PAGE_SIZE;
             self.listing = cached_listing(&core, &self.account, &self.mailbox_id, options, self.limit);
+            self.pinned = core.cached_pinned(self.account.id, &self.mailbox_id, options.grouped).unwrap_or_default();
             self.loading = true;
             self.refresh(cx);
         }
@@ -691,6 +709,20 @@ impl MailView {
 
     pub fn listing(&self) -> &[ListingEntry] {
         &self.listing
+    }
+
+    /// The rows of the list in the order shown, each with whether it is
+    /// pinned: pinned ones first, unless the list shows a search.
+    pub fn rows(&self) -> Vec<(&ListingEntry, bool)> {
+        if self.searching.is_some() {
+            return self.listing.iter().map(|e| (e, false)).collect();
+        }
+        kastell_core::list_view::pinned_first(&self.pinned, &self.listing, self.options)
+    }
+
+    /// Whether a conversation is pinned (any of its messages).
+    pub fn is_pinned(&self, thread_id: &str) -> bool {
+        self.pinned.iter().any(|e| e.email.thread_id == thread_id)
     }
 
     pub fn open_thread(&self) -> Option<&OpenThread> {
@@ -744,16 +776,17 @@ impl MailView {
     /// Opens the next (`1`) or previous (`-1`) conversation of the list.
     pub fn select_adjacent(&mut self, step: isize, cx: &mut Context<Self>) {
         let open = self.thread.as_ref().map(|t| t.thread_id.as_str());
+        let rows: Vec<&ListingEntry> = self.rows().into_iter().map(|(e, _)| e).collect();
         let position = match (self.single_messages(), &self.selected_email) {
-            (true, Some(email)) => self.listing.iter().position(|e| &e.email.id == email),
-            _ => open.and_then(|id| self.listing.iter().position(|e| e.email.thread_id == id)),
+            (true, Some(email)) => rows.iter().position(|e| &e.email.id == email),
+            _ => open.and_then(|id| rows.iter().position(|e| e.email.thread_id == id)),
         };
         let next = match position {
             Some(index) => index.checked_add_signed(step),
             None if step > 0 => Some(0),
-            None => self.listing.len().checked_sub(1),
+            None => rows.len().checked_sub(1),
         };
-        if let Some(entry) = next.and_then(|index| self.listing.get(index)) {
+        if let Some(entry) = next.and_then(|index| rows.get(index)) {
             let (thread, email) = (entry.email.thread_id.clone(), entry.email.id.clone());
             self.selected_email = Some(email);
             self.select_thread(thread, cx);
@@ -773,6 +806,7 @@ impl MailView {
             self.run_search(cx);
             return;
         }
+        self.refresh_pinned(cx);
         let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
         let options = self.options;
         let limit = self.limit.min(MAX_REFRESH);
@@ -801,6 +835,28 @@ impl MailView {
                         this.error = None;
                     }
                     Err(error) => this.error = Some(load_error("mail list", &error, cx)),
+                }
+                cx.notify();
+            },
+        );
+    }
+
+    /// Asks the server for the pinned conversations of the mailbox,
+    /// however old they are.
+    fn refresh_pinned(&mut self, cx: &mut Context<Self>) {
+        let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
+        let grouped = self.options.grouped;
+        cx.core_task(
+            move |core| async move { core.list_pinned(&account, &mailbox, grouped).await },
+            move |this, result, cx| {
+                if this.searching.is_some() || this.options.grouped != grouped {
+                    return;
+                }
+                match result {
+                    Ok(pinned) => this.pinned = pinned,
+                    // The list itself reports what fails; the pinned ones
+                    // stay as the cache had them.
+                    Err(error) => tracing::debug!(%error, "could not list the pinned conversations"),
                 }
                 cx.notify();
             },
@@ -908,7 +964,9 @@ impl MailView {
                         for email in emails.iter_mut().filter(|e| unread.contains(&e.id)) {
                             email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
                         }
-                        for entry in this.listing.iter_mut().filter(|e| unread.contains(&e.email.id)) {
+                        for entry in
+                            this.listing.iter_mut().chain(&mut this.pinned).filter(|e| unread.contains(&e.email.id))
+                        {
                             entry.email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
                         }
                         let pending = this.pending_reply.take_if(|(id, _)| *id == thread_id).map(|(_, kind)| kind);
@@ -1024,15 +1082,16 @@ impl MailView {
     /// Selects every conversation from the last chosen one to this one.
     pub fn select_range(&mut self, thread_id: String, cx: &mut Context<Self>) {
         let start = self.anchor.clone().or_else(|| self.thread.as_ref().map(|t| t.thread_id.clone()));
-        let position = |id: &str| self.listing.iter().position(|e| e.email.thread_id == id);
+        let rows: Vec<String> = self.rows().into_iter().map(|(e, _)| e.email.thread_id.clone()).collect();
+        let position = |id: &str| rows.iter().position(|row| row == id);
         let (Some(from), Some(to)) = (start.as_deref().and_then(position), position(&thread_id)) else {
             return self.toggle_checked(thread_id, cx);
         };
         let (low, high) = if from <= to { (from, to) } else { (to, from) };
         self.checked.clear();
-        for entry in &self.listing[low..=high] {
-            if !self.checked.contains(&entry.email.thread_id) {
-                self.checked.push(entry.email.thread_id.clone());
+        for id in &rows[low..=high] {
+            if !self.checked.contains(id) {
+                self.checked.push(id.clone());
             }
         }
         cx.notify();

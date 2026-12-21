@@ -91,6 +91,8 @@ pub mod keyword {
     pub const JUNK: &str = "$junk";
     /// Not spam, as the user judged it.
     pub const NOT_JUNK: &str = "$notjunk";
+    /// Pinned to the top of the message list (Kastell's own keyword).
+    pub const PINNED: &str = "$pinned";
 }
 
 /// An email. Which fields are filled depends on the requested properties:
@@ -160,6 +162,10 @@ impl Email {
 
     pub fn is_flagged(&self) -> bool {
         self.has_keyword(keyword::FLAGGED)
+    }
+
+    pub fn is_pinned(&self) -> bool {
+        self.has_keyword(keyword::PINNED)
     }
 
     pub fn is_in(&self, mailbox_id: &str) -> bool {

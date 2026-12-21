@@ -114,6 +114,7 @@ impl MailView {
         let state = cx.global::<AppState>().clone();
         let task = state.run(action(state.core.clone(), self.account.clone()));
         self.listing.retain(|e| !thread_ids.contains(&e.email.thread_id));
+        self.pinned.retain(|e| !thread_ids.contains(&e.email.thread_id));
         if self.thread.as_ref().is_some_and(|t| thread_ids.contains(&t.thread_id)) {
             self.thread = None;
         }
@@ -140,6 +141,28 @@ impl MailView {
         if !ids.is_empty() {
             self.set_threads_keyword(ids, keyword, value, cx);
         }
+    }
+
+    /// Moves conversations to the top of the list once pinned, and back to
+    /// their place once no longer pinned.
+    fn update_pinned(&mut self, thread_ids: &[String], pinned: bool) {
+        if !pinned {
+            self.pinned.retain(|e| !thread_ids.contains(&e.email.thread_id));
+            return;
+        }
+        let grouped = self.options.grouped;
+        let shown: Vec<ListingEntry> =
+            self.listing
+                .iter()
+                .filter(|e| thread_ids.contains(&e.email.thread_id))
+                .filter(|e| {
+                    !self.pinned.iter().any(|p| {
+                        if grouped { p.email.thread_id == e.email.thread_id } else { p.email.id == e.email.id }
+                    })
+                })
+                .cloned()
+                .collect();
+        self.pinned.extend(shown);
     }
 
     /// Sets or clears a keyword on every message of conversations.
@@ -170,7 +193,10 @@ impl MailView {
                         if let Some(thread) = this.thread.as_mut().filter(|_| open) {
                             thread.emails.iter_mut().for_each(apply);
                         }
-                        this.listing.iter_mut().for_each(|e| apply(&mut e.email));
+                        this.listing.iter_mut().chain(&mut this.pinned).for_each(|e| apply(&mut e.email));
+                        if keyword == keyword::PINNED {
+                            this.update_pinned(&thread_ids, value);
+                        }
                         // Marking unread closes the conversation, like in other mail apps.
                         if open && keyword == keyword::SEEN && !value {
                             this.thread = None;

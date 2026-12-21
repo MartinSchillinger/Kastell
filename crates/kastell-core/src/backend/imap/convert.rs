@@ -70,6 +70,7 @@ pub fn flag_for_keyword(keyword: &str) -> String {
         keyword::FORWARDED => "$Forwarded".into(),
         keyword::JUNK => "$Junk".into(),
         keyword::NOT_JUNK => "$NotJunk".into(),
+        keyword::PINNED => "$Pinned".into(),
         other => other.to_owned(),
     }
 }
@@ -378,6 +379,8 @@ mod tests {
         assert_eq!(keyword_for_flag("\\Recent"), None);
         assert_eq!(flag_for_keyword(keyword::FLAGGED), "\\Flagged");
         assert_eq!(flag_for_keyword(keyword::NOT_JUNK), "$NotJunk");
+        assert_eq!(flag_for_keyword(keyword::PINNED), "$Pinned");
+        assert_eq!(keyword_for_flag("$Pinned").as_deref(), Some(keyword::PINNED));
     }
 
     #[test]

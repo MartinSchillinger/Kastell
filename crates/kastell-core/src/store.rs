@@ -605,6 +605,27 @@ impl Store {
         Ok(emails)
     }
 
+    /// The cached pinned messages of a mailbox, newest first, each with
+    /// how many messages of its conversation are cached.
+    pub fn pinned(&self, account: AccountId, mailbox_id: &str) -> Result<Vec<ListingEntry>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT e.data, (SELECT COUNT(*) FROM emails t WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id)
+             FROM emails e WHERE e.account_id = ?1 AND json_extract(e.data, '$.keywords.\"$pinned\"') = 1
+             ORDER BY e.received_at DESC, e.id DESC",
+        )?;
+        let rows =
+            stmt.query_map(params![account.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+        let mut entries = Vec::new();
+        for row in rows {
+            let (data, size) = row?;
+            let email: Email = serde_json::from_str(&data)?;
+            if email.is_in(mailbox_id) {
+                entries.push(ListingEntry { email, thread_size: usize::try_from(size).unwrap_or(1).max(1) });
+            }
+        }
+        Ok(entries)
+    }
+
     /// How many messages of a conversation are cached.
     pub fn thread_size(&self, account: AccountId, thread_id: &str) -> Result<usize> {
         let count: i64 = self.conn.query_row(
