@@ -851,6 +851,18 @@ fn loads_older_conversations_at_the_end_of_the_list(cx: &mut TestAppContext) {
         gpui_kit::SharedString::from(format!("thread-{}", view.listing()[0].email.thread_id))
     });
 
+    // The scrollbar has a gutter of its own: the rows end before it, so it
+    // never covers their dates and icons.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let area = window.find("message-scroll").bounds();
+        let row = window.find(first.clone()).bounds();
+        let gutter = gpui_kit::component::scroll::Scrollbar::width();
+        assert!(row.right() <= area.right() - gutter, "row {row:?} reaches into the scrollbar of {area:?}");
+        assert!(row.right() >= area.right() - gutter - px(1.), "the rows still fill the list: {row:?} in {area:?}");
+    })
+    .unwrap();
+
     // Scrolled to the end, the list loads the next page by itself.
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
