@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 use kastell_core::account::Account;
-use kastell_core::compose::{Draft, QuoteTexts, parse_addresses};
+use kastell_core::compose::{Draft, QuoteTexts, last_address_start, parse_addresses, parse_valid_addresses};
 use kastell_core::mailto::MailtoLink;
 use kastell_core::model::{Address, Email, FileNode, Identity, SentMessage, format_addresses};
 
@@ -79,13 +79,12 @@ const SUGGESTIONS: usize = 6;
 /// The part of a recipient field after the last separator, which the user
 /// is typing now.
 pub fn current_token(text: &str) -> &str {
-    let start = text.rfind([',', ';']).map_or(0, |i| i + 1);
-    text[start..].trim_start()
+    text[last_address_start(text)..].trim_start()
 }
 
 /// The field text with the token being typed replaced by an address.
 pub fn complete_token(text: &str, address: &Address) -> String {
-    let start = text.rfind([',', ';']).map_or(0, |i| i + 1);
+    let start = last_address_start(text);
     let before = text[..start].trim_end();
     let formatted = format_addresses(std::slice::from_ref(address));
     if before.is_empty() { format!("{formatted}, ") } else { format!("{before} {formatted}, ") }
@@ -204,9 +203,7 @@ impl ComposeView {
     pub fn current_draft(&self, cx: &App) -> Draft {
         let addresses = |input: &Entity<InputState>| -> Vec<Address> {
             let text = input.read(cx).value();
-            parse_addresses(&text).unwrap_or_else(|_| {
-                text.split([',', ';']).filter_map(|part| parse_addresses(part).ok()).flatten().collect()
-            })
+            parse_valid_addresses(&text)
         };
         Draft {
             to: addresses(&self.to),
@@ -1102,6 +1099,7 @@ mod tests {
         assert_eq!(current_token("eri"), "eri");
         assert_eq!(current_token("a@b.de, Eri"), "Eri");
         assert_eq!(current_token("a@b.de; "), "");
+        assert_eq!(current_token("\"Tews, Elena\" <e@b.de>, Eri"), "Eri");
     }
 
     #[test]
@@ -1111,5 +1109,7 @@ mod tests {
         assert_eq!(complete_token("a@b.de,  eri", &erika), "a@b.de, Erika Muster <erika@example.com>, ");
         let plain = Address { name: None, email: "x@y.de".into() };
         assert_eq!(complete_token("x", &plain), "x@y.de, ");
+        let tews = Address { name: Some("Tews, Elena".into()), email: "e@b.de".into() };
+        assert_eq!(complete_token("tew", &tews), "\"Tews, Elena\" <e@b.de>, ");
     }
 }

@@ -24,16 +24,27 @@ impl Address {
 }
 
 /// Formats addresses as `Name <address>` separated by commas, the way they
-/// are typed into an address field.
+/// are typed into an address field. A name with a comma or another special
+/// character is quoted (`"Tews, Elena" <e@x.de>`) so the list reads back the
+/// same.
 pub fn format_addresses(addresses: &[Address]) -> String {
     addresses
         .iter()
         .map(|a| match a.name.as_deref().map(str::trim) {
-            Some(name) if !name.is_empty() => format!("{name} <{}>", a.email),
+            Some(name) if !name.is_empty() => format!("{} <{}>", quote_name(name), a.email),
             _ => a.email.clone(),
         })
         .collect::<Vec<_>>()
         .join(", ")
+}
+
+/// The name as is, or in quotes when it holds an RFC 5322 special.
+fn quote_name(name: &str) -> String {
+    if name.contains([',', ';', '<', '>', '"', '@', ':', '(', ')', '[', ']', '\\']) {
+        format!("\"{}\"", name.replace('\\', "\\\\").replace('"', "\\\""))
+    } else {
+        name.to_owned()
+    }
 }
 
 /// A part of the MIME structure (RFC 8621, 4.1.4).
@@ -251,6 +262,10 @@ mod tests {
         ];
         assert_eq!(format_addresses(&list), "Ada <ada@example.org>, bob@example.org");
         assert_eq!(format_addresses(&[]), "");
+        let tews = Address { name: Some("Tews, Elena".into()), email: "e.tews@example.org".into() };
+        assert_eq!(format_addresses(&[tews]), "\"Tews, Elena\" <e.tews@example.org>");
+        let quoted = Address { name: Some("Ada \"Countess\"".into()), email: "ada@example.org".into() };
+        assert_eq!(format_addresses(&[quoted]), "\"Ada \\\"Countess\\\"\" <ada@example.org>");
     }
 
     #[test]
