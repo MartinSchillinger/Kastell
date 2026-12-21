@@ -2,6 +2,7 @@
 //! rows' quick actions.
 
 use super::*;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 impl MailView {
     /// The buttons that take the place of the time while the mouse is over a row.
@@ -555,12 +556,35 @@ impl MailView {
                     }),
             );
         }
-        // The scrollbar shows where in the list the view is.
+        // The scrollbar shows where in the list the view is. It stays on
+        // screen in a gutter of its own, so it never covers the dates and
+        // icons at the right end of the rows.
+        let gutter = Scrollbar::width();
         div()
-            .size_full()
-            .child(list.children(self.render_older(cx)).children(self.render_elsewhere(cx)))
-            .overflow_y_scrollbar()
-            .id("message-scroll")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("message-scroll")
+                    .role(Role::ScrollView)
+                    .test_support()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.list_scroll)
+                    .pr(gutter)
+                    .child(list.children(self.render_older(cx)).children(self.render_elsewhere(cx))),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&self.list_scroll)
+                        .id("message-scrollbar")
+                        .mode(ScrollbarMode::Always)
+                        .viewport_from_layout(),
+                ),
+            )
     }
 
     /// Below the results of a search: the other accounts with matches in

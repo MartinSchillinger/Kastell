@@ -10,8 +10,8 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight,
-    IntoElement, ParentElement, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div,
-    ease_in_out, prelude::*, px,
+    IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Subscription, TestSupportExt, Window,
+    div, ease_in_out, prelude::*, px,
 };
 use jiff::{Timestamp, tz::TimeZone};
 use std::collections::{HashMap, HashSet};
@@ -439,6 +439,8 @@ pub struct MailView {
     /// The source of a message, shown over the mail view.
     source_dialog: Option<SourceDialog>,
     last_browser_page: Option<std::path::PathBuf>,
+    /// Where the message list is scrolled to; its scrollbar follows it.
+    list_scroll: ScrollHandle,
     _search_subscription: Subscription,
 }
 
@@ -492,6 +494,7 @@ impl MailView {
             bodies: HashMap::new(),
             source_dialog: None,
             last_browser_page: None,
+            list_scroll: ScrollHandle::new(),
             _search_subscription: subscription,
         };
         this.refresh(cx);
