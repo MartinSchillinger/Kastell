@@ -97,7 +97,12 @@ impl VacationView {
         let from = input(Some(placeholder.clone()), window, cx);
         let to = input(Some(placeholder), window, cx);
         let subject = input(None, window, cx);
-        let body = cx.new(|cx| RichTextEditor::new("vacation-body", t(cx, "vacation-body"), window, cx));
+        let plain_hint = (!account.html_vacation()).then(|| t(cx, "rich-plain-sieve"));
+        let body = cx.new(|cx| {
+            let mut editor = RichTextEditor::new("vacation-body", t(cx, "vacation-body"), window, cx);
+            editor.set_plain_only(plain_hint, cx);
+            editor
+        });
         let mut this = Self { account, status: Status::Loading, enabled: false, from, to, subject, body, error: None };
         this.load(window, cx);
         this

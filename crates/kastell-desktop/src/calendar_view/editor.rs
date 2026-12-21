@@ -41,6 +41,7 @@ impl CalendarView {
         let end_time = input(time(draft.end), window, cx);
         let location = input(draft.location.clone(), window, cx);
         let original_description = (draft.description.clone(), draft.description_html.clone());
+        let plain_hint = self.plain_description_hint(account, cx);
         let description = cx.new(|cx| {
             let mut editor = crate::rich_text::RichTextEditor::new(
                 "calendar-description",
@@ -48,6 +49,7 @@ impl CalendarView {
                 window,
                 cx,
             );
+            editor.set_plain_only(plain_hint, cx);
             match &original_description {
                 (_, Some(html)) => editor.set_html(html, cx),
                 (text, None) => editor.set_text(text, cx),
@@ -163,12 +165,21 @@ impl CalendarView {
             .writable_calendars(only.as_ref().map(|(account, owner)| (*account, owner.as_str())))
             .iter()
             .any(|(a, c)| *a == account && c.owner == owner && c.id == id);
+        let hint = self.plain_description_hint(account, cx);
         if let Some(editor) = &mut self.editor
             && writable
         {
             (editor.account, editor.owner, editor.calendar_id) = (account, owner, id);
+            editor.description.update(cx, |description, cx| description.set_plain_only(hint, cx));
             cx.notify();
         }
+    }
+
+    /// Why an account's event descriptions can only be plain text, if they
+    /// can: CalDAV keeps no formatting.
+    fn plain_description_hint(&self, account: AccountId, cx: &App) -> Option<SharedString> {
+        let source = self.sources.iter().find(|s| s.account.id == account)?;
+        (!source.account.html_event_descriptions()).then(|| t(cx, "rich-plain-caldav"))
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {

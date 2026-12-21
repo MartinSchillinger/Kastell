@@ -293,6 +293,17 @@ impl Document {
         Self::with_blocks(blocks)
     }
 
+    /// Plain text as it is, one plain line per line: unlike
+    /// [`Self::from_text`], `>` stays a character.
+    pub fn from_lines(text: &str) -> Self {
+        Self::with_blocks(text.replace("\r\n", "\n").split('\n').map(Block::plain).collect())
+    }
+
+    /// The document without formatting, as its plain text shows it.
+    pub fn flattened(&self) -> Self {
+        Self::from_lines(&self.to_text())
+    }
+
     /// A document of these lines, or one empty line.
     pub fn with_blocks(blocks: Vec<Block>) -> Self {
         if blocks.is_empty() { Self::default() } else { Self { blocks } }
@@ -718,6 +729,22 @@ mod tests {
         );
         assert_eq!(Document::from_html(&html), doc);
         assert_eq!(doc.to_text(), "Hallo <https://example.org/?a=1&b=2>  <Welt>\n- Punkt\n\n> zitiert");
+    }
+
+    #[test]
+    fn flattening_keeps_what_plain_text_shows() {
+        let doc = Document::from_html(
+            "<div><b>Hallo</b></div><ul><li>Punkt</li></ul><blockquote><div>zitiert</div></blockquote>",
+        );
+        let flat = doc.flattened();
+        assert_eq!(flat.to_text(), doc.to_text());
+        assert_eq!(flat.to_text(), "Hallo\n\n- Punkt\n\n> zitiert");
+        assert!(
+            flat.blocks
+                .iter()
+                .all(|b| b.kind == BlockKind::Paragraph && b.quote == 0 && b.runs.iter().all(|r| r.style.is_plain()))
+        );
+        assert_eq!(Document::from_lines("> bleibt").blocks[0].quote, 0);
     }
 
     #[test]

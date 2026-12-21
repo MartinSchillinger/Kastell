@@ -189,3 +189,30 @@ async fn sharing_with_an_unknown_user_fails() {
         .unwrap_err();
     assert!(matches!(error, kastell_core::Error::Jmap { ref kind, .. } if kind == "notFound"), "{error}");
 }
+
+/// Stalwart keeps HTML descriptions over JMAP, so the editor may format them.
+#[tokio::test]
+async fn keeps_html_descriptions() {
+    let Some(server) = server() else { return };
+    let (kastell, account) = signed_in(&server).await;
+    let (other, other_account) = signed_in(&server).await;
+    kastell.sync_calendars(&account).await.unwrap();
+    other.sync_calendars(&other_account).await.unwrap();
+    let draft = EventDraft {
+        title: "Formatiert".into(),
+        calendar_id: String::new(),
+        all_day: false,
+        start: "2026-12-15T10:00:00".parse().unwrap(),
+        end: "2026-12-15T11:00:00".parse().unwrap(),
+        time_zone: Some("Europe/Berlin".into()),
+        location: String::new(),
+        description: "Bitte pünktlich".into(),
+        description_html: Some("<div>Bitte <b>pünktlich</b></div>".into()),
+        repeat: Repeat::Never,
+    };
+    let created = kastell.save_event(&account, None, &draft).await.unwrap();
+    other.sync_calendars(&other_account).await.unwrap();
+    let synced = find(&other.cached_events(other_account.id).unwrap(), &created.id).cloned().expect("synced");
+    assert_eq!(synced.description_html().as_deref(), Some("<div>Bitte <b>pünktlich</b></div>"));
+    kastell.delete_event(&account, &created.id).await.unwrap();
+}

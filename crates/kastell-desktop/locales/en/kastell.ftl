@@ -1010,3 +1010,5 @@ rich-link-apply = Apply
 rich-link-remove = Remove link
 rich-link-cancel = Cancel
 rich-clear = Clear formatting
+rich-plain-caldav = This account keeps event descriptions as plain text only (CalDAV).
+rich-plain-sieve = This account keeps the vacation reply as plain text only (Sieve).
