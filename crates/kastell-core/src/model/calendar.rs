@@ -272,6 +272,11 @@ impl Event {
         self.data.get("showWithoutTime").and_then(Value::as_bool).unwrap_or(false)
     }
 
+    /// Whether others are invited to the event (or the user was invited).
+    pub fn has_participants(&self) -> bool {
+        self.data.get("participants").and_then(Value::as_object).is_some_and(|p| !p.is_empty())
+    }
+
     /// The start as written, in the event's own time zone.
     pub fn local_start(&self) -> Option<DateTime> {
         parse_local(self.data.get("start")?.as_str()?)
@@ -612,7 +617,70 @@ impl EventDraft {
         }
         Value::Object(event)
     }
+
+    /// The event to create when `original` moves to a calendar of another
+    /// account or owner: the draft over the properties of `original` that
+    /// mean the same everywhere (see [`PORTABLE`]), without `calendarIds`.
+    /// Participants stay behind: the copy would invite them again from the
+    /// new account. A rule the form can't show is kept, also one that came
+    /// from a Microsoft series (see [`SERIES_RULES`]).
+    pub fn copy_of(&self, original: &Event) -> Map<String, Value> {
+        let mut data: Map<String, Value> = original
+            .data
+            .iter()
+            .filter(|(key, _)| PORTABLE.contains(&key.as_str()))
+            .map(|(k, v)| (k.clone(), v.clone()))
+            .collect();
+        if self.repeat == Repeat::Custom
+            && !data.contains_key("recurrenceRules")
+            && let Some(rules) = original.data.get(SERIES_RULES)
+        {
+            data.insert("recurrenceRules".into(), rules.clone());
+        }
+        if let Some(Value::Object(overrides)) = data.get_mut("recurrenceOverrides") {
+            for patch in overrides.values_mut().filter_map(Value::as_object_mut) {
+                patch.retain(|key, _| !key.starts_with("participants") && !key.starts_with("replyTo"));
+            }
+        }
+        for (key, value) in self.properties() {
+            if value.is_null() {
+                data.remove(&key);
+            } else {
+                data.insert(key, value);
+            }
+        }
+        data.insert("@type".into(), json!("Event"));
+        data
+    }
 }
+
+/// The JSCalendar properties an event takes along to another account. Left
+/// out: ids and server bookkeeping, participants and their scheduling, and
+/// links, which may point to files of the old account.
+pub const PORTABLE: [&str; 22] = [
+    "title",
+    "description",
+    "descriptionContentType",
+    "locations",
+    "virtualLocations",
+    "keywords",
+    "categories",
+    "color",
+    "locale",
+    "start",
+    "duration",
+    "timeZone",
+    "showWithoutTime",
+    "status",
+    "freeBusyStatus",
+    "privacy",
+    "priority",
+    "recurrenceRules",
+    "excludedRecurrenceRules",
+    "recurrenceOverrides",
+    "alerts",
+    "useDefaultAlerts",
+];
 
 /// `PT1H30M`-style duration for a number of minutes.
 fn iso_minutes(minutes: i64) -> String {
@@ -647,6 +715,69 @@ pub struct EventChanges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn draft_of(event: &Event) -> EventDraft {
+        EventDraft::from_event(event, &TimeZone::UTC)
+    }
+
+    #[test]
+    fn a_copy_for_another_account_keeps_portable_properties_only() {
+        let event: Event = serde_json::from_value(json!({
+            "id": "e1",
+            "uid": "abc@old",
+            "calendarIds": {"c1": true},
+            "@type": "Event",
+            "title": "Chorprobe",
+            "start": "2027-01-06T19:00:00",
+            "duration": "PT2H",
+            "timeZone": "Europe/Berlin",
+            "recurrenceRules": [{"@type": "RecurrenceRule", "frequency": "weekly", "byDay": [{"day": "we"}, {"day": "fr"}]}],
+            "recurrenceOverrides": {"2027-01-13T19:00:00": {"title": "Generalprobe", "participants/p1/participationStatus": "accepted"}},
+            "alerts": {"a1": {"@type": "Alert", "trigger": {"@type": "OffsetTrigger", "offset": "-PT15M"}}},
+            "participants": {"p1": {"@type": "Participant", "email": "bea@kastell.test"}},
+            "links": {"l1": {"href": "https://old.example/blob"}},
+            "isOrigin": true,
+        }))
+        .unwrap();
+        let draft = EventDraft { title: "Chorprobe (neu)".into(), calendar_id: "other".into(), ..draft_of(&event) };
+        assert_eq!(draft.repeat, Repeat::Custom);
+        let copy = draft.copy_of(&event);
+        assert_eq!(copy["title"], "Chorprobe (neu)", "what the form shows wins");
+        assert_eq!(copy["recurrenceRules"], event.data["recurrenceRules"], "a custom rule stays");
+        assert_eq!(copy["alerts"], event.data["alerts"]);
+        assert_eq!(copy["recurrenceOverrides"], json!({"2027-01-13T19:00:00": {"title": "Generalprobe"}}));
+        for gone in ["id", "uid", "calendarIds", "participants", "links", "isOrigin"] {
+            assert!(!copy.contains_key(gone), "{gone} stays behind");
+        }
+        assert_eq!(copy["@type"], "Event");
+        assert!(event.has_participants());
+    }
+
+    #[test]
+    fn a_copy_of_a_microsoft_occurrence_takes_the_series_rule() {
+        let rule = json!([{"@type": "RecurrenceRule", "frequency": "weekly", "interval": 2}]);
+        let event: Event = serde_json::from_value(json!({
+            "id": "o1",
+            "calendarIds": {"c1": true},
+            "title": "Jour fixe",
+            "start": "2027-01-04T09:00:00",
+            "duration": "PT30M",
+            SERIES_RULES: rule,
+            "kastell:graphSeriesId": "m1",
+        }))
+        .unwrap();
+        let copy = draft_of(&event).copy_of(&event);
+        assert_eq!(copy["recurrenceRules"], rule);
+        assert!(copy.keys().all(|k| !k.starts_with("kastell:")));
+        // A rule the form shows is written from the form.
+        let simple = EventDraft { repeat: Repeat::Daily, ..draft_of(&event) };
+        assert_eq!(
+            simple.copy_of(&event)["recurrenceRules"],
+            json!([{"@type": "RecurrenceRule", "frequency": "daily"}])
+        );
+        let never = EventDraft { repeat: Repeat::Never, ..draft_of(&event) };
+        assert!(!never.copy_of(&event).contains_key("recurrenceRules"));
+    }
 
     #[test]
     fn calendar_changes_patch_only_what_changes() {

@@ -1,6 +1,7 @@
 //! Calendars, events and meeting invitations.
 
 use super::*;
+use serde_json::{Value, json};
 
 impl Kastell {
     pub fn cached_calendars(&self, account: AccountId) -> Result<Vec<Calendar>> {
@@ -142,6 +143,103 @@ impl Kastell {
         calendar_source(account).save_event(self, account, owner, existing, draft).await
     }
 
+    /// Moves an event to a calendar of another account, or of another owner
+    /// in the same account (`to_owner`, as in [`Self::save_event_in`]): it
+    /// is created in `draft.calendar_id` from the draft and what else the
+    /// original has that means the same everywhere (see
+    /// [`EventDraft::copy_of`]), then deleted where it was. A Microsoft
+    /// series moves as a whole. If the original can't be deleted, the copy
+    /// stays and the error says so ([`Error::NotMoved`]).
+    pub async fn move_event(
+        &self,
+        from: &Account,
+        event: &Event,
+        to: &Account,
+        to_owner: &str,
+        draft: &EventDraft,
+    ) -> Result<Event> {
+        if matches!(from.server, Server::Imap(_) | Server::Dav(_)) && event.id.contains('#') {
+            // Deleting it would delete the others in its file too.
+            return Err(Error::Dav("events that share a file with others can't be moved yet".into()));
+        }
+        let mut draft = draft.clone();
+        let series = event.data.get(crate::backend::graph::pim::SERIES_ID).and_then(Value::as_str);
+        if let Some(series) = series {
+            // Graph's events are the occurrences: the copy starts where the
+            // series does.
+            if let Some(first) = self.graph_series_start(from, series).await?
+                && let Some(this) = event.local_start()
+                && let Ok(shift) = this.date().until(first)
+            {
+                draft.start = draft.start.checked_add(shift).unwrap_or(draft.start);
+                draft.end = draft.end.checked_add(shift).unwrap_or(draft.end);
+            }
+        }
+        let copy = calendar_source(to).copy_event(self, to, to_owner, event, &draft).await?;
+        let original = series.unwrap_or(&event.id);
+        if let Err(error) = calendar_source(from).delete_event(self, from, &event.owner, original).await {
+            return Err(Error::NotMoved { copy_id: copy.id, source: Box::new(error) });
+        }
+        if series.is_some() {
+            // The other occurrences go with the next sync; until then they
+            // would show twice.
+            let gone: Vec<String> = self
+                .store()
+                .events(from.id)?
+                .into_iter()
+                .filter(|e| e.data.get(crate::backend::graph::pim::SERIES_ID).and_then(Value::as_str) == series)
+                .map(|e| e.id)
+                .collect();
+            self.store().delete_events(from.id, "", &gone)?;
+        }
+        Ok(copy)
+    }
+
+    /// The copy of an event from another account or owner over JMAP (see
+    /// [`Self::move_event`]).
+    pub(super) async fn copy_jmap_event(
+        &self,
+        account: &Account,
+        owner: &str,
+        original: &Event,
+        draft: &EventDraft,
+    ) -> Result<Event> {
+        let client = self.connect(account).await?.owned_by(owner);
+        let mut data = draft.copy_of(original);
+        let calendar = match draft.calendar_id.is_empty() {
+            false => draft.calendar_id.clone(),
+            true => self.writable_default(account, &client).await?,
+        };
+        data.insert("calendarIds".into(), json!({ calendar: true }));
+        let id = client.create_event_from(Value::Object(data)).await?;
+        self.cache_jmap_event(account, &client, owner, &id).await
+    }
+
+    /// The default calendar of the client's owner that may be written.
+    async fn writable_default(&self, account: &Account, client: &JmapClient) -> Result<String> {
+        let calendars = self.own_calendars(account, client).await?;
+        Ok(default_calendar(&calendars)
+            .ok_or_else(|| Error::Jmap {
+                kind: "forbidden".into(),
+                description: "no calendar that may be written".into(),
+            })?
+            .id
+            .clone())
+    }
+
+    /// Fetches an event the user just wrote and caches it.
+    async fn cache_jmap_event(&self, account: &Account, client: &JmapClient, owner: &str, id: &str) -> Result<Event> {
+        let mut event = client
+            .events(&[id.to_owned()])
+            .await?
+            .into_iter()
+            .next()
+            .ok_or_else(|| Error::Jmap { kind: "notFound".into(), description: format!("event {id} is gone") })?;
+        event.owner = owner.to_owned();
+        self.store().save_events(account.id, std::slice::from_ref(&event))?;
+        Ok(event)
+    }
+
     /// [`Self::save_event_in`] over JMAP.
     pub(super) async fn save_jmap_event(
         &self,
@@ -159,27 +257,12 @@ impl Kastell {
             None => {
                 let mut draft = draft.clone();
                 if draft.calendar_id.is_empty() {
-                    let calendars = self.own_calendars(account, &client).await?;
-                    draft.calendar_id = default_calendar(&calendars)
-                        .ok_or_else(|| Error::Jmap {
-                            kind: "forbidden".into(),
-                            description: "no calendar that may be written".into(),
-                        })?
-                        .id
-                        .clone();
+                    draft.calendar_id = self.writable_default(account, &client).await?;
                 }
                 client.create_event(&draft).await?
             }
         };
-        let mut event = client
-            .events(std::slice::from_ref(&id))
-            .await?
-            .into_iter()
-            .next()
-            .ok_or_else(|| Error::Jmap { kind: "notFound".into(), description: format!("event {id} is gone") })?;
-        event.owner = owner.to_owned();
-        self.store().save_events(account.id, std::slice::from_ref(&event))?;
-        Ok(event)
+        self.cache_jmap_event(account, &client, owner, &id).await
     }
 
     /// The meeting invitation in an email, if it carries one the server

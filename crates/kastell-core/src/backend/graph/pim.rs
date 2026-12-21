@@ -262,6 +262,136 @@ pub fn event_to_graph(draft: &EventDraft, new: bool) -> Value {
     event
 }
 
+/// The Graph event for an event moved here from another account: the
+/// draft, with a repetition the form can't show taken from `copy` (what
+/// [`EventDraft::copy_of`] keeps of the original). `None` when Graph can't
+/// repeat the event like that.
+pub fn event_copy_to_graph(draft: &EventDraft, copy: &Map<String, Value>) -> Option<Value> {
+    let mut event = event_to_graph(draft, true);
+    if draft.repeat == Repeat::Custom {
+        let rule = match copy.get("recurrenceRules").and_then(Value::as_array).map(Vec::as_slice) {
+            Some([rule]) => rule,
+            _ => return None,
+        };
+        event["recurrence"] = graph_recurrence(rule, draft.start.date())?;
+    }
+    Some(event)
+}
+
+/// The Graph `recurrence` of a JSCalendar rule for a series that starts on
+/// `start`, if Graph has a pattern for it.
+pub fn graph_recurrence(rule: &Value, start: Date) -> Option<Value> {
+    const KNOWN: [&str; 11] = [
+        "@type",
+        "frequency",
+        "interval",
+        "rscale",
+        "skip",
+        "firstDayOfWeek",
+        "byDay",
+        "byMonthDay",
+        "byMonth",
+        "count",
+        "until",
+    ];
+    let rule = rule.as_object()?;
+    if rule.keys().any(|k| !KNOWN.contains(&k.as_str()))
+        || rule.get("rscale").and_then(Value::as_str).is_some_and(|r| r != "gregorian")
+    {
+        return None;
+    }
+    let name = |code: &str| {
+        Some(match code {
+            "mo" => "monday",
+            "tu" => "tuesday",
+            "we" => "wednesday",
+            "th" => "thursday",
+            "fr" => "friday",
+            "sa" => "saturday",
+            "su" => "sunday",
+            _ => return None,
+        })
+    };
+    let start_day = format!("{:?}", start.weekday()).to_lowercase();
+    // Days with their place in the period ("the last Friday"), if any.
+    let mut days = Vec::new();
+    let mut nth = None;
+    for entry in rule.get("byDay").and_then(Value::as_array).into_iter().flatten() {
+        days.push(name(entry.get("day")?.as_str()?)?.to_owned());
+        let place = entry.get("nthOfPeriod").and_then(Value::as_i64);
+        if days.len() > 1 && place != nth {
+            return None;
+        }
+        nth = place;
+    }
+    let index = match nth {
+        None => None,
+        Some(1) => Some("first"),
+        Some(2) => Some("second"),
+        Some(3) => Some("third"),
+        Some(4) => Some("fourth"),
+        Some(-1) => Some("last"),
+        Some(_) => return None,
+    };
+    let month_days: Vec<i64> =
+        rule.get("byMonthDay").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_i64).collect();
+    let month_day = match month_days.as_slice() {
+        [] => None,
+        [day] if (1..=31).contains(day) => Some(*day),
+        _ => return None,
+    };
+    let months: Vec<&str> =
+        rule.get("byMonth").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).collect();
+    let month = match months.as_slice() {
+        [] => None,
+        [month] => Some(month.parse::<u8>().ok().filter(|m| (1..=12).contains(m))?),
+        _ => return None,
+    };
+    let interval = rule.get("interval").and_then(Value::as_u64).unwrap_or(1).max(1);
+    let mut pattern = match rule.get("frequency")?.as_str()? {
+        "daily" if days.is_empty() && month_day.is_none() && month.is_none() => json!({"type": "daily"}),
+        "weekly" if index.is_none() && month_day.is_none() && month.is_none() => {
+            let days = if days.is_empty() { vec![start_day] } else { days };
+            json!({"type": "weekly", "daysOfWeek": days})
+        }
+        "monthly" if month.is_none() => match (index, month_day) {
+            (Some(index), None) => json!({"type": "relativeMonthly", "daysOfWeek": days, "index": index}),
+            (None, _) if days.is_empty() => {
+                json!({"type": "absoluteMonthly", "dayOfMonth": month_day.unwrap_or(i64::from(start.day()))})
+            }
+            _ => return None,
+        },
+        "yearly" => {
+            let month = month.unwrap_or(start.month() as u8);
+            match (index, month_day) {
+                (Some(index), None) => {
+                    json!({"type": "relativeYearly", "daysOfWeek": days, "index": index, "month": month})
+                }
+                (None, _) if days.is_empty() => json!({
+                    "type": "absoluteYearly",
+                    "dayOfMonth": month_day.unwrap_or(i64::from(start.day())),
+                    "month": month,
+                }),
+                _ => return None,
+            }
+        }
+        _ => return None,
+    };
+    pattern["interval"] = json!(interval);
+    if let Some(first) = rule.get("firstDayOfWeek").and_then(Value::as_str) {
+        pattern["firstDayOfWeek"] = json!(name(first)?);
+    }
+    let range = if let Some(count) = rule.get("count").and_then(Value::as_u64) {
+        json!({"type": "numbered", "startDate": start.to_string(), "numberOfOccurrences": count})
+    } else if let Some(until) = rule.get("until").and_then(Value::as_str) {
+        let last = crate::model::parse_local(until)?.date();
+        json!({"type": "endDate", "startDate": start.to_string(), "endDate": last.to_string()})
+    } else {
+        json!({"type": "noEnd", "startDate": start.to_string()})
+    };
+    Some(json!({"pattern": pattern, "range": range}))
+}
+
 /// A contact from Graph, in the address book `book`.
 pub fn contact_from_graph(value: &Value, book: &str) -> Option<Contact> {
     let id = value["id"].as_str()?.to_owned();
@@ -429,6 +559,75 @@ pub fn vacation_to_graph(vacation: &Vacation) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn jscalendar_rules_become_graph_recurrences() {
+        let start: Date = "2027-01-06".parse().unwrap(); // a Wednesday
+        let rule = |r: Value| graph_recurrence(&r, start);
+        assert_eq!(
+            rule(json!({"frequency": "weekly", "interval": 2, "byDay": [{"day": "mo"}, {"day": "we"}], "count": 10})),
+            Some(json!({
+                "pattern": {"type": "weekly", "daysOfWeek": ["monday", "wednesday"], "interval": 2},
+                "range": {"type": "numbered", "startDate": "2027-01-06", "numberOfOccurrences": 10},
+            }))
+        );
+        assert_eq!(
+            rule(
+                json!({"frequency": "monthly", "byDay": [{"day": "fr", "nthOfPeriod": -1}], "until": "2027-06-30T00:00:00"})
+            ),
+            Some(json!({
+                "pattern": {"type": "relativeMonthly", "daysOfWeek": ["friday"], "index": "last", "interval": 1},
+                "range": {"type": "endDate", "startDate": "2027-01-06", "endDate": "2027-06-30"},
+            }))
+        );
+        assert_eq!(
+            rule(json!({"frequency": "yearly", "byMonth": ["3"], "byMonthDay": [15]})).map(|r| r["pattern"].clone()),
+            Some(json!({"type": "absoluteYearly", "dayOfMonth": 15, "month": 3, "interval": 1}))
+        );
+        assert_eq!(
+            rule(json!({"frequency": "weekly"})).map(|r| r["pattern"]["daysOfWeek"].clone()),
+            Some(json!(["wednesday"])),
+            "the start's weekday"
+        );
+        // Graph has no pattern for these.
+        assert_eq!(rule(json!({"frequency": "hourly"})), None);
+        assert_eq!(rule(json!({"frequency": "monthly", "byMonthDay": [1, 15]})), None);
+        assert_eq!(
+            rule(
+                json!({"frequency": "monthly", "byDay": [{"day": "mo", "nthOfPeriod": 1}, {"day": "fr", "nthOfPeriod": -1}]})
+            ),
+            None
+        );
+        assert_eq!(rule(json!({"frequency": "daily", "bySetPosition": [1]})), None);
+    }
+
+    #[test]
+    fn copies_for_graph_keep_a_custom_rule_or_give_up() {
+        let draft = EventDraft {
+            title: "Chorprobe".into(),
+            calendar_id: String::new(),
+            all_day: false,
+            start: "2027-01-06T19:00:00".parse().unwrap(),
+            end: "2027-01-06T21:00:00".parse().unwrap(),
+            time_zone: Some("Europe/Berlin".into()),
+            location: String::new(),
+            description: String::new(),
+            description_html: None,
+            repeat: Repeat::Custom,
+        };
+        let mut copy = Map::new();
+        copy.insert(
+            "recurrenceRules".into(),
+            json!([{"frequency": "weekly", "byDay": [{"day": "we"}, {"day": "fr"}]}]),
+        );
+        let event = event_copy_to_graph(&draft, &copy).unwrap();
+        assert_eq!(event["recurrence"]["pattern"]["daysOfWeek"], json!(["wednesday", "friday"]));
+        assert_eq!(event["subject"], "Chorprobe");
+        copy.insert("recurrenceRules".into(), json!([{"frequency": "secondly"}]));
+        assert!(event_copy_to_graph(&draft, &copy).is_none());
+        let simple = EventDraft { repeat: Repeat::Never, ..draft };
+        assert!(event_copy_to_graph(&simple, &copy).unwrap().get("recurrence").is_none());
+    }
     use crate::model::{ContactEmail, ContactPhone};
 
     fn berlin() -> TimeZone {

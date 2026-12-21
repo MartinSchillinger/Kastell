@@ -196,12 +196,15 @@ impl JmapClient {
     }
 
     pub async fn create_event(&self, draft: &EventDraft) -> Result<String> {
+        self.create_event_from(draft.new_event()).await
+    }
+
+    /// Creates an event from its whole JSCalendar object, `calendarIds`
+    /// included, and returns its id.
+    pub async fn create_event_from(&self, event: Value) -> Result<String> {
         let account = self.calendars_account_id()?;
-        let call = MethodCall(
-            "CalendarEvent/set".into(),
-            json!({"accountId": account, "create": {"new": draft.new_event()}}),
-            "s".into(),
-        );
+        let call =
+            MethodCall("CalendarEvent/set".into(), json!({"accountId": account, "create": {"new": event}}), "s".into());
         let responses = self.call(USING, &[call]).await?;
         let args = response_args(&responses, "s")?;
         if let Some(error) = args["notCreated"].get("new") {
