@@ -8,11 +8,19 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use serde_json::{Map, Value, json};
 
-use crate::model::{Contact, ContactDraft, Event, EventDraft, Label, Repeat, Vacation};
+use crate::model::{Contact, ContactDraft, Event, EventDraft, Label, Repeat, SERIES_RULES, Vacation};
 
 /// Marks the cached copy of a series as created by Kastell: the series
 /// itself, which the next sync replaces with its occurrences.
 pub const SERIES_MASTER: &str = "kastell:graphSeriesMaster";
+
+/// The series an occurrence takes its title, description and place from.
+/// Exceptions (occurrences changed on their own) carry their own.
+pub const SERIES_ID: &str = "kastell:graphSeriesId";
+
+/// What occurrences in a `calendarView/delta` leave out and take from their
+/// series master; Graph sends little more than their id, start and end.
+const INHERITED: [&str; 6] = ["subject", "body", "location", "isAllDay", "isCancelled", "recurrence"];
 
 /// A Graph `dateTimeTimeZone` as a moment. Graph writes the local time
 /// with up to seven decimals and the zone's name; Kastell asks for UTC.
@@ -39,15 +47,7 @@ pub fn event_from_graph(value: &Value, calendar_id: &str, zone: &TimeZone) -> Op
     let mut data = Map::new();
     data.insert("@type".into(), json!("Event"));
     data.insert("uid".into(), json!(value["iCalUId"].as_str().unwrap_or(&id)));
-    data.insert("title".into(), json!(value["subject"].as_str().unwrap_or_default()));
-    let body = value["body"]["content"].as_str().unwrap_or_default().trim();
-    if !body.is_empty() {
-        data.insert("description".into(), json!(body));
-    }
-    let location = value["location"]["displayName"].as_str().unwrap_or_default().trim();
-    if !location.is_empty() {
-        data.insert("locations".into(), json!({"l1": {"@type": "Location", "name": location}}));
-    }
+    describe(&mut data, value);
     if value["isAllDay"].as_bool() == Some(true) {
         let first = day(&value["start"])?;
         let after = day(&value["end"]).unwrap_or(first);
@@ -77,6 +77,61 @@ pub fn event_from_graph(value: &Value, calendar_id: &str, zone: &TimeZone) -> Op
         }
     }
     Some(Event { id, calendar_ids: [(calendar_id.to_owned(), true)].into(), owner: String::new(), data })
+}
+
+/// Title, description and place of a Graph event.
+fn describe(data: &mut Map<String, Value>, value: &Value) {
+    data.insert("title".into(), json!(value["subject"].as_str().unwrap_or_default()));
+    let body = value["body"]["content"].as_str().unwrap_or_default().trim();
+    match body.is_empty() {
+        true => data.remove("description"),
+        false => data.insert("description".into(), json!(body)),
+    };
+    let location = value["location"]["displayName"].as_str().unwrap_or_default().trim();
+    match location.is_empty() {
+        true => data.remove("locations"),
+        false => data.insert("locations".into(), json!({"l1": {"@type": "Location", "name": location}})),
+    };
+}
+
+/// The part of a series master Kastell keeps to fill in its occurrences.
+pub fn series_summary(master: &Value) -> Value {
+    let kept =
+        INHERITED.iter().filter_map(|&key| Some((key.to_owned(), master.get(key).filter(|v| !v.is_null())?.clone())));
+    Value::Object(kept.collect())
+}
+
+/// An event from Graph that may belong to a series, with what Graph left
+/// out taken from the series (`master`, as [`series_summary`] keeps it):
+/// an occurrence gets the series' title, description and place, and every
+/// member of a series shows the series' repetition (see [`SERIES_RULES`]).
+pub fn event_in_series(value: &Value, master: Option<&Value>, calendar_id: &str, zone: &TimeZone) -> Option<Event> {
+    let (Some(series), Some(master)) = (value["seriesMasterId"].as_str(), master) else {
+        return event_from_graph(value, calendar_id, zone);
+    };
+    let mut value = value.clone();
+    for key in ["isAllDay", "isCancelled"] {
+        if value[key].is_null() && !master[key].is_null() {
+            value[key] = master[key].clone();
+        }
+    }
+    let mut event = event_from_graph(&value, calendar_id, zone)?;
+    if value["type"].as_str() != Some("exception") {
+        event.data.insert(SERIES_ID.into(), json!(series));
+    }
+    apply_series(&mut event, master);
+    Some(event)
+}
+
+/// Brings a cached member of a series up to date with its series master.
+pub fn apply_series(event: &mut Event, master: &Value) {
+    if event.data.contains_key(SERIES_ID) {
+        describe(&mut event.data, master);
+    }
+    match recurrence_rule(&master["recurrence"]) {
+        Some(rule) => event.data.insert(SERIES_RULES.into(), json!([rule])),
+        None => event.data.remove(SERIES_RULES),
+    };
 }
 
 /// `PT1H30M`-style duration.
@@ -109,9 +164,39 @@ fn recurrence_rule(recurrence: &Value) -> Option<Value> {
         "absoluteYearly" | "relativeYearly" => "yearly",
         _ => return None,
     };
+    let pattern = &recurrence["pattern"];
     let mut rule = json!({"@type": "RecurrenceRule", "frequency": frequency});
-    if let Some(interval) = recurrence["pattern"]["interval"].as_u64().filter(|&i| i > 1) {
+    if let Some(interval) = pattern["interval"].as_u64().filter(|&i| i > 1) {
         rule["interval"] = json!(interval);
+    }
+    let days: Vec<&str> = pattern["daysOfWeek"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+    let day = |name: &str| name.get(..2).map(str::to_lowercase);
+    let relative = pattern["type"].as_str().is_some_and(|t| t.starts_with("relative"));
+    if relative {
+        // "The last Friday", "the second Monday and Tuesday", ...
+        let nth = match pattern["index"].as_str().unwrap_or("first") {
+            "second" => 2,
+            "third" => 3,
+            "fourth" => 4,
+            "last" => -1,
+            _ => 1,
+        };
+        let by_day: Vec<Value> = days
+            .iter()
+            .filter_map(|d| day(d))
+            .map(|d| json!({"@type": "NDay", "day": d, "nthOfPeriod": nth}))
+            .collect();
+        rule["byDay"] = json!(by_day);
+        if frequency == "yearly"
+            && let Some(month) = pattern["month"].as_u64().filter(|m| (1..=12).contains(m))
+        {
+            rule["byMonth"] = json!([month.to_string()]);
+        }
+    } else if frequency == "weekly" && days.len() > 1 {
+        // Several days a week, such as every working day.
+        let by_day: Vec<Value> =
+            days.iter().filter_map(|d| day(d)).map(|d| json!({"@type": "NDay", "day": d})).collect();
+        rule["byDay"] = json!(by_day);
     }
     Some(rule)
 }
@@ -422,6 +507,87 @@ mod tests {
         assert_eq!(event.data[SERIES_MASTER], true);
         assert_eq!(event.data["recurrenceRules"][0]["frequency"], "weekly");
         assert_eq!(event.data["recurrenceRules"][0]["interval"], 2);
+    }
+
+    #[test]
+    fn occurrences_take_title_place_and_repetition_from_their_series() {
+        let master = series_summary(&json!({
+            "id": "m1", "type": "seriesMaster", "subject": "Stand-up", "isAllDay": false,
+            "body": {"contentType": "text", "content": "Kurz"}, "location": {"displayName": "Raum 3"},
+            "start": {"dateTime": "2026-12-01T07:00:00", "timeZone": "UTC"},
+            "recurrence": {"pattern": {"type": "daily", "interval": 1, "firstDayOfWeek": "sunday"},
+                           "range": {"type": "noEnd", "startDate": "2026-12-01"}}
+        }));
+        assert!(master.get("start").is_none(), "only what occurrences lack is kept");
+        // What calendarView/delta sends for an occurrence.
+        let occurrence = json!({
+            "id": "o1", "type": "occurrence", "seriesMasterId": "m1",
+            "start": {"dateTime": "2026-12-21T07:00:00.0000000", "timeZone": "UTC"},
+            "end": {"dateTime": "2026-12-21T07:15:00.0000000", "timeZone": "UTC"}
+        });
+        let event = event_in_series(&occurrence, Some(&master), "cal-1", &berlin()).unwrap();
+        assert_eq!(event.title(), "Stand-up");
+        assert_eq!(event.location(), "Raum 3");
+        assert_eq!(event.description(), "Kurz");
+        assert_eq!(event.data["start"], "2026-12-21T08:00:00");
+        assert_eq!(event.repeat(), Repeat::Daily);
+        assert_eq!(event.data[SERIES_ID], "m1");
+        // Graph already lists every occurrence: none is repeated again.
+        let day = |d: &str| format!("{d}T00:00:00Z").parse::<Timestamp>().unwrap();
+        assert_eq!(event.occurrences(day("2026-12-01"), day("2027-01-01"), &berlin()).len(), 1);
+
+        // A changed series renames its occurrences; exceptions keep their own title.
+        let mut renamed = event.clone();
+        apply_series(&mut renamed, &series_summary(&json!({"subject": "Daily", "recurrence": master["recurrence"]})));
+        assert_eq!(renamed.title(), "Daily");
+        assert_eq!(renamed.location(), "", "the place was removed from the series");
+        let exception = json!({
+            "id": "o2", "type": "exception", "seriesMasterId": "m1", "subject": "Stand-up (verlegt)",
+            "isAllDay": false, "recurrence": null,
+            "start": {"dateTime": "2026-12-22T09:00:00", "timeZone": "UTC"},
+            "end": {"dateTime": "2026-12-22T09:15:00", "timeZone": "UTC"}
+        });
+        let mut moved = event_in_series(&exception, Some(&master), "cal-1", &berlin()).unwrap();
+        apply_series(&mut moved, &master);
+        assert_eq!(moved.title(), "Stand-up (verlegt)");
+        assert_eq!(moved.repeat(), Repeat::Daily);
+        assert!(!moved.data.contains_key(SERIES_ID));
+    }
+
+    #[test]
+    fn occurrences_of_all_day_series_stay_all_day() {
+        let master = series_summary(&json!({
+            "subject": "Geburtstag", "isAllDay": true,
+            "recurrence": {"pattern": {"type": "absoluteYearly", "interval": 1, "month": 1, "dayOfMonth": 4}}
+        }));
+        let occurrence = json!({
+            "id": "o1", "type": "occurrence", "seriesMasterId": "m1",
+            "start": {"dateTime": "2027-01-04T00:00:00.0000000", "timeZone": "UTC"},
+            "end": {"dateTime": "2027-01-05T00:00:00.0000000", "timeZone": "UTC"}
+        });
+        let event = event_in_series(&occurrence, Some(&master), "cal-1", &berlin()).unwrap();
+        assert!(event.is_all_day(), "not 01:00 to 01:00 the next day");
+        assert_eq!(event.data["start"], "2027-01-04T00:00:00");
+        assert_eq!(event.data["duration"], "P1D");
+        assert_eq!(event.repeat(), Repeat::Yearly);
+    }
+
+    #[test]
+    fn graph_patterns_become_rules() {
+        let rule = |pattern: Value| recurrence_rule(&json!({"pattern": pattern})).unwrap();
+        let workdays = rule(json!({"type": "weekly", "interval": 1,
+            "daysOfWeek": ["monday", "tuesday", "wednesday", "thursday", "friday"], "firstDayOfWeek": "sunday"}));
+        assert_eq!(workdays["byDay"].as_array().unwrap().len(), 5);
+        assert_eq!(workdays["byDay"][0]["day"], "mo");
+        let monday = rule(json!({"type": "weekly", "interval": 1, "daysOfWeek": ["monday"]}));
+        assert!(monday.get("byDay").is_none(), "one day a week is plain weekly");
+        let last_friday =
+            rule(json!({"type": "relativeMonthly", "interval": 1, "daysOfWeek": ["friday"], "index": "last"}));
+        assert_eq!(last_friday["byDay"], json!([{"@type": "NDay", "day": "fr", "nthOfPeriod": -1}]));
+        let thanksgiving = rule(json!({"type": "relativeYearly", "interval": 1, "daysOfWeek": ["thursday"],
+            "index": "fourth", "month": 11}));
+        assert_eq!(thanksgiving["byMonth"], json!(["11"]));
+        assert_eq!(thanksgiving["byDay"][0]["nthOfPeriod"], 4);
     }
 
     #[test]
