@@ -17,6 +17,29 @@ updates:
       # PR because they usually need code changes.
       cargo-minor-and-patch:
         update-types: [minor, patch]
+    # The RustCrypto crates below share types (der, digest, signature) and can
+    # only move to their next generation together, once cms 0.3.0 is stable
+    # (#151). Single-crate major bumps don't build, so they are ignored until
+    # then. cms itself stays watched: its 0.3.0 PR is the signal to migrate.
+    ignore:
+      - dependency-name: x509-cert
+        update-types: ["version-update:semver-major"]
+      - dependency-name: const-oid
+        update-types: ["version-update:semver-major"]
+      - dependency-name: pkcs8
+        update-types: ["version-update:semver-major"]
+      - dependency-name: hmac
+        update-types: ["version-update:semver-major"]
+      - dependency-name: sha1
+        update-types: ["version-update:semver-major"]
+      - dependency-name: rsa
+        update-types: ["version-update:semver-major"]
+      - dependency-name: der
+        update-types: ["version-update:semver-major"]
+      - dependency-name: aes
+        update-types: ["version-update:semver-major"]
+      - dependency-name: cbc
+        update-types: ["version-update:semver-major"]
 
   - package-ecosystem: github-actions
     directory: /

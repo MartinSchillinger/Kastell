@@ -2,11 +2,13 @@
 //! rows' quick actions.
 
 use super::*;
+use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 impl MailView {
     /// The buttons that take the place of the time while the mouse is over a row.
     pub(super) fn render_quick_actions(&self, email: &Email, cx: &mut Context<Self>) -> Option<AnyElement> {
         let actions = list_settings(cx).quick_actions;
+        let pinned = self.is_pinned(&email.thread_id);
         let in_junk = self.searching.is_none() && self.is_junk(&self.mailbox_id);
         let has_archive = self.quick_archive().is_some();
         let flagged = email.is_flagged();
@@ -28,6 +30,10 @@ impl MailView {
                 QuickAction::Read => (IconName::Mail, "action-unread"),
                 QuickAction::Flag if flagged => (IconName::StarFill, "action-unflag"),
                 QuickAction::Flag => (IconName::Star, "action-flag"),
+                // A search shows no pinned conversations on top.
+                QuickAction::Pin if self.searching.is_some() => continue,
+                QuickAction::Pin if pinned => (IconName::PinOff, "action-unpin"),
+                QuickAction::Pin => (IconName::Pin, "action-pin"),
                 QuickAction::Archive if !has_archive => continue,
                 QuickAction::Archive => (IconName::Archive, "action-archive"),
                 QuickAction::Junk if in_junk => (IconName::ShieldCheck, "action-not-junk"),
@@ -299,15 +305,17 @@ impl MailView {
         let language = cx.global::<I18n>().language();
         let (now, tz) = (Timestamp::now(), TimeZone::system());
         let mut list = div().id("message-list").role(Role::List).flex().flex_col();
+        let rows = self.rows();
 
-        if self.listing.is_empty() && self.loading {
+        if rows.is_empty() && self.loading {
             list = list.child(loading::list(self.density, t(cx, "list-loading"), cx));
-        } else if self.listing.is_empty() {
+        } else if rows.is_empty() {
             let key = match (self.searching.is_some(), self.options.filter) {
                 (true, _) => "search-empty",
                 (false, QuickFilter::All) => "list-empty",
                 (false, QuickFilter::Unread) => "list-empty-unread",
                 (false, QuickFilter::Flagged) => "list-empty-flagged",
+                (false, QuickFilter::Pinned) => "list-empty",
             };
             list = list.child(div().p_4().text_sm().text_color(theme.muted_foreground).child(t(cx, key)));
         }
@@ -315,7 +323,10 @@ impl MailView {
         let density = self.density;
         let compact = density == Density::Compact;
         let view = cx.entity().downgrade();
-        for entry in &self.listing {
+        // Pinned rows are tinted, and a stronger line ends them.
+        let pinned_tint = theme.primary.opacity(0.06);
+        for (index, &(entry, pinned)) in rows.iter().enumerate() {
+            let last_pinned = pinned && !rows.get(index + 1).is_some_and(|(_, next)| *next);
             let email = &entry.email;
             let thread_id = email.thread_id.clone();
             let menu_thread = thread_id.clone();
@@ -383,6 +394,17 @@ impl MailView {
             let date_color = if unread { theme.primary } else { theme.muted_foreground };
             let hovered = self.hovered_row.as_deref() == Some(row_id.as_str());
             let quick = if hovered { self.render_quick_actions(email, cx) } else { None };
+            // The pin shows before the time; under the mouse the quick
+            // actions take its place, with the one that unpins.
+            let pin = (pinned && quick.is_none()).then(|| {
+                div()
+                    .id(SharedString::from(format!("pinned-{}", email.id)))
+                    .role(Role::Image)
+                    .test_support()
+                    .flex_none()
+                    .aria_label(t(cx, "list-pinned"))
+                    .child(Icon::new(IconName::Pin).xsmall().text_color(theme.primary))
+            });
             let just_left = self.left_row.as_deref() == Some(row_id.as_str());
             let hover_key = row_id.clone();
             // The checkbox shows while the mouse is over the row or while
@@ -404,9 +426,11 @@ impl MailView {
                     .when(compact, |el| el.py_2())
                     .when(!compact, |el| el.py_3())
                     .relative()
-                    .border_b_1()
+                    .when(!last_pinned, |el| el.border_b_1())
+                    .when(last_pinned, |el| el.border_b_2())
                     .border_color(theme.border)
                     .cursor_pointer()
+                    .when(pinned && !selected, |el| el.bg(pinned_tint))
                     .when(selected, |el| {
                         el.bg(theme.list_active).child(
                             div()
@@ -478,30 +502,32 @@ impl MailView {
                                             })
                                             .children(count),
                                     )
-                                    .child(match quick {
-                                        Some(actions) => actions,
-                                        None => {
-                                            let date = div()
-                                                .id(SharedString::from(format!("list-date-{}", email.id)))
-                                                .role(Role::Paragraph)
-                                                .test_support()
-                                                .flex_none()
-                                                .text_xs()
-                                                .text_color(date_color)
-                                                .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                                .child(format::short_date(&email.received_at, language, now, &tz));
-                                            if just_left {
-                                                date.with_animation(
-                                                    SharedString::from(format!("date-in-{}", email.id)),
-                                                    Animation::new(QUICK_FADE).with_easing(ease_in_out),
-                                                    |date, delta| date.opacity(delta),
-                                                )
-                                                .into_any_element()
-                                            } else {
-                                                date.into_any_element()
+                                    .child(div().flex().flex_none().items_center().gap_1().children(pin).child(
+                                        match quick {
+                                            Some(actions) => actions,
+                                            None => {
+                                                let date = div()
+                                                    .id(SharedString::from(format!("list-date-{}", email.id)))
+                                                    .role(Role::Paragraph)
+                                                    .test_support()
+                                                    .flex_none()
+                                                    .text_xs()
+                                                    .text_color(date_color)
+                                                    .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                                    .child(format::short_date(&email.received_at, language, now, &tz));
+                                                if just_left {
+                                                    date.with_animation(
+                                                        SharedString::from(format!("date-in-{}", email.id)),
+                                                        Animation::new(QUICK_FADE).with_easing(ease_in_out),
+                                                        |date, delta| date.opacity(delta),
+                                                    )
+                                                    .into_any_element()
+                                                } else {
+                                                    date.into_any_element()
+                                                }
                                             }
-                                        }
-                                    }),
+                                        },
+                                    )),
                             )
                             .child(
                                 div()
@@ -555,12 +581,35 @@ impl MailView {
                     }),
             );
         }
-        // The scrollbar shows where in the list the view is.
+        // The scrollbar shows where in the list the view is. It stays on
+        // screen in a gutter of its own, so it never covers the dates and
+        // icons at the right end of the rows.
+        let gutter = Scrollbar::width();
         div()
-            .size_full()
-            .child(list.children(self.render_older(cx)).children(self.render_elsewhere(cx)))
-            .overflow_y_scrollbar()
-            .id("message-scroll")
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .overflow_hidden()
+            .child(
+                div()
+                    .id("message-scroll")
+                    .role(Role::ScrollView)
+                    .test_support()
+                    .size_full()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.list_scroll)
+                    .pr(gutter)
+                    .child(list.children(self.render_older(cx)).children(self.render_elsewhere(cx))),
+            )
+            .child(
+                div().absolute().inset_0().child(
+                    Scrollbar::vertical(&self.list_scroll)
+                        .id("message-scrollbar")
+                        .mode(ScrollbarMode::Always)
+                        .viewport_from_layout(),
+                ),
+            )
     }
 
     /// Below the results of a search: the other accounts with matches in

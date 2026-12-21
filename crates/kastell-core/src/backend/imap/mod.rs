@@ -845,6 +845,7 @@ impl MailBackend for ImapBackend {
             QuickFilter::All => "ALL",
             QuickFilter::Unread => "UNSEEN",
             QuickFilter::Flagged => "FLAGGED",
+            QuickFilter::Pinned => "KEYWORD $Pinned",
         };
         on_connection!(self, c => c.page(mailbox_id, criteria, limit, options.grouped))
     }

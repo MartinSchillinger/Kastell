@@ -128,6 +128,27 @@ impl Kastell {
             .collect())
     }
 
+    /// The cached pinned conversations of a mailbox (or pinned messages,
+    /// when the list shows every message on its own), newest first, for
+    /// showing them at once while [`Self::list_pinned`] asks the server.
+    pub fn cached_pinned(&self, account: AccountId, mailbox_id: &str, grouped: bool) -> Result<Vec<ListingEntry>> {
+        let mut entries = self.reads().pinned(account, mailbox_id)?;
+        if grouped {
+            let mut seen = std::collections::HashSet::new();
+            entries.retain(|e| seen.insert(e.email.thread_id.clone()));
+        } else {
+            entries.iter_mut().for_each(|e| e.thread_size = 1);
+        }
+        Ok(entries)
+    }
+
+    /// The pinned conversations of a mailbox (or pinned messages, when the
+    /// list shows every message on its own), newest first, however old.
+    pub async fn list_pinned(&self, account: &Account, mailbox_id: &str, grouped: bool) -> Result<Vec<ListingEntry>> {
+        let options = crate::list_view::ListOptions { filter: crate::list_view::QuickFilter::Pinned, grouped };
+        self.list_mailbox(account, mailbox_id, options, crate::list_view::PINNED_LIMIT).await
+    }
+
     /// The cached conversation with all its bodies, for showing it at once
     /// while [`Self::open_thread`] asks the server. Empty if any message of
     /// it is only known by its summary.

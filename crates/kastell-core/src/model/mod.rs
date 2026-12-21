@@ -18,8 +18,8 @@ pub(crate) mod storage;
 pub(crate) mod submission;
 
 pub use calendar::{
-    Calendar, CalendarChange, CalendarRights, Event, EventChanges, EventDraft, Occurrence, Repeat, ShareRights,
-    default_calendar, parse_local,
+    Calendar, CalendarChange, CalendarRights, Event, EventChanges, EventDraft, Occurrence, Repeat, SERIES_RULES,
+    ShareRights, default_calendar, parse_local,
 };
 pub use contact::{
     AddressBook, AddressBookRights, Contact, ContactChanges, ContactDraft, ContactEmail, ContactPhone, Label,

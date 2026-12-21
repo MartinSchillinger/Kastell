@@ -4,6 +4,10 @@
 use serde_json::{Value, json};
 
 use crate::model::{Email, keyword};
+use crate::store::ListingEntry;
+
+/// How many pinned conversations a list shows at most.
+pub const PINNED_LIMIT: usize = 100;
 
 /// The quick filters above the message list.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -12,9 +16,13 @@ pub enum QuickFilter {
     All,
     Unread,
     Flagged,
+    /// Only pinned messages. Not one of the filters above the list: the
+    /// list asks for these to show them above all others.
+    Pinned,
 }
 
 impl QuickFilter {
+    /// The filters above the list.
     pub const ALL: [QuickFilter; 3] = [QuickFilter::All, QuickFilter::Unread, QuickFilter::Flagged];
 
     pub fn as_str(self) -> &'static str {
@@ -22,6 +30,7 @@ impl QuickFilter {
             QuickFilter::All => "all",
             QuickFilter::Unread => "unread",
             QuickFilter::Flagged => "flagged",
+            QuickFilter::Pinned => "pinned",
         }
     }
 
@@ -58,6 +67,7 @@ impl ListOptions {
             QuickFilter::All => {}
             QuickFilter::Unread => filter["notKeyword"] = json!(keyword::SEEN),
             QuickFilter::Flagged => filter["hasKeyword"] = json!(keyword::FLAGGED),
+            QuickFilter::Pinned => filter["hasKeyword"] = json!(keyword::PINNED),
         }
         filter
     }
@@ -69,13 +79,101 @@ impl ListOptions {
             QuickFilter::All => true,
             QuickFilter::Unread => email.is_unread(),
             QuickFilter::Flagged => email.is_flagged(),
+            QuickFilter::Pinned => email.is_pinned(),
         }
     }
+}
+
+/// What makes a row of the list: its conversation, or its message.
+fn row_key(entry: &ListingEntry, grouped: bool) -> &str {
+    if grouped { &entry.email.thread_id } else { &entry.email.id }
+}
+
+/// The rows of a list in the order it shows them: first the pinned
+/// conversations (or messages) that pass the quick filter, newest first,
+/// then all others. Each row says whether it is pinned.
+///
+/// A pinned conversation that the listing holds too is shown with the
+/// listing's entry, which carries its newest message, and only once.
+pub fn pinned_first<'a>(
+    pinned: &'a [ListingEntry],
+    listing: &'a [ListingEntry],
+    options: ListOptions,
+) -> Vec<(&'a ListingEntry, bool)> {
+    let key = |entry: &'a ListingEntry| row_key(entry, options.grouped);
+    let mut top: Vec<&ListingEntry> = Vec::new();
+    for entry in pinned {
+        if top.iter().any(|t| key(t) == key(entry)) {
+            continue;
+        }
+        match listing.iter().find(|l| key(l) == key(entry)) {
+            Some(listed) => top.push(listed),
+            None if options.matches(&entry.email) => top.push(entry),
+            None => {}
+        }
+    }
+    top.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
+    let mut rows: Vec<(&ListingEntry, bool)> = top.into_iter().map(|e| (e, true)).collect();
+    rows.extend(listing.iter().filter(|e| !pinned.iter().any(|p| key(p) == key(e))).map(|e| (e, false)));
+    rows
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(id: &str, thread: &str, received: &str, keywords: &[&str]) -> ListingEntry {
+        let keywords: serde_json::Map<String, Value> =
+            keywords.iter().map(|k| ((*k).to_owned(), json!(true))).collect();
+        let email: Email =
+            serde_json::from_value(json!({"id": id, "threadId": thread, "receivedAt": received, "keywords": keywords}))
+                .unwrap();
+        ListingEntry { email, thread_size: 1 }
+    }
+
+    fn ids(rows: &[(&ListingEntry, bool)]) -> Vec<(String, bool)> {
+        rows.iter().map(|(e, pinned)| (e.email.id.clone(), *pinned)).collect()
+    }
+
+    #[test]
+    fn pinned_conversations_come_first_and_only_once() {
+        let listing = vec![
+            entry("new", "t-new", "2026-12-21T10:00:00Z", &[]),
+            entry("reply", "t-pin", "2026-12-20T10:00:00Z", &[]),
+            entry("mid", "t-mid", "2026-12-19T10:00:00Z", &[]),
+        ];
+        let pinned = vec![
+            // Older than the first page: shown from the pinned list.
+            entry("old", "t-old", "2026-01-01T10:00:00Z", &[keyword::PINNED]),
+            // Pinned before the reply came: shown with the listing's newest message.
+            entry("first", "t-pin", "2026-12-01T10:00:00Z", &[keyword::PINNED]),
+        ];
+        let rows = pinned_first(&pinned, &listing, ListOptions::default());
+        assert_eq!(
+            ids(&rows),
+            [("reply".into(), true), ("old".into(), true), ("new".into(), false), ("mid".into(), false)]
+        );
+    }
+
+    #[test]
+    fn pinned_rows_follow_the_quick_filter() {
+        let unread = ListOptions { filter: QuickFilter::Unread, grouped: true };
+        let pinned = vec![
+            entry("read", "t1", "2026-12-01T10:00:00Z", &[keyword::PINNED, keyword::SEEN]),
+            entry("unread", "t2", "2026-12-02T10:00:00Z", &[keyword::PINNED]),
+        ];
+        let rows = pinned_first(&pinned, &[], unread);
+        assert_eq!(ids(&rows), [("unread".into(), true)]);
+    }
+
+    #[test]
+    fn single_messages_are_pinned_one_by_one() {
+        let single = ListOptions { filter: QuickFilter::All, grouped: false };
+        let listing = vec![entry("b", "t", "2026-12-02T10:00:00Z", &[]), entry("a", "t", "2026-12-01T10:00:00Z", &[])];
+        let pinned = vec![entry("a", "t", "2026-12-01T10:00:00Z", &[keyword::PINNED])];
+        let rows = pinned_first(&pinned, &listing, single);
+        assert_eq!(ids(&rows), [("a".into(), true), ("b".into(), false)]);
+    }
 
     #[test]
     fn filters_become_keyword_conditions() {
@@ -94,5 +192,7 @@ mod tests {
             assert_eq!(QuickFilter::parse(filter.as_str()), Some(filter));
         }
         assert_eq!(QuickFilter::parse("other"), None);
+        // Pinned is no filter the user picks, so a saved choice never holds it.
+        assert_eq!(QuickFilter::parse("pinned"), None);
     }
 }

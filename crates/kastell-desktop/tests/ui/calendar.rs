@@ -305,6 +305,70 @@ fn shows_the_calendars_of_all_accounts(cx: &mut TestAppContext) {
     futures_block_on(state.run(async move { core.delete_event(&peer, &event.id).await.unwrap() }));
 }
 
+/// Event dialog: the calendar sits above the title and is chosen from a
+/// dropdown with each calendar's colour; the appearance settings can tint
+/// the whole dialog in that colour.
+#[gpui_kit::test]
+fn chooses_the_calendar_of_an_event_from_a_dropdown(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let name = format!("Projekt {tag}");
+    let calendar_id = futures_block_on(state.run({
+        let (core, account, name) = (core.clone(), account.clone(), name.clone());
+        async move { core.create_calendar(&account, &name, Some("#0f9d8f"), false).await.unwrap() }
+    }));
+    let (window, main) = open_main_window_sized(cx, state.clone(), gpui_kit::size(px(1100.), px(1000.)));
+    let view = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).calendar_view().cloned().unwrap();
+
+    // Appearance: the dialog takes the colour of its calendar.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.render_frame(cx);
+        window.click("settings-nav-appearance", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("event-dialog-tinted").checked(), Some(false));
+        window.click("event-dialog-tinted", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("event-dialog-tinted").checked(), Some(true));
+        window.click("nav-calendar", cx);
+    })
+    .unwrap();
+    cx.update(|cx| assert!(kastell_desktop::calendar_settings::calendar_settings(cx).tinted_editor));
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| !v.read(cx).is_loading())));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("calendar-new", cx);
+        window.render_frame(cx);
+        let choice = window.find("calendar-calendar").bounds();
+        assert!(choice.bottom() <= window.find("calendar-title").bounds().top(), "the calendar comes first");
+        assert_ne!(window.find("calendar-calendar").label(), Some(name.as_str()));
+        window.click("calendar-calendar", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("popup-menu").label(), Some("Kalender wählen"));
+        let item = window.within("popup-menu").find_by_label(&name);
+        assert_ne!(item.checked(), Some(true), "not chosen yet");
+        let id = item.path().last().cloned().unwrap();
+        window.within("popup-menu").click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| assert_eq!(view(&main, cx).read(cx).editor().unwrap().calendar_id, calendar_id));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-calendar").label(), Some(name.as_str()));
+        window.click("calendar-cancel", cx);
+    })
+    .unwrap();
+    futures_block_on(state.run(async move { core.delete_calendar(&account, &calendar_id).await.unwrap() }));
+}
+
 /// Calendar sidebar: add a calendar, colour, rename, hide and switch it
 /// off (its events go), and delete it.
 #[gpui_kit::test]

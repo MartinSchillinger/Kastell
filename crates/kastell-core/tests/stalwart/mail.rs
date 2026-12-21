@@ -183,6 +183,26 @@ async fn lists_with_quick_filters_and_without_grouping() {
     assert_eq!(list(QuickFilter::Flagged, false).await, vec![(first.clone(), 1)]);
     assert_eq!(list(QuickFilter::Unread, true).await.len(), 1, "the conversation has an unread message");
 
+    // Pinning keeps a conversation on top, however old: the server lists it
+    // on its own, and the cache knows it for the next start.
+    let thread = kastell.cached_listing(account.id, &mailbox, 1).unwrap()[0].email.thread_id.clone();
+    let changed =
+        kastell.set_threads_keyword(&account, std::slice::from_ref(&thread), keyword::PINNED, true).await.unwrap();
+    assert_eq!(changed.len(), 2, "every message of the conversation");
+    let pinned = kastell.list_pinned(&account, &mailbox, true).await.unwrap();
+    assert_eq!(
+        pinned.iter().map(|e| (e.email.id.clone(), e.thread_size)).collect::<Vec<_>>(),
+        vec![(reply.clone(), 2)]
+    );
+    assert_eq!(kastell.list_pinned(&account, &mailbox, false).await.unwrap().len(), 2);
+    let cached = kastell.cached_pinned(account.id, &mailbox, true).unwrap();
+    assert_eq!(cached.iter().map(|e| e.email.thread_id.clone()).collect::<Vec<_>>(), vec![thread.clone()]);
+    assert_eq!(cached[0].thread_size, 2);
+    assert_eq!(kastell.cached_pinned(account.id, &mailbox, false).unwrap().len(), 2);
+    kastell.set_threads_keyword(&account, std::slice::from_ref(&thread), keyword::PINNED, false).await.unwrap();
+    assert!(kastell.list_pinned(&account, &mailbox, true).await.unwrap().is_empty());
+    assert!(kastell.cached_pinned(account.id, &mailbox, true).unwrap().is_empty());
+
     let call = MethodCall(
         "Mailbox/set".into(),
         json!({"accountId": mail_account, "destroy": [mailbox], "onDestroyRemoveEmails": true}),
@@ -495,6 +515,15 @@ async fn reads_mail_over_imap() {
     assert!(!client.emails_with_bodies(std::slice::from_ref(&first)).await.unwrap()[0].is_unread(), "seen over JMAP");
     // Known messages are refreshed by their flags alone.
     assert!(!list(true).await[0].email.is_unread(), "the list shows them read");
+
+    // A pin set over IMAP is the same keyword over JMAP, and lists on its own.
+    kastell.set_threads_keyword(&account, &threads, keyword::PINNED, true).await.unwrap();
+    assert!(client.emails_with_bodies(std::slice::from_ref(&first)).await.unwrap()[0].is_pinned(), "pinned over JMAP");
+    let pinned = kastell.list_pinned(&account, &imap_folder, true).await.unwrap();
+    assert_eq!(pinned.len(), 1, "{pinned:?}");
+    assert!(pinned[0].email.is_pinned());
+    kastell.set_threads_keyword(&account, &threads, keyword::PINNED, false).await.unwrap();
+    assert!(kastell.list_pinned(&account, &imap_folder, true).await.unwrap().is_empty());
 
     let found = kastell.search(&account, &format!("IMAP {tag}"), 20).await.unwrap();
     assert!(!found.is_empty(), "search finds the conversation");

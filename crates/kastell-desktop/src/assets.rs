@@ -44,6 +44,8 @@ icon_assets!(
         Paperclip,
         Pencil,
         Phone,
+        Pin,
+        PinOff,
         RefreshCw,
         RemoveFormatting,
         Reply,
@@ -138,6 +140,8 @@ mod tests {
             IconName::TextQuote,
             IconName::Link,
             IconName::RemoveFormatting,
+            IconName::Pin,
+            IconName::PinOff,
             // From the default set.
             IconName::Calendar,
             IconName::ChevronLeft,

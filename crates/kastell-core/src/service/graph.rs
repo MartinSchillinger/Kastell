@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use std::time::{Duration, SystemTime};
 
 use futures_util::future::BoxFuture;
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use super::*;
 use crate::backend::graph::client::{GraphClient, Page, TokenSource, is_not_found};
@@ -26,8 +26,20 @@ const DEFAULT_CONTACTS: &str = "contacts";
 const CALENDAR_PAST_DAYS: i64 = 365;
 const CALENDAR_FUTURE_DAYS: i64 = 730;
 
+/// The delta link of a calendar. Version 2 since 0.9.2: occurrences of
+/// series synced before came without their title, so they sync again.
 fn calendar_state(id: &str) -> String {
+    format!("graph-calendar-v2:{id}")
+}
+
+fn old_calendar_state(id: &str) -> String {
     format!("graph-calendar:{id}")
+}
+
+/// The series masters of a calendar (see [`pim::series_summary`]), as a
+/// JSON object by id: later deltas send occurrences without their master.
+fn series_state(id: &str) -> String {
+    format!("graph-series:{id}")
 }
 
 fn contacts_state(id: &str) -> String {
@@ -249,6 +261,13 @@ impl Kastell {
         let key = calendar_state(calendar);
         let stored = self.store().sync_state(account.id, &key)?;
         let complete = stored.is_none();
+        if complete {
+            self.store().set_sync_state(account.id, &old_calendar_state(calendar), None)?;
+        }
+        let mut series = match complete {
+            true => Map::new(),
+            false => self.graph_series(account, calendar)?,
+        };
         let mut link = match stored {
             Some(link) => link,
             None => {
@@ -259,8 +278,9 @@ impl Kastell {
                 format!("me/calendars/{}/calendarView/delta?startDateTime={start}&endDateTime={end}", id_path(calendar))
             }
         };
-        let mut events = Vec::new();
+        let mut values = Vec::new();
         let mut removed = Vec::new();
+        let mut changed_series = BTreeSet::new();
         let delta = loop {
             let page: Page<Value> = match client.get_page(&link, Some(200)).await {
                 Ok(page) => page,
@@ -273,10 +293,19 @@ impl Kastell {
                 }
                 Err(error) => return Err(error),
             };
-            for value in &page.value {
+            for value in page.value {
                 match (value.get("@removed"), value["id"].as_str()) {
-                    (Some(_), Some(id)) => removed.push(id.to_owned()),
-                    _ => events.extend(pim::event_from_graph(value, calendar, zone)),
+                    (Some(_), Some(id)) => {
+                        series.remove(id);
+                        removed.push(id.to_owned());
+                    }
+                    // A series is shown through its occurrences, which
+                    // Graph lists one by one; it only lends them its title.
+                    (None, Some(id)) if value["type"].as_str() == Some("seriesMaster") => {
+                        series.insert(id.to_owned(), pim::series_summary(&value));
+                        changed_series.insert(id.to_owned());
+                    }
+                    _ => values.push(value),
                 }
             }
             match (page.delta_link, page.next_link) {
@@ -285,8 +314,40 @@ impl Kastell {
                 (None, None) => break link,
             }
         };
+        // Occurrences whose series was not in this delta, such as a series
+        // that started before the synced range.
+        let missing: BTreeSet<&str> =
+            values.iter().filter_map(|v| v["seriesMasterId"].as_str()).filter(|id| !series.contains_key(*id)).collect();
+        for id in missing {
+            match client.get::<Value>(&format!("me/events/{}", id_path(id))).await {
+                Ok(master) => {
+                    series.insert(id.to_owned(), pim::series_summary(&master));
+                }
+                Err(error) if is_not_found(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let mut events: Vec<Event> = values
+            .iter()
+            .filter_map(|v| {
+                let master = v["seriesMasterId"].as_str().and_then(|id| series.get(id));
+                pim::event_in_series(v, master, calendar, zone)
+            })
+            .collect();
         let cached: Vec<Event> =
             self.store().events(account.id)?.into_iter().filter(|e| e.calendar_id() == calendar).collect();
+        // A changed series changes the occurrences Graph did not send again.
+        for event in &cached {
+            let Some(id) = event.data.get(pim::SERIES_ID).and_then(Value::as_str) else { continue };
+            if changed_series.contains(id)
+                && !events.iter().any(|e| e.id == event.id)
+                && let Some(master) = series.get(id)
+            {
+                let mut event = event.clone();
+                pim::apply_series(&mut event, master);
+                events.push(event);
+            }
+        }
         // Series Kastell created itself come back as their occurrences.
         removed.extend(cached.iter().filter(|e| e.data.contains_key(pim::SERIES_MASTER)).map(|e| e.id.clone()));
         if complete {
@@ -295,8 +356,15 @@ impl Kastell {
         let store = self.store();
         store.save_events(account.id, &events)?;
         store.delete_events(account.id, "", &removed)?;
+        store.set_sync_state(account.id, &series_state(calendar), Some(&Value::Object(series).to_string()))?;
         store.set_sync_state(account.id, &key, Some(&delta))?;
         Ok(!events.is_empty() || !removed.is_empty())
+    }
+
+    /// The series masters known for a calendar (see [`series_state`]).
+    fn graph_series(&self, account: &Account, calendar: &str) -> Result<Map<String, Value>> {
+        let stored = self.store().sync_state(account.id, &series_state(calendar))?;
+        Ok(stored.and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default())
     }
 
     /// Creates or changes an event at Microsoft and caches it. An event
@@ -335,7 +403,9 @@ impl Kastell {
             self.store().delete_events(account.id, "", std::slice::from_ref(&old.id))?;
         }
         let zone = jiff::tz::TimeZone::system();
-        let event = pim::event_from_graph(&saved, &calendar, &zone)
+        let series = self.graph_series(account, &calendar)?;
+        let master = saved["seriesMasterId"].as_str().and_then(|id| series.get(id));
+        let event = pim::event_in_series(&saved, master, &calendar, &zone)
             .ok_or_else(|| Error::Graph { code: "noEvent".into(), message: "Graph gave no event back".into() })?;
         self.store().save_events(account.id, std::slice::from_ref(&event))?;
         Ok(event)
@@ -507,6 +577,7 @@ impl Kastell {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::Repeat;
     use crate::secrets::MemoryStore;
     use serde_json::json;
     use wiremock::matchers::{body_string_contains, method, path};
@@ -634,7 +705,14 @@ mod tests {
                 assert_eq!(request.headers["authorization"], "Bearer at-2");
                 if request.url.query().is_some_and(|q| q.contains("deltatoken")) {
                     return ResponseTemplate::new(200).set_body_json(json!({
-                        "value": [{"id": "ev-1", "@removed": {"reason": "deleted"}}],
+                        "value": [
+                            {"id": "ev-1", "@removed": {"reason": "deleted"}},
+                            // The series was renamed; its occurrence is not sent again.
+                            {"id": "m-1", "type": "seriesMaster", "subject": "Daily", "isAllDay": false,
+                             "start": {"dateTime": "2026-12-01T07:00:00.0000000", "timeZone": "UTC"},
+                             "end": {"dateTime": "2026-12-01T07:15:00.0000000", "timeZone": "UTC"},
+                             "recurrence": {"pattern": {"type": "daily", "interval": 1}}}
+                        ],
                         "@odata.deltaLink": format!("{calendar_base}/v1.0/me/calendars/cal-1/calendarView/delta?$deltatoken=2"),
                     }));
                 }
@@ -644,10 +722,36 @@ mod tests {
                         "id": "ev-1", "subject": "Planung", "isAllDay": false, "type": "singleInstance",
                         "start": {"dateTime": "2026-12-21T09:00:00.0000000", "timeZone": "UTC"},
                         "end": {"dateTime": "2026-12-21T10:00:00.0000000", "timeZone": "UTC"}
+                    }, {
+                        "id": "m-1", "type": "seriesMaster", "subject": "Stand-up", "isAllDay": false,
+                        "start": {"dateTime": "2026-12-01T07:00:00.0000000", "timeZone": "UTC"},
+                        "end": {"dateTime": "2026-12-01T07:15:00.0000000", "timeZone": "UTC"},
+                        "recurrence": {"pattern": {"type": "daily", "interval": 1}}
+                    }, {
+                        // Occurrences come with little more than their times.
+                        "id": "o-1", "type": "occurrence", "seriesMasterId": "m-1",
+                        "start": {"dateTime": "2026-12-22T07:00:00.0000000", "timeZone": "UTC"},
+                        "end": {"dateTime": "2026-12-22T07:15:00.0000000", "timeZone": "UTC"}
+                    }, {
+                        // Of a series that started before the synced range.
+                        "id": "o-2", "type": "occurrence", "seriesMasterId": "m-2",
+                        "start": {"dateTime": "2026-12-24T00:00:00.0000000", "timeZone": "UTC"},
+                        "end": {"dateTime": "2026-12-25T00:00:00.0000000", "timeZone": "UTC"}
                     }],
                     "@odata.deltaLink": format!("{calendar_base}/v1.0/me/calendars/cal-1/calendarView/delta?$deltatoken=1"),
                 }))
             })
+            .mount(&server)
+            .await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/events/m-2"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "id": "m-2", "type": "seriesMaster", "subject": "Heiligabend", "isAllDay": true,
+                "start": {"dateTime": "2020-12-24T00:00:00.0000000", "timeZone": "UTC"},
+                "end": {"dateTime": "2020-12-25T00:00:00.0000000", "timeZone": "UTC"},
+                "recurrence": {"pattern": {"type": "absoluteYearly", "interval": 1, "month": 12, "dayOfMonth": 24}}
+            })))
+            .expect(1)
             .mount(&server)
             .await;
         Mock::given(method("GET"))
@@ -690,13 +794,21 @@ mod tests {
         kastell.forget_connections(account.id);
 
         assert!(kastell.sync_calendars(&account).await.unwrap());
-        let events = kastell.store().events(account.id).unwrap();
-        assert_eq!(events.len(), 1);
-        assert_eq!(events[0].title(), "Planung");
+        let event = |id: &str| kastell.store().events(account.id).unwrap().into_iter().find(|e| e.id == id);
+        assert_eq!(kastell.store().events(account.id).unwrap().len(), 3, "series are shown through their occurrences");
+        assert_eq!(event("ev-1").unwrap().title(), "Planung");
+        let standup = event("o-1").unwrap();
+        assert_eq!((standup.title(), standup.repeat()), ("Stand-up".to_owned(), Repeat::Daily));
+        let christmas = event("o-2").unwrap();
+        assert_eq!((christmas.title(), christmas.repeat()), ("Heiligabend".to_owned(), Repeat::Yearly));
+        assert!(christmas.is_all_day());
         assert_eq!(kastell.store().calendars(account.id).unwrap()[0].color.as_deref(), Some("#336699"));
-        // The next round follows the delta link: the event was deleted.
+        // The next round follows the delta link: the event was deleted,
+        // the series renamed.
         assert!(kastell.sync_calendars(&account).await.unwrap());
-        assert!(kastell.store().events(account.id).unwrap().is_empty());
+        assert!(event("ev-1").is_none());
+        assert_eq!(event("o-1").unwrap().title(), "Daily");
+        assert_eq!(event("o-2").unwrap().title(), "Heiligabend");
 
         assert!(kastell.sync_contacts(&account).await.unwrap());
         let contacts = kastell.store().contacts(account.id).unwrap();

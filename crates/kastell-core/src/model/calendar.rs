@@ -17,6 +17,11 @@ use serde_json::{Map, Value, json};
 /// Stop expanding a rule after this many periods, whatever it says.
 const MAX_PERIODS: usize = 20_000;
 
+/// The rules of the series an event belongs to when the server sends each
+/// occurrence on its own (Microsoft Graph): shown as the event's
+/// repetition, but never expanded, because the server already did that.
+pub const SERIES_RULES: &str = "kastell:seriesRecurrenceRules";
+
 /// A calendar.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -286,8 +291,11 @@ impl Event {
         parsed.unwrap_or_else(|| if self.is_all_day() { 1.day() } else { Span::new() })
     }
 
+    /// How the event repeats; for an occurrence the server sent on its
+    /// own, how its series does (see [`SERIES_RULES`]).
     pub fn repeat(&self) -> Repeat {
-        let Some(rules) = self.data.get("recurrenceRules").and_then(Value::as_array) else { return Repeat::Never };
+        let rules = self.data.get("recurrenceRules").or_else(|| self.data.get(SERIES_RULES));
+        let Some(rules) = rules.and_then(Value::as_array) else { return Repeat::Never };
         match rules.as_slice() {
             [] => Repeat::Never,
             [rule] => {
