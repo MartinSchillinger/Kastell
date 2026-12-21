@@ -406,6 +406,37 @@ impl Kastell {
         Ok(event)
     }
 
+    /// The copy of an event from another account on the CalDAV server (see
+    /// [`Self::move_event`]).
+    pub(super) async fn copy_dav_event(
+        &self,
+        account: &Account,
+        original: &Event,
+        draft: &EventDraft,
+    ) -> Result<Event> {
+        let calendar_id = match draft.calendar_id.is_empty() {
+            false => draft.calendar_id.clone(),
+            true => {
+                let calendars: Vec<Calendar> =
+                    self.store().calendars(account.id)?.into_iter().filter(|c| c.owner.is_empty()).collect();
+                default_calendar(&calendars)
+                    .ok_or_else(|| Error::Dav("no calendar that may be written".into()))?
+                    .id
+                    .clone()
+            }
+        };
+        let mut data = draft.copy_of(original);
+        let name = uuid::Uuid::new_v4().to_string();
+        data.insert("uid".into(), name.clone().into());
+        let url = Url::parse(&calendar_id)?.join(&format!("{name}.ics"))?;
+        let event =
+            Event { id: url.to_string(), calendar_ids: [(calendar_id, true)].into(), owner: String::new(), data };
+        let client = self.dav_client(account).await?;
+        client.put(&url, Kind::Calendars, dav::event_to_ical(&event)?, true).await?;
+        self.store().save_events(account.id, std::slice::from_ref(&event))?;
+        Ok(event)
+    }
+
     pub(super) async fn delete_dav_event(&self, account: &Account, id: &str) -> Result<()> {
         let url = Url::parse(id.split('#').next().unwrap_or(id))?;
         self.dav_client(account).await?.delete(&url).await?;

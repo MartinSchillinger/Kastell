@@ -61,6 +61,7 @@ impl CalendarView {
             event,
             account,
             owner,
+            from: account,
             title,
             start_date,
             start_time,
@@ -158,13 +159,11 @@ impl CalendarView {
         }
     }
 
-    /// Moves the event to the calendar chosen in the dropdown.
+    /// Puts the event in the calendar chosen in the dropdown, which may
+    /// belong to another account: saving moves it there.
     pub fn choose_calendar(&mut self, account: AccountId, owner: String, id: String, cx: &mut Context<Self>) {
-        let only = self.editor.as_ref().and_then(|e| e.event.is_some().then_some((e.account, e.owner.clone())));
-        let writable = self
-            .writable_calendars(only.as_ref().map(|(account, owner)| (*account, owner.as_str())))
-            .iter()
-            .any(|(a, c)| *a == account && c.owner == owner && c.id == id);
+        let writable =
+            self.writable_calendars(None).iter().any(|(a, c)| *a == account && c.owner == owner && c.id == id);
         let hint = self.plain_description_hint(account, cx);
         if let Some(editor) = &mut self.editor
             && writable
@@ -199,6 +198,11 @@ impl CalendarView {
         let existing = editor.event.clone();
         let owner = editor.owner.clone();
         let Some(account) = self.source(editor.account).map(|s| s.account.clone()) else { return };
+        if let Some(event) = existing.clone().filter(|e| editor.from != editor.account || e.owner != owner) {
+            let Some(from) = self.source(editor.from).map(|s| s.account.clone()) else { return };
+            self.move_edited(from, event, account, owner, draft, cx);
+            return;
+        }
         self.busy = true;
         self.error = None;
         let account_id = account.id;
@@ -225,6 +229,49 @@ impl CalendarView {
         cx.notify();
     }
 
+    /// Saves the event into a calendar of another account or owner: it is
+    /// created there and deleted where it was.
+    fn move_edited(
+        &mut self,
+        from: Account,
+        event: Event,
+        to: Account,
+        owner: String,
+        draft: EventDraft,
+        cx: &mut Context<Self>,
+    ) {
+        self.busy = true;
+        self.error = None;
+        let (from_id, to_id) = (from.id, to.id);
+        cx.core_task(
+            move |core| async move { core.move_event(&from, &event, &to, &owner, &draft).await },
+            move |this, result, cx| {
+                this.busy = false;
+                match result {
+                    Ok(event) => {
+                        this.editor = None;
+                        if let Some(start) = event.local_start() {
+                            this.focus = start.date();
+                        }
+                        toast::success(t(cx, "calendar-moved"), cx);
+                    }
+                    // The copy is there; the original is too.
+                    Err(kastell_core::Error::NotMoved { source, .. }) => {
+                        this.editor = None;
+                        toast::failed("calendar-error-move-delete", &source, cx);
+                    }
+                    Err(error) => {
+                        toast::failed("calendar-error-move", &error, cx);
+                    }
+                }
+                this.reload_account(from_id, cx);
+                this.reload_account(to_id, cx);
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
     pub fn ask_delete(&mut self, cx: &mut Context<Self>) {
         self.confirm_delete = true;
         cx.notify();
@@ -232,9 +279,8 @@ impl CalendarView {
 
     pub fn delete_edited(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
-        let Some(id) = editor.event.as_ref().map(|e| e.id.clone()) else { return };
-        let owner = editor.owner.clone();
-        let Some(account) = self.source(editor.account).map(|s| s.account.clone()) else { return };
+        let Some((id, owner)) = editor.event.as_ref().map(|e| (e.id.clone(), e.owner.clone())) else { return };
+        let Some(account) = self.source(editor.from).map(|s| s.account.clone()) else { return };
         if self.busy {
             return;
         }
@@ -288,7 +334,7 @@ impl CalendarView {
                 el.child(div().w(px(110.)).child(field(time_id, "calendar-time", time, cx)))
             })
         };
-        let calendars = self.writable_calendars(editor.event.is_some().then_some((editor.account, &editor.owner)));
+        let calendars = self.writable_calendars(None);
         let several_accounts = self.sources.len() > 1;
         let label = |account: AccountId, c: &Calendar| {
             let name = if c.owner.is_empty() { c.name.clone() } else { format!("{} ({})", c.name, c.owner_name) };
@@ -304,6 +350,21 @@ impl CalendarView {
         let read_only = current.is_some_and(|c| !c.may_write());
         let color_of = |c: &Calendar| c.color.as_deref().and_then(parse_color).unwrap_or(theme.primary);
         let tint = current.map(color_of).filter(|_| calendar_settings(cx).tinted_editor);
+        // Saving into another account (or another user's calendar) moves
+        // the event; say so, and that invitations stay behind.
+        let moving = editor.event.as_ref().filter(|e| editor.from != editor.account || e.owner != editor.owner);
+        let move_hint = moving.map(|event| {
+            let key = if event.has_participants() { "calendar-move-participants" } else { "calendar-move-hint" };
+            let text = t(cx, key);
+            div()
+                .id("calendar-move-hint")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(text.clone())
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        });
         let calendar_choice = current.map(|calendar| {
             let name = label(editor.account, calendar);
             // One entry per writable calendar, under the address of its
@@ -372,6 +433,7 @@ impl CalendarView {
                     }
                     menu
                 }))
+                .children(move_hint)
         });
         let delete = (editor.event.is_some() && !read_only).then(|| {
             let control = if self.confirm_delete {

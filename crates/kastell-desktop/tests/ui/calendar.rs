@@ -370,6 +370,110 @@ fn chooses_the_calendar_of_an_event_from_a_dropdown(cx: &mut TestAppContext) {
     futures_block_on(state.run(async move { core.delete_calendar(&account, &calendar_id).await.unwrap() }));
 }
 
+/// Event dialog: an existing event can go to a calendar of another account;
+/// the dialog says it moves, and saving takes it there.
+#[gpui_kit::test]
+fn moves_an_event_to_a_calendar_of_another_account(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let Ok(peer_email) = std::env::var("KASTELL_TEST_PEER_EMAIL") else { return };
+    let core = state.core.clone();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let url = url::Url::parse(&std::env::var("KASTELL_TEST_JMAP_URL").unwrap()).unwrap();
+    let password = std::env::var("KASTELL_TEST_PASSWORD").unwrap();
+    let name = format!("Bea privat {tag}");
+    let (peer, calendar_id) = futures_block_on(state.run({
+        let (core, name) = (core.clone(), name.clone());
+        async move {
+            let address = kastell_core::account::EmailAddress::parse(&peer_email).unwrap();
+            let peer = core.add_password_account(address, url, peer_email, password).await.unwrap();
+            let id = core.create_calendar(&peer, &name, Some("#c2185b"), false).await.unwrap();
+            (peer, id)
+        }
+    }));
+    let title = format!("Umzug {tag}");
+    let draft = kastell_core::model::EventDraft {
+        title: title.clone(),
+        calendar_id: String::new(),
+        all_day: false,
+        start: "2027-06-08T15:00:00".parse().unwrap(),
+        end: "2027-06-08T16:00:00".parse().unwrap(),
+        time_zone: Some("Europe/Berlin".into()),
+        location: String::new(),
+        description: String::new(),
+        description_html: None,
+        repeat: kastell_core::model::Repeat::Never,
+    };
+    let event = futures_block_on(state.run({
+        let (core, account) = (core.clone(), account.clone());
+        async move { core.save_event(&account, None, &draft).await.unwrap() }
+    }));
+    let (window, main) = open_main_window_sized(cx, state.clone(), gpui_kit::size(px(1100.), px(1000.)));
+    let view = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).calendar_view().cloned().unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-calendar", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| !v.read(cx).is_loading())));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("calendar-jump", cx);
+        window.input("08.06.2027", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let element = gpui_kit::SharedString::from(format!("calendar-event-{}-{}-2027-06-08", account.id, event.id));
+        window.click(element, cx);
+        window.render_frame(cx);
+        assert!(window.try_find("calendar-move-hint").is_none(), "nothing moves yet");
+        window.click("calendar-calendar", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        // The other account's calendars are offered for an existing event.
+        let item = window.within("popup-menu").find_by_label(&name);
+        let id = item.path().last().cloned().unwrap();
+        window.within("popup-menu").click(id, cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let view = view(&main, cx);
+        let editor = view.read(cx).editor().unwrap();
+        assert_eq!(
+            (editor.account, editor.calendar_id.as_str(), editor.from),
+            (peer.id, calendar_id.as_str(), account.id)
+        );
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(
+            window.find("calendar-move-hint").label(),
+            Some("Beim Speichern wird der Termin in diesen Kalender verschoben.")
+        );
+        window.click("calendar-save", cx);
+    })
+    .unwrap();
+    let placed = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let view = view(&main, cx);
+            let view = view.read(cx);
+            let source = |id| view.sources().iter().find(|s| s.account.id == id);
+            let mine = source(account.id).is_some_and(|s| s.events.iter().any(|e| e.title() == title));
+            let bea = source(peer.id).and_then(|s| s.events.iter().find(|e| e.title() == title).cloned());
+            (view.editor().is_none() && !mine).then_some(bea).flatten()
+        })
+    };
+    wait_until(cx, |cx| placed(cx).is_some());
+    assert_eq!(placed(cx).unwrap().calendar_id(), calendar_id);
+    futures_block_on(state.run(async move { core.delete_calendar(&peer, &calendar_id).await.unwrap() }));
+}
+
 /// Calendar sidebar: add a calendar, colour, rename, hide and switch it
 /// off (its events go), and delete it.
 #[gpui_kit::test]

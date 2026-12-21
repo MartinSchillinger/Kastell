@@ -51,7 +51,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   typing recipients. Cards keep everything Kastell does not edit.
 - Calendars from the server (JMAP for Calendars): a week view, and events
   you can create, edit, repeat and delete. Repeating events are expanded by
-  Kastell itself, so every server shows them the same way.
+  Kastell itself, so every server shows them the same way. Events move
+  between calendars, also to a calendar of another account (they are
+  created there and deleted where they were; participants stay behind).
 - Vacation reply and simple filters ("mail from … goes to folder …, mark as
   read, star"), kept on the server (JMAP VacationResponse and Sieve), so they
   work while Kastell is closed.
@@ -231,6 +233,7 @@ Tools:
   `delete_thread`, `mark_threads`, `move_threads`, `mark_junk`,
   `create_mailbox`, `rename_mailbox`, `delete_mailbox`
 - Calendars: `list_calendars`, `list_events`, `create_event`, `update_event`,
+  `move_event` (also to another account),
   `delete_event`, `read_invitation`, `answer_invitation`
 - Contacts: `search_contacts`, `create_contact`, `update_contact`,
   `delete_contact`

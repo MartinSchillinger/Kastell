@@ -33,6 +33,29 @@ pub struct UpdateEventArgs {
 }
 
 #[derive(Debug, Deserialize, JsonSchema)]
+pub struct MoveEventArgs {
+    /// Account id or email address of the event, from list_accounts.
+    pub account: String,
+    /// The id of an event from list_events. A recurring event moves as a
+    /// whole series.
+    pub event_id: String,
+    /// Account id or email address to move it to; defaults to `account`.
+    #[serde(default)]
+    pub to_account: Option<String>,
+    /// A calendar id of that account, from list_calendars.
+    pub calendar: String,
+}
+
+#[derive(Debug, Serialize, JsonSchema)]
+pub struct EventMoved {
+    /// The event's id in its new account (it changes with the account).
+    pub event_id: String,
+    pub account: String,
+    pub calendar: String,
+    pub title: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
 pub struct MessageArgs {
     /// Account id or email address, from list_accounts.
     pub account: String,
@@ -147,6 +170,57 @@ impl KastellMcp {
         self.confirmed(&account, action).await?;
         let saved = self.core.save_event_in(&account, &event.owner, Some(&event), &draft).await.map_err(error)?;
         Ok(Json(EventChanged { event_id: owned_key(&saved.owner, &saved.id), title: draft.title, start: shown }))
+    }
+
+    #[tool(description = "Ask to move an event to another calendar, also one of another account. Moving to \
+        another account creates the event there and deletes it here; participants are not taken along, so \
+        nobody is invited again. A recurring event moves as a whole series. Needs draft access to both \
+        accounts. The user must confirm in the Kastell window; this waits up to five minutes.")]
+    async fn move_event(&self, Parameters(args): Parameters<MoveEventArgs>) -> Result<Json<EventMoved>, String> {
+        let (account, _) = self.account(&args.account, Access::Draft)?;
+        let target = match nonempty(&args.to_account) {
+            Some(key) => self.account(key, Access::Draft)?.0,
+            None => account.clone(),
+        };
+        let event = self.event(&account, &args.event_id)?;
+        let calendars = self.calendars(&account).await?;
+        let key = owned_key(&event.owner, &event.calendar_id());
+        if calendars.iter().find(|c| owned_key(&c.owner, &c.id) == key).is_some_and(|c| !c.may_write()) {
+            return Err("The event is in a calendar shared for viewing only.".into());
+        }
+        let targets = if target.id == account.id { calendars } else { self.calendars(&target).await? };
+        let wanted = args.calendar.trim();
+        let calendar = targets
+            .iter()
+            .find(|c| owned_key(&c.owner, &c.id) == wanted)
+            .ok_or_else(|| format!("There is no calendar {wanted} in {}. Use list_calendars.", target.email))?;
+        if !calendar.may_write() {
+            return Err(format!("The calendar {} is shared for viewing only.", calendar.name));
+        }
+        if target.id == account.id && owned_key(&calendar.owner, &calendar.id) == key {
+            return Err(format!("The event is already in {}.", calendar.name));
+        }
+        let draft =
+            EventDraft { calendar_id: calendar.id.clone(), ..EventDraft::from_event(&event, &TimeZone::system()) };
+        let action = Action::MoveEvent {
+            event_id: args.event_id.clone(),
+            title: draft.title.clone(),
+            calendar: calendar.name.clone(),
+            to: target.email.to_string(),
+        };
+        self.confirmed(&account, action).await?;
+        let moved = if target.id == account.id && calendar.owner == event.owner {
+            self.core.save_event_in(&account, &event.owner, Some(&event), &draft).await
+        } else {
+            self.core.move_event(&account, &event, &target, &calendar.owner, &draft).await
+        }
+        .map_err(error)?;
+        Ok(Json(EventMoved {
+            event_id: owned_key(&moved.owner, &moved.id),
+            account: target.email.to_string(),
+            calendar: calendar.name.clone(),
+            title: draft.title,
+        }))
     }
 
     #[tool(description = "Read the meeting invitation a message carries: what, when, who invites and the \

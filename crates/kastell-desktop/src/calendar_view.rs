@@ -137,10 +137,15 @@ pub fn parse_time(text: &str) -> Option<Time> {
 pub struct Editor {
     /// `None` for a new event.
     pub event: Option<Event>,
-    /// The account the event belongs to, or goes to.
+    /// The account the event goes to: its own, or the one of the calendar
+    /// chosen for it.
     pub account: AccountId,
-    /// Who shares the calendar the event is in; empty for the user's own.
+    /// Who shares the chosen calendar; empty for the user's own.
     pub owner: String,
+    /// The account the event is in now (its owner is [`Event::owner`]).
+    /// When the chosen calendar has another account or owner, saving
+    /// moves the event there.
+    pub from: AccountId,
     pub title: Entity<InputState>,
     pub start_date: Entity<InputState>,
     pub start_time: Entity<InputState>,

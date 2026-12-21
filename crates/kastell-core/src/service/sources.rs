@@ -33,6 +33,18 @@ pub(super) trait CalendarSource: Sync {
         draft: &'a EventDraft,
     ) -> BoxFuture<'a, Result<Event>>;
 
+    /// Creates a copy of `original`, an event of another account or owner,
+    /// in `draft.calendar_id` of `owner` (see [`EventDraft::copy_of`]), and
+    /// caches it.
+    fn copy_event<'a>(
+        &'a self,
+        kastell: &'a Kastell,
+        account: &'a Account,
+        owner: &'a str,
+        original: &'a Event,
+        draft: &'a EventDraft,
+    ) -> BoxFuture<'a, Result<Event>>;
+
     /// Deletes an event and forgets it in the cache.
     fn delete_event<'a>(
         &'a self,
@@ -128,6 +140,17 @@ impl CalendarSource for Jmap {
         Box::pin(kastell.save_jmap_event(account, owner, existing, draft))
     }
 
+    fn copy_event<'a>(
+        &'a self,
+        kastell: &'a Kastell,
+        account: &'a Account,
+        owner: &'a str,
+        original: &'a Event,
+        draft: &'a EventDraft,
+    ) -> BoxFuture<'a, Result<Event>> {
+        Box::pin(kastell.copy_jmap_event(account, owner, original, draft))
+    }
+
     fn delete_event<'a>(
         &'a self,
         kastell: &'a Kastell,
@@ -218,6 +241,17 @@ impl CalendarSource for Dav {
         draft: &'a EventDraft,
     ) -> BoxFuture<'a, Result<Event>> {
         Box::pin(kastell.save_dav_event(account, existing, draft))
+    }
+
+    fn copy_event<'a>(
+        &'a self,
+        kastell: &'a Kastell,
+        account: &'a Account,
+        _owner: &'a str,
+        original: &'a Event,
+        draft: &'a EventDraft,
+    ) -> BoxFuture<'a, Result<Event>> {
+        Box::pin(kastell.copy_dav_event(account, original, draft))
     }
 
     fn delete_event<'a>(
@@ -314,6 +348,17 @@ impl CalendarSource for Graph {
         draft: &'a EventDraft,
     ) -> BoxFuture<'a, Result<Event>> {
         Box::pin(kastell.save_graph_event(account, existing, draft))
+    }
+
+    fn copy_event<'a>(
+        &'a self,
+        kastell: &'a Kastell,
+        account: &'a Account,
+        _owner: &'a str,
+        original: &'a Event,
+        draft: &'a EventDraft,
+    ) -> BoxFuture<'a, Result<Event>> {
+        Box::pin(kastell.copy_graph_event(account, original, draft))
     }
 
     fn delete_event<'a>(
