@@ -176,6 +176,8 @@ pub struct RichTextEditor {
     reveal: bool,
     link: Option<LinkBar>,
     disabled: bool,
+    /// Only plain text is kept, and why (see [`RichTextEditor::set_plain_only`]).
+    plain_only: Option<SharedString>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -218,18 +220,22 @@ impl RichTextEditor {
             reveal: false,
             link: None,
             disabled: false,
+            plain_only: None,
             _subscriptions: Vec::new(),
         }
     }
 
     /// Shows HTML; the editor counts as unchanged afterwards.
     pub fn set_html(&mut self, html: &str, cx: &mut Context<Self>) {
-        self.set_document(Document::from_html(html), cx);
+        let doc = Document::from_html(html);
+        let doc = if self.plain_only.is_some() { doc.flattened() } else { doc };
+        self.set_document(doc, cx);
     }
 
     /// Shows plain text; the editor counts as unchanged afterwards.
     pub fn set_text(&mut self, text: &str, cx: &mut Context<Self>) {
-        self.set_document(Document::from_text(text), cx);
+        let doc = if self.plain_only.is_some() { Document::from_lines(text) } else { Document::from_text(text) };
+        self.set_document(doc, cx);
     }
 
     /// Shows a document; the editor counts as unchanged afterwards.
@@ -272,6 +278,35 @@ impl RichTextEditor {
     /// Whether the text was changed since it was set.
     pub fn is_dirty(&self) -> bool {
         self.dirty
+    }
+
+    /// Allows plain text only, where the field's account cannot keep
+    /// formatting: the toolbar is greyed out and shows `hint`, formatting
+    /// already in the text is dropped. `None` allows formatting again.
+    pub fn set_plain_only(&mut self, hint: Option<SharedString>, cx: &mut Context<Self>) {
+        if hint.is_some() && !self.is_plain() {
+            // Undo would bring the formatting back.
+            self.undo.clear();
+            self.redo.clear();
+            self.doc = self.doc.flattened();
+            self.head = self.doc.clamp(self.head);
+            self.anchor = self.doc.clamp(self.anchor);
+            self.changed(cx);
+        }
+        self.pending = None;
+        self.link = None;
+        self.plain_only = hint;
+        cx.notify();
+    }
+
+    /// Whether only plain text is allowed (see [`Self::set_plain_only`]).
+    pub fn is_plain_only(&self) -> bool {
+        self.plain_only.is_some()
+    }
+
+    /// Whether the formatting tools are off.
+    fn formatting_off(&self) -> bool {
+        self.disabled || self.plain_only.is_some()
     }
 
     pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
@@ -677,7 +712,7 @@ impl RichTextEditor {
     }
 
     fn toggle_mark(&mut self, mark: Mark, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.formatting_off() {
             return;
         }
         let (start, end) = self.ordered();
@@ -696,7 +731,7 @@ impl RichTextEditor {
     }
 
     fn set_kind(&mut self, kind: BlockKind, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.formatting_off() {
             return;
         }
         let lines = self.doc.lines(self.anchor..self.head);
@@ -714,7 +749,7 @@ impl RichTextEditor {
     }
 
     fn toggle_quote(&mut self, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.formatting_off() {
             return;
         }
         self.checkpoint(Edit::Other);
@@ -723,7 +758,7 @@ impl RichTextEditor {
     }
 
     fn clear_formatting(&mut self, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.formatting_off() {
             return;
         }
         let (start, end) = self.ordered();
@@ -762,7 +797,7 @@ impl RichTextEditor {
     }
 
     fn open_link_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
+        if self.formatting_off() {
             return;
         }
         let (start, end) = self.ordered();
@@ -976,6 +1011,7 @@ impl RichTextEditor {
 
     fn toolbar(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let id = |name: &str| SharedString::from(format!("{}-{name}", self.id));
+        let off = self.formatting_off();
         let entity = cx.entity();
         let mark_button = |name: &str, icon: IconName, mark: Mark, label: &str, cx: &mut Context<Self>| {
             Button::new(id(name))
@@ -985,7 +1021,7 @@ impl RichTextEditor {
                 .tooltip(t(cx, label))
                 .accessibility_label(t(cx, label))
                 .selected(self.has_mark(mark))
-                .disabled(self.disabled)
+                .disabled(off)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.toggle_mark(mark, cx);
                     window.focus(&this.focus_handle, cx);
@@ -1000,7 +1036,7 @@ impl RichTextEditor {
                 .tooltip(t(cx, label))
                 .accessibility_label(t(cx, label))
                 .selected(kind == target)
-                .disabled(self.disabled)
+                .disabled(off)
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.set_kind(target, cx);
                     window.focus(&this.focus_handle, cx);
@@ -1016,7 +1052,7 @@ impl RichTextEditor {
             .tooltip(t(cx, "rich-heading"))
             .accessibility_label(t(cx, "rich-heading"))
             .selected(matches!(kind, BlockKind::Heading(_)))
-            .disabled(self.disabled)
+            .disabled(off)
             .dropdown_menu(move |menu, _, cx| {
                 let mut menu = menu;
                 for (key, target) in [
@@ -1062,7 +1098,7 @@ impl RichTextEditor {
                     .tooltip(t(cx, "rich-quote"))
                     .accessibility_label(t(cx, "rich-quote"))
                     .selected(self.doc.blocks[self.head.block.min(self.doc.blocks.len() - 1)].quote > 0)
-                    .disabled(self.disabled)
+                    .disabled(off)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_quote(cx);
                         window.focus(&this.focus_handle, cx);
@@ -1077,7 +1113,7 @@ impl RichTextEditor {
                     .tooltip(t(cx, "rich-link"))
                     .accessibility_label(t(cx, "rich-link"))
                     .selected(link_active || self.link.is_some())
-                    .disabled(self.disabled)
+                    .disabled(off)
                     .on_click(cx.listener(|this, _, window, cx| this.open_link_bar(window, cx))),
             )
             .child(
@@ -1087,12 +1123,25 @@ impl RichTextEditor {
                     .icon(IconName::RemoveFormatting)
                     .tooltip(t(cx, "rich-clear"))
                     .accessibility_label(t(cx, "rich-clear"))
-                    .disabled(self.disabled)
+                    .disabled(off)
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.clear_formatting(cx);
                         window.focus(&this.focus_handle, cx);
                     })),
             );
+        if let Some(hint) = &self.plain_only {
+            bar = bar.child(
+                div()
+                    .id(id("plain-hint"))
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(hint.clone())
+                    .ml_2()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(hint.clone()),
+            );
+        }
         if let Some(link) = &self.link {
             let _ = window;
             bar =

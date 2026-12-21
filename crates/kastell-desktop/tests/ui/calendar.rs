@@ -36,6 +36,7 @@ fn plans_edits_and_deletes_events_in_the_calendar(cx: &mut TestAppContext) {
         // The editor opens as a dialog over the calendar.
         assert_eq!(window.find("calendar-editor-dialog").role(), Some(Role::Dialog));
         assert!(window.try_find("calendar-week").is_some());
+        assert!(window.try_find("calendar-description-plain-hint").is_none(), "JMAP keeps formatted descriptions");
 
         // Without a title nothing is saved.
         window.click("calendar-save", cx);

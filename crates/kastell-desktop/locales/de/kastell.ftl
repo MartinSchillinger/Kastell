@@ -1016,3 +1016,5 @@ rich-link-apply = Übernehmen
 rich-link-remove = Link entfernen
 rich-link-cancel = Abbrechen
 rich-clear = Formatierung entfernen
+rich-plain-caldav = Dieses Konto speichert Terminbeschreibungen über CalDAV nur als reinen Text.
+rich-plain-sieve = Dieses Konto speichert die Abwesenheitsnotiz über Sieve nur als reinen Text.

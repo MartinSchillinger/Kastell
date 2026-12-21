@@ -515,6 +515,18 @@ impl Account {
         }
     }
 
+    /// Whether event descriptions may be HTML. JMAP and Microsoft 365 keep
+    /// formatting; CalDAV stores plain text.
+    pub fn html_event_descriptions(&self) -> bool {
+        matches!(self.server, Server::Jmap { .. } | Server::Graph { .. })
+    }
+
+    /// Whether the vacation reply may be HTML. JMAP and Microsoft 365 keep
+    /// formatting; a Sieve vacation reply is plain text.
+    pub fn html_vacation(&self) -> bool {
+        matches!(self.server, Server::Jmap { .. } | Server::Graph { .. })
+    }
+
     /// Whether these are folders another user shares (see [`SharedMail`]).
     pub fn is_shared(&self) -> bool {
         self.shared.is_some()
@@ -634,6 +646,9 @@ mod tests {
         let mail = Features { mail: true, calendars: true, contacts: true, ..Features::default() };
         let plain = imap("martin@example.org", "imap.example.org").features();
         assert_eq!(plain, Features { filters: true, vacation: true, ..mail });
+        assert!(jmap.html_event_descriptions() && jmap.html_vacation());
+        let plain_account = imap("martin@example.org", "imap.example.org");
+        assert!(!plain_account.html_event_descriptions() && !plain_account.html_vacation(), "CalDAV and Sieve");
         // Google has no ManageSieve.
         assert_eq!(imap("martin@gmail.com", "imap.gmail.com").features(), mail);
 
@@ -651,6 +666,7 @@ mod tests {
         );
         assert!(!calendars.has_mail());
         assert_eq!(calendars.features(), Features { calendars: true, ..Features::default() });
+        assert!(!calendars.html_event_descriptions());
         assert_eq!(calendars.server.host(), "cloud.example.org");
         let back: Account = serde_json::from_str(&serde_json::to_string(&calendars).unwrap()).unwrap();
         assert_eq!(back, calendars);
@@ -670,6 +686,7 @@ mod tests {
             Features { vacation: true, server_search: true, ..mail },
             "no filter rules over Graph yet"
         );
+        assert!(microsoft.html_event_descriptions() && microsoft.html_vacation());
         assert_eq!(microsoft.server.host(), "graph.microsoft.com");
         assert_eq!(microsoft.server.protocol_name(), "Microsoft Graph");
         let back: Account = serde_json::from_str(&serde_json::to_string(&microsoft).unwrap()).unwrap();

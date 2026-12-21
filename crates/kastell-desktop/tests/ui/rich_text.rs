@@ -98,3 +98,37 @@ fn shows_html_and_counts_as_unchanged(cx: &mut TestAppContext) {
         assert_eq!(editor.text(), "Agenda\n\n> zitiert");
     });
 }
+
+#[gpui_kit::test]
+fn plain_only_fields_take_no_formatting(cx: &mut TestAppContext) {
+    let (window, editor) = open(cx);
+    cx.update(|cx| {
+        editor.update(cx, |editor, cx| editor.set_html("<div><b>Hallo</b></div><blockquote>zitiert</blockquote>", cx));
+        editor.update(cx, |editor, cx| editor.set_plain_only(Some("Nur Text".into()), cx));
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let hint = window.find("rt-plain-hint");
+        assert!(hint.visible());
+        assert_eq!(hint.label(), Some("Nur Text"));
+        window.click("rt", cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-b" } else { "ctrl-b" }, cx);
+        window.click("rt-bullets", cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let editor = editor.read(cx);
+        assert!(editor.is_plain_only() && editor.is_plain(), "the formatting is gone and stays off");
+        assert_eq!(editor.text(), "Hallo\n\n> zitiert");
+    });
+    // Text set later stays as it is, ">" included.
+    cx.update(|cx| editor.update(cx, |editor, cx| editor.set_text("> kein Zitat", cx)));
+    cx.update(|cx| assert!(editor.read(cx).is_plain()));
+    cx.update(|cx| editor.update(cx, |editor, cx| editor.set_plain_only(None, cx)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("rt-plain-hint").is_none());
+    })
+    .unwrap();
+}
