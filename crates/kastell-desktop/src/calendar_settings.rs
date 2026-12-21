@@ -1,5 +1,6 @@
 //! How the calendar looks: the view (day, week, month or year) the user
-//! chose last. Kept next to the database, like the message list settings.
+//! chose last, and whether the event dialog takes the colour of its
+//! calendar. Kept next to the database, like the message list settings.
 
 use std::path::PathBuf;
 
@@ -12,6 +13,8 @@ use crate::calendar_period::CalendarMode;
 #[derive(Debug, Clone, Default)]
 pub struct CalendarSettings {
     pub mode: CalendarMode,
+    /// The event dialog in the colour of the event's calendar.
+    pub tinted_editor: bool,
     pub path: Option<PathBuf>,
 }
 
@@ -34,15 +37,17 @@ impl CalendarSettings {
         let mut settings = Self::default();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
-            if key.trim() == "mode" {
-                settings.mode = CalendarMode::parse(value).unwrap_or_default();
+            match key.trim() {
+                "mode" => settings.mode = CalendarMode::parse(value).unwrap_or_default(),
+                "tinted_editor" => settings.tinted_editor = value.trim() == "true",
+                _ => {}
             }
         }
         settings
     }
 
     pub fn to_text(&self) -> String {
-        format!("mode={}\n", self.mode.as_str())
+        format!("mode={}\ntinted_editor={}\n", self.mode.as_str(), self.tinted_editor)
     }
 
     fn save(&self) {
@@ -72,8 +77,11 @@ mod tests {
 
     #[test]
     fn settings_round_trip_through_the_file_format() {
-        let settings = CalendarSettings { mode: CalendarMode::Month, path: None };
-        assert_eq!(CalendarSettings::parse(&settings.to_text()).mode, CalendarMode::Month);
+        let settings = CalendarSettings { mode: CalendarMode::Month, tinted_editor: true, path: None };
+        let parsed = CalendarSettings::parse(&settings.to_text());
+        assert_eq!(parsed.mode, CalendarMode::Month);
+        assert!(parsed.tinted_editor);
+        assert!(!CalendarSettings::parse("mode=day\n").tinted_editor, "plain dialogs by default");
         assert_eq!(CalendarSettings::parse("mode=century\n").mode, CalendarMode::Week);
         assert_eq!(CalendarSettings::parse("").mode, CalendarMode::Week);
     }

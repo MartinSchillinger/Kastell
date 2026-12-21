@@ -445,6 +445,7 @@ calendar-repeat-monthly = Monthly
 calendar-repeat-yearly = Yearly
 calendar-repeat-custom = Custom rule
 calendar-calendar = Calendar
+calendar-calendar-menu = Choose a calendar
 calendar-location = Location
 calendar-description = Description
 calendar-delete = Delete event
@@ -556,6 +557,9 @@ mcp-card = Access for assistants
 appearance-card = Light or dark
 quick-actions-card = Quick actions in the message list
 quick-actions-hint = Shows these buttons in place of the time while the mouse is over a message.
+event-dialog-card = Event dialog
+event-dialog-hint = How the window looks in which you create and edit events.
+event-dialog-tinted = Whole dialog in the colour of the calendar
 quick-action-read = Read / unread
 quick-actions-label = Quick actions
 
