@@ -1,8 +1,11 @@
 //! The open conversation: its toolbar, messages, attachments,
 //! invitations and protected content.
 
+use kastell_core::crypto::SignatureStatus;
+
 use super::*;
 use crate::state::CoreTask;
+use crate::{incoming, remote_images};
 
 impl MailView {
     pub(super) fn render_toolbar(&self, thread: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
@@ -277,9 +280,38 @@ impl MailView {
         .detach();
     }
 
+    fn attachment_id(&self, message: usize, index: usize) -> Option<(String, usize)> {
+        Some((self.thread.as_ref()?.emails.get(message)?.id.clone(), index))
+    }
+
+    /// The attachment of a message that waits for the user to confirm that
+    /// it may be opened.
+    pub fn risky_attachment(&self, message: usize) -> Option<usize> {
+        let (id, index) = self.risky_attachment.as_ref()?;
+        (self.thread.as_ref()?.emails.get(message)?.id == *id).then_some(*index)
+    }
+
+    /// Opens an attachment, or asks first if that could start a program.
+    pub fn open_attachment(&mut self, message: usize, index: usize, cx: &mut Context<Self>) {
+        let Some(part) = self.attachment(message, index) else { return };
+        if incoming::program_type(&attachment_file_name(&part)).is_some() {
+            self.risky_attachment = self.attachment_id(message, index);
+            cx.notify();
+        } else {
+            self.open_attachment_now(message, index, cx);
+        }
+    }
+
+    /// Leaves an attachment that could start a program closed.
+    pub fn dismiss_risky_attachment(&mut self, cx: &mut Context<Self>) {
+        self.risky_attachment = None;
+        cx.notify();
+    }
+
     /// Opens an attachment in the app the system uses for its type. The
     /// file goes to a folder of its own in the temporary directory.
-    pub fn open_attachment(&mut self, message: usize, index: usize, cx: &mut Context<Self>) {
+    pub fn open_attachment_now(&mut self, message: usize, index: usize, cx: &mut Context<Self>) {
+        self.risky_attachment = None;
         let blob = self.attachment(message, index).and_then(|p| p.blob_id).unwrap_or_else(|| {
             // Decrypted attachments have no blob; keep them apart per message.
             let id = self.thread.as_ref().and_then(|t| t.emails.get(message)).map(|e| e.id.clone());
@@ -290,6 +322,7 @@ impl MailView {
             let path = dir.join(name);
             match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
                 Ok(()) => {
+                    incoming::mark_from_internet(&path);
                     cx.open_with_system(&path);
                     this.last_attachment = Some(path);
                 }
@@ -322,6 +355,7 @@ impl MailView {
         self.download_attachment(message, index, cx, move |this, _, bytes, cx| {
             match std::fs::write(&path, bytes) {
                 Ok(()) => {
+                    incoming::mark_from_internet(&path);
                     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                     toast::success(t_args(cx, "toast-attachment-saved", &[("name", &name)]), cx);
                     this.last_attachment = Some(path);
@@ -446,6 +480,7 @@ impl MailView {
         view: &MessageView,
         index: usize,
         files: bool,
+        risky: Option<usize>,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         if view.attachments.is_empty() {
@@ -536,6 +571,48 @@ impl MailView {
                     }))
             })
             .collect();
+        let warning = risky.and_then(|i| Some((i, &view.attachments.get(i)?.name))).map(|(i, name)| {
+            let kind = incoming::program_type(name).unwrap_or_default();
+            let text = t_args(cx, "attachment-risky", &[("name", name), ("type", &kind)]);
+            div()
+                .id(SharedString::from(format!("attachment-risky-{index}")))
+                .role(Role::Alert)
+                .test_support()
+                .aria_label(text.clone())
+                .flex()
+                .flex_col()
+                .gap_2()
+                .p_3()
+                .rounded(theme.radius)
+                .border_1()
+                .border_color(theme.danger)
+                .text_sm()
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(Icon::new(IconName::ShieldAlert).small().text_color(theme.danger))
+                        .child(div().flex_1().min_w_0().child(text)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(
+                            Button::new(SharedString::from(format!("attachment-risky-cancel-{index}")))
+                                .small()
+                                .label(t(cx, "attachment-risky-cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_risky_attachment(cx))),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("attachment-risky-open-{index}")))
+                                .small()
+                                .danger()
+                                .label(t(cx, "attachment-risky-open"))
+                                .on_click(cx.listener(move |this, _, _, cx| this.open_attachment_now(index, i, cx))),
+                        ),
+                )
+        });
         Some(
             div()
                 .flex()
@@ -566,6 +643,7 @@ impl MailView {
                         .gap_2()
                         .children(cards),
                 )
+                .children(warning)
                 .into_any_element(),
         )
     }
@@ -580,13 +658,22 @@ impl MailView {
             }
             Protected::Opened(opened) => {
                 let (key, detail) = reader::protection_text(opened);
-                let color = match opened.signature {
-                    kastell_core::crypto::SignatureStatus::Bad => theme.danger,
-                    kastell_core::crypto::SignatureStatus::UnknownKey { .. }
-                    | kastell_core::crypto::SignatureStatus::Untrusted { .. } => theme.warning,
-                    _ => theme.success,
+                let (color, safe) = match opened.signature {
+                    SignatureStatus::Bad => (theme.danger, false),
+                    SignatureStatus::UnknownKey { .. }
+                    | SignatureStatus::Untrusted { .. }
+                    | SignatureStatus::OtherSigner { .. }
+                    | SignatureStatus::ChangedKey { .. } => (theme.warning, false),
+                    // Nothing wrong, but nothing proven either.
+                    SignatureStatus::Unverified { .. } => (theme.muted_foreground, true),
+                    SignatureStatus::Unsigned if !opened.encrypted => (theme.muted_foreground, false),
+                    SignatureStatus::Unsigned | SignatureStatus::Valid { .. } => (theme.success, true),
                 };
-                let icon = if opened.encrypted { IconName::Lock } else { IconName::ShieldCheck };
+                let icon = match (opened.encrypted, safe) {
+                    (true, _) => IconName::Lock,
+                    (false, true) => IconName::ShieldCheck,
+                    (false, false) => IconName::ShieldAlert,
+                };
                 (icon, t_args(cx, key, &[("signer", &detail)]), color)
             }
         };
@@ -727,11 +814,12 @@ impl MailView {
         let address = (!sender_email.is_empty() && sender_email != sender)
             .then(|| div().text_sm().text_color(theme.muted_foreground).truncate().child(format!("<{sender_email}>")));
         let body = match (&view.body, body) {
-            (Body::Html(_), Some(state)) => TextView::new(&state).selectable(true).into_any_element(),
+            (Body::Html(_), Some(state)) => {
+                incoming::with_safe_links(TextView::new(&state).selectable(true)).into_any_element()
+            }
             (Body::Html(html), None) => {
-                TextView::html(SharedString::from(format!("body-{}", view.id)), html.html.clone())
-                    .selectable(true)
-                    .into_any_element()
+                let text = TextView::html(SharedString::from(format!("body-{}", view.id)), html.html.clone());
+                incoming::with_safe_links(text.selectable(true)).into_any_element()
             }
             (Body::Preview(text), _) => div().child(text.clone()).into_any_element(),
         };
@@ -884,6 +972,9 @@ impl MailView {
         let shown = thread.shown();
         let views: Vec<MessageView> =
             shown.iter().map(|e| reader::message_view_with(e, thread.remote_images, &thread.inline_images)).collect();
+        for view in &views {
+            remote_images::permit(view.remote_images(), cx);
+        }
         self.bodies.retain(|id, _| views.iter().any(|v| &v.id == id));
         let bodies: Vec<Option<Entity<TextViewState>>> = views
             .iter()
@@ -932,6 +1023,7 @@ impl MailView {
             thread.emails.iter().map(|e| thread.invitations.get(&e.id).cloned()).collect();
         let answering = thread.answering.is_some();
         let files = self.files;
+        let risky: Vec<Option<usize>> = (0..views.len()).map(|i| self.risky_attachment(i)).collect();
         let emails = shown;
         let mut bodies = bodies.into_iter();
         let mut details = details.into_iter();
@@ -945,7 +1037,7 @@ impl MailView {
                     contact_for(&self.contacts, email.sender().map(|a| a.email.as_str()).unwrap_or("")).cloned();
                 let protection = protections[i].as_ref().map(|p| Self::render_protection(p, i, cx));
                 let invitation = invitations[i].as_ref().map(|inv| Self::render_invitation(inv, i, answering, cx));
-                let attachments = Self::render_attachments(&view, i, files, cx);
+                let attachments = Self::render_attachments(&view, i, files, risky[i], cx);
                 let parts = MessageParts { protection, invitation, attachments, body, details };
                 Self::render_message(view, email, contact, parts, i, cx)
             })

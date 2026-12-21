@@ -20,6 +20,7 @@ use kastell_core::model::{FileKind, FileNode, OnExists, file_path, sort_files};
 
 use crate::a11y::Pressable;
 use crate::i18n::{I18n, t, t_args};
+use crate::incoming;
 use crate::mail_view::{DragPreview, safe_file_name};
 use crate::state::{AppState, CoreTask};
 use crate::toast;
@@ -40,6 +41,8 @@ pub enum Dialog {
     NewFolder(Entity<InputState>),
     Rename(String, Entity<InputState>),
     Delete(String),
+    /// Opening this file could start a program.
+    OpenProgram(String),
     /// Files to upload of which one has the name of a file in the folder.
     Clash {
         paths: Vec<PathBuf>,
@@ -232,16 +235,23 @@ impl FilesView {
         match node.kind {
             FileKind::Directory => self.open_folder(Some(node.id), cx),
             FileKind::SymLink => {}
-            FileKind::File => {
-                let dir = std::env::temp_dir().join("kastell-files").join(safe_file_name(&node.id));
-                let path = dir.join(safe_file_name(&node.name));
-                if let Err(error) = std::fs::create_dir_all(&dir) {
-                    toast::error(t_args(cx, "error-generic", &[("details", &error.to_string())]), cx);
-                    return;
-                }
-                self.download(node, path, false, cx);
+            FileKind::File if incoming::program_type(&node.name).is_some() => {
+                self.dialog = Some(Dialog::OpenProgram(node.id));
+                cx.notify();
             }
+            FileKind::File => self.open_file(node, cx),
         }
+    }
+
+    /// Opens a file in the app the system uses for its type.
+    fn open_file(&mut self, node: FileNode, cx: &mut Context<Self>) {
+        let dir = std::env::temp_dir().join("kastell-files").join(safe_file_name(&node.id));
+        let path = dir.join(safe_file_name(&node.name));
+        if let Err(error) = std::fs::create_dir_all(&dir) {
+            toast::error(t_args(cx, "error-generic", &[("details", &error.to_string())]), cx);
+            return;
+        }
+        self.download(node, path, false, cx);
     }
 
     /// Asks where to save the selected file, then saves it there.
@@ -271,6 +281,9 @@ impl FilesView {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
+                if result.is_ok() {
+                    incoming::mark_from_internet(&path);
+                }
                 match result {
                     Ok(()) if saved => {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -412,6 +425,11 @@ impl FilesView {
             Dialog::Delete(id) => {
                 self.selected = None;
                 self.change(cx, Some("files-deleted"), async move { core.delete_files(&account, &[id]).await });
+            }
+            Dialog::OpenProgram(id) => {
+                if let Some(node) = self.file(&id).cloned() {
+                    self.open_file(node, cx);
+                }
             }
             clash @ Dialog::Clash { .. } => self.dialog = Some(clash),
         }
@@ -831,6 +849,12 @@ impl FilesView {
                 let key =
                     if node.is_some_and(FileNode::is_folder) { "files-delete-folder" } else { "files-delete-file" };
                 (t_args(cx, key, &[("name", &name)]), None, Some((t(cx, "files-delete"), true)))
+            }
+            Dialog::OpenProgram(id) => {
+                let name = self.file(id).map(|n| incoming::without_hidden(&n.name)).unwrap_or_default();
+                let kind = incoming::program_type(&name).unwrap_or_default();
+                let text = t_args(cx, "attachment-risky", &[("name", &name), ("type", &kind)]);
+                (text, None, Some((t(cx, "attachment-risky-open"), true)))
             }
             Dialog::Clash { name, .. } => (t_args(cx, "files-clash", &[("name", name)]), None, None),
         };

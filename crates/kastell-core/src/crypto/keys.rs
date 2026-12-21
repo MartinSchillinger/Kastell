@@ -9,11 +9,14 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 
+use super::SignatureStatus;
 use super::openpgp::{Certificate, SecretKey};
 use super::smime::{SmimeCertificate, SmimeIdentity};
 use crate::account::AccountId;
 use crate::secrets::{SecretKind, SecretStore};
-use crate::store::{Store, StoredCertificate, StoredSecretKey, StoredSmimeCertificate, StoredSmimeIdentity};
+use crate::store::{
+    KeyAddress, Store, StoredCertificate, StoredSecretKey, StoredSmimeCertificate, StoredSmimeIdentity,
+};
 use crate::{Error, Result};
 
 /// Where a certificate came from.
@@ -56,6 +59,12 @@ impl Source {
             Self::Autocrypt => 4,
             Self::Message => 5,
         }
+    }
+
+    /// Whether someone other than the key's owner vouches for it: the user,
+    /// or the domain of the address.
+    fn is_verified(self) -> bool {
+        matches!(self, Self::Own | Self::Import | Self::Contact | Self::Wkd)
     }
 
     pub fn parse(value: &str) -> Option<Self> {
@@ -168,20 +177,41 @@ impl<'a> Keyring<'a> {
         self.store.delete_secret_key(fingerprint)
     }
 
-    /// Stores a certificate. An existing one keeps its source unless the
-    /// user imported the new one.
+    /// Stores a certificate the user chose. It counts for every address it
+    /// names.
     pub fn add_certificate(&self, certificate: &Certificate, source: Source) -> Result<()> {
+        self.store_certificate(certificate, source, &certificate.emails())
+    }
+
+    /// Stores a certificate for some of the addresses it names. Of several
+    /// sources, the more trustworthy one stays.
+    fn store_certificate(&self, certificate: &Certificate, source: Source, emails: &[String]) -> Result<()> {
+        let known_better = |known: &str| Source::parse(known).is_some_and(|known: Source| known.rank() < source.rank());
         let fingerprint = certificate.fingerprint();
-        let source = match self.store.certificate(&fingerprint)? {
-            Some(existing) if source != Source::Import && source != Source::Own => existing.source,
-            _ => source.as_str().to_owned(),
-        };
+        let known = self.store.certificate(&fingerprint)?;
         self.store.save_certificate(&StoredCertificate {
-            fingerprint,
+            fingerprint: fingerprint.clone(),
             armored: certificate.armored()?,
             emails: certificate.emails(),
-            source,
-        })
+            source: match known {
+                Some(known) if known_better(&known.source) => known.source,
+                _ => source.as_str().to_owned(),
+            },
+        })?;
+        for email in emails.iter().filter(|email| certificate.has_email(email)) {
+            let known = self.store.key_addresses(email)?.into_iter().find(|known| known.fingerprint == fingerprint);
+            // Seeing a key again doesn't make it newer, unless someone
+            // vouches for it (see `certificate_for`).
+            if known.is_some_and(|k| known_better(&k.source) || k.source == source.as_str() && !source.is_verified()) {
+                continue;
+            }
+            self.store.save_key_address(&KeyAddress {
+                fingerprint: fingerprint.clone(),
+                email: email.to_lowercase(),
+                source: source.as_str().to_owned(),
+            })?;
+        }
+        Ok(())
     }
 
     /// Imports every certificate in `data` and returns them.
@@ -219,20 +249,73 @@ impl<'a> Keyring<'a> {
     /// The certificate to encrypt to for an address, if there is one that
     /// can encrypt.
     pub fn certificate_for(&self, email: &str) -> Result<Option<Certificate>> {
-        let mut stored = self.store.certificates_for(email)?;
-        // Stable: within a source, the most recently updated stays first.
-        stored.sort_by_key(|stored| Source::parse(&stored.source).map_or(u8::MAX, Source::rank));
-        Ok(Self::parse_stored(stored)
+        let known = self.store.key_addresses(email)?;
+        let mut known: Vec<_> = known
             .into_iter()
-            .find(|certificate| certificate.has_email(email) && certificate.can_encrypt()))
+            .enumerate()
+            .filter_map(|(added, known)| Some((Source::parse(&known.source)?, added, known.fingerprint)))
+            .collect();
+        // Of the user's own choices and lookups, the newest wins. Of the
+        // keys that came along with mail, the first one stays: anyone can
+        // send another one under the same address.
+        known.sort_by_key(|(source, added, _)| {
+            (source.rank(), if source.is_verified() { usize::MAX - added } else { *added })
+        });
+        for (_, _, fingerprint) in known {
+            let Some(stored) = self.store.certificate(&fingerprint)? else { continue };
+            if let Ok(certificate) = Certificate::parse(stored.armored.as_bytes())
+                && certificate.has_email(email)
+                && certificate.can_encrypt()
+            {
+                return Ok(Some(certificate));
+            }
+        }
+        Ok(None)
     }
 
     /// Stores a certificate learned in passing (Autocrypt, WKD, a contact)
-    /// and tells whether it was new.
-    pub fn learn(&self, certificate: &Certificate, source: Source) -> Result<bool> {
+    /// for the addresses it was found under, whatever other addresses it
+    /// names. Tells whether it was new.
+    pub fn learn(&self, certificate: &Certificate, source: Source, emails: &[String]) -> Result<bool> {
         let known = self.store.certificate(&certificate.fingerprint())?.is_some();
-        self.add_certificate(certificate, source)?;
+        self.store_certificate(certificate, source, emails)?;
         Ok(!known)
+    }
+
+    /// What a signature is worth for a message from `sender`: whether the
+    /// signer is the sender, and whether the key is known to be theirs.
+    /// `certificates` are those of an S/MIME signature.
+    pub fn judge(
+        &self,
+        status: SignatureStatus,
+        sender: Option<&str>,
+        certificates: &[SmimeCertificate],
+    ) -> Result<SignatureStatus> {
+        let SignatureStatus::Valid { fingerprint, mut emails } = status else { return Ok(status) };
+        let sender = sender.unwrap_or_default().to_lowercase();
+        let Some(position) = emails.iter().position(|email| *email == sender) else {
+            return Ok(SignatureStatus::OtherSigner { fingerprint, emails });
+        };
+        // The address that counts comes first.
+        emails.swap(0, position);
+        // For S/MIME, an authority has checked the address. An OpenPGP
+        // signature may sit inside an S/MIME message, so the signer counts.
+        if certificates.iter().any(|certificate| certificate.fingerprint() == fingerprint) {
+            return Ok(SignatureStatus::Valid { fingerprint, emails });
+        }
+        let verified = self
+            .store
+            .key_addresses(&sender)?
+            .iter()
+            .filter(|known| known.fingerprint == fingerprint)
+            .any(|known| Source::parse(&known.source).is_some_and(Source::is_verified));
+        if verified {
+            return Ok(SignatureStatus::Valid { fingerprint, emails });
+        }
+        Ok(match self.certificate_for(&sender)? {
+            Some(known) if known.fingerprint() != fingerprint => SignatureStatus::ChangedKey { fingerprint, emails },
+            _ => SignatureStatus::Unverified { fingerprint, emails },
+        })
     }
 
     /// The addresses that have no usable certificate.
@@ -328,10 +411,13 @@ impl<'a> Keyring<'a> {
         Ok(certificates)
     }
 
-    /// Remembers the certificates of a signed message, so that mail to the
-    /// signer can be encrypted. CAs among them are not trusted by this.
-    pub fn learn_smime(&self, certificates: &[SmimeCertificate]) -> Result<()> {
-        for certificate in certificates.iter().filter(|c| !c.is_ca() && !c.emails().is_empty()) {
+    /// Remembers the signer's certificate of a message, so that mail to
+    /// them can be encrypted: only if a trusted authority issued it to the
+    /// sender (see [`Self::judge`]). Anyone can make a certificate that
+    /// names someone else.
+    pub fn learn_smime(&self, signature: &SignatureStatus, certificates: &[SmimeCertificate]) -> Result<()> {
+        let SignatureStatus::Valid { fingerprint, .. } = signature else { return Ok(()) };
+        for certificate in certificates.iter().filter(|c| c.fingerprint() == *fingerprint && !c.is_ca()) {
             self.add_smime_certificate(certificate, Source::Message, false)?;
         }
         Ok(())
@@ -487,8 +573,9 @@ mod tests {
 
         // A key Bob announced himself does not push aside the imported one.
         let announced = SecretKey::generate("Bob", "bob@example.org", "pw").unwrap().certificate();
-        assert!(keyring.learn(&announced, Source::Autocrypt).unwrap());
-        assert!(!keyring.learn(&announced, Source::Autocrypt).unwrap());
+        let address = ["bob@example.org".to_owned()];
+        assert!(keyring.learn(&announced, Source::Autocrypt, &address).unwrap());
+        assert!(!keyring.learn(&announced, Source::Autocrypt, &address).unwrap());
         assert_eq!(keyring.certificate_for("bob@example.org").unwrap().unwrap().fingerprint(), bob.fingerprint());
 
         keyring.remove_certificate(&bob.fingerprint()).unwrap();
@@ -496,6 +583,85 @@ mod tests {
         keyring.remove_certificate(&announced.fingerprint()).unwrap();
         assert!(keyring.certificate_for("bob@example.org").unwrap().is_none());
         assert!(keyring.import_certificates(b"nonsense", Source::Import).is_err());
+    }
+
+    fn with_two_addresses(first: &str, second: &str) -> Certificate {
+        SecretKey::generate_for_two(first, second, "pw").unwrap().certificate()
+    }
+
+    #[test]
+    fn a_learned_key_counts_only_for_the_address_it_came_from() {
+        let (store, secrets, _) = setup();
+        let keyring = Keyring::new(&store, &secrets);
+        let mallory = with_two_addresses("boss@company.example", "mallory@evil.example");
+        for source in [Source::Autocrypt, Source::Wkd] {
+            keyring.learn(&mallory, source, &["mallory@evil.example".into()]).unwrap();
+            assert!(keyring.certificate_for("mallory@evil.example").unwrap().is_some());
+            assert!(keyring.certificate_for("boss@company.example").unwrap().is_none());
+        }
+
+        // A trusted source for one address says nothing about another.
+        keyring.learn(&mallory, Source::Autocrypt, &["boss@company.example".into()]).unwrap();
+        let valid = SignatureStatus::valid(&mallory);
+        let judge = |sender: &str| keyring.judge(valid.clone(), Some(sender), &[]).unwrap();
+        assert!(matches!(judge("mallory@evil.example"), SignatureStatus::Valid { .. }));
+        assert!(matches!(judge("boss@company.example"), SignatureStatus::Unverified { .. }));
+
+        // Neither does an S/MIME certificate next to an OpenPGP signature.
+        let other = SmimeCertificate::parse_all(include_bytes!("testdata/bob.pem")).unwrap();
+        let judged = keyring.judge(valid.clone(), Some("boss@company.example"), &other).unwrap();
+        assert!(matches!(judged, SignatureStatus::Unverified { .. }));
+
+        // An address the key doesn't name is never linked to it.
+        keyring.learn(&mallory, Source::Contact, &["carol@company.example".into()]).unwrap();
+        assert!(keyring.certificate_for("carol@company.example").unwrap().is_none());
+
+        // The user may vouch for the whole key.
+        keyring.add_certificate(&mallory, Source::Import).unwrap();
+        assert!(matches!(judge("boss@company.example"), SignatureStatus::Valid { .. }));
+    }
+
+    #[test]
+    fn a_second_key_sent_along_does_not_replace_the_first() {
+        let (store, secrets, _) = setup();
+        let keyring = Keyring::new(&store, &secrets);
+        let address = ["bob@example.org".to_owned()];
+        let new_key = || SecretKey::generate("Bob", &address[0], "pw").unwrap().certificate();
+        let (first, second, published) = (new_key(), new_key(), new_key());
+        let current = || keyring.certificate_for(&address[0]).unwrap().unwrap().fingerprint();
+        let judge =
+            |key: &Certificate| keyring.judge(SignatureStatus::valid(key), Some("Bob@example.org"), &[]).unwrap();
+
+        keyring.learn(&first, Source::Autocrypt, &address).unwrap();
+        assert!(matches!(judge(&first), SignatureStatus::Unverified { .. }));
+        keyring.learn(&second, Source::Autocrypt, &address).unwrap();
+        assert_eq!(current(), first.fingerprint());
+        assert!(matches!(judge(&second), SignatureStatus::ChangedKey { .. }));
+        assert!(matches!(judge(&first), SignatureStatus::Unverified { .. }));
+
+        // The user can accept the change by removing the old key.
+        keyring.remove_certificate(&first.fingerprint()).unwrap();
+        assert_eq!(current(), second.fingerprint());
+        assert!(matches!(judge(&second), SignatureStatus::Unverified { .. }));
+
+        // The domain's directory goes before keys sent along.
+        keyring.learn(&published, Source::Wkd, &address).unwrap();
+        assert_eq!(current(), published.fingerprint());
+        assert!(matches!(judge(&published), SignatureStatus::Valid { .. }));
+    }
+
+    #[test]
+    fn compares_the_signer_with_the_sender() {
+        let (store, secrets, _) = setup();
+        let keyring = Keyring::new(&store, &secrets);
+        let key = with_two_addresses("bob@example.org", "robert@example.org");
+        keyring.add_certificate(&key, Source::Import).unwrap();
+        let judge = |sender| keyring.judge(SignatureStatus::valid(&key), sender, &[]).unwrap();
+        let SignatureStatus::Valid { emails, .. } = judge(Some("Robert@example.org")) else { panic!() };
+        assert_eq!(emails[0], "robert@example.org", "the sender's address is named first");
+        assert!(matches!(judge(Some("carol@example.org")), SignatureStatus::OtherSigner { .. }));
+        assert!(matches!(judge(None), SignatureStatus::OtherSigner { .. }));
+        assert_eq!(keyring.judge(SignatureStatus::Bad, Some("bob@example.org"), &[]).unwrap(), SignatureStatus::Bad);
     }
 
     #[test]
@@ -554,7 +720,18 @@ mod tests {
         let bob = SmimeCertificate::parse_all(include_bytes!("testdata/bob.pem")).unwrap();
         let ca = SmimeCertificate::parse_all(include_bytes!("testdata/ca.pem")).unwrap();
         assert_eq!(keyring.missing_smime_certificates(["bob@example.org"]).unwrap(), ["bob@example.org"]);
-        keyring.learn_smime(&[bob[0].clone(), ca[0].clone()]).unwrap();
+        let signed = SignatureStatus::Valid { fingerprint: bob[0].fingerprint(), emails: bob[0].emails() };
+        let certificates = [bob[0].clone(), ca[0].clone()];
+        // Not from a stranger's certificate, nor from one sent by someone else.
+        let untrusted = SignatureStatus::Untrusted { fingerprint: bob[0].fingerprint(), emails: bob[0].emails() };
+        for (status, sender) in [(untrusted, "bob@example.org"), (signed.clone(), "mallory@example.org")] {
+            let judged = keyring.judge(status, Some(sender), &certificates).unwrap();
+            keyring.learn_smime(&judged, &certificates).unwrap();
+            assert!(keyring.smime_certificate_for("bob@example.org").unwrap().is_none(), "{judged:?}");
+        }
+        let judged = keyring.judge(signed.clone(), Some("Bob@Example.org"), &certificates).unwrap();
+        assert_eq!(judged, signed);
+        keyring.learn_smime(&judged, &certificates).unwrap();
         assert_eq!(keyring.smime_certificate_for("BOB@example.org").unwrap(), Some(bob[0].clone()));
         assert!(keyring.missing_smime_certificates(["bob@example.org"]).unwrap().is_empty());
         assert_eq!(keyring.smime_certificates().unwrap().len(), 2, "the CA from a message is not kept");

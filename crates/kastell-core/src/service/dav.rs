@@ -38,7 +38,12 @@ fn now() -> u64 {
 }
 
 /// Where to look for the DAV server: where the account's own DAV sign-in
-/// says, else the mail domain, then the IMAP host.
+/// says, else the server in the account's settings (typed in, or found by
+/// [`crate::discovery`] when the account was added), else the IMAP host.
+///
+/// Looking means signing in, so only servers that are meant to know the
+/// password are asked. The mail domain is not one of them: its web site is
+/// often run by someone else.
 fn starts(account: &Account, kind: Kind) -> Vec<Url> {
     if let Some(access) = &account.dav {
         let start = match kind {
@@ -61,13 +66,8 @@ fn starts(account: &Account, kind: Kind) -> Vec<Url> {
     if let Some(url) = typed {
         return vec![url.clone()];
     }
-    let mut hosts = vec![account.email.domain().to_owned()];
-    if let Some(servers) = account.imap_servers()
-        && !hosts.contains(&servers.imap.host)
-    {
-        hosts.push(servers.imap.host.clone());
-    }
-    hosts.iter().filter_map(|host| Url::parse(&format!("https://{host}/")).ok()).collect()
+    let host = account.imap_servers().map(|servers| &servers.imap.host);
+    host.and_then(|host| Url::parse(&format!("https://{host}/")).ok()).into_iter().collect()
 }
 
 /// A failed sign-in to calendars and contacts of their own is told apart
@@ -230,8 +230,6 @@ impl Kastell {
                     self.store().set_sync_state(account.id, key, Some(home.as_str()))?;
                     return Ok(Some(home));
                 }
-                // Another server on the mail domain may want a sign-in of
-                // its own: try the next place first.
                 Err(Error::Unauthorized) => refused = true,
                 Err(error) => tracing::debug!("no {kind:?} at {start}: {error}"),
             }
@@ -584,6 +582,28 @@ mod tests {
         assert!(of_resource("https://d/cal/a.ics", "https://d/cal/a.ics"));
         assert!(of_resource("https://d/cal/a.ics#1", "https://d/cal/a.ics"));
         assert!(!of_resource("https://d/cal/a.ics2", "https://d/cal/a.ics"));
+    }
+
+    #[test]
+    fn asks_only_servers_that_know_the_password() {
+        use crate::account::{AuthMethod, EmailAddress, Endpoint, ImapServers, Security, Server};
+        let endpoint = |host: &str, port| Endpoint { host: host.into(), port, security: Security::Tls };
+        let mut account = Account::new(
+            EmailAddress::parse("ada@company.example").unwrap(),
+            Server::Imap(ImapServers {
+                imap: endpoint("imap.provider.example", 993),
+                smtp: endpoint("smtp.provider.example", 465),
+            }),
+            AuthMethod::Password { username: "ada@company.example".into() },
+        );
+        for kind in [Kind::Calendars, Kind::Contacts] {
+            let starts = starts(&account, kind);
+            assert_eq!(starts.iter().map(Url::as_str).collect::<Vec<_>>(), ["https://imap.provider.example/"]);
+        }
+        let dav = Url::parse("https://dav.company.example/").unwrap();
+        account.extra.caldav = Some(dav.clone());
+        assert_eq!(starts(&account, Kind::Calendars), [dav]);
+        assert_eq!(starts(&account, Kind::Contacts).len(), 1);
     }
 
     mod google_sign_in {

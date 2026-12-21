@@ -910,7 +910,8 @@ fn opens_and_saves_attachments(cx: &mut TestAppContext) {
                 "receivedAt": jiff::Timestamp::now().to_string(),
                 "bodyStructure": {"type": "multipart/mixed", "subParts": [
                     {"type": "text/plain", "partId": "1"},
-                    {"type": "text/plain", "blobId": blob.blob_id, "name": "../rechnung.txt", "disposition": "attachment"}
+                    {"type": "text/plain", "blobId": blob.blob_id, "name": "../rechnung.txt", "disposition": "attachment"},
+                    {"type": "text/plain", "blobId": blob.blob_id, "name": "rechnung.exe", "disposition": "attachment"}
                 ]},
                 "bodyValues": {"1": {"value": "Siehe Anhang"}}
             }}});
@@ -953,6 +954,33 @@ fn opens_and_saves_attachments(cx: &mut TestAppContext) {
     assert!(opened.starts_with(std::env::temp_dir().join("kastell-attachments")), "{opened:?}");
     assert_eq!(opened.file_name().unwrap(), "_rechnung.txt", "no way out of the folder");
     assert_eq!(std::fs::read(&opened).unwrap(), content);
+
+    // A file that could be a program only opens after a warning.
+    let risky = |cx: &mut TestAppContext| cx.update(|cx| mail_view(&main, cx).read(cx).risky_attachment(0));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("attachment-open-0-1", cx);
+        window.render_frame(cx);
+        let warning = window.find("attachment-risky-0").label().unwrap().to_owned();
+        assert!(warning.starts_with("„rechnung.exe“ ist eine Datei vom Typ „.exe“."), "{warning}");
+        window.click("attachment-risky-cancel-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("attachment-risky-0").is_none());
+    })
+    .unwrap();
+    assert_eq!(risky(cx), None);
+    let last = cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment().map(std::path::Path::to_owned));
+    assert_eq!(last.as_ref(), Some(&opened), "nothing was opened");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("attachment-open-0-1", cx);
+        window.render_frame(cx);
+        window.click("attachment-risky-open-0", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment().is_some_and(|p| p.ends_with("rechnung.exe")))
+    });
+    assert_eq!(risky(cx), None);
 
     let target = std::env::temp_dir().join(format!("kastell-saved-{tag}.txt"));
     let path = target.clone();

@@ -173,6 +173,10 @@ impl SecretKey {
     /// Creates a new key for `name <email>`, locked with `passphrase`.
     pub fn generate(name: &str, email: &str, passphrase: &str) -> Result<Self> {
         let user_id = if name.trim().is_empty() { format!("<{email}>") } else { format!("{name} <{email}>") };
+        Self::generate_with(user_id, Vec::new(), passphrase)
+    }
+
+    fn generate_with(user_id: String, more_user_ids: Vec<String>, passphrase: &str) -> Result<Self> {
         let encryption = SubkeyParamsBuilder::default()
             .key_type(KeyType::ECDH(ECCCurve::Curve25519Legacy))
             .can_sign(false)
@@ -187,6 +191,7 @@ impl SecretKey {
             .can_sign(true)
             .can_encrypt(EncryptionCaps::None)
             .primary_user_id(user_id)
+            .user_ids(more_user_ids)
             // Without preferences, GnuPG falls back to SHA-1 for signatures.
             .preferred_symmetric_algorithms(
                 [SymmetricKeyAlgorithm::AES256, SymmetricKeyAlgorithm::AES192, SymmetricKeyAlgorithm::AES128]
@@ -207,6 +212,12 @@ impl SecretKey {
             .map_err(crypto_error)?;
         let key = params.generate(thread_rng()).map_err(crypto_error)?;
         Ok(Self(key))
+    }
+
+    /// A key that names two addresses.
+    #[cfg(test)]
+    pub(crate) fn generate_for_two(first: &str, second: &str, passphrase: &str) -> Result<Self> {
+        Self::generate_with(format!("<{first}>"), vec![format!("<{second}>")], passphrase)
     }
 
     /// Reads an armored or binary secret key, for example one exported

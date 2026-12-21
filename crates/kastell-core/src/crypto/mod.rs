@@ -33,6 +33,14 @@ pub enum SignatureStatus {
     Unsigned,
     /// The signature is valid and was made by this key.
     Valid { fingerprint: String, emails: Vec<String> },
+    /// The signature is valid, but the key only came along with mail
+    /// (Autocrypt): nobody checked that it belongs to the sender.
+    Unverified { fingerprint: String, emails: Vec<String> },
+    /// Like `Unverified`, and another key is already known for the sender.
+    ChangedKey { fingerprint: String, emails: Vec<String> },
+    /// The signature is valid, but it was made by someone other than the
+    /// sender the message names.
+    OtherSigner { fingerprint: String, emails: Vec<String> },
     /// The signature is valid, but the S/MIME certificate does not lead to
     /// a trusted authority (or has expired, or is not meant for email).
     Untrusted { fingerprint: String, emails: Vec<String> },
@@ -47,7 +55,8 @@ impl SignatureStatus {
         Self::Valid { fingerprint: certificate.fingerprint(), emails: certificate.emails() }
     }
 
-    /// Whether the message is signed by one of these addresses.
+    /// Whether the signature is valid and the key belongs to this address.
+    /// That alone does not say whether the key can be trusted.
     pub fn signed_by(&self, email: &str) -> bool {
         let email = email.to_lowercase();
         matches!(self, Self::Valid { emails, .. } if emails.contains(&email))

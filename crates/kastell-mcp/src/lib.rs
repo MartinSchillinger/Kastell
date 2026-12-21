@@ -1099,6 +1099,15 @@ fn signature(status: &kastell_core::crypto::SignatureStatus) -> Option<String> {
     match status {
         SignatureStatus::Unsigned => None,
         SignatureStatus::Valid { emails: e, .. } => Some(format!("valid{}", emails(e))),
+        SignatureStatus::Unverified { emails: e, .. } => {
+            Some(format!("valid, but nobody checked that the key belongs to the sender{}", emails(e)))
+        }
+        SignatureStatus::ChangedKey { emails: e, .. } => {
+            Some(format!("made with a different key than the one known for the sender{}", emails(e)))
+        }
+        SignatureStatus::OtherSigner { emails: e, .. } => {
+            Some(format!("made by someone other than the sender{}", emails(e)))
+        }
         SignatureStatus::Untrusted { emails: e, .. } => Some(format!("untrusted{}", emails(e))),
         SignatureStatus::UnknownKey { .. } => Some("unknown key".into()),
         SignatureStatus::Bad => Some("bad".into()),

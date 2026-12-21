@@ -167,6 +167,27 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account_id, id)
     );
 ",
+    // For which addresses a key counts, and who said so. A key can name any
+    // address in its user ids, so what they say is not enough. Keys that
+    // came along with mail or from a directory and name several addresses
+    // are linked again the next time they are seen. S/MIME certificates
+    // from messages were stored without checking them, and are learned
+    // again from the next signed message.
+    "
+    CREATE TABLE openpgp_key_addresses (
+        fingerprint TEXT NOT NULL REFERENCES openpgp_certificates(fingerprint) ON DELETE CASCADE,
+        email       TEXT NOT NULL,
+        source      TEXT NOT NULL,
+        added       INTEGER NOT NULL,
+        PRIMARY KEY (fingerprint, email)
+    );
+    CREATE INDEX openpgp_key_addresses_by_email ON openpgp_key_addresses (email);
+    INSERT OR IGNORE INTO openpgp_key_addresses (fingerprint, email, source, added)
+        SELECT c.fingerprint, address.value, c.source, c.updated
+        FROM openpgp_certificates c, json_each(c.emails) address
+        WHERE c.source IN ('own', 'import', 'contact') OR json_array_length(c.emails) = 1;
+    DELETE FROM smime_certificates WHERE source = 'message';
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -1113,6 +1134,17 @@ pub struct StoredCertificate {
     pub source: String,
 }
 
+/// An address a certificate counts for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeyAddress {
+    pub fingerprint: String,
+    /// Lower case.
+    pub email: String,
+    /// Who says that the key belongs to the address, like
+    /// [`StoredCertificate::source`].
+    pub source: String,
+}
+
 fn now_secs() -> i64 {
     jiff::Timestamp::now().as_second()
 }
@@ -1191,10 +1223,27 @@ impl Store {
         self.certificates_where("", "")
     }
 
-    /// The certificates for an address, most recently updated first.
-    pub fn certificates_for(&self, email: &str) -> Result<Vec<StoredCertificate>> {
-        let quoted = serde_json::to_string(&email.to_lowercase())?;
-        self.certificates_where("WHERE instr(emails, ?1) > 0", &quoted)
+    /// Lets a certificate count for an address, as the last one added.
+    pub fn save_key_address(&self, address: &KeyAddress) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO openpgp_key_addresses (fingerprint, email, source, added) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(fingerprint, email) DO UPDATE SET source = excluded.source,
+                 added = excluded.added",
+            params![address.fingerprint, address.email.to_lowercase(), address.source, now_secs()],
+        )?;
+        Ok(())
+    }
+
+    /// The certificates that count for an address, in the order they were
+    /// added.
+    pub fn key_addresses(&self, email: &str) -> Result<Vec<KeyAddress>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT fingerprint, email, source FROM openpgp_key_addresses WHERE email = ?1 ORDER BY added, rowid",
+        )?;
+        let rows = stmt.query_map([email.to_lowercase()], |row| {
+            Ok(KeyAddress { fingerprint: row.get(0)?, email: row.get(1)?, source: row.get(2)? })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn certificate(&self, fingerprint: &str) -> Result<Option<StoredCertificate>> {
@@ -1761,13 +1810,51 @@ mod tests {
                 .conn
                 .execute_batch(
                     "DROP TRIGGER emails_search_delete; DROP TABLE email_search; DROP TABLE local_identities;
-                     DROP TABLE files;",
+                     DROP TABLE files; DROP TABLE openpgp_key_addresses;",
                 )
                 .unwrap();
             store.conn.pragma_update(None, "user_version", 10).unwrap();
         }
         let store = Store::open(&path).unwrap();
         assert_eq!(found(&store, "erklärung", None), ["1"]);
+    }
+
+    #[test]
+    fn links_known_keys_to_addresses_when_upgrading() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kastell.db");
+        {
+            let store = Store::open(&path).unwrap();
+            let key = |fingerprint: &str, source: &str, emails: &[&str]| StoredCertificate {
+                fingerprint: fingerprint.into(),
+                armored: String::new(),
+                emails: emails.iter().map(|e| (*e).to_owned()).collect(),
+                source: source.into(),
+            };
+            store.save_certificate(&key("A", "import", &["a@example.org", "b@example.org"])).unwrap();
+            store.save_certificate(&key("B", "autocrypt", &["b@example.org"])).unwrap();
+            store.save_certificate(&key("C", "autocrypt", &["b@example.org", "c@example.org"])).unwrap();
+            for (fingerprint, source) in [("S", "import"), ("T", "message")] {
+                let (fingerprint, source) = (fingerprint.to_owned(), source.to_owned());
+                let certificate =
+                    StoredSmimeCertificate { fingerprint, pem: String::new(), emails: vec![], source, trusted: false };
+                store.save_smime_certificate(&certificate).unwrap();
+            }
+            store.conn.execute_batch("DROP TABLE openpgp_key_addresses;").unwrap();
+            store.conn.pragma_update(None, "user_version", 13).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        let known = |email: &str| -> Vec<(String, String)> {
+            store.key_addresses(email).unwrap().into_iter().map(|a| (a.fingerprint, a.source)).collect()
+        };
+        assert_eq!(known("A@example.org"), [("A".into(), "import".into())]);
+        assert_eq!(known("b@example.org"), [("A".into(), "import".into()), ("B".into(), "autocrypt".into())]);
+        assert!(known("c@example.org").is_empty(), "it only says so itself");
+        assert_eq!(store.certificates().unwrap().len(), 3);
+        let smime: Vec<_> = store.smime_certificates().unwrap().into_iter().map(|c| c.fingerprint).collect();
+        assert_eq!(smime, ["S"]);
+        store.delete_certificate("A").unwrap();
+        assert!(store.key_addresses("a@example.org").unwrap().is_empty());
     }
 
     #[test]

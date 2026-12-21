@@ -7,10 +7,11 @@
 //! message is opened.
 
 use std::collections::HashMap;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use base64::Engine as _;
+use url::Url;
 
 use crate::model::{BodyPart, Email};
 
@@ -24,17 +25,55 @@ pub enum RemoteImages {
     Allow,
 }
 
-/// Sanitised HTML and how many remote images were removed.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// Sanitised HTML and what happened to its remote images.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SafeHtml {
     pub html: String,
+    /// How many remote images were removed.
     pub blocked_images: usize,
+    /// The remote images that may load, as they stand in `html`.
+    pub remote_images: Vec<Url>,
 }
 
-/// True for URLs that load something from the network.
-pub fn is_remote(url: &str) -> bool {
-    let lower = url.trim().to_ascii_lowercase();
-    lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("//")
+/// Where an image of a message comes from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ImageSource {
+    /// Another part of the message, by its [`content_id`].
+    Inline(String),
+    /// Written out in the URL itself (`data:image/`).
+    Data,
+    /// On the internet.
+    Remote(Url),
+    /// Anything else, such as a path on this computer. Never shown.
+    Other,
+}
+
+/// Sorts an image URL by what it is, not by how it is spelled: whatever is
+/// not known to be embedded in the message counts as remote or is dropped.
+fn image_source(source: &str) -> ImageSource {
+    let source = source.trim();
+    let lower = source.to_ascii_lowercase();
+    if lower.starts_with("cid:") {
+        return ImageSource::Inline(content_id(source));
+    }
+    if lower.starts_with("data:image/") {
+        return ImageSource::Data;
+    }
+    // `//host/path` and its variants with backslashes, as browsers read them.
+    let starts_with_host = source.chars().take(2).filter(|c| matches!(c, '/' | '\\')).count() == 2;
+    let parsed = if starts_with_host { Url::parse(&format!("https:{source}")) } else { Url::parse(source) };
+    match parsed {
+        Ok(url) if matches!(url.scheme(), "http" | "https") => ImageSource::Remote(url),
+        _ => ImageSource::Other,
+    }
+}
+
+/// The address behind a link in a message, if it is one Kastell opens: web
+/// pages, email addresses and phone numbers. Anything else, above all paths
+/// to files on this computer or in the network, could start a program.
+pub fn safe_link(link: &str) -> Option<Url> {
+    let url = Url::parse(link.trim()).ok()?;
+    matches!(url.scheme(), "http" | "https" | "mailto" | "tel").then_some(url)
 }
 
 /// The embedded images of a message as `data:` URLs, by [`content_id`].
@@ -92,31 +131,37 @@ pub fn sanitize_with(html: &str, remote_images: RemoteImages, inline: &InlineIma
     let inline = inline.clone();
     let blocked = Arc::new(AtomicUsize::new(0));
     let counter = blocked.clone();
+    let allowed = Arc::new(Mutex::new(Vec::new()));
+    let loads = allowed.clone();
     let mut builder = ammonia::Builder::default();
     builder
         .add_url_schemes(["cid", "data"])
         .link_rel(Some("noopener noreferrer"))
         .add_tag_attributes("img", ["src", "alt", "width", "height", "title"])
-        .attribute_filter(move |element, attribute, value| {
-            if element == "img" && attribute == "src" {
-                if remote_images == RemoteImages::Block && is_remote(value) {
+        .attribute_filter(move |element, attribute, value| match (element, attribute) {
+            ("img", "src") => match image_source(value) {
+                ImageSource::Remote(_) if remote_images == RemoteImages::Block => {
                     counter.fetch_add(1, Ordering::Relaxed);
-                    return None;
+                    None
                 }
-                let lower = value.trim().to_ascii_lowercase();
-                if lower.starts_with("cid:")
-                    && let Some(url) = inline.get(&content_id(value))
-                {
-                    return Some(url.clone().into());
+                ImageSource::Remote(url) => {
+                    let source = url.to_string();
+                    loads.lock().unwrap_or_else(PoisonError::into_inner).push(url);
+                    Some(source.into())
                 }
-                if lower.starts_with("data:") && !lower.starts_with("data:image/") {
-                    return None;
-                }
-            }
-            Some(value.into())
+                ImageSource::Inline(id) => match inline.get(&id) {
+                    Some(url) => Some(url.clone().into()),
+                    None => Some(value.into()),
+                },
+                ImageSource::Data => Some(value.into()),
+                ImageSource::Other => None,
+            },
+            (_, "href") if safe_link(value).is_none() => None,
+            _ => Some(value.into()),
         });
     let html = layout::flatten(&builder.clean(html).to_string());
-    SafeHtml { html, blocked_images: blocked.load(Ordering::Relaxed) }
+    let remote_images = std::mem::take(&mut *allowed.lock().unwrap_or_else(PoisonError::into_inner));
+    SafeHtml { html, blocked_images: blocked.load(Ordering::Relaxed), remote_images }
 }
 
 /// Readable plain text of an HTML message, for assistants and quoting.
@@ -277,11 +322,70 @@ mod tests {
     }
 
     #[test]
-    fn recognises_remote_urls() {
-        assert!(is_remote(" https://a"));
-        assert!(is_remote("//a"));
-        assert!(!is_remote("cid:x"));
-        assert!(!is_remote("data:image/png;base64,"));
+    fn sorts_images_by_where_they_come_from() {
+        let host = |source: &str| match image_source(source) {
+            ImageSource::Remote(url) => url.host_str().map(str::to_owned),
+            _ => None,
+        };
+        for remote in [
+            " https://a.example",
+            "//a.example/x.png",
+            "http:a.example",
+            "HTTPS:a.example/x.png",
+            "http:/a.example",
+            "http:\\\\a.example\\x.png",
+            "\\\\a.example\\x.png",
+            "/\\a.example/x.png",
+            "ht\ntp://a.example",
+        ] {
+            assert_eq!(host(remote).as_deref(), Some("a.example"), "{remote:?}");
+        }
+        assert_eq!(image_source(" CID:X"), ImageSource::Inline("x".into()));
+        assert_eq!(image_source("data:image/png;base64,"), ImageSource::Data);
+        for other in ["", "x.png", "/etc/passwd", "C:\\x.png", "file:///x.png", "ftp://a/x.png", "data:text/html,x"] {
+            assert_eq!(image_source(other), ImageSource::Other, "{other:?}");
+        }
+    }
+
+    #[test]
+    fn blocks_remote_images_however_they_are_spelled() {
+        let html = r#"<img src="http:t1.example"><img src="https:t2.example/p.gif"><img src="\\t3.example\p.gif">
+            <img src="ht&#10;tp://t4.example/p.gif"><img src="p.gif"><img src="/t5.example/p.gif">"#;
+        let safe = sanitize(html, RemoteImages::Block);
+        assert_eq!(safe.blocked_images, 4, "{}", safe.html);
+        assert!(!safe.html.contains("src="), "{}", safe.html);
+        assert!(safe.remote_images.is_empty());
+
+        let allowed = sanitize(html, RemoteImages::Allow);
+        assert!(allowed.html.contains(r#"src="http://t1.example/""#), "{}", allowed.html);
+        let hosts: Vec<_> = allowed.remote_images.iter().filter_map(Url::host_str).collect();
+        assert_eq!(hosts, ["t1.example", "t2.example", "t3.example", "t4.example"]);
+    }
+
+    #[test]
+    fn links_only_lead_to_pages_addresses_and_numbers() {
+        for good in ["https://a.example/x?y#z", "HTTP://a.example", "mailto:a@b.example", "tel:+49123"] {
+            assert!(safe_link(good).is_some(), "{good}");
+            assert!(sanitize(&format!("<a href=\"{good}\">x</a>"), RemoteImages::Block).html.contains("href="));
+        }
+        for bad in [
+            "\\\\evil.example\\share\\invoice.exe",
+            "//evil.example/share/invoice.exe",
+            "/usr/bin/xcalc",
+            "invoice.exe",
+            "C:\\Windows\\system32\\calc.exe",
+            "file://evil.example/share/invoice.exe",
+            "data:text/html,x",
+            "cid:x",
+            "ssh://-x",
+            "search-ms:query=x",
+            "ms-word:ofe|u|https://evil.example/x.docm",
+            "javascript:alert(1)",
+        ] {
+            assert!(safe_link(bad).is_none(), "{bad}");
+            let safe = sanitize(&format!("<a href=\"{bad}\">x</a>"), RemoteImages::Block);
+            assert!(!safe.html.contains("href="), "{bad}: {}", safe.html);
+        }
     }
 
     #[test]
