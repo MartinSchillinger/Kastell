@@ -698,6 +698,9 @@ tray-unread = Kastell – ungelesen: { $count }
 
 attachment-open = Öffnen
 attachment-save = Speichern unter …
+attachment-risky = „{ $name }“ ist eine Datei vom Typ „.{ $type }“. Sie kann ein Programm starten und deinem Computer schaden. Öffne sie nur, wenn du sie erwartet hast und dem Absender vertraust.
+attachment-risky-open = Trotzdem öffnen
+attachment-risky-cancel = Nicht öffnen
 
 selection-count = { $count ->
     [one] 1 Unterhaltung ausgewählt
@@ -757,6 +760,12 @@ crypto-encrypted-signed = Verschlüsselt und signiert von { $signer }
 crypto-signed = Signiert von { $signer }
 crypto-encrypted-unknown-signer = Verschlüsselt. Signiert mit einem unbekannten Schlüssel ({ $signer })
 crypto-unknown-signer = Signiert mit einem unbekannten Schlüssel ({ $signer })
+crypto-unverified-signer = Signiert von { $signer }. Der Schlüssel kam per E-Mail und ist nicht überprüft
+crypto-encrypted-unverified-signer = Verschlüsselt. Signiert von { $signer }. Der Schlüssel kam per E-Mail und ist nicht überprüft
+crypto-changed-key = Signiert mit einem anderen Schlüssel als dem, den Kastell von { $signer } kennt. Frag im Zweifel nach. Ist der neue Schlüssel echt, entferne den alten in den Einstellungen unter „Verschlüsselung“.
+crypto-encrypted-changed-key = Verschlüsselt. Signiert mit einem anderen Schlüssel als dem, den Kastell von { $signer } kennt. Frag im Zweifel nach. Ist der neue Schlüssel echt, entferne den alten in den Einstellungen unter „Verschlüsselung“.
+crypto-other-signer = Achtung: Signiert von { $signer }, nicht vom angezeigten Absender
+crypto-encrypted-other-signer = Verschlüsselt. Achtung: Signiert von { $signer }, nicht vom angezeigten Absender
 crypto-untrusted-signer = Signiert von { $signer }, aber das Zertifikat ist nicht vertrauenswürdig (unbekannte Stelle, abgelaufen oder nicht für E-Mail)
 crypto-encrypted-untrusted-signer = Verschlüsselt. Signiert von { $signer }, aber das Zertifikat ist nicht vertrauenswürdig
 crypto-bad-signature = Die Signatur ist ungültig. Die Nachricht wurde womöglich verändert.

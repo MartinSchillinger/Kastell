@@ -42,6 +42,14 @@ impl MessageView {
             Body::Preview(_) => 0,
         }
     }
+
+    /// The remote images that may load.
+    pub fn remote_images(&self) -> &[url::Url] {
+        match &self.body {
+            Body::Html(html) => &html.remote_images,
+            Body::Preview(_) => &[],
+        }
+    }
 }
 
 pub fn message_view(email: &Email, remote_images: RemoteImages) -> MessageView {
@@ -52,7 +60,7 @@ pub fn message_view(email: &Email, remote_images: RemoteImages) -> MessageView {
 pub fn message_view_with(email: &Email, remote_images: RemoteImages, inline: &InlineImages) -> MessageView {
     let body = match (email.html(), email.text()) {
         (Some(html), _) => Body::Html(sanitize_with(&html, remote_images, inline)),
-        (None, Some(text)) => Body::Html(SafeHtml { html: text_to_html(&text), blocked_images: 0 }),
+        (None, Some(text)) => Body::Html(SafeHtml { html: text_to_html(&text), ..SafeHtml::default() }),
         (None, None) => Body::Preview(email.preview.clone()),
     };
     MessageView {
@@ -66,7 +74,7 @@ pub fn message_view_with(email: &Email, remote_images: RemoteImages, inline: &In
             .attachments
             .iter()
             .map(|a| AttachmentView {
-                name: a.name.clone().unwrap_or_else(|| a.media_type.clone()),
+                name: crate::incoming::without_hidden(a.name.as_deref().unwrap_or(&a.media_type)),
                 media_type: a.media_type.clone(),
                 size: a.size,
             })
@@ -139,15 +147,26 @@ pub fn with_opened(email: &Email, opened: &Opened) -> Email {
 /// The Fluent key and arguments that describe how a message is protected.
 pub fn protection_text(opened: &Opened) -> (&'static str, String) {
     let detail = match &opened.signature {
-        SignatureStatus::Valid { emails, fingerprint } | SignatureStatus::Untrusted { emails, fingerprint } => {
+        SignatureStatus::Valid { emails, fingerprint }
+        | SignatureStatus::Unverified { emails, fingerprint }
+        | SignatureStatus::ChangedKey { emails, fingerprint }
+        | SignatureStatus::Untrusted { emails, fingerprint } => {
             emails.first().cloned().unwrap_or_else(|| format_fingerprint(fingerprint))
         }
+        SignatureStatus::OtherSigner { emails, fingerprint } if emails.is_empty() => format_fingerprint(fingerprint),
+        SignatureStatus::OtherSigner { emails, .. } => emails.join(", "),
         SignatureStatus::UnknownKey { issuer } => issuer.as_deref().map(format_fingerprint).unwrap_or_default(),
         SignatureStatus::Unsigned | SignatureStatus::Bad => String::new(),
     };
     let key = match (&opened.signature, opened.encrypted) {
         (SignatureStatus::Valid { .. }, true) => "crypto-encrypted-signed",
         (SignatureStatus::Valid { .. }, false) => "crypto-signed",
+        (SignatureStatus::Unverified { .. }, true) => "crypto-encrypted-unverified-signer",
+        (SignatureStatus::Unverified { .. }, false) => "crypto-unverified-signer",
+        (SignatureStatus::ChangedKey { .. }, true) => "crypto-encrypted-changed-key",
+        (SignatureStatus::ChangedKey { .. }, false) => "crypto-changed-key",
+        (SignatureStatus::OtherSigner { .. }, true) => "crypto-encrypted-other-signer",
+        (SignatureStatus::OtherSigner { .. }, false) => "crypto-other-signer",
         (SignatureStatus::Untrusted { .. }, true) => "crypto-encrypted-untrusted-signer",
         (SignatureStatus::Untrusted { .. }, false) => "crypto-untrusted-signer",
         (SignatureStatus::UnknownKey { .. }, true) => "crypto-encrypted-unknown-signer",
@@ -300,6 +319,16 @@ mod tests {
             ("crypto-untrusted-signer", "b@example.org".into())
         );
         assert_eq!(protection_text(&opened(true, untrusted)).0, "crypto-encrypted-untrusted-signer");
+        let (fingerprint, emails) = ("ABCD".to_owned(), vec!["b@example.org".to_owned(), "c@example.org".to_owned()]);
+        let unverified = SignatureStatus::Unverified { fingerprint: fingerprint.clone(), emails: emails.clone() };
+        assert_eq!(protection_text(&opened(false, unverified)), ("crypto-unverified-signer", "b@example.org".into()));
+        let changed = SignatureStatus::ChangedKey { fingerprint: fingerprint.clone(), emails: emails.clone() };
+        assert_eq!(protection_text(&opened(true, changed)).0, "crypto-encrypted-changed-key");
+        let other = SignatureStatus::OtherSigner { fingerprint, emails };
+        assert_eq!(
+            protection_text(&opened(false, other)),
+            ("crypto-other-signer", "b@example.org, c@example.org".into())
+        );
         let unknown = SignatureStatus::UnknownKey { issuer: Some("ABCD1234EF".into()) };
         assert_eq!(protection_text(&opened(false, unknown)), ("crypto-unknown-signer", "ABCD 1234 EF".into()));
         assert_eq!(protection_text(&opened(true, SignatureStatus::Bad)).0, "crypto-bad-signature");

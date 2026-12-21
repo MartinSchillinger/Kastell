@@ -698,6 +698,9 @@ tray-unread = Kastell – unread: { $count }
 
 attachment-open = Open
 attachment-save = Save as …
+attachment-risky = “{ $name }” is a “.{ $type }” file. It can start a program and harm your computer. Only open it if you expected it and trust the sender.
+attachment-risky-open = Open anyway
+attachment-risky-cancel = Don’t open
 
 selection-count = { $count ->
     [one] 1 conversation selected
@@ -757,6 +760,12 @@ crypto-encrypted-signed = Encrypted and signed by { $signer }
 crypto-signed = Signed by { $signer }
 crypto-encrypted-unknown-signer = Encrypted. Signed with an unknown key ({ $signer })
 crypto-unknown-signer = Signed with an unknown key ({ $signer })
+crypto-unverified-signer = Signed by { $signer }. The key came by email and is not verified
+crypto-encrypted-unverified-signer = Encrypted. Signed by { $signer }. The key came by email and is not verified
+crypto-changed-key = Signed with a different key than the one Kastell knows for { $signer }. If in doubt, ask them. If the new key is genuine, remove the old one in the settings under “Encryption”.
+crypto-encrypted-changed-key = Encrypted. Signed with a different key than the one Kastell knows for { $signer }. If in doubt, ask them. If the new key is genuine, remove the old one in the settings under “Encryption”.
+crypto-other-signer = Caution: signed by { $signer }, not by the sender shown
+crypto-encrypted-other-signer = Encrypted. Caution: signed by { $signer }, not by the sender shown
 crypto-untrusted-signer = Signed by { $signer }, but the certificate is not trusted (unknown authority, expired or not for email)
 crypto-encrypted-untrusted-signer = Encrypted. Signed by { $signer }, but the certificate is not trusted
 crypto-bad-signature = The signature is invalid. The message may have been changed.

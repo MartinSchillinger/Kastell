@@ -152,6 +152,7 @@ mod tests {
         ("size", "4 MB"),
         ("sender", "Ada"),
         ("target", "bea@example.com"),
+        ("type", "exe"),
     ];
 
     #[test]

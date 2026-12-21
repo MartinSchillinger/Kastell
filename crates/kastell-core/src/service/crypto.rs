@@ -7,19 +7,23 @@ impl Kastell {
     /// Remembers the keys senders announce in their Autocrypt headers.
     /// Failures only mean a key is not learned.
     pub(super) fn learn_autocrypt(&self, emails: &[Email]) {
-        for certificate in emails.iter().filter_map(crate::crypto::autocrypt::announced) {
-            if let Err(error) = self.keyring(|keyring| keyring.learn(&certificate, KeySource::Autocrypt)) {
+        for email in emails {
+            let Some(certificate) = crate::crypto::autocrypt::announced(email) else { continue };
+            let sender: Vec<String> = email.sender().map(|sender| sender.email.clone()).into_iter().collect();
+            if let Err(error) = self.keyring(|keyring| keyring.learn(&certificate, KeySource::Autocrypt, &sender)) {
                 tracing::warn!(%error, "could not store an Autocrypt key");
             }
         }
     }
 
-    /// Remembers the OpenPGP keys stored in contact cards.
+    /// Remembers the OpenPGP keys stored in contact cards, for the
+    /// addresses on the card (or in the key, if the card has none).
     pub(super) fn learn_contact_keys(&self, contacts: &[Contact]) {
-        for data in contacts.iter().flat_map(Contact::crypto_keys) {
-            let Ok(certificates) = Certificate::parse_all(&data) else { continue };
-            for certificate in certificates {
-                if let Err(error) = self.keyring(|keyring| keyring.learn(&certificate, KeySource::Contact)) {
+        for contact in contacts {
+            let on_card: Vec<String> = contact.emails().into_iter().map(|email| email.address).collect();
+            for certificate in contact.crypto_keys().iter().flat_map(|data| Certificate::parse_all(data)).flatten() {
+                let emails = if on_card.is_empty() { certificate.emails() } else { on_card.clone() };
+                if let Err(error) = self.keyring(|keyring| keyring.learn(&certificate, KeySource::Contact, &emails)) {
                     tracing::warn!(%error, "could not store a contact's key");
                 }
             }
@@ -32,7 +36,7 @@ impl Kastell {
         let mut found = Vec::new();
         for email in emails {
             if let Some(certificate) = crate::crypto::wkd::lookup(&self.http, email).await? {
-                self.keyring(|keyring| keyring.learn(&certificate, KeySource::Wkd))?;
+                self.keyring(|keyring| keyring.learn(&certificate, KeySource::Wkd, std::slice::from_ref(email)))?;
                 found.push(email.clone());
             }
         }
@@ -199,7 +203,8 @@ impl Kastell {
     }
 
     /// Opens a signed or encrypted email: decrypts it with the account's
-    /// keys and checks its signature. `None` if the email is not protected.
+    /// keys and checks its signature, also against the sender. `None` if the
+    /// email is not protected.
     /// The result is not cached, so decrypted content never reaches the disk.
     pub async fn open_protected(&self, account: &Account, email: &Email) -> Result<Option<Opened>> {
         if !crate::crypto::looks_protected(email) {
@@ -216,14 +221,14 @@ impl Kastell {
             let trusted = keyring.trusted_cas()?;
             let trusted: Vec<_> = trusted.iter().collect();
             let keys = pgp_mime::Keys { pgp: &pgp, known: &known, smime: &smime, trusted: &trusted };
-            let opened = pgp_mime::open_with(&raw, &keys)?;
+            let Some(mut opened) = pgp_mime::open_with(&raw, &keys)? else { return Ok(None) };
+            let sender = email.sender().map(|sender| sender.email.as_str());
+            opened.signature = keyring.judge(opened.signature, sender, &opened.certificates)?;
             // A signed S/MIME message brings the sender's certificate.
-            if let Some(opened) = &opened
-                && let Err(error) = keyring.learn_smime(&opened.certificates)
-            {
-                tracing::warn!(%error, "could not store S/MIME certificates");
+            if let Err(error) = keyring.learn_smime(&opened.signature, &opened.certificates) {
+                tracing::warn!(%error, "could not store an S/MIME certificate");
             }
-            Ok(opened)
+            Ok(Some(opened))
         })
     }
 }

@@ -227,6 +227,7 @@ async fn sends_and_reads_signed_and_encrypted_mail() {
     let opened = kastell.open_protected(&account, &received).await.unwrap().expect("a signed message");
     assert!(!opened.encrypted);
     assert!(opened.signature.signed_by(&server.email), "{:?}", opened.signature);
+    let signed = received;
     assert!(opened.text.unwrap().starts_with("Hallo!"));
     assert_eq!(opened.attachments[0].name, "geheim.txt");
     assert_eq!(opened.attachments[0].data, b"Anhang-Inhalt");
@@ -293,6 +294,19 @@ async fn sends_and_reads_signed_and_encrypted_mail() {
     let mut to_me = draft_to_self(&other, &other_account, &server, "x").await;
     to_me.encrypt = true;
     assert!(other.missing_certificates(&to_me).unwrap().is_empty(), "the learned key can be used");
+
+    // It checks the signature with it, but knows that nobody vouched for it.
+    let opened = other.open_protected(&other_account, &signed).await.unwrap().expect("a signed message");
+    assert!(
+        matches!(&opened.signature, kastell_core::crypto::SignatureStatus::Unverified { emails, .. } if emails[0] == server.email),
+        "{:?}",
+        opened.signature
+    );
+    // The same message under someone else's name is not signed by its sender.
+    let mut forged = signed;
+    forged.from = Some(vec![Address { name: None, email: "boss@kastell.test".into() }]);
+    let opened = kastell.open_protected(&account, &forged).await.unwrap().expect("a signed message");
+    assert!(matches!(opened.signature, kastell_core::crypto::SignatureStatus::OtherSigner { .. }));
 }
 
 #[tokio::test]

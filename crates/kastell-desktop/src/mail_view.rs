@@ -320,10 +320,11 @@ impl Render for DragPreview {
 }
 
 /// A file name for an attachment that cannot leave the folder it is saved
-/// in: no path separators, no control characters, never empty.
+/// in: no path separators, no control or invisible characters, never empty.
 pub fn safe_file_name(name: &str) -> String {
     let cleaned: String =
-        name.chars()
+        crate::incoming::without_hidden(name)
+            .chars()
             .map(|c| {
                 if c.is_control() || matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') {
                     '_'
@@ -435,6 +436,9 @@ pub struct MailView {
     /// The message chosen in the list when it shows every message on its own.
     selected_email: Option<String>,
     last_attachment: Option<std::path::PathBuf>,
+    /// The attachment that could start a program and is only opened after
+    /// another click: email id, attachment index.
+    risky_attachment: Option<(String, usize)>,
     /// The conversations chosen with Ctrl or Shift for an action on all of them.
     checked: Vec<String>,
     /// Where a Shift range starts.
@@ -499,6 +503,7 @@ impl MailView {
             view_menu_open: false,
             selected_email: None,
             last_attachment: None,
+            risky_attachment: None,
             files: false,
             checked: Vec::new(),
             anchor: None,
@@ -1295,6 +1300,7 @@ mod tests {
         assert_eq!(safe_file_name("C:\\x\\y.txt"), "C__x_y.txt");
         assert_eq!(safe_file_name(".."), "attachment");
         assert_eq!(safe_file_name(""), "attachment");
+        assert_eq!(safe_file_name("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
     }
 
     #[test]

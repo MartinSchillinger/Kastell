@@ -77,10 +77,12 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   device; they are locked with a password from the system keychain.
   Tested against GnuPG in both directions. Keys of others are found
   automatically: from Autocrypt headers (Kastell sends its own along), from
-  contact cards, and on request from the recipients' Web Key Directory.
+  contact cards, and on request from the recipients' Web Key Directory. The
+  reader says whether the signer is the sender and whether the key is
+  verified or only came along with mail.
 - S/MIME: import your certificate and key from a .p12 file, sign and
   encrypt with it, and read S/MIME mail. Certificates of others are learned
-  from signed mail or imported; signatures are checked against the public
+  from mail with a trusted signature of its sender or imported; signatures are checked against the public
   CAs and any CA you import. When an account has both OpenPGP and S/MIME,
   a switch in the editor picks one; replies follow the original. Tested
   against OpenSSL in both directions.

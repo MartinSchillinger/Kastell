@@ -1,0 +1,250 @@
+//! Care with what other people send: the links in their messages and the
+//! files they attach.
+
+use std::path::Path;
+
+use gpui_kit::component::ActiveTheme;
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::tooltip::Tooltip;
+use gpui_kit::{App, ParentElement, Styled, div, px};
+use kastell_core::html::safe_link;
+
+/// File types that run a program or change the system when opened, on any
+/// of the systems Kastell runs on, or that carry other files past the
+/// system's own warnings (disk images). Lower case.
+const PROGRAMS: &[&str] = &[
+    // Windows
+    "ade",
+    "adp",
+    "appinstaller",
+    "application",
+    "appref-ms",
+    "appx",
+    "appxbundle",
+    "bat",
+    "chm",
+    "cmd",
+    "com",
+    "cpl",
+    "diagcab",
+    "dll",
+    "exe",
+    "gadget",
+    "hlp",
+    "hta",
+    "inf",
+    "ins",
+    "isp",
+    "jar",
+    "jnlp",
+    "js",
+    "jse",
+    "library-ms",
+    "lnk",
+    "mde",
+    "msc",
+    "msi",
+    "msix",
+    "msixbundle",
+    "msp",
+    "mst",
+    "ocx",
+    "pif",
+    "ps1",
+    "ps1xml",
+    "ps2",
+    "psc1",
+    "psd1",
+    "psm1",
+    "rdp",
+    "reg",
+    "scf",
+    "scr",
+    "sct",
+    "search-ms",
+    "searchconnector-ms",
+    "settingcontent-ms",
+    "shb",
+    "shs",
+    "sys",
+    "theme",
+    "themepack",
+    "url",
+    "vb",
+    "vbe",
+    "vbs",
+    "vxd",
+    "website",
+    "ws",
+    "wsc",
+    "wsf",
+    "wsh",
+    "xbap",
+    // Office files with macros or add-ins
+    "docm",
+    "dotm",
+    "iqy",
+    "one",
+    "onepkg",
+    "potm",
+    "ppam",
+    "ppsm",
+    "pptm",
+    "sldm",
+    "slk",
+    "wll",
+    "xla",
+    "xlam",
+    "xll",
+    "xlsb",
+    "xlsm",
+    "xltm",
+    // Disk images
+    "dmg",
+    "img",
+    "iso",
+    "vhd",
+    "vhdx",
+    // macOS
+    "action",
+    "app",
+    "applescript",
+    "command",
+    "fileloc",
+    "inetloc",
+    "mobileconfig",
+    "mpkg",
+    "osx",
+    "pkg",
+    "scpt",
+    "scptd",
+    "terminal",
+    "tool",
+    "webloc",
+    "workflow",
+    // Linux and scripts everywhere
+    "appimage",
+    "bash",
+    "bin",
+    "csh",
+    "deb",
+    "desktop",
+    "elf",
+    "flatpak",
+    "flatpakref",
+    "ksh",
+    "out",
+    "php",
+    "pl",
+    "py",
+    "pyc",
+    "pyw",
+    "rb",
+    "rpm",
+    "run",
+    "sh",
+    "snap",
+    "zsh",
+];
+
+/// The file type of a name if opening it could start a program.
+pub fn program_type(name: &str) -> Option<String> {
+    // Windows ignores dots and spaces at the end.
+    let name = name.trim_end_matches(|c: char| c == '.' || c.is_whitespace());
+    let (_, extension) = name.rsplit_once('.')?;
+    let extension = extension.trim().to_lowercase();
+    PROGRAMS.contains(&extension.as_str()).then_some(extension)
+}
+
+/// Text without invisible characters that change the order or the look of
+/// the others: with them, `invoice_fdp.exe` can read `invoice_exe.pdf`.
+pub fn without_hidden(text: &str) -> String {
+    text.chars()
+        .filter(|c| {
+            !matches!(c,
+                '\u{061c}' | '\u{180e}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}'
+                | '\u{2060}'..='\u{206f}' | '\u{feff}')
+        })
+        .collect()
+}
+
+/// Notes on a file that it came from the internet, as browsers do, so that
+/// Windows (SmartScreen) and Office (Protected View) take care with it.
+/// Other systems, and drives that can't keep the note, do without.
+pub fn mark_from_internet(path: &Path) {
+    if cfg!(windows) {
+        let mut stream = path.as_os_str().to_owned();
+        stream.push(":Zone.Identifier");
+        if let Err(error) = std::fs::write(stream, "[ZoneTransfer]\r\nZoneId=3\r\n") {
+            tracing::warn!(%error, "could not mark a file as coming from the internet");
+        }
+    }
+}
+
+/// Lets a message's text show where its links lead and open only those
+/// that [`safe_link`] accepts.
+pub fn with_safe_links(text: TextView) -> TextView {
+    text.link_tooltip(|link, window, cx| {
+        let target = safe_link(link).map_or_else(|| link.to_string(), |url| url.to_string());
+        Tooltip::element(move |_, cx| {
+            div().max_w(px(480.)).text_xs().text_color(cx.theme().popover_foreground).child(shortened(&target))
+        })
+        .build(window, cx)
+    })
+    .on_link_click(|link, event, _, cx| {
+        if !event.is_right_click() {
+            open_link(link, cx);
+        }
+    })
+}
+
+/// Opens a link of a message with the system's app for it.
+pub fn open_link(link: &str, cx: &App) {
+    match safe_link(link) {
+        Some(url) => cx.open_url(url.as_str()),
+        None => tracing::warn!("a link of a message was not opened: it leads to no page or address"),
+    }
+}
+
+/// The start of a long link; the host, which matters most, comes first.
+fn shortened(link: &str) -> String {
+    const LONGEST: usize = 200;
+    match link.char_indices().nth(LONGEST) {
+        Some((end, _)) => format!("{}…", &link[..end]),
+        None => link.to_owned(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn knows_files_that_run_programs() {
+        for (name, expected) in [
+            ("invoice.exe", "exe"),
+            ("invoice.pdf.EXE", "exe"),
+            ("invoice.pdf      .lnk", "lnk"),
+            ("invoice.js. .", "js"),
+            ("Report.docm", "docm"),
+            ("start.desktop", "desktop"),
+        ] {
+            assert_eq!(program_type(name).as_deref(), Some(expected), "{name}");
+        }
+        for name in ["invoice.pdf", "photo.jpg", "letter.docx", "archive.zip", "exe", "", "notes.exe.txt"] {
+            assert_eq!(program_type(name), None, "{name}");
+        }
+    }
+
+    #[test]
+    fn names_show_their_real_type() {
+        assert_eq!(without_hidden("invoice\u{202e}fdp.exe"), "invoicefdp.exe");
+        assert_eq!(without_hidden("Grüße 👩‍🚀.pdf"), "Grüße 👩‍🚀.pdf");
+    }
+
+    #[test]
+    fn long_links_are_cut() {
+        assert_eq!(shortened("https://a.example/ü"), "https://a.example/ü");
+        assert_eq!(shortened(&"ü".repeat(300)).chars().count(), 201);
+    }
+}
