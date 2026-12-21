@@ -1638,11 +1638,16 @@ fn answers_a_meeting_invitation(cx: &mut TestAppContext) {
     let Some((state, account)) = stalwart_account() else { return };
     let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     let title = format!("Planung {tag}");
+    // A meeting tomorrow: a fixed date would put it in the past one day.
+    let start = jiff::Timestamp::now() + jiff::ToSpan::hours(24);
+    let ical = |at: jiff::Timestamp| at.strftime("%Y%m%dT%H%M%SZ").to_string();
     let ics = format!(
         "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Kastell test//EN\r\nMETHOD:REQUEST\r\nBEGIN:VEVENT\r\n\
-         UID:{tag}@example.org\r\nDTSTAMP:20261217T120000Z\r\nDTSTART:20261221T090000Z\r\nDTEND:20261221T100000Z\r\n\
+         UID:{tag}@example.org\r\nDTSTAMP:20261217T120000Z\r\nDTSTART:{}\r\nDTEND:{}\r\n\
          SUMMARY:{title}\r\nLOCATION:Raum 4\r\nORGANIZER;CN=Grace:mailto:grace@example.org\r\n\
          ATTENDEE;PARTSTAT=NEEDS-ACTION;RSVP=TRUE:mailto:{}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n",
+        ical(start),
+        ical(start + jiff::ToSpan::hours(1)),
         account.email
     );
     let core = state.core.clone();

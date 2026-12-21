@@ -467,12 +467,14 @@ async fn answers_invitations_after_confirmation() {
     let calendar = organizer.calendars().await.unwrap()[0].id.clone();
     let tag = tag();
     let title = format!("MCP Einladung {tag}");
+    // Stalwart sends no invitations for meetings that are already over.
+    let start = (jiff::ZonedDateTime::now().date() + jiff::ToSpan::days(30)).at(9, 0, 0, 0);
     let create = kastell_core::jmap::MethodCall(
         "CalendarEvent/set".into(),
         json!({ "accountId": organizer.calendars_account_id().unwrap(), "sendSchedulingMessages": true,
             "create": { "n": {
                 "@type": "Event", "uid": format!("{tag}@kastell.test"), "calendarIds": { calendar: true },
-                "title": title, "start": "2027-10-05T09:00:00", "timeZone": "Europe/Berlin", "duration": "PT1H",
+                "title": title, "start": start.to_string(), "timeZone": "Europe/Berlin", "duration": "PT1H",
                 "organizerCalendarAddress": format!("mailto:{peer}"),
                 "participants": {
                     "o": { "@type": "Participant", "name": "Bea", "calendarAddress": format!("mailto:{peer}"),
@@ -503,7 +505,7 @@ async fn answers_invitations_after_confirmation() {
     assert_eq!(invitation["can_answer"], true);
     assert!(invitation["organizer"].as_str().unwrap().contains(&peer), "{invitation}");
     let at = invitation["start"].as_str().unwrap().parse::<jiff::Timestamp>().unwrap();
-    assert_eq!(at, "2027-10-05T09:00:00+02:00".parse().unwrap());
+    assert_eq!(at, start.in_tz("Europe/Berlin").unwrap().timestamp());
 
     let user = answer_next(&core, true);
     session
