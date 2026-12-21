@@ -5718,7 +5718,7 @@ dependencies = [
 
 [[package]]
 name = "kastell-core"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "aes 0.8.4",
  "ammonia",
@@ -5775,7 +5775,7 @@ dependencies = [
 
 [[package]]
 name = "kastell-desktop"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -5808,7 +5808,7 @@ dependencies = [
 
 [[package]]
 name = "kastell-mcp"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "base64 0.23.1",
  "jiff 1.1.1",
