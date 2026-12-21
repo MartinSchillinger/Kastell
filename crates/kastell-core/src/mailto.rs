@@ -18,23 +18,10 @@ fn decode(text: &str) -> String {
     percent_decode_str(text).decode_utf8_lossy().into_owned()
 }
 
-/// "a@b.example, Ada <ada@example.org>" as addresses. Parts without an @
-/// are dropped.
+/// "a@b.example, Ada <ada@example.org>" as addresses. Parts that are no
+/// valid address are dropped.
 fn addresses(text: &str) -> Vec<Address> {
-    text.split(',')
-        .map(str::trim)
-        .filter(|part| part.contains('@'))
-        .map(|part| match (part.rfind('<'), part.ends_with('>')) {
-            (Some(open), true) => {
-                let name = part[..open].trim().trim_matches('"').trim();
-                Address {
-                    name: (!name.is_empty()).then(|| name.to_owned()),
-                    email: part[open + 1..part.len() - 1].trim().to_owned(),
-                }
-            }
-            _ => Address { name: None, email: part.to_owned() },
-        })
-        .collect()
+    crate::compose::parse_valid_addresses(text)
 }
 
 impl MailtoLink {

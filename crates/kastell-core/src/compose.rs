@@ -267,25 +267,96 @@ fn dedup(addresses: &mut Vec<Address>) {
     });
 }
 
+/// Byte ranges of the entries of a comma or semicolon separated address
+/// list. Separators inside quotes (`"Tews, Elena" <e@x.de>`) or angle
+/// brackets don't count.
+fn address_list_ranges(input: &str) -> Vec<std::ops::Range<usize>> {
+    let mut ranges = Vec::new();
+    let (mut start, mut quoted, mut angle, mut escaped) = (0, false, false, false);
+    for (i, c) in input.char_indices() {
+        match c {
+            _ if escaped => escaped = false,
+            '\\' if quoted => escaped = true,
+            '"' if !angle => quoted = !quoted,
+            '<' if !quoted => angle = true,
+            '>' if !quoted => angle = false,
+            ',' | ';' if !quoted && !angle => {
+                ranges.push(start..i);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    ranges.push(start..input.len());
+    ranges
+}
+
+/// Where the entry being typed at the end of an address field starts.
+pub fn last_address_start(input: &str) -> usize {
+    address_list_ranges(input).last().map_or(0, |range| range.start)
+}
+
+/// Splits an address list into its trimmed, non-empty entries. Besides
+/// quotes, it keeps unquoted names like `Tews, Elena <e@x.de>` together, the
+/// way Outlook and Microsoft 365 write "Last, First": a part without `@`
+/// followed by a part with a name before `<…>` is one entry.
+pub fn split_address_list(input: &str) -> Vec<&str> {
+    let ranges = address_list_ranges(input);
+    let mut parts: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < ranges.len() {
+        let mut range = ranges[i].clone();
+        let lone_name = |text: &str| !text.trim().is_empty() && !text.contains(['@', '<', '>', '"']);
+        let named_address = |text: &str| text.find('<').is_some_and(|open| !text[..open].trim().is_empty());
+        while i + 1 < ranges.len() && lone_name(&input[range.clone()]) && named_address(&input[ranges[i + 1].clone()]) {
+            i += 1;
+            range.end = ranges[i].end;
+        }
+        let part = input[range].trim();
+        if !part.is_empty() {
+            parts.push(part);
+        }
+        i += 1;
+    }
+    parts
+}
+
+/// Parses one entry such as `"Tews, Elena" <e@x.de>` or `bob@example.org`.
+fn parse_address(part: &str) -> Option<Address> {
+    let (name, email) = match (part.rfind('<'), part.rfind('>')) {
+        (Some(open), Some(close)) if open < close => {
+            let name = part[..open].trim();
+            let name = match name.strip_prefix('"').and_then(|n| n.strip_suffix('"')) {
+                Some(inner) => inner.replace("\\\"", "\"").replace("\\\\", "\\"),
+                None => name.to_owned(),
+            };
+            let name = name.trim();
+            (Some(name).filter(|n| !n.is_empty()).map(str::to_owned), part[open + 1..close].trim())
+        }
+        _ => (None, part),
+    };
+    let email = crate::account::EmailAddress::parse(email).ok()?;
+    Some(Address { name, email: email.to_string() })
+}
+
 /// Parses a comma or semicolon separated list such as
-/// `Ada <ada@example.org>, bob@example.org`. Returns the invalid parts as error.
+/// `Ada <ada@example.org>, "Tews, Elena" <e@x.de>, bob@example.org`.
+/// Returns the invalid parts as error.
 pub fn parse_addresses(input: &str) -> Result<Vec<Address>, Vec<String>> {
     let mut addresses = Vec::new();
     let mut invalid = Vec::new();
-    for part in input.split([',', ';']).map(str::trim).filter(|p| !p.is_empty()) {
-        let (name, email) = match (part.rfind('<'), part.rfind('>')) {
-            (Some(open), Some(close)) if open < close => {
-                let name = part[..open].trim().trim_matches('"').trim();
-                (Some(name).filter(|n| !n.is_empty()).map(str::to_owned), part[open + 1..close].trim())
-            }
-            _ => (None, part),
-        };
-        match crate::account::EmailAddress::parse(email) {
-            Ok(valid) => addresses.push(Address { name, email: valid.to_string() }),
-            Err(_) => invalid.push(part.to_owned()),
+    for part in split_address_list(input) {
+        match parse_address(part) {
+            Some(address) => addresses.push(address),
+            None => invalid.push(part.to_owned()),
         }
     }
     if invalid.is_empty() { Ok(addresses) } else { Err(invalid) }
+}
+
+/// Parses what it can of an address list and leaves out invalid entries.
+pub fn parse_valid_addresses(input: &str) -> Vec<Address> {
+    split_address_list(input).into_iter().filter_map(parse_address).collect()
 }
 
 #[cfg(test)]
@@ -431,5 +502,26 @@ mod tests {
         assert_eq!(parsed[2].name.as_deref(), Some("Carol"));
         assert_eq!(parse_addresses("  ").unwrap(), vec![]);
         assert_eq!(parse_addresses("ok@example.org, kaputt").unwrap_err(), ["kaputt"]);
+    }
+
+    #[test]
+    fn names_with_commas_stay_together() {
+        let tews = Address { name: Some("Tews, Elena".into()), email: "E.Tews@example.org".into() };
+        // As Microsoft 365 writes it, unquoted, and as Kastell formats it.
+        for input in ["Tews, Elena <E.Tews@example.org>", "\"Tews, Elena\" <E.Tews@example.org>"] {
+            assert_eq!(parse_addresses(input).unwrap(), std::slice::from_ref(&tews), "{input}");
+        }
+        let list = parse_addresses("Tews, Elena <E.Tews@example.org>; bob@example.org, Muster, Erika <e@example.org>")
+            .unwrap();
+        let names: Vec<_> = list.iter().map(|a| a.name.as_deref()).collect();
+        assert_eq!(names, [Some("Tews, Elena"), None, Some("Muster, Erika")]);
+        let quoted = Address { name: Some("Ada \"Countess\", Lovelace".into()), email: "ada@example.org".into() };
+        let round_trip = crate::model::format_addresses(&[tews.clone(), quoted.clone()]);
+        assert_eq!(parse_addresses(&round_trip).unwrap(), [tews, quoted]);
+        assert_eq!(parse_addresses("a@example.org, <b@example.org>").unwrap().len(), 2);
+        assert_eq!(parse_addresses("kaputt, a@example.org").unwrap_err(), ["kaputt"]);
+        assert_eq!(parse_valid_addresses("kaputt, Tews, Elena <e@example.org>").len(), 1);
+        assert_eq!(last_address_start("\"Tews, El"), 0);
+        assert_eq!(last_address_start("\"Tews, Elena\" <e@example.org>, b"), 30);
     }
 }
