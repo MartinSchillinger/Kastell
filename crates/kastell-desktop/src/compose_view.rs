@@ -1,6 +1,8 @@
 //! Writing a message: new, reply, reply all, forward, or a saved draft.
 //!
-//! Drafts are saved on the server a few seconds after the last change.
+//! Drafts are saved a few seconds after the last change: on this device
+//! first and then on the server. Leaving the pane, however that happens,
+//! saves the draft too.
 //! Sending holds the message back for [`UNDO_SECS`] seconds, on the server
 //! or in Kastell, so that the main window can offer "Undo".
 
@@ -22,6 +24,7 @@ use kastell_core::account::Account;
 use kastell_core::compose::{Draft, QuoteTexts, last_address_start, parse_addresses, parse_valid_addresses};
 use kastell_core::mailto::MailtoLink;
 use kastell_core::model::{Address, Email, FileNode, Identity, SentMessage, format_addresses};
+use kastell_core::service::KeptDraft;
 
 use crate::a11y::Pressable;
 use crate::format;
@@ -35,6 +38,9 @@ pub const UNDO_SECS: u32 = 10;
 
 /// How long after the last change a draft is saved.
 pub const AUTOSAVE_DELAY: Duration = Duration::from_secs(3);
+
+/// How long after a failed save Kastell tries again.
+const RETRY_DELAY: Duration = Duration::from_secs(30);
 
 /// What the window starts from.
 #[derive(Debug, Clone)]
@@ -53,6 +59,8 @@ pub enum ComposeMode {
     SavedDraft(Box<Email>),
     /// Back from "Undo send": the message as it was sent.
     Restore(Box<Draft>),
+    /// A draft that only this device has in its latest version.
+    Kept(Box<KeptDraft>),
 }
 
 #[derive(Debug, Clone)]
@@ -61,6 +69,8 @@ pub enum ComposeEvent {
         account: Box<Account>,
         sent: SentMessage,
     },
+    /// The message was not sent. The pane says why and has it still.
+    NotSent,
     Closed,
     /// Pick files from the account's file storage to attach.
     PickFiles,
@@ -106,6 +116,8 @@ pub struct ComposeView {
     /// Everything that is not in an input field: sender, threading headers,
     /// attachments and the id of the saved copy.
     draft: Draft,
+    /// What the core knows the draft by.
+    key: String,
     status: Status,
     error: Option<SharedString>,
     show_cc: bool,
@@ -114,6 +126,10 @@ pub struct ComposeView {
     uploading: usize,
     saving: bool,
     saved: bool,
+    /// The last save reached only this device.
+    only_here: bool,
+    /// The pane was left; it stays until its attachments are uploaded.
+    leaving: bool,
     /// Bumped on every change, so a save knows whether it is still current.
     revision: u64,
     autosave: Option<Task<()>>,
@@ -154,8 +170,17 @@ impl ComposeView {
             .collect();
         subscriptions.push(cx.subscribe(&subject, |this, _, event: &InputEvent, cx| this.on_input(event, cx)));
         subscriptions.push(cx.subscribe(&body, |this, _, _: &RichTextEvent, cx| this.changed(cx)));
+        let core = cx.global::<AppState>().core.clone();
+        let key = match &mode {
+            ComposeMode::Kept(kept) => kept.key.clone(),
+            _ => uuid::Uuid::new_v4().to_string(),
+        };
+        core.begin_draft(&key);
+        // However the pane goes, the draft must not count as open for good.
+        cx.on_release(|this, cx| cx.global::<AppState>().core.leave_draft(&this.key)).detach();
         let mut this = Self {
             account,
+            key,
             mode: Some(mode),
             identities: Vec::new(),
             draft: Draft::default(),
@@ -166,6 +191,8 @@ impl ComposeView {
             uploading: 0,
             saving: false,
             saved: false,
+            only_here: false,
+            leaving: false,
             revision: 0,
             autosave: None,
             has_pgp: false,
@@ -194,6 +221,11 @@ impl ComposeView {
 
     pub fn identities(&self) -> &[Identity] {
         &self.identities
+    }
+
+    /// What went wrong last, as the pane shows it.
+    pub fn error(&self) -> Option<SharedString> {
+        self.error.clone()
     }
 
     pub fn is_saving(&self) -> bool {
@@ -280,6 +312,19 @@ impl ComposeView {
                 Draft::from_saved(&email, &self.identities).unwrap_or_else(|| Draft::new(&identity))
             }
             ComposeMode::Restore(draft) => *draft,
+            ComposeMode::Kept(kept) => {
+                // The server does not have it like this yet.
+                self.revision = 1;
+                self.only_here = true;
+                match core.reopen_draft(&self.key) {
+                    Ok(Some(draft)) => draft,
+                    Ok(None) => kept.draft,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not read the draft again");
+                        kept.draft
+                    }
+                }
+            }
         };
         let restored = draft.saved_as.is_some() || draft.sign || draft.encrypt;
         if !restored {
@@ -457,15 +502,16 @@ impl ComposeView {
         self.check_keys(cx);
         self.revision += 1;
         self.saved = false;
-        let timer = cx.background_executor().timer(AUTOSAVE_DELAY);
-        self.autosave = Some(cx.spawn(async move |this, cx| {
-            timer.await;
-            this.update(cx, |this, cx| this.save(cx)).ok();
-        }));
+        self.save_after(AUTOSAVE_DELAY, cx);
         cx.notify();
     }
 
-    /// Saves the draft on the server now, unless a save is running.
+    /// Whether something is typed that the server does not have.
+    fn is_unsaved(&self) -> bool {
+        self.status == Status::Editing && !self.saved && self.revision > 0
+    }
+
+    /// Saves the draft now, here and on the server, unless a save is running.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         if self.status != Status::Editing || self.saving {
             return;
@@ -474,27 +520,45 @@ impl ComposeView {
         self.saving = true;
         let revision = self.revision;
         let draft = self.current_draft(cx);
-        let account = self.account.clone();
+        let (account, key) = (self.account.clone(), self.key.clone());
         cx.core_task(
-            move |core| async move { core.save_draft(&account, &draft).await },
+            move |core| async move {
+                core.keep_draft(&account, &key, revision, &draft)?;
+                core.upload_draft(&account, &key).await
+            },
             move |this, result, cx| {
                 this.saving = false;
                 match result {
-                    Ok(id) if this.status == Status::Editing => {
-                        this.draft.saved_as = Some(id);
-                        this.saved = this.revision == revision;
-                        if !this.saved {
-                            this.changed(cx);
+                    Ok(id) => {
+                        if id.is_some() {
+                            this.draft.saved_as = id;
+                        }
+                        this.only_here = false;
+                        if this.status == Status::Editing {
+                            this.saved = this.revision == revision;
+                            if !this.saved {
+                                this.changed(cx);
+                            }
                         }
                     }
-                    // Sent or discarded meanwhile: this copy is not needed.
-                    Ok(id) => this.discard_on_server(id, cx),
-                    Err(error) => tracing::warn!(%error, "could not save draft"),
+                    Err(error) => {
+                        tracing::warn!(%error, "could not save the draft on the server");
+                        this.only_here = true;
+                        this.save_after(RETRY_DELAY, cx);
+                    }
                 }
                 cx.notify();
             },
         );
         cx.notify();
+    }
+
+    fn save_after(&mut self, delay: Duration, cx: &mut Context<Self>) {
+        let timer = cx.background_executor().timer(delay);
+        self.autosave = Some(cx.spawn(async move |this, cx| {
+            timer.await;
+            this.update(cx, |this, cx| this.save(cx)).ok();
+        }));
     }
 
     /// Whether there is a key for the chosen scheme (OpenPGP or S/MIME).
@@ -612,10 +676,10 @@ impl ComposeView {
         self.error = None;
         self.status = Status::Sending;
         self.autosave = None;
-        let account = self.account.clone();
+        let (account, key, revision) = (self.account.clone(), self.key.clone(), self.revision);
         let sending = draft.clone();
         cx.core_task(
-            move |core| async move { core.send(&account, &sending, UNDO_SECS).await },
+            move |core| async move { core.send_draft(&account, &key, revision, &sending, UNDO_SECS).await },
             move |this, result, cx| {
                 match result {
                     Ok(sent) => {
@@ -634,6 +698,13 @@ impl ComposeView {
                             other => toast::error_text(&other, cx),
                         };
                         this.error = Some(t_args(cx, "error-send", &[("details", &details)]));
+                        // It is on this device now, and has to get to the
+                        // server.
+                        this.revision += 1;
+                        this.saved = false;
+                        this.only_here = true;
+                        this.save_after(RETRY_DELAY, cx);
+                        cx.emit(ComposeEvent::NotSent);
                     }
                 }
                 cx.notify();
@@ -642,44 +713,81 @@ impl ComposeView {
         cx.notify();
     }
 
-    /// Closes the window and keeps the draft, saving unsaved changes.
+    /// Whether the pane has work to finish that needs it: sending, or
+    /// uploading attachments.
+    pub fn is_busy(&self) -> bool {
+        self.status == Status::Sending || (self.status == Status::Editing && self.uploading > 0)
+    }
+
+    /// Closes the pane and keeps the draft, saving unsaved changes.
     pub fn close(&mut self, cx: &mut Context<Self>) {
-        if self.status == Status::Editing && !self.saved && self.revision > 0 {
-            let draft = self.current_draft(cx);
-            let state = cx.global::<AppState>().clone();
-            let core = state.core.clone();
-            let account = self.account.clone();
-            // Runs on after the window is gone.
-            drop(state.run(async move {
-                if let Err(error) = core.save_draft(&account, &draft).await {
-                    tracing::warn!(%error, "could not save draft on close");
-                }
-            }));
-        }
-        self.status = Status::Done;
-        self.autosave = None;
+        self.leave(cx);
         cx.emit(ComposeEvent::Closed);
     }
 
-    /// Closes the window and deletes the saved draft.
+    /// Saves what is unsaved on this device at once. For when Kastell ends.
+    pub fn keep(&self, cx: &App) -> kastell_core::Result<()> {
+        if !self.is_unsaved() {
+            return Ok(());
+        }
+        let core = &cx.global::<AppState>().core;
+        core.keep_draft(&self.account, &self.key, self.revision, &self.current_draft(cx))
+    }
+
+    /// The pane is no longer shown: saves unsaved changes, on this device at
+    /// once and on the server as soon as possible. While attachments are
+    /// uploaded ([`Self::is_busy`]) it does so again at the end.
+    pub fn leave(&mut self, cx: &mut Context<Self>) {
+        let core = cx.global::<AppState>().core.clone();
+        if self.status == Status::Loading {
+            core.leave_draft(&self.key);
+        }
+        if self.status != Status::Editing {
+            return;
+        }
+        self.autosave = None;
+        self.leaving = self.uploading > 0;
+        let kept = self.keep(cx);
+        if let Err(error) = &kept {
+            toast::failed("draft-error-save", error, cx);
+        }
+        if self.leaving {
+            return;
+        }
+        core.leave_draft(&self.key);
+        if kept.is_ok() && self.is_unsaved() {
+            let upload = cx.global::<AppState>().run(core.upload_draft(&self.account, &self.key));
+            // Runs on after the pane is gone.
+            cx.spawn(async move |_, cx| {
+                let result = upload.await;
+                cx.update(|cx| {
+                    if let Err(error) = result {
+                        tracing::warn!(%error, "could not save the draft on the server");
+                    }
+                    // The window says which drafts are only on this device.
+                    crate::update_main_window(cx, |main, cx| main.draft_left(cx));
+                });
+            })
+            .detach();
+        }
+        self.status = Status::Done;
+    }
+
+    /// Closes the pane and deletes the draft, here and on the server.
     pub fn discard(&mut self, cx: &mut Context<Self>) {
-        if let Some(id) = self.draft.saved_as.take() {
-            self.discard_on_server(id, cx);
-        }
         self.status = Status::Done;
         self.autosave = None;
-        cx.emit(ComposeEvent::Closed);
-    }
-
-    fn discard_on_server(&self, id: String, cx: &mut Context<Self>) {
+        let (account, key, saved_as) = (self.account.clone(), self.key.clone(), self.draft.saved_as.take());
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let account = self.account.clone();
-        drop(state.run(async move {
-            if let Err(error) = core.discard_draft(&account, &id).await {
-                tracing::warn!(%error, "could not delete draft");
+        let discarded = state.run(async move { core.discard_kept(&account, &key, saved_as).await });
+        cx.spawn(async move |_, cx| {
+            if let Err(error) = discarded.await {
+                cx.update(|cx| toast::failed("draft-error-discard", &error, cx));
             }
-        }));
+        })
+        .detach();
+        cx.emit(ComposeEvent::Closed);
     }
 
     pub fn choose_identity(&mut self, identity_id: &str, cx: &mut Context<Self>) {
@@ -723,6 +831,9 @@ impl ComposeView {
                             this.changed(cx);
                         }
                         Err(error) => toast::failed("error-generic", &error, cx),
+                    }
+                    if this.leaving && this.uploading == 0 {
+                        this.close(cx);
                     }
                     cx.notify();
                 })
@@ -871,6 +982,7 @@ impl Render for ComposeView {
             Status::Sending => Some("compose-sending"),
             _ if self.saving => Some("compose-saving"),
             _ if self.saved => Some("compose-saved"),
+            _ if self.only_here => Some("compose-only-here"),
             _ => None,
         };
         let status = status_key.map(|key| {

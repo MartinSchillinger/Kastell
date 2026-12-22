@@ -137,7 +137,11 @@ pub enum CloseChoice {
 
 /// How long quitting waits for messages that are still being sent. What is
 /// left then is sent at the next start.
-const FINISH_LIMIT: Duration = Duration::from_secs(15);
+const FINISH_SENDING: Duration = Duration::from_secs(15);
+
+/// How long it waits for drafts on their way to the server. They are on
+/// this device in any case.
+const FINISH_DRAFTS: Duration = Duration::from_secs(5);
 
 /// Set while Kastell finishes its work before it quits.
 struct Finishing;
@@ -146,10 +150,12 @@ impl Global for Finishing {}
 
 /// Whether something would be left undone if Kastell ended now.
 fn must_finish(cx: &App) -> bool {
-    !cx.has_global::<Finishing>() && cx.global::<AppState>().core.outbox_busy()
+    let core = &cx.global::<AppState>().core;
+    !cx.has_global::<Finishing>() && (core.outbox_busy() || core.drafts_busy())
 }
 
-/// Quits Kastell, after sending the messages it holds back for "Undo send".
+/// Quits Kastell, after sending the messages it holds back for "Undo send"
+/// and saving the draft that is being written.
 pub fn quit(cx: &mut App) {
     finish(cx, |cx| cx.quit());
 }
@@ -162,26 +168,33 @@ pub fn restart(cx: &mut App) {
 /// Finishes what must not be lost, then does `end`. Whoever quits a second
 /// time meanwhile does not want to wait.
 fn finish(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
-    if !must_finish(cx) {
-        end(cx);
-        return;
-    }
-    cx.set_global(Finishing);
-    toast::info(t(cx, "quit-sending"), cx);
-    let state = cx.global::<AppState>().clone();
-    let core = state.core.clone();
-    let finished = state.run(async move { core.finish_outbox(FINISH_LIMIT).await });
-    cx.spawn(async move |cx| {
-        finished.await;
-        cx.update(end);
-    })
-    .detach();
+    // Whoever quits may be the main window, in the middle of an update.
+    cx.defer(move |cx| {
+        crate::update_main_window(cx, |main, cx| main.leave_compose(cx));
+        if !must_finish(cx) {
+            end(cx);
+            return;
+        }
+        cx.set_global(Finishing);
+        toast::info(t(cx, "quit-finishing"), cx);
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let finished = state.run(async move {
+            tokio::join!(core.finish_outbox(FINISH_SENDING), core.finish_drafts(FINISH_DRAFTS));
+        });
+        cx.spawn(async move |cx| {
+            finished.await;
+            cx.update(end);
+        })
+        .detach();
+    });
 }
 
 /// The window is about to close: returns whether it may. Asks first if the
 /// user wants to be asked.
 pub fn should_close(main: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>) -> bool {
     if !runs_in_tray(cx) {
+        main.leave_compose(cx);
         // Without the window Kastell ends: let it finish first.
         if must_finish(cx) {
             quit(cx);
@@ -190,7 +203,10 @@ pub fn should_close(main: &mut MainWindow, window: &mut Window, cx: &mut Context
         return true;
     }
     match close_behavior(cx) {
-        CloseBehavior::Tray => true,
+        CloseBehavior::Tray => {
+            main.leave_compose(cx);
+            true
+        }
         CloseBehavior::Quit => {
             quit(cx);
             false
@@ -217,7 +233,10 @@ pub fn choose(main: &mut MainWindow, choice: CloseChoice, window: &mut Window, c
     match choice {
         // The window goes; the tray and the background work stay
         // (see `start_tray`).
-        CloseChoice::Tray => window.remove_window(),
+        CloseChoice::Tray => {
+            main.leave_compose(cx);
+            window.remove_window();
+        }
         CloseChoice::Quit => quit(cx),
     }
 }

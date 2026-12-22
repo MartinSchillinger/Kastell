@@ -107,7 +107,7 @@ impl Kastell {
             current: tokio::sync::Mutex::new(None),
         };
         let client = GraphClient::new(self.http.clone(), api.clone(), Arc::new(tokens));
-        let backend = Arc::new(GraphBackend::new(client, account.email.to_string()));
+        let backend = Arc::new(GraphBackend::new(client, account.email.to_string(), self.uploads.clone()));
         self.graph.lock().expect("graph mutex").insert(account.id, backend.clone());
         Ok(backend)
     }

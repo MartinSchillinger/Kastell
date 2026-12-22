@@ -16,6 +16,9 @@
 pub mod graph;
 pub mod imap;
 mod jmap;
+mod uploads;
+
+pub use uploads::Uploads;
 
 use futures_util::future::BoxFuture;
 

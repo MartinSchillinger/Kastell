@@ -34,9 +34,10 @@ pub fn notify(cx: &mut App) {
     }
 }
 
-fn take(cx: &App) -> Vec<Undelivered> {
-    cx.global::<AppState>().core.take_undelivered().unwrap_or_else(|error| {
-        tracing::warn!(%error, "could not read which messages were not sent");
+fn take(cx: &mut App) -> Vec<Undelivered> {
+    let core = cx.global::<AppState>().core.clone();
+    core.take_undelivered().unwrap_or_else(|error| {
+        toast::core_error("reading which messages were not sent", &error, cx);
         Vec::new()
     })
 }

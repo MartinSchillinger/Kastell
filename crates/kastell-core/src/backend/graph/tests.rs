@@ -17,7 +17,7 @@ async fn graph() -> (MockServer, GraphBackend) {
     let server = MockServer::start().await;
     let api = url::Url::parse(&format!("{}/v1.0/", server.uri())).unwrap();
     let client = GraphClient::new(reqwest::Client::new(), api, Arc::new("token".to_owned()));
-    (server, GraphBackend::new(client, "ada@outlook.com"))
+    (server, GraphBackend::new(client, "ada@outlook.com", Uploads::default()))
 }
 
 /// Answers `$batch` requests one by one with `answer(method, url, body)`.

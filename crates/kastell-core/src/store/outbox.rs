@@ -41,7 +41,7 @@ pub struct Undelivered {
     pub details: String,
 }
 
-fn account_id(text: &str) -> Result<AccountId> {
+pub(super) fn account_id(text: &str) -> Result<AccountId> {
     let id = uuid::Uuid::parse_str(text)
         .map_err(|e| crate::Error::Database(rusqlite::Error::ToSqlConversionFailure(Box::new(e))))?;
     Ok(AccountId(id))
@@ -122,6 +122,17 @@ impl Store {
         self.conn.execute(
             "UPDATE outbox SET state = 'waiting', send_at = ?2, attempts = attempts + 1, details = ?3 WHERE id = ?1",
             params![id, send_at, details],
+        )?;
+        Ok(())
+    }
+
+    /// Notes a message that was not sent although the user sent it, and
+    /// whose compose pane is gone.
+    pub fn note_unsent(&self, account: AccountId, subject: &str, details: &str) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO outbox (id, account_id, subject, copy, envelope, send_at, state, details)
+             VALUES (?1, ?2, ?3, '', '', 0, 'failed', ?4)",
+            params![uuid::Uuid::new_v4().to_string(), account.to_string(), subject, details],
         )?;
         Ok(())
     }

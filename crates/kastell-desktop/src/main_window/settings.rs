@@ -61,7 +61,7 @@ impl MainWindow {
         if page == SettingsPage::Themes && self.themes.is_none() {
             self.themes = Some(cx.new(|_| ThemesView::new()));
         }
-        self.compose = None;
+        self.leave_compose(cx);
         self.settings_page = Some(page);
         cx.notify();
     }

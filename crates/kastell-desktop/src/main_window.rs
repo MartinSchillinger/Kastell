@@ -20,6 +20,7 @@ use kastell_core::compose::Draft;
 use kastell_core::mailto::MailtoLink;
 use kastell_core::mcp::{Action, Request};
 use kastell_core::model::{Mailbox, MailboxRole, SentMessage, keyword};
+use kastell_core::service::KeptDraft;
 use kastell_core::sync::{SyncEvent, SyncPart};
 
 use crate::a11y::Pressable;
@@ -145,6 +146,10 @@ pub struct MainWindow {
     share_folder: Option<(Entity<ShareFolderView>, Subscription)>,
     file_picker: Option<(Entity<FilePickerView>, Subscription)>,
     compose: Option<(Entity<ComposeView>, Subscription)>,
+    /// Compose panes that were left while they still had work to do.
+    busy_compose: Vec<(Entity<ComposeView>, Subscription)>,
+    /// Drafts whose latest text is only on this device.
+    kept_drafts: Vec<KeptDraft>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     settings_page: Option<SettingsPage>,
     /// The themes page, kept while the settings are open so the editor
@@ -270,6 +275,8 @@ impl MainWindow {
             share_folder: None,
             file_picker: None,
             compose: None,
+            busy_compose: Vec::new(),
+            kept_drafts: Vec::new(),
             settings: None,
             settings_page: None,
             themes: None,
@@ -303,6 +310,17 @@ impl MainWindow {
         }
         // From the last run, or while Kastell had no window.
         crate::undelivered::show(cx);
+        this.refresh_kept_drafts(cx);
+        // Kastell ends without asking, for example with the system.
+        cx.on_app_quit(|this, cx| {
+            if let Some((view, _)) = &this.compose
+                && let Err(error) = view.read(cx).keep(cx)
+            {
+                tracing::error!(%error, "could not save the draft");
+            }
+            async {}
+        })
+        .detach();
         this
     }
 
@@ -318,7 +336,7 @@ impl MainWindow {
         };
         self.settings = None;
         self.settings_page = None;
-        self.compose = None;
+        self.leave_compose(cx);
         self.select_mailbox(id, inbox, window, cx);
         if !thread.is_empty()
             && let Some((view, _)) = &self.mail_view
@@ -389,13 +407,20 @@ impl MainWindow {
 
     /// Opens the compose pane in place of the message list.
     pub fn compose(&mut self, mode: ComposeMode, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(mut account) = self
+        let Some(account) = self
             .current_account()
             .filter(Account::has_mail)
             .or_else(|| self.first_mail_account().and_then(|id| self.account(id)))
         else {
             return;
         };
+        self.compose_from(account, mode, window, cx);
+    }
+
+    /// Opens the compose pane for a message from an account.
+    fn compose_from(&mut self, mut account: Account, mode: ComposeMode, window: &mut Window, cx: &mut Context<Self>) {
+        // A message that is being written is kept as a draft.
+        self.leave_compose(cx);
         // Mail from someone else's shared folders is written as the user.
         if let Some(parent) = account
             .shared
@@ -421,18 +446,132 @@ impl MainWindow {
                 });
                 return;
             }
-            if let ComposeEvent::Sent { account, sent } = event {
-                let draft = view.read(cx).draft().clone();
-                let undo = Some(((**account).clone(), sent.clone(), draft));
-                this.show_toast(t(cx, "undo-sending"), undo, Duration::from_secs(UNDO_SECS.into()), cx);
+            match event {
+                ComposeEvent::Sent { account, sent } => {
+                    let draft = view.read(cx).draft().clone();
+                    let undo = Some(((**account).clone(), sent.clone(), draft));
+                    this.show_toast(t(cx, "undo-sending"), undo, Duration::from_secs(UNDO_SECS.into()), cx);
+                }
+                ComposeEvent::NotSent => {
+                    this.compose_failed(&view, cx);
+                    return;
+                }
+                ComposeEvent::PickFiles | ComposeEvent::Closed => {}
             }
-            this.compose = None;
+            if this.compose.as_ref().is_some_and(|(shown, _)| *shown == view) {
+                let closed = this.compose.take();
+                this.busy_compose.extend(closed.filter(|_| view.read(cx).is_busy()));
+            } else {
+                this.busy_compose.retain(|(busy, _)| *busy != view);
+            }
+            this.refresh_kept_drafts(cx);
             this.refresh_mail_view(cx);
             cx.notify();
         });
         self.compose = Some((view, subscription));
         self.settings_page = None;
         cx.notify();
+    }
+
+    /// Puts the compose pane away, for another part of the app. The message
+    /// is kept as a draft.
+    pub fn leave_compose(&mut self, cx: &mut Context<Self>) {
+        let Some((view, subscription)) = self.compose.take() else { return };
+        view.update(cx, |view, cx| view.leave(cx));
+        if view.read(cx).is_busy() {
+            self.busy_compose.push((view, subscription));
+        }
+        self.refresh_kept_drafts(cx);
+        cx.notify();
+    }
+
+    /// Sending failed. A pane that was left meanwhile comes back with the
+    /// reason, unless the user writes something else by now.
+    fn compose_failed(&mut self, view: &Entity<ComposeView>, cx: &mut Context<Self>) {
+        let Some(index) = self.busy_compose.iter().position(|(busy, _)| busy == view) else { return };
+        let left = self.busy_compose.remove(index);
+        if self.compose.is_none() {
+            self.compose = Some(left);
+            self.settings_page = None;
+        } else {
+            if let Some(error) = view.read(cx).error() {
+                toast::error(error, cx);
+            }
+            view.update(cx, |view, cx| view.leave(cx));
+        }
+        cx.notify();
+    }
+
+    /// A draft that was being written when its pane was left has been saved,
+    /// or could not be saved on the server.
+    pub(crate) fn draft_left(&mut self, cx: &mut Context<Self>) {
+        self.refresh_kept_drafts(cx);
+        self.refresh_mail_view(cx);
+    }
+
+    /// Looks up which drafts are only on this device.
+    fn refresh_kept_drafts(&mut self, cx: &mut Context<Self>) {
+        let core = cx.global::<AppState>().core.clone();
+        let kept = match core.kept_drafts() {
+            Ok(kept) => kept,
+            Err(error) => {
+                toast::core_error("reading the drafts on this device", &error, cx);
+                return;
+            }
+        };
+        if kept != self.kept_drafts {
+            self.kept_drafts = kept;
+            cx.notify();
+        }
+    }
+
+    /// The drafts only this device has.
+    pub fn kept_drafts(&self) -> &[KeptDraft] {
+        &self.kept_drafts
+    }
+
+    /// Opens the latest draft that only this device has.
+    pub fn open_kept_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_kept_drafts(cx);
+        let Some(kept) = self.kept_drafts.first().cloned() else { return };
+        let Some(account) = self.account(kept.account) else { return };
+        self.compose_from(account, ComposeMode::Kept(Box::new(kept)), window, cx);
+        self.refresh_kept_drafts(cx);
+    }
+
+    /// The bar that says that drafts are only on this device.
+    fn render_kept_drafts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.kept_drafts.is_empty() {
+            return None;
+        }
+        let theme = cx.theme();
+        let count = self.kept_drafts.len().to_string();
+        let text = t_args(cx, "drafts-only-here", &[("count", &count)]);
+        Some(
+            div()
+                .id("kept-drafts")
+                .role(Role::Status)
+                .test_support()
+                .aria_label(text.clone())
+                .flex()
+                .items_center()
+                .gap_3()
+                .px_4()
+                .py_2()
+                .border_b_1()
+                .border_color(theme.border)
+                .bg(theme.secondary)
+                // The button stays by the text: messages in the corner cover
+                // the right end.
+                .child(div().min_w_0().text_sm().child(text))
+                .child(
+                    Button::new("open-kept-draft")
+                        .small()
+                        .label(t(cx, "drafts-open"))
+                        .on_click(cx.listener(|this, _, window, cx| this.open_kept_draft(window, cx))),
+                )
+                .into_any_element(),
+        )
     }
 
     fn show_toast(
@@ -473,7 +612,7 @@ impl MainWindow {
                 Ok(()) => {
                     this.toast = None;
                     draft.saved_as = Some(sent.email_id);
-                    this.compose(ComposeMode::Restore(Box::new(draft)), window, cx);
+                    this.compose_from(account, ComposeMode::Restore(Box::new(draft)), window, cx);
                 }
                 Err(error) => {
                     tracing::warn!(%error, "undo send failed");
@@ -539,7 +678,7 @@ impl MainWindow {
                 }
             });
         self.mail_view = Some((view, subscription));
-        self.compose = None;
+        self.leave_compose(cx);
         self.settings_page = None;
         self.section = Section::Mail;
         cx.notify();
@@ -612,7 +751,7 @@ impl MainWindow {
         let Some(account) = self.current_account() else { return };
         self.section = Section::Calendar;
         self.settings_page = None;
-        self.compose = None;
+        self.leave_compose(cx);
         let accounts: Vec<Account> = self.accounts.iter().map(|entry| entry.account.clone()).collect();
         let ids: Vec<AccountId> = accounts.iter().map(|a| a.id).collect();
         match &self.calendar {
@@ -651,7 +790,7 @@ impl MainWindow {
         };
         self.section = Section::Contacts;
         self.settings_page = None;
-        self.compose = None;
+        self.leave_compose(cx);
         let current = self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == account.id);
         let choices = self.contact_accounts();
         if !current {
@@ -704,7 +843,7 @@ impl MainWindow {
         }
         self.section = Section::Files;
         self.settings_page = None;
-        self.compose = None;
+        self.leave_compose(cx);
         if !self.files.as_ref().is_some_and(|view| view.read(cx).account().id == account.id) {
             self.files = Some(cx.new(|cx| FilesView::new(account, window, cx)));
         }
@@ -893,6 +1032,7 @@ impl Render for MainWindow {
         let content = self.render_content(cx);
         let mcp_request = self.render_mcp_request(cx);
         let update_banner = self.render_update(cx);
+        let kept_drafts = self.render_kept_drafts(cx);
         let folder_dialog = self.render_folder_dialog(cx);
         let close_prompt = crate::closing::render_prompt(self, cx);
         let share_folder = self.share_folder.as_ref().map(|(view, _)| crate::modal::backdrop(cx).child(view.clone()));
@@ -953,6 +1093,7 @@ impl Render for MainWindow {
                     .flex()
                     .flex_col()
                     .children(update_banner)
+                    .children(kept_drafts)
                     .children(mcp_request)
                     .child(div().flex_1().min_h_0().child(content)),
             )

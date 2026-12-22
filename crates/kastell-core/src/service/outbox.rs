@@ -196,13 +196,13 @@ impl Kastell {
     /// when Kastell runs again.
     pub async fn finish_outbox(&self, limit: Duration) {
         let finished = async {
-            let started = self.store().end_undo_time(now_ms());
-            if let Err(error) = started {
-                tracing::warn!(%error, "could not read the outbox");
-                return;
-            }
-            self.outbox_changed.notify_one();
             while self.outbox_busy() {
+                // Each time: a message may only be getting into the outbox.
+                if let Err(error) = self.store().end_undo_time(now_ms()) {
+                    tracing::warn!(%error, "could not read the outbox");
+                    return;
+                }
+                self.outbox_changed.notify_one();
                 tokio::time::sleep(Duration::from_millis(50)).await;
             }
         };
@@ -219,7 +219,7 @@ impl Kastell {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use serde_json::{Value, json};
     use wiremock::matchers::{method, path};
     use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -280,7 +280,7 @@ mod tests {
         server
     }
 
-    fn account(api: &str) -> Account {
+    pub(in crate::service) fn account(api: &str) -> Account {
         let api = Url::parse(&format!("{api}/v1.0/")).unwrap();
         Account::new(
             EmailAddress::parse("ada@outlook.com").unwrap(),
@@ -295,7 +295,7 @@ mod tests {
     }
 
     /// Kastell with one Microsoft account, on the database `store`.
-    fn kastell(store: Store, account: &Account) -> Arc<Kastell> {
+    pub(in crate::service) fn kastell(store: Store, account: &Account) -> Arc<Kastell> {
         store.save_account(account).unwrap();
         let folder = |id: &str, role: &str| -> Mailbox {
             serde_json::from_value(json!({"id": id, "name": id, "role": role})).unwrap()
@@ -307,7 +307,7 @@ mod tests {
         Arc::new(Kastell::new(reqwest::Client::new(), store, secrets))
     }
 
-    fn draft() -> Draft {
+    pub(in crate::service) fn draft() -> Draft {
         let person = |email: &str| Address { name: None, email: email.into() };
         Draft {
             from: Some(person("ada@outlook.com")),

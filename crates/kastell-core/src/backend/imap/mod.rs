@@ -28,7 +28,7 @@ use connection::{Connection, Fetched};
 pub use connection::{ImapAuth, ImapConfig};
 use convert::{MessageRef, email_from_raw, keyword_for_flag, parse_blob_id, part_content, quote, uid_set};
 
-use super::{Capabilities, DeliveryError, HeldMessage, MailBackend};
+use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, Uploads};
 use crate::compose::Draft;
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
@@ -66,7 +66,7 @@ pub struct ImapBackend {
     background: tokio::sync::Mutex<Option<Connection>>,
     /// Attachments uploaded for drafts, until the draft is saved or sent:
     /// IMAP has no place for loose files. Kept for this session only.
-    uploads: std::sync::Mutex<HashMap<String, Vec<u8>>>,
+    uploads: Uploads,
 }
 
 /// How SMTP gets a message, beside the message itself.
@@ -85,17 +85,9 @@ impl Envelope {
     }
 }
 
-/// The prefix of blob ids of uploaded attachments.
-const UPLOAD: &str = "upload:";
-
 impl ImapBackend {
-    pub fn new(config: ImapConfig) -> Self {
-        Self {
-            config,
-            connection: tokio::sync::Mutex::new(None),
-            background: tokio::sync::Mutex::new(None),
-            uploads: std::sync::Mutex::new(HashMap::new()),
-        }
+    pub fn new(config: ImapConfig, uploads: Uploads) -> Self {
+        Self { config, connection: tokio::sync::Mutex::new(None), background: tokio::sync::Mutex::new(None), uploads }
     }
 
     /// Signs in to IMAP and SMTP once, to check the settings before an
@@ -125,6 +117,7 @@ impl ImapBackend {
         let mut attachments = Vec::new();
         for attachment in &draft.attachments {
             let data = self.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
+            self.uploads.keep_from_old_copy(draft, &attachment.blob_id, &data);
             attachments.push(MimeAttachment {
                 name: attachment.name.clone(),
                 media_type: attachment.media_type.clone(),
@@ -915,10 +908,7 @@ impl MailBackend for ImapBackend {
     }
 
     fn upload<'a>(&'a self, data: Vec<u8>, media_type: &'a str) -> BoxFuture<'a, Result<UploadedBlob>> {
-        let blob_id = format!("{UPLOAD}{}", uuid::Uuid::new_v4());
-        let blob =
-            UploadedBlob { blob_id: blob_id.clone(), media_type: media_type.to_owned(), size: data.len() as u64 };
-        self.uploads.lock().expect("uploads").insert(blob_id, data);
+        let blob = self.uploads.add(data, media_type);
         async move { Ok(blob) }.boxed()
     }
 
@@ -928,9 +918,11 @@ impl MailBackend for ImapBackend {
         _media_type: &'a str,
         _name: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>>> {
-        if blob_id.starts_with(UPLOAD) {
-            let data = self.uploads.lock().expect("uploads").get(blob_id).cloned();
-            return async move { data.ok_or_else(|| Error::Imap(format!("the attachment {blob_id} is gone"))) }.boxed();
+        if let Some(data) = self.uploads.get(blob_id) {
+            return async move { Ok(data.to_vec()) }.boxed();
+        }
+        if Uploads::is_upload(blob_id) {
+            return async move { Err(Error::Imap(format!("the attachment {blob_id} is gone"))) }.boxed();
         }
         on_connection!(self, c => async {
                 let (email_id, part) = parse_blob_id(blob_id);

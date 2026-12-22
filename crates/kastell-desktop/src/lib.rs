@@ -97,6 +97,15 @@ pub fn open_main_window(cx: &mut App) {
     open_main_window_then(cx, |_, _, _| {});
 }
 
+/// Does something in the main window if it is open, without bringing it to
+/// the front.
+pub fn update_main_window(cx: &mut App, work: impl FnOnce(&mut MainWindow, &mut Context<MainWindow>)) {
+    let main = cx.try_global::<MainWindowHandle>().and_then(|h| h.0.as_ref()).and_then(|(_, view)| view.upgrade());
+    if let Some(main) = main {
+        main.update(cx, work);
+    }
+}
+
 /// Brings the main window to the front, opening it if Kastell runs without
 /// one, and then does `then` in it.
 pub fn with_main_window(

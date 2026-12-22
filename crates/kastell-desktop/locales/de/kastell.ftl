@@ -215,6 +215,14 @@ compose-close = Schließen
 compose-loading = Lade Absender …
 compose-saving = Speichere Entwurf …
 compose-saved = Entwurf gespeichert
+compose-only-here = Entwurf nur auf diesem Gerät gespeichert
+draft-error-save = Der Entwurf konnte nicht gespeichert werden: { $details }
+draft-error-discard = Der Entwurf konnte auf dem Server nicht gelöscht werden: { $details }
+drafts-only-here = { $count ->
+    [one] Ein Entwurf ist nur auf diesem Gerät gespeichert. Kastell überträgt ihn, sobald der Server erreichbar ist.
+   *[other] { $count } Entwürfe sind nur auf diesem Gerät gespeichert. Kastell überträgt sie, sobald der Server erreichbar ist.
+}
+drafts-open = Öffnen
 compose-reply-header = Am { $date } schrieb { $name }:
 compose-forward-header = ---------- Weitergeleitete Nachricht ----------
 error-no-recipients = Bitte gib mindestens einen Empfänger an.
@@ -230,7 +238,7 @@ unsent-title = Nachricht nicht gesendet
 unsent-delayed = „{ $subject }“ ist noch nicht gesendet, weil der Server nicht erreichbar ist. Kastell sendet die Nachricht, sobald er wieder antwortet.
 unsent-failed = „{ $subject }“ wurde nicht gesendet und liegt in den Entwürfen. { $details }
 unsent-unclear = Beim Senden von „{ $subject }“ brach die Verbindung ab. Es ist unklar, ob die Nachricht angekommen ist. Sie liegt noch in den Entwürfen; frag am besten nach, bevor du sie noch einmal sendest.
-quit-sending = Kastell sendet noch und beendet sich dann.
+quit-finishing = Kastell sendet und speichert noch und beendet sich dann.
 
 sidebar-settings = Einstellungen für { $account }
 settings-title = Einstellungen für { $account }

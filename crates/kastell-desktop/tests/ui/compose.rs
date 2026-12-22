@@ -229,3 +229,123 @@ fn mailto_links_open_a_new_message(cx: &mut TestAppContext) {
     })
     .unwrap();
 }
+
+/// Opens the compose pane on an account whose server cannot be reached and
+/// types a subject.
+fn write_offline(cx: &mut TestAppContext, subject: &str) -> (AppState, WindowHandle<Root>, Entity<MainWindow>) {
+    let state = AppState::in_memory_with_accounts(&[offline_gmail_account()]);
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-button", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| is_editing(&main, cx));
+    if !subject.is_empty() {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("compose-subject", cx);
+            window.input(subject, cx);
+        })
+        .unwrap();
+    }
+    (state, window, main)
+}
+
+fn is_editing(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> bool {
+    cx.update(|cx| main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing))
+}
+
+/// Going to another part of the app must not lose what was typed, not even
+/// without a connection: the draft stays on this device and opens again.
+#[gpui_kit::test]
+fn leaving_the_compose_pane_keeps_the_draft(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    use kastell_desktop::main_window::SettingsPage;
+    type Leave = fn(&mut MainWindow, &mut Window, &mut gpui_kit::Context<MainWindow>);
+    let ways: [(&str, Leave); 5] = [
+        ("calendar", |main, _, cx| main.show_calendar(cx)),
+        ("contacts", |main, window, cx| main.show_contacts(window, cx)),
+        ("settings", |main, window, cx| main.show_settings(SettingsPage::About, window, cx)),
+        ("another message", |main, window, cx| main.compose(compose_view::ComposeMode::New, window, cx)),
+        ("close", |main, _, cx| main.compose_view().unwrap().clone().update(cx, |view, cx| view.close(cx))),
+    ];
+    for (way, leave) in ways {
+        let (_state, window, main) = write_offline(cx, "Angebot");
+        cx.update_window(window.into(), |_, window, cx| main.update(cx, |main, cx| leave(main, window, cx))).unwrap();
+        wait_until(cx, |cx| cx.update(|cx| main.read(cx).kept_drafts().len() == 1));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let bar = window.find("kept-drafts");
+            assert!(bar.label().unwrap().starts_with("Ein Entwurf ist nur auf diesem Gerät gespeichert."), "{way}");
+            // Without a connection there are messages in the corner, too.
+            window.clear_notifications(cx);
+            window.render_frame(cx);
+            window.click("open-kept-draft", cx);
+        })
+        .unwrap();
+        wait_until(cx, |cx| is_editing(&main, cx));
+        cx.update(|cx| {
+            let draft = main.read(cx).compose_view().unwrap().read(cx).current_draft(cx);
+            assert_eq!(draft.subject, "Angebot", "{way}");
+            assert!(main.read(cx).kept_drafts().is_empty(), "the pane shows it now");
+        });
+    }
+}
+
+/// Looking at an empty message and leaving it makes no draft.
+#[gpui_kit::test]
+fn an_untouched_message_is_not_kept(cx: &mut TestAppContext) {
+    let (state, _, main) = write_offline(cx, "");
+    cx.run_until_parked();
+    cx.update(|cx| main.update(cx, |main, cx| main.show_calendar(cx)));
+    cx.run_until_parked();
+    assert!(!state.core.drafts_busy());
+    assert!(state.core.kept_drafts().unwrap().is_empty());
+}
+
+/// Without a connection the pane says where the draft is, and a discarded
+/// one does not come back.
+#[gpui_kit::test]
+fn autosave_without_a_connection_stays_on_this_device(cx: &mut TestAppContext) {
+    let (state, window, main) = write_offline(cx, "Angebot");
+    cx.executor().advance_clock(compose_view::AUTOSAVE_DELAY);
+    let status = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("compose-status").and_then(|s| s.label().map(str::to_owned))
+        })
+        .unwrap()
+    };
+    wait_until(cx, |cx| status(cx).as_deref() == Some("Entwurf nur auf diesem Gerät gespeichert"));
+    cx.update(|cx| {
+        let view = main.read(cx).compose_view().unwrap().clone();
+        view.update(cx, |view, cx| view.discard(cx));
+    });
+    wait_until(cx, |_| !state.core.drafts_busy());
+    assert!(state.core.kept_drafts().unwrap().is_empty());
+    cx.update(|cx| assert!(main.read(cx).compose_view().is_none()));
+}
+
+/// A message that cannot be sent stays in the pane, which comes back if the
+/// user went elsewhere meanwhile.
+#[gpui_kit::test]
+fn a_failed_send_brings_the_message_back(cx: &mut TestAppContext) {
+    let (_state, window, main) = write_offline(cx, "Angebot");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("compose-to", cx);
+        window.input("ada@example.org", cx);
+        let view = main.read(cx).compose_view().unwrap().clone();
+        view.update(cx, |view, cx| view.send(cx));
+        main.update(cx, |main, cx| main.show_calendar(cx));
+        assert!(main.read(cx).compose_view().is_none());
+    })
+    .unwrap();
+    wait_until(cx, |cx| is_editing(&main, cx));
+    cx.update(|cx| {
+        let view = main.read(cx).compose_view().unwrap().read(cx);
+        assert_eq!(view.current_draft(cx).subject, "Angebot");
+        assert!(view.error().is_some());
+    });
+}

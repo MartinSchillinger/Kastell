@@ -18,7 +18,7 @@ pub mod client;
 pub mod convert;
 pub mod pim;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use self::client::{BatchRequest, GraphClient, Page, is_not_found};
 use self::convert::{FOLDER, GraphFolder, GraphMessage, SUMMARY, WELL_KNOWN, id_path, odata_string};
 use super::imap::convert::{parse_blob_id, part_content};
-use super::{Capabilities, DeliveryError, HeldMessage, MailBackend};
+use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, Uploads};
 use crate::compose::Draft;
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
@@ -60,9 +60,6 @@ const INLINE_ATTACHMENT: usize = 3 * 1024 * 1024;
 /// The most pages one list asks for while collecting conversations.
 const MAX_LIST_PAGES: usize = 10;
 
-/// The prefix of blob ids of uploaded attachments.
-const UPLOAD: &str = "upload:";
-
 /// The id of the one sender identity of a Graph account.
 const IDENTITY: &str = "graph";
 
@@ -74,7 +71,7 @@ pub struct GraphBackend {
     /// The roles of the well-known folders by folder id, once asked.
     roles: tokio::sync::Mutex<Option<BTreeMap<String, MailboxRole>>>,
     /// Attachments uploaded for drafts, until the draft is saved or sent.
-    uploads: std::sync::Mutex<HashMap<String, Vec<u8>>>,
+    uploads: Uploads,
 }
 
 /// The delta state of one folder.
@@ -104,13 +101,8 @@ fn now() -> i64 {
 }
 
 impl GraphBackend {
-    pub fn new(client: GraphClient, email: impl Into<String>) -> Self {
-        Self {
-            client,
-            email: email.into(),
-            roles: tokio::sync::Mutex::new(None),
-            uploads: std::sync::Mutex::new(HashMap::new()),
-        }
+    pub fn new(client: GraphClient, email: impl Into<String>, uploads: Uploads) -> Self {
+        Self { client, email: email.into(), roles: tokio::sync::Mutex::new(None), uploads }
     }
 
     /// The Graph client, for calendars, contacts and settings.
@@ -218,6 +210,7 @@ impl GraphBackend {
         let mut attachments = Vec::new();
         for attachment in &draft.attachments {
             let data = self.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
+            self.uploads.keep_from_old_copy(draft, &attachment.blob_id, &data);
             attachments.push(MimeAttachment {
                 name: attachment.name.clone(),
                 media_type: attachment.media_type.clone(),
@@ -795,10 +788,7 @@ impl MailBackend for GraphBackend {
     }
 
     fn upload<'a>(&'a self, data: Vec<u8>, media_type: &'a str) -> BoxFuture<'a, Result<UploadedBlob>> {
-        let blob_id = format!("{UPLOAD}{}", uuid::Uuid::new_v4());
-        let blob =
-            UploadedBlob { blob_id: blob_id.clone(), media_type: media_type.to_owned(), size: data.len() as u64 };
-        self.uploads.lock().expect("uploads").insert(blob_id, data);
+        let blob = self.uploads.add(data, media_type);
         async move { Ok(blob) }.boxed()
     }
 
@@ -808,12 +798,11 @@ impl MailBackend for GraphBackend {
         _media_type: &'a str,
         _name: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>>> {
-        if blob_id.starts_with(UPLOAD) {
-            let data = self.uploads.lock().expect("uploads").get(blob_id).cloned();
-            return async move {
-                data.ok_or_else(|| Error::Graph { code: "uploadGone".into(), message: format!("{blob_id} is gone") })
-            }
-            .boxed();
+        if let Some(data) = self.uploads.get(blob_id) {
+            return async move { Ok(data.to_vec()) }.boxed();
+        }
+        if Uploads::is_upload(blob_id) {
+            return async move { Err(Error::Graph { code: "uploadGone".into(), message: format!("{blob_id} is gone") }) }.boxed();
         }
         async move {
             let (email_id, part) = parse_blob_id(blob_id);

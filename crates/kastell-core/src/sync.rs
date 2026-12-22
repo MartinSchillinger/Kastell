@@ -323,6 +323,7 @@ async fn round(
         }
         let changes = core.sync_changes(account).await?;
         core.retry_delayed(account.id);
+        core.upload_kept_drafts(account).await;
         let mailboxes = core.sync_mailboxes(account).await?;
         if !features.server_search {
             tokio::spawn(fill_search_index(core.clone(), account.clone()));

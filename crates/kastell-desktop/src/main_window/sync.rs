@@ -65,6 +65,7 @@ impl MainWindow {
                     view.update(cx, |view, cx| view.sync(cx));
                 }
                 self.check_storage(account, cx);
+                self.refresh_kept_drafts(cx);
             }
             SyncEvent::Calendars { changed, .. } => {
                 if changed && let Some(view) = self.calendar.as_ref().filter(|view| view.read(cx).has_account(id)) {

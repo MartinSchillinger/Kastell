@@ -345,6 +345,7 @@ impl Kastell {
     /// [`SyncEngine`](crate::sync::SyncEngine) for that. Signed or encrypted
     /// drafts are built locally and sent as they are.
     pub async fn send(&self, account: &Account, draft: &Draft, undo_secs: u32) -> Result<SentMessage> {
+        let _busy = self.sending.begin();
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
         let sent = self.mailbox_with_role(account, MailboxRole::Sent).await?;
         let mut draft = draft.clone();

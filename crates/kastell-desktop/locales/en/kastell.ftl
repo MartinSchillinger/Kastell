@@ -215,6 +215,14 @@ compose-close = Close
 compose-loading = Loading senders …
 compose-saving = Saving draft …
 compose-saved = Draft saved
+compose-only-here = Draft saved on this device only
+draft-error-save = The draft could not be saved: { $details }
+draft-error-discard = The draft could not be deleted on the server: { $details }
+drafts-only-here = { $count ->
+    [one] One draft is saved on this device only. Kastell uploads it as soon as the server can be reached.
+   *[other] { $count } drafts are saved on this device only. Kastell uploads them as soon as the server can be reached.
+}
+drafts-open = Open
 compose-reply-header = On { $date }, { $name } wrote:
 compose-forward-header = ---------- Forwarded message ----------
 error-no-recipients = Please enter at least one recipient.
@@ -230,7 +238,7 @@ unsent-title = Message not sent
 unsent-delayed = “{ $subject }” has not been sent yet because the server cannot be reached. Kastell will send the message as soon as it answers again.
 unsent-failed = “{ $subject }” was not sent and is in your drafts. { $details }
 unsent-unclear = The connection broke while sending “{ $subject }”. It is unclear whether the message arrived. It is still in your drafts; it is best to ask before you send it again.
-quit-sending = Kastell is still sending and will quit afterwards.
+quit-finishing = Kastell is still sending and saving, and will quit afterwards.
 
 sidebar-settings = Settings for { $account }
 settings-title = Settings for { $account }
