@@ -16,6 +16,7 @@ mod connection;
 pub mod convert;
 pub mod sieve;
 mod smtp;
+mod stream;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -228,7 +229,7 @@ async fn lock_connection<'a>(
     let mut guard = slot.lock().await;
     if let Some(connection) = guard.as_mut()
         && connection.idle_for() > IDLE_CHECK
-        && connection.run("NOOP").await.is_err()
+        && !connection.is_alive().await
     {
         *guard = None;
     }
@@ -1096,6 +1097,7 @@ impl MailBackend for ImapBackend {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account::{Endpoint, Security};
 
     fn email(id: &str, thread: &str, received: &str) -> Email {
         serde_json::from_value(serde_json::json!({"id": id, "threadId": thread, "receivedAt": received})).unwrap()
@@ -1115,6 +1117,32 @@ mod tests {
         let flat = group(emails, 2, false, 3);
         assert_eq!(flat.emails.len(), 2);
         assert!(flat.thread_sizes.is_empty());
+    }
+
+    /// A server that accepts the connection and then says nothing, as
+    /// after a network change or behind some firewalls.
+    #[tokio::test(start_paused = true)]
+    async fn gives_up_on_a_silent_server() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        for security in [Security::Tls, Security::StartTls] {
+            let auth = ImapAuth::Password(uuid::Uuid::new_v4().to_string());
+            let config = ImapConfig {
+                host: "127.0.0.1".into(),
+                port,
+                security,
+                username: "ada".into(),
+                auth: auth.clone(),
+                email: "ada@example.org".into(),
+                smtp: Endpoint { host: "127.0.0.1".into(), port, security: Security::Tls },
+                smtp_username: "ada".into(),
+                smtp_auth: auth,
+                sieve: ("127.0.0.1".into(), port),
+                accept_invalid_certs: true,
+            };
+            let error = ImapBackend::check(&config).await.unwrap_err();
+            assert!(matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut), "{error:?}");
+        }
     }
 
     fn name(name: &str, role: Option<MailboxRole>, important: bool) -> connection::Name {
