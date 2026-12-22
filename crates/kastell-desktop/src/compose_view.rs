@@ -1,8 +1,8 @@
 //! Writing a message: new, reply, reply all, forward, or a saved draft.
 //!
 //! Drafts are saved on the server a few seconds after the last change.
-//! Sending hands the message to the server, which holds it back for
-//! [`UNDO_SECS`] seconds so that the main window can offer "Undo".
+//! Sending holds the message back for [`UNDO_SECS`] seconds, on the server
+//! or in Kastell, so that the main window can offer "Undo".
 
 use std::path::PathBuf;
 use std::time::Duration;
@@ -30,7 +30,7 @@ use crate::rich_text::{RichTextEditor, RichTextEvent};
 use crate::state::{AppState, CoreTask};
 use crate::toast;
 
-/// Seconds the server holds a sent message, during which it can be undone.
+/// Seconds a sent message is held back, during which it can be undone.
 pub const UNDO_SECS: u32 = 10;
 
 /// How long after the last change a draft is saved.

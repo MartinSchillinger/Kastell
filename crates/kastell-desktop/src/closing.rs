@@ -4,6 +4,7 @@
 //! Without a tray icon closing the window quits, as it always did.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -19,6 +20,8 @@ use crate::account_settings::{settings_card, settings_page};
 use crate::i18n::t;
 use crate::main_window::MainWindow;
 use crate::notifications;
+use crate::state::AppState;
+use crate::toast;
 
 /// What closing the window does.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -132,16 +135,64 @@ pub enum CloseChoice {
     Quit,
 }
 
+/// How long quitting waits for messages that are still being sent. What is
+/// left then is sent at the next start.
+const FINISH_LIMIT: Duration = Duration::from_secs(15);
+
+/// Set while Kastell finishes its work before it quits.
+struct Finishing;
+
+impl Global for Finishing {}
+
+/// Whether something would be left undone if Kastell ended now.
+fn must_finish(cx: &App) -> bool {
+    !cx.has_global::<Finishing>() && cx.global::<AppState>().core.outbox_busy()
+}
+
+/// Quits Kastell, after sending the messages it holds back for "Undo send".
+pub fn quit(cx: &mut App) {
+    finish(cx, |cx| cx.quit());
+}
+
+/// Starts Kastell again, for example after an update; like [`quit`].
+pub fn restart(cx: &mut App) {
+    finish(cx, |cx| cx.restart());
+}
+
+/// Finishes what must not be lost, then does `end`. Whoever quits a second
+/// time meanwhile does not want to wait.
+fn finish(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
+    if !must_finish(cx) {
+        end(cx);
+        return;
+    }
+    cx.set_global(Finishing);
+    toast::info(t(cx, "quit-sending"), cx);
+    let state = cx.global::<AppState>().clone();
+    let core = state.core.clone();
+    let finished = state.run(async move { core.finish_outbox(FINISH_LIMIT).await });
+    cx.spawn(async move |cx| {
+        finished.await;
+        cx.update(end);
+    })
+    .detach();
+}
+
 /// The window is about to close: returns whether it may. Asks first if the
 /// user wants to be asked.
 pub fn should_close(main: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>) -> bool {
     if !runs_in_tray(cx) {
+        // Without the window Kastell ends: let it finish first.
+        if must_finish(cx) {
+            quit(cx);
+            return false;
+        }
         return true;
     }
     match close_behavior(cx) {
         CloseBehavior::Tray => true,
         CloseBehavior::Quit => {
-            cx.quit();
+            quit(cx);
             false
         }
         CloseBehavior::Ask => {
@@ -167,7 +218,7 @@ pub fn choose(main: &mut MainWindow, choice: CloseChoice, window: &mut Window, c
         // The window goes; the tray and the background work stay
         // (see `start_tray`).
         CloseChoice::Tray => window.remove_window(),
-        CloseChoice::Quit => cx.quit(),
+        CloseChoice::Quit => quit(cx),
     }
 }
 

@@ -226,6 +226,11 @@ undo-sending = Nachricht wird gesendet …
 undo-send = Rückgängig
 undo-canceled = Senden abgebrochen. Die Nachricht liegt wieder in den Entwürfen.
 undo-too-late = Zu spät, die Nachricht wurde schon gesendet.
+unsent-title = Nachricht nicht gesendet
+unsent-delayed = „{ $subject }“ ist noch nicht gesendet, weil der Server nicht erreichbar ist. Kastell sendet die Nachricht, sobald er wieder antwortet.
+unsent-failed = „{ $subject }“ wurde nicht gesendet und liegt in den Entwürfen. { $details }
+unsent-unclear = Beim Senden von „{ $subject }“ brach die Verbindung ab. Es ist unklar, ob die Nachricht angekommen ist. Sie liegt noch in den Entwürfen; frag am besten nach, bevor du sie noch einmal sendest.
+quit-sending = Kastell sendet noch und beendet sich dann.
 
 sidebar-settings = Einstellungen für { $account }
 settings-title = Einstellungen für { $account }

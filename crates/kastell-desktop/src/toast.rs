@@ -35,6 +35,12 @@ pub fn success(text: impl Into<SharedString>, cx: &mut App) {
     push(Notification::success(text), cx);
 }
 
+/// News that is no error but should not be missed: it stays until closed.
+pub fn notice(text: impl Into<SharedString>, cx: &mut App) {
+    let text = text.into();
+    push(Notification::warning(text.clone()).id1::<ToastKey>(text).autohide(false), cx);
+}
+
 /// A hint that needs no action.
 pub fn info(text: impl Into<SharedString>, cx: &mut App) {
     push(Notification::info(text.into()), cx);

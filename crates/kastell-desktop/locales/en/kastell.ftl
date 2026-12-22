@@ -226,6 +226,11 @@ undo-sending = Sending message …
 undo-send = Undo
 undo-canceled = Sending cancelled. The message is back in your drafts.
 undo-too-late = Too late, the message has already been sent.
+unsent-title = Message not sent
+unsent-delayed = “{ $subject }” has not been sent yet because the server cannot be reached. Kastell will send the message as soon as it answers again.
+unsent-failed = “{ $subject }” was not sent and is in your drafts. { $details }
+unsent-unclear = The connection broke while sending “{ $subject }”. It is unclear whether the message arrived. It is still in your drafts; it is best to ask before you send it again.
+quit-sending = Kastell is still sending and will quit afterwards.
 
 sidebar-settings = Settings for { $account }
 settings-title = Settings for { $account }

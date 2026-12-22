@@ -1098,3 +1098,73 @@ fn keeps_files_on_the_server(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, |cx| folder(cx).is_none());
 }
+
+/// A message that Kastell held back for "Undo send", due in `secs`.
+fn held_message(account: &kastell_core::account::Account, secs: i64) -> kastell_core::store::OutboxEntry {
+    kastell_core::store::OutboxEntry {
+        id: format!("held:{secs}"),
+        account: account.id,
+        subject: "Rechnung".into(),
+        message: kastell_core::backend::HeldMessage { copy: "copy".into(), envelope: "{}".into(), raw: Some(vec![]) },
+        send_at: jiff::Timestamp::now().as_millisecond() + secs * 1000,
+        attempts: 0,
+    }
+}
+
+/// A message that could not be sent after the undo time is not only a line
+/// in the log: the window says so, or the system while there is no window.
+#[gpui_kit::test]
+fn a_message_that_was_not_sent_is_announced(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    let account = offline_gmail_account();
+    let state = || {
+        AppState::in_memory_with_store(|store| {
+            store.save_account(&account).unwrap();
+            store.add_to_outbox(&held_message(&account, 0)).unwrap();
+        })
+    };
+    let in_window = state();
+    let (window, _) = open_main_window_with(cx, in_window.clone());
+    wait_until(cx, |cx| {
+        cx.run_until_parked();
+        !in_window.core.outbox_busy()
+            && cx.update_window(window.into(), |_, window, cx| !window.notifications(cx).is_empty()).unwrap()
+    });
+    wait_until(cx, |cx| {
+        cx.run_until_parked();
+        in_window.core.take_undelivered().unwrap().is_empty()
+    });
+
+    let in_tray = state();
+    cx.update(|cx| {
+        cx.set_app_identity(kastell_desktop::IDENTIFIER, "Kastell");
+        cx.set_global(in_tray);
+        kastell_desktop::background::start(cx);
+    });
+    wait_until(cx, |cx| {
+        cx.run_until_parked();
+        let shown = cx.shown_system_notifications();
+        shown.iter().any(|n| {
+            n.title.as_ref() == "Nachricht nicht gesendet" && n.body.starts_with("„Rechnung“ wurde nicht gesendet")
+        })
+    });
+    cx.update(kastell_desktop::background::stop);
+}
+
+/// Without a tray icon, closing the window ends Kastell: messages still in
+/// their undo time go out first.
+#[gpui_kit::test]
+fn closing_waits_for_held_messages(cx: &mut TestAppContext) {
+    let account = offline_gmail_account();
+    let state = AppState::in_memory_with_store(|store| {
+        store.save_account(&account).unwrap();
+        store.add_to_outbox(&held_message(&account, 600)).unwrap();
+    });
+    let (window, _) = open_main_window_with(cx, state.clone());
+    assert!(state.core.outbox_busy());
+    let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    assert!(!visual.simulate_close(), "Kastell still has something to do");
+    wait_until(cx, |_| !state.core.outbox_busy());
+    let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    assert!(visual.simulate_close());
+}

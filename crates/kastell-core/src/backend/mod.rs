@@ -19,11 +19,11 @@ mod jmap;
 
 use futures_util::future::BoxFuture;
 
-use crate::Result;
 use crate::compose::Draft;
 use crate::jmap::EmailChanges;
 use crate::list_view::ListOptions;
 use crate::model::{Email, EmailPage, Identity, Mailbox, Quota, SentMessage, UploadedBlob};
+use crate::{Error, Result};
 
 /// What a backend can do beyond reading and writing mail. The app hides
 /// what is missing instead of pretending.
@@ -162,7 +162,10 @@ pub trait MailBackend: Send + Sync {
     /// Saves a draft in the `drafts` folder and returns its id.
     fn save_draft<'a>(&'a self, draft: &'a Draft, drafts: &'a str) -> BoxFuture<'a, Result<String>>;
 
-    /// Sends a draft, held back for `hold_secs` seconds where the server can.
+    /// Sends a draft. It is held back for `hold_secs` seconds where the
+    /// server can ([`Capabilities::server_undo_send`]) and sent at once
+    /// elsewhere: there Kastell holds messages back itself, see
+    /// [`MailBackend::hold`].
     fn send<'a>(
         &'a self,
         draft: &'a Draft,
@@ -181,12 +184,70 @@ pub trait MailBackend: Send + Sync {
         hold_secs: u32,
     ) -> BoxFuture<'a, Result<SentMessage>>;
 
-    /// Undoes sending while the message is still held back; it goes back
+    /// Undoes sending while the server holds the message back; it goes back
     /// to drafts.
     fn cancel_send<'a>(
         &'a self,
-        sent: &'a SentMessage,
-        drafts: &'a str,
-        sent_mailbox: &'a str,
-    ) -> BoxFuture<'a, Result<()>>;
+        _sent: &'a SentMessage,
+        _drafts: &'a str,
+        _sent_mailbox: &'a str,
+    ) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err(Error::AlreadySent) })
+    }
+
+    /// Prepares a message that Kastell itself holds back before it sends it
+    /// with [`MailBackend::deliver`]: puts a copy in drafts, in place of the
+    /// saved draft, so that the message is not lost whatever happens.
+    /// `raw` is the message if it was built locally (signed or encrypted).
+    fn hold<'a>(
+        &'a self,
+        _raw: Option<Vec<u8>>,
+        _draft: &'a Draft,
+        _drafts: &'a str,
+    ) -> BoxFuture<'a, Result<HeldMessage>> {
+        Box::pin(async { Err(Error::MissingCapability("sending mail".into())) })
+    }
+
+    /// Sends a message prepared with [`MailBackend::hold`]; its copy moves
+    /// from drafts to sent.
+    fn deliver<'a>(
+        &'a self,
+        _held: &'a HeldMessage,
+        _sent_mailbox: &'a str,
+    ) -> BoxFuture<'a, Result<(), DeliveryError>> {
+        Box::pin(async { Err(DeliveryError::Refused(Error::MissingCapability("sending mail".into()))) })
+    }
+}
+
+/// A message ready to be sent, with a copy in drafts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeldMessage {
+    /// The id of the copy in drafts.
+    pub copy: String,
+    /// What the backend needs besides the message, in a form of its own.
+    pub envelope: String,
+    /// The message, unless the copy itself is what gets sent.
+    pub raw: Option<Vec<u8>>,
+}
+
+/// Why a message was not sent. The difference decides whether Kastell may
+/// try again by itself: never when the message may have gone out.
+#[derive(Debug)]
+pub enum DeliveryError {
+    /// The server was not reached: the message is certainly not sent, and
+    /// trying again later may work.
+    NotReached(Error),
+    /// The server did not take the message.
+    Refused(Error),
+    /// The connection broke while the message was handed over: nobody
+    /// knows whether it was sent.
+    Unclear(Error),
+}
+
+impl From<DeliveryError> for Error {
+    fn from(error: DeliveryError) -> Self {
+        match error {
+            DeliveryError::NotReached(error) | DeliveryError::Refused(error) | DeliveryError::Unclear(error) => error,
+        }
+    }
 }

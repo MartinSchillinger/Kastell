@@ -208,7 +208,7 @@ impl MainWindow {
             let result = task.await;
             this.update(cx, |this, cx| match result {
                 // On Windows the setup has already taken over.
-                Ok(()) => cx.restart(),
+                Ok(()) => crate::closing::restart(cx),
                 Err(error) => {
                     tracing::warn!(%error, "update failed");
                     this.update = Some(UpdateStatus::Failed { update: found, kind, error: error.into() });

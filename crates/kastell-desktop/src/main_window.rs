@@ -301,6 +301,8 @@ impl MainWindow {
         for entry in &this.accounts {
             this.watch(&entry.account, cx);
         }
+        // From the last run, or while Kastell had no window.
+        crate::undelivered::show(cx);
         this
     }
 

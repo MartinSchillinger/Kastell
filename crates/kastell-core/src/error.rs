@@ -48,6 +48,10 @@ pub enum Error {
     #[error("the message was not sent and stays in drafts as {draft_id}: {source}")]
     NotSent { draft_id: String, source: Box<Error> },
 
+    /// Undoing came too late.
+    #[error("the message has already been sent")]
+    AlreadySent,
+
     /// An event moved to another account was created there as `copy_id`,
     /// but the original could not be deleted: it is now in both places.
     #[error("the event was copied but is still in its old calendar: {source}")]

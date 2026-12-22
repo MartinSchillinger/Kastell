@@ -10,7 +10,7 @@ use kastell_core::sync::SyncEvent;
 
 use crate::notifications;
 use crate::state::AppState;
-use crate::tray;
+use crate::{tray, undelivered};
 
 pub struct Background {
     accounts: Vec<Account>,
@@ -52,6 +52,7 @@ impl Background {
         for account in &accounts {
             state.sync.start(account);
         }
+        undelivered::notify(cx);
         let mut events = state.sync.subscribe();
         let listener = cx.spawn(async move |this, cx| {
             loop {
@@ -70,6 +71,10 @@ impl Background {
 
     /// New mail: announce it and update the unread count.
     fn on_sync_event(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
+        if let SyncEvent::Undelivered { .. } = event {
+            undelivered::notify(cx);
+            return;
+        }
         let SyncEvent::Mail { account: id, mailboxes, created, announce, .. } = event else { return };
         let Some(account) = self.accounts.iter().find(|a| a.id == id) else { return };
         tray::set_mailboxes(id, &mailboxes, cx);

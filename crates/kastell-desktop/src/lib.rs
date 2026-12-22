@@ -47,6 +47,7 @@ pub mod themes;
 pub mod title_bar;
 pub mod toast;
 pub mod tray;
+pub mod undelivered;
 pub mod update;
 
 use gpui_kit::{
@@ -180,7 +181,7 @@ pub fn start_tray(cx: &mut App) {
                 TrayEvent::Compose => {
                     with_main_window(cx, |main, window, cx| main.compose(ComposeMode::New, window, cx));
                 }
-                TrayEvent::Quit => cx.quit(),
+                TrayEvent::Quit => closing::quit(cx),
             });
         }
     })

@@ -19,12 +19,16 @@ impl MainWindow {
     /// What the sync engine found: new folders and counts, new mail to
     /// announce, calendars and contacts to show again, errors to explain.
     pub(super) fn on_sync_event(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
+        if let SyncEvent::Undelivered { .. } = event {
+            crate::undelivered::show(cx);
+            return;
+        }
         let id = event.account();
         let Some(account) = self.accounts.iter().find(|e| e.account.id == id).map(|e| e.account.clone()) else {
             return;
         };
         match event {
-            SyncEvent::Started { .. } => {}
+            SyncEvent::Started { .. } | SyncEvent::Undelivered { .. } => {}
             SyncEvent::Mail { mailboxes, created, announce, changed, reset: _, shared_changed, .. } => {
                 if shared_changed {
                     self.load_cached(cx);

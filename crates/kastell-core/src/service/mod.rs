@@ -103,6 +103,10 @@ pub struct Kastell {
     /// Tells [`Kastell::watch`] that an account's connection settings
     /// changed, so it starts over with them.
     restarts: tokio::sync::broadcast::Sender<AccountId>,
+    /// Messages were added to the outbox, or are due earlier.
+    outbox_changed: tokio::sync::Notify,
+    /// The held messages being sent right now, by submission id.
+    delivering: Mutex<std::collections::HashSet<String>>,
 }
 
 struct CachedClient {
@@ -152,6 +156,7 @@ mod filters;
 mod graph;
 mod mail;
 mod mcp;
+mod outbox;
 mod security;
 mod sieve;
 mod sources;
@@ -174,6 +179,8 @@ impl Kastell {
             syncing: Mutex::new(Default::default()),
             accept_invalid_certs: false,
             restarts: tokio::sync::broadcast::channel(16).0,
+            outbox_changed: tokio::sync::Notify::new(),
+            delivering: Mutex::new(Default::default()),
         }
     }
 
