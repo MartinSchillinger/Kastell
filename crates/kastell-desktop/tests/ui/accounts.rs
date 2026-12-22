@@ -61,6 +61,34 @@ fn cancel_closes_the_dialog(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(!main.read(cx).is_adding_account()));
 }
 
+/// Clicks in the dialog and beside it stay there: neither the button that
+/// lies under the dialog nor the navigation around it is pressed.
+#[gpui_kit::test]
+fn clicks_do_not_reach_what_lies_below_the_dialog(cx: &mut TestAppContext) {
+    let (window, main) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-first-account", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let opened = cx.update(|cx| main.read(cx).add_account_view().unwrap().entity_id());
+    cx.update_window(window.into(), |_, window, cx| {
+        let below = window.find("add-first-account").bounds().center();
+        assert!(window.find("add-account").bounds().contains(&below), "the button lies under the dialog");
+        window.click("add-first-account", cx);
+        window.render_frame(cx);
+        window.click("nav-settings", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let main = main.read(cx);
+        assert_eq!(main.add_account_view().map(|view| view.entity_id()), Some(opened), "the dialog was not reopened");
+        assert_eq!(main.settings_page(), None, "the settings stay closed");
+    });
+}
+
 #[gpui_kit::test]
 fn the_dialog_offers_kinds_of_account(cx: &mut TestAppContext) {
     let (window, main) = open_main_window(cx);

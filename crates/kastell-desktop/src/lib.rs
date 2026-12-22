@@ -32,6 +32,7 @@ pub mod logging;
 pub mod mail_rules;
 pub mod mail_view;
 pub mod main_window;
+pub mod modal;
 pub mod notifications;
 pub mod reader;
 pub mod remote_images;

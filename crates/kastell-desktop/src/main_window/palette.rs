@@ -160,13 +160,9 @@ impl MainWindow {
             .on_confirm(move |_, window, cx| close(window, cx))
             .on_cancel(move |window, cx| close_too(window, cx));
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .justify_center()
+            crate::modal::backdrop(cx)
+                .items_stretch()
                 .pt(px(96.))
-                .bg(theme.overlay)
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
                 .child(
                     div()

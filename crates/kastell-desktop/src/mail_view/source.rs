@@ -369,13 +369,7 @@ impl MailView {
             if tab == value { button.primary() } else { button.ghost() }
         };
         Some(
-            div()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .bg(theme.overlay)
+            crate::modal::backdrop(cx)
                 .child(
                     div()
                         .id("source-dialog")

@@ -887,21 +887,15 @@ impl Render for MainWindow {
         self.ensure_mailbox(window, cx);
         let sidebar_width = layout::sidebar_width(window, cx);
         let theme = cx.theme();
-        let (background, foreground, overlay) = (theme.background, theme.foreground, theme.overlay);
+        let (background, foreground) = (theme.background, theme.foreground);
         let content = self.render_content(cx);
         let mcp_request = self.render_mcp_request(cx);
         let update_banner = self.render_update(cx);
         let folder_dialog = self.render_folder_dialog(cx);
         let close_prompt = crate::closing::render_prompt(self, cx);
-        let share_folder = self.share_folder.as_ref().map(|(view, _)| {
-            div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
-        });
-        let file_picker = self.file_picker.as_ref().map(|(view, _)| {
-            div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
-        });
-        let dialog = self.add_account.as_ref().map(|(view, _)| {
-            div().absolute().inset_0().flex().items_center().justify_center().bg(overlay).child(view.clone())
-        });
+        let share_folder = self.share_folder.as_ref().map(|(view, _)| crate::modal::backdrop(cx).child(view.clone()));
+        let file_picker = self.file_picker.as_ref().map(|(view, _)| crate::modal::backdrop(cx).child(view.clone()));
+        let dialog = self.add_account.as_ref().map(|(view, _)| crate::modal::backdrop(cx).child(view.clone()));
         let toast = self.toast.as_ref().map(|toast| {
             let undo = toast.undo.is_some().then(|| {
                 Button::new("undo-send")
@@ -933,6 +927,7 @@ impl Render for MainWindow {
         let root = div().id("main-window").track_focus(&self.focus_handle).key_context(commands::CONTEXT);
         let title_bar = crate::title_bar::render(window, cx);
         let body = div()
+            .relative()
             .flex_1()
             .min_h_0()
             .w_full()
@@ -958,7 +953,17 @@ impl Render for MainWindow {
                     .children(update_banner)
                     .children(mcp_request)
                     .child(div().flex_1().min_h_0().child(content)),
-            );
+            )
+            // Dialogs block the mouse below them. They stay inside the body, so
+            // that the window can still be moved and closed at its title bar.
+            .children(dialog)
+            .children(folder_dialog)
+            .children(share_folder)
+            .children(file_picker)
+            .children(palette)
+            .children(close_prompt)
+            // On top, since undoing a message only works for a few seconds.
+            .children(toast);
         self.register_commands(root, cx)
             .size_full()
             .relative()
@@ -968,13 +973,6 @@ impl Render for MainWindow {
             .text_color(foreground)
             .children(title_bar)
             .child(body)
-            .children(toast)
-            .children(dialog)
-            .children(folder_dialog)
-            .children(share_folder)
-            .children(file_picker)
-            .children(palette)
-            .children(close_prompt)
     }
 }
 
