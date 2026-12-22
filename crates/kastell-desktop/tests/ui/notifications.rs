@@ -237,11 +237,9 @@ fn buttons_work_without_a_window(cx: &mut TestAppContext) {
     wait_until(cx, |_| on_server(&state, &account, &notification).is_in(&trash));
 
     // It is in the trash now. Pressing again must not delete it for good.
-    let before = cx.shown_system_notifications().len();
     press(cx, &notification, "Löschen");
-    wait_until(cx, |cx| cx.shown_system_notifications().len() > before);
-    let failed = cx.shown_system_notifications().pop().unwrap();
-    assert!(failed.body.contains("nicht mehr im Posteingang"), "{}", failed.body);
+    // Other tests deliver mail to the same inbox, which is announced too.
+    wait_until(cx, |cx| cx.shown_system_notifications().iter().any(|n| n.body.contains("nicht mehr im Posteingang")));
     assert!(on_server(&state, &account, &notification).is_in(&trash));
     assert!(cx.update(|cx| cx.windows().is_empty()), "the window stays closed");
 }
