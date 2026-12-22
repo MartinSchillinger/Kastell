@@ -177,13 +177,7 @@ pub fn render_prompt(main: &MainWindow, cx: &mut Context<MainWindow>) -> Option<
     let theme = cx.theme().clone();
     let title = t(cx, "close-title");
     Some(
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
-            .bg(theme.overlay)
+        crate::modal::backdrop(cx)
             .child(
                 div()
                     .id("close-dialog")

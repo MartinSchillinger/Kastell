@@ -588,15 +588,8 @@ impl CalendarView {
             .child(actions)
             .children(delete);
         // A dialog over the calendar, closed with its button or Escape.
-        div()
-            .absolute()
-            .inset_0()
-            .flex()
-            .items_center()
-            .justify_center()
+        crate::modal::backdrop(cx)
             .p_6()
-            .bg(theme.overlay)
-            .occlude()
             .child(
                 div()
                     .id("calendar-editor-dialog")
