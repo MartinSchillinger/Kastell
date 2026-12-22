@@ -467,4 +467,26 @@ pub(super) mod tests {
         kastell.finish_outbox(Duration::from_secs(5)).await;
         assert_eq!(sends(&server).await, 0);
     }
+    /// Whether the copy in drafts is still there cannot be told after the
+    /// folder was created again. The user has to hear that, instead of the
+    /// message being dropped as one they deleted.
+    #[tokio::test]
+    async fn a_delayed_message_is_not_dropped_when_drafts_was_recreated() {
+        use crate::backend::imap::test_server::{Folder, TestServer};
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        server.change("Drafts", |drafts| drafts.add("Rechnung", None, &[]));
+        let (kastell, account) = crate::service::mail::tests::imap_kastell(&server).await;
+        let copy = kastell.sync_listing(&account, "Drafts", 1).await.unwrap()[0].email.id.clone();
+        let entry = OutboxEntry {
+            id: "held:1".into(),
+            account: account.id,
+            subject: "Rechnung".into(),
+            message: HeldMessage { copy, envelope: "{}".into(), raw: Some(vec![]) },
+            send_at: 0,
+            attempts: 1,
+        };
+        server.change("Drafts", |drafts| *drafts = Folder::new(2));
+        let result = kastell.deliver(&entry).await;
+        assert!(matches!(result, Err(DeliveryError::Refused(Error::FolderRecreated(_)))), "{result:?}");
+    }
 }

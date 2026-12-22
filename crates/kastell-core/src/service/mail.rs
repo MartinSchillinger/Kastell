@@ -1,6 +1,10 @@
 //! Mail: folders, lists, conversations, sending, search and push.
 
 use super::*;
+use crate::backend::imap::convert::MessageRef;
+
+/// How many conversations of a folder are loaded after it was created again.
+const RELOAD: usize = 50;
 
 impl Kastell {
     pub fn cached_mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>> {
@@ -234,7 +238,8 @@ impl Kastell {
 
     /// Marks emails as read or unread on the server and in the cache.
     pub async fn set_read(&self, account: &Account, email_ids: &[String], read: bool) -> Result<()> {
-        self.mail(account).await?.set_keyword(email_ids, keyword::SEEN, read).await?;
+        let changed = self.mail(account).await?.set_keyword(email_ids, keyword::SEEN, read).await;
+        self.or_reload(account, changed).await?;
         let store = self.store();
         for id in email_ids {
             store.update_email(account.id, id, |email| {
@@ -328,7 +333,8 @@ impl Kastell {
 
     /// Deletes a saved draft.
     pub async fn discard_draft(&self, account: &Account, draft_id: &str) -> Result<()> {
-        self.mail(account).await?.destroy_emails(&[draft_id.to_owned()]).await
+        let destroyed = self.mail(account).await?.destroy_emails(&[draft_id.to_owned()]).await;
+        self.or_reload(account, destroyed).await
     }
 
     /// Uploads a file from disk as an attachment.
@@ -427,17 +433,26 @@ impl Kastell {
         }
         // What only the local index found (parts of words, say) may be gone
         // from the server since the last sync: check it, and forget it if so.
-        let local_only: Vec<ListingEntry> =
+        let mut local_only: Vec<ListingEntry> =
             local.into_iter().filter(|l| !entries.iter().any(|e| e.email.thread_id == l.email.thread_id)).collect();
-        if !local_only.is_empty() {
+        while !local_only.is_empty() {
             let ids: Vec<String> = local_only.iter().map(|e| e.email.id.clone()).collect();
-            let present = self.mail(account).await?.emails_with_bodies(&ids).await?;
+            let present = match self.mail(account).await?.emails_with_bodies(&ids).await {
+                // The server search found what is in the folder now.
+                Err(Error::FolderRecreated(folder)) => {
+                    self.forget_folder(account.id, &folder)?;
+                    local_only.retain(|e| !e.email.is_in(&folder));
+                    continue;
+                }
+                present => present?,
+            };
             let gone: Vec<String> = ids.into_iter().filter(|id| !present.iter().any(|e| &e.id == id)).collect();
             self.write_large(|store| {
                 store.save_emails(account.id, &present, true)?;
                 store.delete_emails(account.id, &gone)
             })?;
             entries.extend(local_only.into_iter().filter(|e| !gone.contains(&e.email.id)));
+            break;
         }
         entries.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
         entries.truncate(limit);
@@ -506,12 +521,37 @@ impl Kastell {
         Ok(others.into_iter().filter_map(|id| threads.get(&id).map(|t| (id, t.len()))).collect())
     }
 
+    /// Passes on the result of a change to messages. If their folder was
+    /// created again on the server, what the cache holds of it is replaced
+    /// by what is there now, before the user hears that nothing was changed.
+    pub(super) async fn or_reload<T>(&self, account: &Account, result: Result<T>) -> Result<T> {
+        if let Err(Error::FolderRecreated(folder)) = &result {
+            self.forget_folder(account.id, folder)?;
+            if let Err(error) = self.sync_listing(account, folder, RELOAD).await {
+                // The list asks again when it is shown.
+                tracing::warn!(%error, "could not load a folder that was created again");
+            }
+        }
+        result
+    }
+
+    /// Forgets the cached messages of an IMAP folder.
+    fn forget_folder(&self, account: AccountId, folder: &str) -> Result<()> {
+        let store = self.store();
+        let mut ids = store.email_ids(account)?;
+        ids.retain(|id| MessageRef::parse(id).is_some_and(|message| message.mailbox == folder));
+        store.delete_emails(account, &ids)
+    }
+
     /// Moves the messages of conversations that are in `from` to `to`.
     /// Messages of the conversation in other mailboxes stay where they are.
     pub async fn move_threads(&self, account: &Account, thread_ids: &[String], from: &str, to: &str) -> Result<()> {
         let mail = self.mail(account).await?;
-        let members = mail.thread_members(thread_ids).await?;
-        mail.move_emails(&members, from, to).await?;
+        let moved = async {
+            let members = mail.thread_members(thread_ids).await?;
+            mail.move_emails(&members, from, to).await
+        };
+        self.or_reload(account, moved.await).await?;
         self.store().remove_from_listing(account.id, from, thread_ids)
     }
 
@@ -521,8 +561,11 @@ impl Kastell {
     pub async fn mark_junk(&self, account: &Account, thread_ids: &[String], from: &str, junk: bool) -> Result<()> {
         let to = self.mailbox_with_role(account, if junk { MailboxRole::Junk } else { MailboxRole::Inbox }).await?;
         let mail = self.mail(account).await?;
-        let members = mail.thread_members(thread_ids).await?;
-        mail.mark_junk(&members, from, &to, junk).await?;
+        let marked = async {
+            let members = mail.thread_members(thread_ids).await?;
+            mail.mark_junk(&members, from, &to, junk).await
+        };
+        self.or_reload(account, marked.await).await?;
         if from != to {
             self.store().remove_from_listing(account.id, from, thread_ids)?;
         }
@@ -536,9 +579,12 @@ impl Kastell {
             return self.move_threads(account, thread_ids, from, &trash).await;
         }
         let mail = self.mail(account).await?;
-        let members = mail.thread_members(thread_ids).await?;
-        let ids: Vec<String> = members.into_iter().filter(|e| e.is_in(&trash)).map(|e| e.id).collect();
-        mail.destroy_emails(&ids).await?;
+        let destroyed = async {
+            let members = mail.thread_members(thread_ids).await?;
+            let ids: Vec<String> = members.into_iter().filter(|e| e.is_in(&trash)).map(|e| e.id).collect();
+            mail.destroy_emails(&ids).await
+        };
+        self.or_reload(account, destroyed.await).await?;
         self.store().remove_from_listing(account.id, from, thread_ids)
     }
 
@@ -552,7 +598,7 @@ impl Kastell {
         value: bool,
     ) -> Result<Vec<String>> {
         let mail = self.mail(account).await?;
-        let members = mail.thread_members(thread_ids).await?;
+        let members = self.or_reload(account, mail.thread_members(thread_ids).await).await?;
         // Unread applies to the newest message only, like other mail apps.
         let ids: Vec<String> = if keyword == keyword::SEEN && !value {
             members.last().map(|e| e.id.clone()).into_iter().collect()
@@ -560,7 +606,7 @@ impl Kastell {
             members.iter().filter(|e| e.has_keyword(keyword) != value).map(|e| e.id.clone()).collect()
         };
         if !ids.is_empty() {
-            mail.set_keyword(&ids, keyword, value).await?;
+            self.or_reload(account, mail.set_keyword(&ids, keyword, value).await).await?;
         }
         let store = self.store();
         for id in &ids {
@@ -785,5 +831,83 @@ impl Kastell {
             changed = true;
         }
         Ok(changed)
+    }
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::backend::imap::test_server::{Folder, TestServer};
+    use crate::secrets::MemoryStore;
+
+    /// Kastell with one account on the IMAP test server.
+    pub(in crate::service) async fn imap_kastell(server: &TestServer) -> (Kastell, Account) {
+        let auth = AuthMethod::Password { username: "ada".into() };
+        let email = EmailAddress::parse("ada@example.org").unwrap();
+        let account = Account::new(email, Server::Imap(server.servers()), auth);
+        let store = Store::open_in_memory().unwrap();
+        store.save_account(&account).unwrap();
+        let secrets = MemoryStore::default();
+        secrets.set(account.id, SecretKind::Password, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let kastell = Kastell::new(reqwest::Client::new(), store, Arc::new(secrets)).accepting_invalid_certs(true);
+        kastell.sync_mailboxes(&account).await.unwrap();
+        (kastell, account)
+    }
+
+    fn subjects(entries: &[ListingEntry]) -> Vec<&str> {
+        entries.iter().filter_map(|e| e.email.subject.as_deref()).collect()
+    }
+
+    /// The trash was emptied by deleting it, and has another message under
+    /// the old number: deleting for good must not hit that one.
+    #[tokio::test]
+    async fn a_recreated_folder_is_loaded_again_instead_of_changed() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        server.change("Trash", |trash| trash.add("old bill", None, &[]));
+        let (kastell, account) = imap_kastell(&server).await;
+        let old = kastell.sync_listing(&account, "Trash", 50).await.unwrap();
+        assert_eq!(subjects(&old), ["old bill"]);
+        server.change("Trash", |trash| {
+            *trash = Folder::new(2);
+            trash.add("new bill", None, &[]);
+        });
+
+        let threads = [old[0].email.thread_id.clone()];
+        let ids = [old[0].email.id.clone()];
+        let error = kastell.delete_threads(&account, &threads, "Trash").await.unwrap_err();
+        assert!(matches!(error, Error::FolderRecreated(_)), "{error:?}");
+        assert_eq!(server.subjects("Trash"), ["new bill"]);
+        // The user sees what is there now, and can act on it.
+        let now = kastell.cached_listing(account.id, "Trash", 50).unwrap();
+        assert_eq!(subjects(&now), ["new bill"]);
+        assert_eq!(kastell.cached_email(account.id, &ids[0]).unwrap(), None);
+        for result in [
+            kastell.move_threads(&account, &threads, "Trash", "INBOX").await,
+            kastell.mark_junk(&account, &threads, "Trash", true).await,
+            kastell.set_threads_keyword(&account, &threads, keyword::FLAGGED, true).await.map(|_| ()),
+            kastell.set_read(&account, &ids, true).await,
+            kastell.discard_draft(&account, &ids[0]).await,
+        ] {
+            assert!(matches!(result, Err(Error::FolderRecreated(_))), "{result:?}");
+        }
+        assert_eq!(server.state().changes, Vec::<String>::new());
+        kastell.delete_threads(&account, &[now[0].email.thread_id.clone()], "Trash").await.unwrap();
+        assert_eq!(server.subjects("Trash"), Vec::<String>::new());
+    }
+
+    /// Search still works when it finds cached messages of a folder that
+    /// was created again.
+    #[tokio::test]
+    async fn search_forgets_messages_of_a_recreated_folder() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        for folder in ["Trash", "Junk"] {
+            server.change(folder, |folder| folder.add("bill", None, &[]));
+        }
+        let (kastell, account) = imap_kastell(&server).await;
+        kastell.sync_listing(&account, "Trash", 50).await.unwrap();
+        let junk = kastell.sync_listing(&account, "Junk", 50).await.unwrap();
+        server.change("Trash", |trash| *trash = Folder::new(2));
+        let found = kastell.search(&account, "bill", 50).await.unwrap();
+        assert_eq!(found.iter().map(|e| &e.email.id).collect::<Vec<_>>(), [&junk[0].email.id]);
     }
 }
