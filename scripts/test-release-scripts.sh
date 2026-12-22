@@ -55,4 +55,9 @@ if REQUIRED_PLATFORMS=linux-x86_64,windows-aarch64 \
   python3 "$here/update-manifest.py" "$work/dist" 0.2.0 https://example.com 2> /dev/null; then
   echo "a required platform without a package must fail" >&2; exit 1
 fi
+
+# Every action is named by its commit: a tag can be moved to other code.
+if grep -rnE '^[^#]*uses: [^.]' "$here/../.github/workflows" | grep -vE '@[0-9a-f]{40} # v'; then
+  echo "name these actions by commit, with the version as a comment" >&2; exit 1
+fi
 echo "release scripts ok"

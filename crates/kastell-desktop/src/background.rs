@@ -52,8 +52,9 @@ impl Background {
         for account in &accounts {
             state.sync.start(account);
         }
-        undelivered::notify(cx);
+        // Subscribed first, so that nothing that happens meanwhile is missed.
         let mut events = state.sync.subscribe();
+        undelivered::notify(cx);
         let listener = cx.spawn(async move |this, cx| {
             loop {
                 let event = match events.recv().await {
