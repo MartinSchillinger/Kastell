@@ -268,3 +268,28 @@ fn reply_opens_the_answer(cx: &mut TestAppContext) {
         assert!(draft.subject.contains(notification.body.as_ref()), "{}", draft.subject);
     });
 }
+
+/// A subject is text, whatever the notification service makes of markup.
+#[gpui_kit::test]
+fn subjects_stay_text(cx: &mut TestAppContext) {
+    let account = offline_gmail_account();
+    let _window = open_main_window(cx);
+    cx.update(|cx| cx.set_app_identity(kastell_desktop::IDENTIFIER, "Kastell"));
+    let inbox: kastell_core::model::Mailbox =
+        serde_json::from_value(serde_json::json!({"id": "in", "name": "in", "role": "inbox"})).unwrap();
+    let subject = "<a href=\"https://evil.example\">Tom & Jerry</a>";
+    let mail: Email = serde_json::from_value(serde_json::json!({
+        "id": "m", "threadId": "t", "mailboxIds": {"in": true}, "subject": subject,
+        "receivedAt": "2026-12-22T10:00:00Z"
+    }))
+    .unwrap();
+    for reads_markup in [true, false] {
+        cx.update(|cx| {
+            cx.set_global(notifications::ReadsMarkup(reads_markup));
+            notifications::announce(&account, std::slice::from_ref(&inbox), std::slice::from_ref(&mail), cx);
+        });
+    }
+    let shown = cx.shown_system_notifications();
+    assert_eq!(shown[0].body, "&lt;a href=\"https://evil.example\"&gt;Tom &amp; Jerry&lt;/a&gt;");
+    assert_eq!(shown[1].body, subject);
+}

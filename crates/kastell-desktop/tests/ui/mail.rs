@@ -951,7 +951,14 @@ fn opens_and_saves_attachments(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment().is_some()));
     let opened = cx.update(|cx| mail_view(&main, cx).read(cx).last_attachment().unwrap().to_owned());
-    assert!(opened.starts_with(std::env::temp_dir().join("kastell-attachments")), "{opened:?}");
+    let folder = opened.parent().unwrap().parent().unwrap();
+    assert!(folder.starts_with(std::env::temp_dir()), "{opened:?}");
+    assert!(opened.metadata().unwrap().permissions().readonly());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        assert_eq!(folder.metadata().unwrap().permissions().mode() & 0o077, 0, "nobody else can look into it");
+    }
     assert_eq!(opened.file_name().unwrap(), "_rechnung.txt", "no way out of the folder");
     assert_eq!(std::fs::read(&opened).unwrap(), content);
 

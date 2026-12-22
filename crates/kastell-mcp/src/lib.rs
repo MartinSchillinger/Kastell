@@ -594,6 +594,8 @@ impl KastellMcp {
             draft_id: args.draft_id,
             to: draft.recipients().map(|a| a.email.clone()).collect(),
             subject: draft.subject.clone(),
+            text: Some(draft.readable_text()),
+            attachments: draft.attachments.iter().map(|a| a.name.clone()).collect(),
         };
         self.confirmed(&account, action).await?;
         let sent = self.core.send(&account, &draft, delay * 60).await.map_err(error)?;
@@ -965,12 +967,18 @@ impl KastellMcp {
     /// A saved draft of the account.
     async fn draft_email(&self, account: &Account, id: &str) -> Result<Email, String> {
         let drafts = self.core.mailbox_with_role(account, MailboxRole::Drafts).await.map_err(error)?;
-        self.core
+        let draft = self
+            .core
             .email(account, id)
             .await
             .map_err(error)?
             .filter(|e| e.is_in(&drafts))
-            .ok_or_else(|| format!("There is no draft {id}."))
+            .ok_or_else(|| format!("There is no draft {id}."))?;
+        // It would go out, or be saved again, without its text.
+        if kastell_core::crypto::hides_content(&draft) {
+            return Err("This draft is encrypted. The user can finish it in Kastell.".into());
+        }
+        Ok(draft)
     }
 
     /// A message of the account by id.

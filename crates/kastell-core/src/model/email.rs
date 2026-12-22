@@ -93,6 +93,12 @@ pub mod keyword {
     pub const NOT_JUNK: &str = "$notjunk";
     /// Pinned to the top of the message list (Kastell's own keyword).
     pub const PINNED: &str = "$pinned";
+    /// Marks an email Kastell has decrypted. Only on this device; it never
+    /// goes to the server.
+    pub const DECRYPTED: &str = "$kastell-decrypted";
+    /// Marks an email protected with S/MIME, so that answers use S/MIME too.
+    /// Only on this device.
+    pub const SMIME: &str = "$kastell-smime";
 }
 
 /// An email. Which fields are filled depends on the requested properties:

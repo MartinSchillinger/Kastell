@@ -61,7 +61,7 @@ pub(crate) fn require_secure(url: &Url) -> Result<()> {
         Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
         None => false,
     };
-    if matches!(url.scheme(), "https" | "wss") || local {
+    if matches!(url.scheme(), "https" | "wss") || (local && matches!(url.scheme(), "http" | "ws")) {
         Ok(())
     } else {
         Err(Error::Insecure(url.host_str().unwrap_or_default().to_owned()))
@@ -673,6 +673,7 @@ mod tests {
         assert!(check("http://[::1]/jmap"));
         assert!(!check("http://mail.example.org/jmap"));
         assert!(!check("ws://mail.example.org/jmap/ws"));
+        assert!(!check("ftp://localhost/jmap"));
         let session = Url::parse("https://mail.example.org/.well-known/jmap").unwrap();
         assert!(matches!(resolve_server_url(&session, "http://api.example.org/jmap/"), Err(Error::Insecure(_))));
     }

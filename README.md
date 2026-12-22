@@ -83,6 +83,11 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   contact cards, and on request from the recipients' Web Key Directory. The
   reader says whether the signer is the sender and whether the key is
   verified or only came along with mail.
+- Drafts of encrypted messages are stored on the server encrypted as well,
+  for your own key only. Images from the internet are never loaded in
+  encrypted messages.
+- Attachments open as read-only copies in a private folder that Kastell
+  empties when it quits. Save an attachment to change it.
 - S/MIME: import your certificate and key from a .p12 file, sign and
   encrypt with it, and read S/MIME mail. Certificates of others are learned
   from mail with a trusted signature of its sender or imported; signatures are checked against the public
@@ -256,14 +261,15 @@ assistants"):
 
 | Setting | Assistants may |
 | --- | --- |
-| Off | not see the account |
-| Read only (default) | list mailboxes, read and search messages and attachments, list calendars, events and invitations, find contacts, read the vacation reply and filters, list, search and read files |
+| Off (default) | not see the account |
+| Read only | list mailboxes, read and search messages and attachments, list calendars, events and invitations, find contacts, read the vacation reply and filters, list, search and read files |
 | Drafts and changes | also write and forward drafts, mark, move and sort messages, manage folders, contacts and files, and ask for the changes below |
 
 Sending, deleting (messages, folders, drafts, contacts, events, files),
 adding, changing or answering events and changing the vacation reply or
 filters always need your confirmation: Kastell shows a bar at the top of its
-window with *Allow* and *Decline*. Kastell must be running for
+window with *Allow* and *Decline*, for a message to send together with its
+text and the names of its attachments. Kastell must be running for
 that; a request nobody answers expires after five minutes.
 
 To set up Claude Desktop, copy the entry shown in the account settings into

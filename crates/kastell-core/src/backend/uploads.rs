@@ -1,10 +1,12 @@
-//! Attachments of drafts, for servers without a place for loose files
-//! (IMAP and Microsoft Graph).
+//! Attachments of drafts that no server has: those for servers without a
+//! place for loose files (IMAP and Microsoft Graph), and those of encrypted
+//! messages.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use super::imap::convert::parse_blob_id;
+use crate::account::AccountId;
 use crate::compose::Draft;
 use crate::model::UploadedBlob;
 
@@ -14,11 +16,15 @@ const PREFIX: &str = "upload:";
 /// Files Kastell keeps for this session, by blob id. All backends share
 /// them, so that they outlive a connection.
 #[derive(Clone, Default)]
-pub struct Uploads(Arc<Mutex<HashMap<String, Arc<[u8]>>>>);
+pub struct Uploads {
+    files: Arc<Mutex<HashMap<String, Arc<[u8]>>>>,
+    /// The blobs on the servers of accounts made from these files.
+    on_server: Arc<Mutex<HashMap<(AccountId, String), String>>>,
+}
 
 impl Uploads {
     fn files(&self) -> MutexGuard<'_, HashMap<String, Arc<[u8]>>> {
-        self.0.lock().expect("uploads")
+        self.files.lock().expect("uploads")
     }
 
     /// Takes a file and gives it an id.
@@ -35,6 +41,32 @@ impl Uploads {
 
     pub fn get(&self, blob_id: &str) -> Option<Arc<[u8]>> {
         self.files().get(blob_id).cloned()
+    }
+
+    /// Keeps the content of a server's blob, so that it is not downloaded
+    /// for every save of a draft.
+    pub fn keep_download(&self, account: AccountId, blob_id: &str, data: &[u8]) {
+        self.keep(&format!("{account}/{blob_id}"), data.to_vec());
+    }
+
+    /// The content of a blob, if this session has it already.
+    pub fn content(&self, account: AccountId, blob_id: &str) -> Option<Arc<[u8]>> {
+        self.get(blob_id).or_else(|| self.get(&format!("{account}/{blob_id}")))
+    }
+
+    /// The blob an account's server has for a file of this session.
+    pub fn server_copy(&self, account: AccountId, blob_id: &str) -> Option<String> {
+        self.on_server.lock().expect("uploads").get(&(account, blob_id.to_owned())).cloned()
+    }
+
+    pub fn set_server_copy(&self, account: AccountId, blob_id: &str, on_server: String) {
+        self.on_server.lock().expect("uploads").insert((account, blob_id.to_owned()), on_server);
+    }
+
+    /// Servers delete blobs that no message uses after a while: after a
+    /// failure, the files are uploaded again.
+    pub fn forget_server_copies(&self, account: AccountId) {
+        self.on_server.lock().expect("uploads").retain(|(owner, _), _| *owner != account);
     }
 
     /// Whether only this session can have the file, and no server.

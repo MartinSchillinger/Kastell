@@ -30,7 +30,7 @@ pub fn notify(cx: &mut App) {
             body: text(&message, cx),
             actions: Vec::new(),
         };
-        cx.show_system_notification(notification);
+        crate::notifications::show(notification, cx);
     }
 }
 

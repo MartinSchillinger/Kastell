@@ -26,6 +26,7 @@ open.workspace = true
 serde_json.workspace = true
 sys-locale.workspace = true
 rand.workspace = true
+tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 tracing-appender.workspace = true
@@ -46,7 +47,6 @@ tray-icon = "0.28"
 
 [dev-dependencies]
 base64.workspace = true
-tempfile.workspace = true
 wiremock.workspace = true
 fluent-syntax = "0.12"
 gpui-kit = { workspace = true, features = ["test-support"] }

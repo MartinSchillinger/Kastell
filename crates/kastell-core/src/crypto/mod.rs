@@ -63,6 +63,20 @@ impl SignatureStatus {
     }
 }
 
+/// Whether an email is nothing but an encrypted part: until it is opened,
+/// there is no text to go on with.
+pub fn hides_content(email: &crate::model::Email) -> bool {
+    let encrypted = email.attachments.iter().any(|part| {
+        let media_type = part.media_type.to_ascii_lowercase();
+        matches!(
+            media_type.as_str(),
+            "application/pgp-encrypted" | "application/pkcs7-mime" | "application/x-pkcs7-mime"
+        )
+    });
+    let blank = |body: Option<String>| body.is_none_or(|body| crate::html::to_text(&body).trim().is_empty());
+    encrypted && blank(email.text()) && blank(email.html())
+}
+
 /// Whether an email (as JMAP describes it) is signed or encrypted with
 /// OpenPGP or S/MIME, so that it is worth downloading and opening.
 pub fn looks_protected(email: &crate::model::Email) -> bool {

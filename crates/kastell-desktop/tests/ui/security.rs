@@ -476,3 +476,156 @@ fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
     let cleanup = account.clone();
     futures_block_on(runner.run(async move { core.delete_app_password(&cleanup, &own).await })).unwrap();
 }
+
+/// Saves the draft of an encrypted message with a file and a remote image as
+/// a device with a new key does. Returns the drafts folder and the draft.
+fn save_encrypted_draft(state: &AppState, account: &kastell_core::account::Account, subject: &str) -> (String, String) {
+    use kastell_core::compose::Draft;
+    let (core, account) = (state.core.clone(), account.clone());
+    core.create_openpgp_key(&account).unwrap();
+    let subject = subject.to_owned();
+    futures_block_on(state.run(async move {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("zahlen.csv");
+        std::fs::write(&file, "a;b").unwrap();
+        let identity = core.identities(&account).await?.remove(0);
+        let draft = Draft {
+            to: vec![identity.address()],
+            subject,
+            body: "Streng geheim".into(),
+            html: Some("<p>Streng <b>geheim</b> <img src=\"https://tracker.example/p.gif\"></p>".into()),
+            attachments: vec![core.attach_file_here(&file).await?],
+            encrypt: true,
+            sign: true,
+            ..Draft::new(&identity)
+        };
+        let drafts = core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Drafts).await?;
+        Ok::<_, kastell_core::Error>((drafts, core.save_draft(&account, &draft).await?))
+    }))
+    .unwrap()
+}
+
+/// Opens a draft in the reader and waits until Kastell opened its content,
+/// or could not.
+fn open_draft(
+    cx: &mut TestAppContext,
+    window: WindowHandle<Root>,
+    main: &Entity<MainWindow>,
+    mailbox: String,
+    id: &str,
+) -> kastell_desktop::mail_view::Protected {
+    use kastell_desktop::mail_view::Protected;
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(mailbox), cx);
+    })
+    .unwrap();
+    let mut thread = None;
+    wait_until(cx, |cx| {
+        thread = cx.update(|cx| {
+            let view = mail_view(main, cx).read(cx);
+            view.listing().iter().find(|e| e.email.id == id).map(|e| e.email.thread_id.clone())
+        });
+        thread.is_some()
+    });
+    cx.update(|cx| mail_view(main, cx).update(cx, |view, cx| view.select_thread(thread.unwrap(), cx)));
+    let mut state = None;
+    wait_until(cx, |cx| {
+        state = cx.update(|cx| mail_view(main, cx).read(cx).protection(0).cloned());
+        matches!(state, Some(Protected::Opened(_) | Protected::Failed(_)))
+    });
+    state.unwrap()
+}
+
+/// The draft of an encrypted message lies on the server encrypted. The
+/// reader opens it without loading images from the internet, and the pane
+/// goes on with everything it had.
+#[gpui_kit::test]
+fn goes_on_with_an_encrypted_draft(cx: &mut TestAppContext) {
+    use kastell_desktop::mail_view::Protected;
+    let Some((state, account)) = stalwart_account() else { return };
+    let subject = format!("Entwurf {}", kastell_core::oauth::Pkce::generate().verifier);
+    let (drafts, id) = save_encrypted_draft(&state, &account, &subject);
+    let (window, main) = open_main_window_with(cx, state.clone());
+    let opened = open_draft(cx, window, &main, format!("mailbox-{}-{drafts}", account.id), &id);
+    assert!(matches!(opened, Protected::Opened(_)), "{opened:?}");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("reader").label(), Some(subject.as_str()));
+        let refused = window.find("images-refused").label().unwrap().to_owned();
+        assert!(refused.starts_with("1 externe Bilder werden nicht geladen"), "{refused}");
+        assert!(window.try_find("load-images").is_none(), "nothing to click by mistake");
+        // Not even when another message of the conversation may load them.
+        mail_view(&main, cx).update(cx, |view, cx| view.load_remote_images(cx));
+        window.render_frame(cx);
+        assert!(window.try_find("images-refused").is_some());
+        mail_view(&main, cx).update(cx, |view, cx| view.open_in_browser(0, cx));
+        let page = mail_view(&main, cx).read(cx).last_browser_page().unwrap().to_owned();
+        assert!(std::fs::read_to_string(page).unwrap().contains("img-src data:;"));
+        window.click("edit-draft-0", cx);
+    })
+    .unwrap();
+    let compose = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let view = main.read(cx).compose_view()?.read(cx);
+            (*view.status() == compose_view::Status::Editing).then(|| view.current_draft(cx))
+        })
+    };
+    wait_until(cx, |cx| compose(cx).is_some());
+    let draft = compose(cx).unwrap();
+    assert!(draft.encrypt && draft.sign, "it stays an encrypted message");
+    assert_eq!(draft.subject, subject);
+    assert!(draft.body.contains("Streng geheim"), "{:?}", draft.body);
+    assert_eq!(draft.saved_as.as_deref(), Some(id.as_str()));
+    assert_eq!(draft.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["zahlen.csv"]);
+
+    // Saved again, it is still encrypted, with the file.
+    cx.update(|cx| {
+        let view = main.read(cx).compose_view().unwrap().clone();
+        view.update(cx, |view, cx| view.save(cx));
+    });
+    wait_until(cx, |cx| compose(cx).is_some_and(|draft| draft.saved_as.is_some_and(|new| new != id)));
+    let saved = compose(cx).unwrap().saved_as.unwrap();
+    let (core, own) = (state.core.clone(), account.clone());
+    let opened = futures_block_on(state.run(async move {
+        let email = core.email(&own, &saved).await?.expect("the draft");
+        let opened = core.open_protected(&own, &email).await?;
+        core.discard_draft(&own, &saved).await?;
+        Ok::<_, kastell_core::Error>(opened)
+    }));
+    let opened = opened.unwrap().expect("an encrypted draft");
+    assert!(opened.encrypted);
+    assert_eq!(opened.attachments[0].data, b"a;b");
+}
+
+/// A draft that this device cannot decrypt cannot be edited: saving it would
+/// replace it with an empty one.
+#[gpui_kit::test]
+fn an_encrypted_draft_of_another_device_stays_as_it_is(cx: &mut TestAppContext) {
+    use kastell_desktop::mail_view::Protected;
+    let Some((other_device, account)) = stalwart_account() else { return };
+    let subject = format!("Entwurf {}", kastell_core::oauth::Pkce::generate().verifier);
+    let (drafts, id) = save_encrypted_draft(&other_device, &account, &subject);
+    let (state, account) = stalwart_account().unwrap();
+    let (window, main) = open_main_window_with(cx, state.clone());
+    let opened = open_draft(cx, window, &main, format!("mailbox-{}-{drafts}", account.id), &id);
+    assert!(matches!(opened, Protected::Failed(_)), "{opened:?}");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("edit-draft-0", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        assert!(main.read(cx).compose_view().is_none());
+        assert!(!gpui_kit::component::WindowExt::notifications(window, cx).is_empty(), "it says why");
+    })
+    .unwrap();
+    let core = state.core.clone();
+    let there = futures_block_on(state.run(async move {
+        let there = core.email(&account, &id).await?.is_some();
+        core.discard_draft(&account, &id).await?;
+        Ok::<_, kastell_core::Error>(there)
+    }));
+    assert!(there.unwrap());
+}

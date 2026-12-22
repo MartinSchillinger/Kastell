@@ -53,6 +53,21 @@ pub fn buttons(cx: &App) -> Buttons {
     cx.try_global::<Buttons>().copied().unwrap_or_default()
 }
 
+/// Whether the notification service reads markup in the text of a
+/// notification. It is text from strangers and must stay text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ReadsMarkup(pub bool);
+
+impl Global for ReadsMarkup {}
+
+impl Default for ReadsMarkup {
+    /// On Linux most services do. Until the service has answered, a stray
+    /// `&amp;` does less harm than a link to somewhere.
+    fn default() -> Self {
+        Self(cfg!(any(target_os = "linux", target_os = "freebsd")))
+    }
+}
+
 /// The notifications with buttons that may still be shown, and the buttons
 /// Kastell is carrying out right now.
 #[derive(Default)]
@@ -63,8 +78,12 @@ struct Open {
 
 impl Global for Open {}
 
-/// Shows a notification, and remembers it if it has buttons.
-fn show(notification: SystemNotification, cx: &mut App) {
+/// Shows a notification, and remembers it if it has buttons. Every
+/// notification of Kastell goes through here.
+pub(crate) fn show(mut notification: SystemNotification, cx: &mut App) {
+    if cx.try_global::<ReadsMarkup>().copied().unwrap_or_default().0 {
+        notification.body = without_markup(&notification.body).into();
+    }
     let tag = notification.tag.clone();
     let tags = &mut cx.default_global::<Open>().tags;
     // It replaces the one with the same tag.
@@ -74,6 +93,11 @@ fn show(notification: SystemNotification, cx: &mut App) {
         tags.insert(tag)
     };
     cx.show_system_notification(notification);
+}
+
+/// Writes text so that a service that reads markup shows it as it is.
+fn without_markup(text: &str) -> String {
+    text.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;")
 }
 
 /// Takes back the notifications with buttons, where the system allows it
@@ -346,14 +370,14 @@ pub fn default_actions() -> QuickActions {
     QuickActions::new([QuickAction::Read, QuickAction::Archive, QuickAction::Delete])
 }
 
-/// Asks the desktop's notification service whether it shows buttons. Some
-/// that do not would show the labels in other ways, or not show the
-/// notification at all.
+/// Asks the desktop's notification service what it can do. Some that show no
+/// buttons would show the labels in other ways, or not show the notification
+/// at all; some read markup in the text.
 #[cfg(target_os = "linux")]
-pub fn detect_buttons(cx: &mut App) {
+pub fn ask_service(cx: &mut App) {
     let (sender, answer) = tokio::sync::oneshot::channel();
     // On a thread of its own: the service may take its time to start.
-    let asking = std::thread::Builder::new().name("notification-buttons".into()).spawn(move || {
+    let asking = std::thread::Builder::new().name("notification-service".into()).spawn(move || {
         let _ = sender.send(notify_rust::get_capabilities());
     });
     if let Err(error) = asking {
@@ -363,9 +387,13 @@ pub fn detect_buttons(cx: &mut App) {
     cx.spawn(async move |cx| match answer.await {
         Ok(Ok(capabilities)) => {
             tracing::info!(?capabilities, "notification service");
-            if !capabilities.iter().any(|c| c == "actions") {
-                cx.update(|cx| cx.set_global(Buttons::NotOnThisDesktop));
-            }
+            let can = |what: &str| capabilities.iter().any(|c| c == what);
+            cx.update(|cx| {
+                if !can("actions") {
+                    cx.set_global(Buttons::NotOnThisDesktop);
+                }
+                cx.set_global(ReadsMarkup(can("body-markup")));
+            });
         }
         // Without a service there are no notifications either; the test in
         // the settings shows that.
@@ -375,9 +403,10 @@ pub fn detect_buttons(cx: &mut App) {
     .detach();
 }
 
-/// Windows always shows buttons, and macOS has none yet.
+/// Windows always shows buttons, and macOS has none yet. Neither reads
+/// markup.
 #[cfg(not(target_os = "linux"))]
-pub fn detect_buttons(_cx: &mut App) {}
+pub fn ask_service(_cx: &mut App) {}
 
 #[cfg(test)]
 mod tests {

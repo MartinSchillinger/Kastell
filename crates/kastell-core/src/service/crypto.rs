@@ -150,22 +150,53 @@ impl Kastell {
         key.has_email(&from.email).then(|| crate::crypto::autocrypt::header(&from.email, &key).ok()).flatten()
     }
 
-    /// The signed or encrypted message as it goes out, built locally.
-    pub(super) async fn protected_message(&self, account: &Account, draft: &Draft) -> Result<Vec<u8>> {
-        let mail = self.mail(account).await?;
+    /// What a message built locally contains, with its attachments.
+    async fn mime_content(&self, account: &Account, draft: &Draft) -> Result<Content> {
         let mut attachments = Vec::new();
         for attachment in &draft.attachments {
-            let data = mail.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
-            self.uploads.keep_from_old_copy(draft, &attachment.blob_id, &data);
+            let data = match self.uploads.content(account.id, &attachment.blob_id) {
+                Some(data) => data.to_vec(),
+                None => {
+                    let mail = self.mail(account).await?;
+                    let data = mail.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
+                    self.uploads.keep_download(account.id, &attachment.blob_id, &data);
+                    self.uploads.keep_from_old_copy(draft, &attachment.blob_id, &data);
+                    data
+                }
+            };
             attachments.push(MimeAttachment {
                 name: attachment.name.clone(),
                 media_type: attachment.media_type.clone(),
                 data,
             });
         }
+        Ok(Content { text: draft.body.clone(), html: draft.html.clone(), attachments })
+    }
+
+    /// A draft of an encrypted message for the server: only the account's
+    /// own key opens it, and the recipients' keys need not be known yet.
+    pub(super) async fn encrypted_draft(&self, account: &Account, draft: &Draft) -> Result<Vec<u8>> {
+        let no_key = || Error::Crypto("no key of your own to encrypt the draft with".into());
+        // Drafts say nothing about the own key; that is for the message.
+        let envelope = Envelope { autocrypt: None, ..draft.mime_envelope() };
+        let bcc: Vec<_> = draft.bcc.iter().map(|a| pgp_mime::Mailbox::new(a.name.as_deref(), &a.email)).collect();
+        if draft.smime {
+            let own = self.smime_identity(account.id)?.ok_or_else(no_key)?;
+            let content = self.mime_content(account, draft).await?;
+            let protection = Protection::SmimeEncrypt { recipients: &[&own], signer: None };
+            return pgp_mime::build_with_bcc(&envelope, &content, protection, &bcc);
+        }
+        let own = self.openpgp_key(account.id)?.ok_or_else(no_key)?;
+        let content = self.mime_content(account, draft).await?;
+        let protection = Protection::Encrypt { recipients: &[&own], signer: None };
+        pgp_mime::build_with_bcc(&envelope, &content, protection, &bcc)
+    }
+
+    /// The signed or encrypted message as it goes out, built locally.
+    pub(super) async fn protected_message(&self, account: &Account, draft: &Draft) -> Result<Vec<u8>> {
         let from = draft.from.as_ref().ok_or_else(|| Error::Crypto("a message needs a sender".into()))?;
         let envelope = draft.mime_envelope();
-        let content = Content { text: draft.body.clone(), html: draft.html.clone(), attachments };
+        let content = self.mime_content(account, draft).await?;
         if draft.smime {
             return self.keyring(|keyring| smime_message(keyring, account, draft, from, &envelope, &content));
         }

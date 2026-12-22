@@ -107,6 +107,40 @@ impl JmapClient {
         created_id(result, "d")
     }
 
+    /// Saves a draft that is already a complete message, such as an
+    /// encrypted one, in place of the saved one and returns its new id.
+    pub async fn save_raw_draft(&self, raw: Vec<u8>, draft: &Draft, drafts_mailbox: &str) -> Result<String> {
+        let import = self.import_draft(raw, drafts_mailbox).await?;
+        let responses = self.call(MAIL, &[MethodCall("Email/import".into(), import, "e".into())]).await?;
+        let result = response_args(&responses, "e")?;
+        check_set_errors(result, "notCreated")?;
+        let id = created_id(result, "m")?;
+        // Email/import cannot destroy, so the old draft goes afterwards.
+        if let Some(old) = &draft.saved_as
+            && *old != id
+            && let Err(error) = self.destroy_emails(std::slice::from_ref(old)).await
+        {
+            // The text is safe in the new draft; at worst there are two.
+            tracing::warn!(%error, "the previous version of a draft stayed on the server");
+        }
+        Ok(id)
+    }
+
+    /// Uploads a complete message and returns the arguments that import it
+    /// into drafts as `m`.
+    async fn import_draft(&self, raw: Vec<u8>, drafts: &str) -> Result<Value> {
+        let account = self.mail_account_id()?;
+        let blob = self.upload(raw, "message/rfc822").await?;
+        Ok(json!({
+            "accountId": account,
+            "emails": {"m": {
+                "blobId": blob.blob_id,
+                "mailboxIds": {drafts: true},
+                "keywords": {keyword::SEEN: true, keyword::DRAFT: true}
+            }}
+        }))
+    }
+
     /// Deletes emails permanently, for example a discarded draft.
     pub async fn destroy_emails(&self, email_ids: &[String]) -> Result<()> {
         let account = self.mail_account_id()?;
@@ -142,16 +176,7 @@ impl JmapClient {
         sent: &str,
         hold_secs: u32,
     ) -> Result<SentMessage> {
-        let account = self.mail_account_id()?;
-        let blob = self.upload(raw, "message/rfc822").await?;
-        let import = json!({
-            "accountId": account,
-            "emails": {"m": {
-                "blobId": blob.blob_id,
-                "mailboxIds": {drafts: true},
-                "keywords": {keyword::SEEN: true, keyword::DRAFT: true}
-            }}
-        });
+        let import = self.import_draft(raw, drafts).await?;
         let email_call = MethodCall("Email/import".into(), import, "e".into());
         let sent_message = self.submit(email_call, draft, drafts, sent, hold_secs).await;
         // Email/import cannot destroy, so the old draft goes afterwards.

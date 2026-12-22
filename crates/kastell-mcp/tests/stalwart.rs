@@ -12,8 +12,9 @@ use kastell_core::mcp::{Access, Action};
 use serde_json::{Value, json};
 
 #[tokio::test]
-async fn reads_mailboxes_and_refuses_drafts_by_default() {
+async fn reads_mailboxes_and_refuses_drafts_when_read_only() {
     let Some((core, account)) = signed_in().await else { return };
+    core.set_mcp_access(account.id, Access::Read).unwrap();
     let session = Session::start(core, Duration::from_secs(5)).await;
     let email = account.email.to_string();
 
@@ -56,8 +57,9 @@ async fn drafts_are_sent_and_deleted_only_after_confirmation() {
     let user = answer_next(&core, false);
     let error = session.call("send_draft", json!({ "account": email, "draft_id": draft_id })).await.unwrap_err();
     assert!(error.contains("declined"), "{error}");
-    let Action::Send { to, subject: asked, .. } = user.await.unwrap() else { panic!("a send request") };
+    let Action::Send { to, subject: asked, text, .. } = user.await.unwrap() else { panic!("a send request") };
     assert_eq!((to, asked), (vec![email.clone()], subject.clone()));
+    assert!(text.is_some_and(|text| text.starts_with("Hallo von Claude")), "the user reads what goes out");
 
     // The user agrees: it arrives.
     let user = answer_next(&core, true);
@@ -199,6 +201,7 @@ async fn plans_events_and_finds_contacts() {
 #[tokio::test]
 async fn reads_files_and_attaches_them_to_drafts() {
     let Some((core, account)) = signed_in().await else { return };
+    core.set_mcp_access(account.id, Access::Read).unwrap();
     let session = Session::start(core.clone(), Duration::from_secs(5)).await;
     let email = account.email.to_string();
     let tag = tag();
@@ -267,4 +270,29 @@ async fn reads_files_and_attaches_them_to_drafts() {
 
     core.discard_draft(&account, &draft_id).await.unwrap();
     core.delete_files(&account, std::slice::from_ref(&folder.id)).await.unwrap();
+}
+
+/// Kastell could only show the user an empty text, and the assistant would
+/// send the message without its protection.
+#[tokio::test]
+async fn encrypted_drafts_are_left_to_the_user() {
+    let Some((core, account)) = signed_in().await else { return };
+    core.set_mcp_access(account.id, Access::Draft).unwrap();
+    core.create_openpgp_key(&account).unwrap();
+    let identity = core.identities(&account).await.unwrap().remove(0);
+    let draft = kastell_core::compose::Draft {
+        to: vec![identity.address()],
+        subject: format!("MCP {}", tag()),
+        body: "Streng geheim".into(),
+        encrypt: true,
+        ..kastell_core::compose::Draft::new(&identity)
+    };
+    let id = core.save_draft(&account, &draft).await.unwrap();
+    let session = Session::start(core.clone(), Duration::from_secs(5)).await;
+    let arguments = json!({ "account": account.email.to_string(), "draft_id": id });
+    let error = session.call("send_draft", arguments).await.unwrap_err();
+    assert!(error.contains("encrypted"), "{error}");
+    assert!(core.pending_mcp_requests().unwrap().is_empty(), "the user is not asked");
+    assert!(core.email(&account, &id).await.unwrap().is_some(), "the draft is still there");
+    core.discard_draft(&account, &id).await.unwrap();
 }

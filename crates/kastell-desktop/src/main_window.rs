@@ -12,8 +12,8 @@ use std::time::Duration;
 use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    IntoElement, MouseButton, ParentElement, Pixels, Render, Role, SharedString, Stateful, Styled, Subscription, Task,
-    TestSupportExt, Window, div, img, prelude::*, px,
+    IntoElement, MouseButton, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, Stateful, Styled,
+    Subscription, Task, TestSupportExt, Window, div, img, prelude::*, px,
 };
 use kastell_core::account::{Account, AccountId};
 use kastell_core::compose::Draft;
@@ -163,6 +163,8 @@ pub struct MainWindow {
     calendar: Option<Entity<CalendarView>>,
     toast: Option<Toast>,
     mcp_requests: Vec<Request>,
+    /// Where the message in the request of an assistant is scrolled to.
+    mcp_scroll: ScrollHandle,
     _mcp_poll: Task<()>,
     update: Option<UpdateStatus>,
     /// The version the user put off with "Later"; not shown again.
@@ -287,6 +289,7 @@ impl MainWindow {
             file_accounts: Default::default(),
             toast: None,
             mcp_requests: Vec::new(),
+            mcp_scroll: ScrollHandle::new(),
             _mcp_poll: mcp_poll,
             update: None,
             update_dismissed: None,

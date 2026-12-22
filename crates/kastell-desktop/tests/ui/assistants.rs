@@ -22,6 +22,10 @@ fn sets_assistant_access_per_account(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find("mcp-settings").label(), Some("Zugriff für Assistenten"));
         let description = window.find("mcp-access-description");
+        assert_eq!(description.label(), Some("Assistenten sehen dieses Konto nicht."), "a new account is closed");
+        window.click("mcp-access-read", cx);
+        window.render_frame(cx);
+        let description = window.find("mcp-access-description");
         assert_eq!(
             description.label(),
             Some("Assistenten dürfen Nachrichten, Termine, Kontakte und Dateien lesen und suchen.")
@@ -76,7 +80,13 @@ fn asks_before_an_assistant_sends_or_deletes(cx: &mut TestAppContext) {
         panic!("expected {count} request(s)");
     };
 
-    let send = ask(Action::Send { draft_id: "d".into(), to: vec!["ada@example.com".into()], subject: "Hallo".into() });
+    let send = ask(Action::Send {
+        draft_id: "d".into(),
+        to: vec!["ada@example.com".into()],
+        subject: "Hallo".into(),
+        text: Some("Anbei die Zahlen.\n".repeat(60)),
+        attachments: vec!["zahlen.pdf".into()],
+    });
     banner_shows(cx, 1);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -84,6 +94,14 @@ fn asks_before_an_assistant_sends_or_deletes(cx: &mut TestAppContext) {
         assert_eq!(banner.role(), Some(Role::Alert));
         let expected = format!("Ein KI-Assistent möchte „Hallo“ an ada@example.com senden ({}).", account.email);
         assert_eq!(banner.label(), Some(expected.as_str()));
+        // The whole text is there to read, but it does not push the rest of
+        // the window away.
+        let id = gpui_kit::SharedString::from(format!("mcp-request-text-{}", main.read(cx).mcp_requests()[0].id));
+        let text = window.find(id);
+        assert_eq!(text.label().map(|text| text.lines().count()), Some(60));
+        assert!(text.bounds().size.height <= px(160.), "{:?}", text.bounds());
+        assert!(window.find("mcp-approve").visible());
+        assert_eq!(window.find("mcp-request-attachments").label(), Some("Angehängt: zahlen.pdf"));
         window.click("mcp-deny", cx);
     })
     .unwrap();

@@ -293,6 +293,7 @@ impl Kastell {
         metadata: &ServerMetadata,
         open_browser: impl FnOnce(&Url),
     ) -> Result<Account> {
+        metadata.require_secure()?;
         let redirect = LoopbackRedirect::bind().await?;
         let client_id = match &metadata.registration_endpoint {
             Some(endpoint) => {

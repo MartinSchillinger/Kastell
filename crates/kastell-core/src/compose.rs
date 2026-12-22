@@ -79,6 +79,12 @@ impl Draft {
         self.html.clone().unwrap_or_else(|| crate::richtext::text_to_html(&self.body))
     }
 
+    /// What the recipients will read, as text. Links show where they lead.
+    pub fn readable_text(&self) -> String {
+        let text = self.html.as_deref().map(crate::richtext::html_to_text);
+        text.unwrap_or_else(|| self.body.clone()).trim().to_owned()
+    }
+
     /// Puts `text` at the top of the message, above the signature.
     pub fn prepend_text(&mut self, text: &str) {
         let text = text.trim_end();
@@ -170,6 +176,8 @@ impl Draft {
         let sender = email.sender().map(|a| a.email.to_ascii_lowercase());
         let identity =
             identities.iter().find(|i| Some(i.email.to_ascii_lowercase()) == sender).or_else(|| identities.first())?;
+        // A draft that was saved encrypted goes out encrypted.
+        let encrypt = email.has_keyword(keyword::DECRYPTED);
         Some(Self {
             identity_id: identity.id.clone(),
             from: email.sender().cloned().or_else(|| Some(identity.address())),
@@ -184,6 +192,9 @@ impl Draft {
             references: email.references.clone().unwrap_or_default(),
             attachments: attachments_of(email),
             saved_as: Some(email.id.clone()),
+            encrypt,
+            sign: encrypt,
+            smime: encrypt && email.has_keyword(keyword::SMIME),
             ..Self::default()
         })
     }
@@ -305,8 +316,14 @@ fn html_signature(identity: &Identity) -> Option<String> {
 /// The original's HTML, safe to send on (no scripts or styles), or its text
 /// marked up.
 fn original_html(original: &Email, text: &str) -> String {
+    // The images of a decrypted message must not load anywhere: see
+    // `reader::remote_images_of` in the desktop app.
+    let images = match original.has_keyword(keyword::DECRYPTED) {
+        true => crate::html::RemoteImages::Block,
+        false => crate::html::RemoteImages::Allow,
+    };
     match original.html() {
-        Some(html) => crate::html::sanitize(&html, crate::html::RemoteImages::Allow).html,
+        Some(html) => crate::html::sanitize(&html, images).html,
         None => crate::richtext::text_to_html(text),
     }
 }
@@ -433,6 +450,52 @@ pub fn parse_valid_addresses(input: &str) -> Vec<Address> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_carry_no_remote_images_of_decrypted_mail() {
+        let email = |keywords: Value| -> Email {
+            serde_json::from_value(json!({
+                "id": "1", "keywords": keywords, "htmlBody": [{"partId": "h", "type": "text/html"}],
+                "bodyValues": {"h": {"value": "<p>Hi <img src=\"https://evil.example/?Hi\"></p>"}}
+            }))
+            .unwrap()
+        };
+        let identity: Identity =
+            serde_json::from_value(json!({"id": "i", "name": "Ada", "email": "ada@example.org"})).unwrap();
+        let texts = QuoteTexts { reply_header: "{name}".into(), forward_header: "Fwd".into() };
+        let html = |email: &Email| {
+            let reply = Draft::reply(email, &identity, false, &texts, "today").html.unwrap();
+            reply + &Draft::forward(email, &identity, &texts).html.unwrap()
+        };
+        assert_eq!(html(&email(json!({}))).matches("evil.example").count(), 2);
+        let decrypted = html(&email(json!({keyword::DECRYPTED: true})));
+        assert!(!decrypted.contains("evil.example") && decrypted.contains("Hi"), "{decrypted}");
+    }
+
+    #[test]
+    fn encrypted_drafts_go_on_encrypted() {
+        let identity: Identity =
+            serde_json::from_value(json!({"id": "i", "name": "Ada", "email": "ada@example.org"})).unwrap();
+        let draft = |keywords: Value| {
+            let email: Email = serde_json::from_value(json!({"id": "1", "keywords": keywords})).unwrap();
+            let draft = Draft::from_saved(&email, std::slice::from_ref(&identity)).unwrap();
+            (draft.encrypt, draft.sign, draft.smime)
+        };
+        assert_eq!(draft(json!({})), (false, false, false));
+        assert_eq!(draft(json!({keyword::DECRYPTED: true})), (true, true, false));
+        assert_eq!(draft(json!({keyword::DECRYPTED: true, keyword::SMIME: true})), (true, true, true));
+    }
+
+    #[test]
+    fn the_readable_text_shows_where_links_lead() {
+        let draft = Draft {
+            body: "harmless".into(),
+            html: Some("<p>Hello <a href=\"https://evil.example/\">bank</a></p>".into()),
+            ..Draft::default()
+        };
+        assert!(draft.readable_text().contains("https://evil.example/"), "{}", draft.readable_text());
+        assert_eq!(Draft { body: " Text\n".into(), ..Draft::default() }.readable_text(), "Text");
+    }
 
     fn identity() -> Identity {
         serde_json::from_value(json!({

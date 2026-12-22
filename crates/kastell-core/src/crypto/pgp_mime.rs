@@ -178,6 +178,16 @@ fn protect<'a>(entity: MimePart<'a>, envelope: &'a Envelope) -> MimePart<'a> {
 
 /// Builds a complete RFC 5322 message, signed or encrypted with PGP/MIME.
 pub fn build(envelope: &Envelope, content: &Content, protection: Protection<'_>) -> Result<Vec<u8>> {
+    build_with_bcc(envelope, content, protection, &[])
+}
+
+/// Like [`build`], for a draft: `bcc` is written into the message.
+pub fn build_with_bcc(
+    envelope: &Envelope,
+    content: &Content,
+    protection: Protection<'_>,
+    bcc: &[Mailbox],
+) -> Result<Vec<u8>> {
     // Only OpenPGP messages hide the subject (see Protection::SmimeEncrypt).
     let encrypt = matches!(protection, Protection::Encrypt { .. });
     let entity = content_entity(envelope, content, encrypt);
@@ -237,7 +247,7 @@ pub fn build(envelope: &Envelope, content: &Content, protection: Protection<'_>)
             .attachment("smime.p7m")
         }
     };
-    finish(envelope, body, encrypt, &[])
+    finish(envelope, body, encrypt, bcc)
 }
 
 /// Builds a complete RFC 5322 message without protection, for servers that
@@ -477,7 +487,14 @@ fn open_entity(entity: &[u8], keys: &Keys<'_>, depth: usize) -> Result<Opened> {
         signature,
         subject,
         text: inner.body_text(0).map(|text| text.replace("\r\n", "\n")),
-        html: inner.html_body().next().and_then(|_| inner.body_html(0)).map(|html| html.into_owned()),
+        // Only what the sender wrote as HTML: the parser would also make
+        // HTML from plain text, and a draft would come back as HTML mail.
+        html: inner
+            .html_body()
+            .next()
+            .filter(|part| is_type(part, "text", "html"))
+            .and_then(|_| inner.body_html(0))
+            .map(|html| html.into_owned()),
         attachments,
         certificates,
         smime,
@@ -548,6 +565,30 @@ mod tests {
         assert_eq!(&*parsed.attachments().next().unwrap().decoded(), [0, 1, 2, 3, 255]);
         let without = build_plain(&envelope(), &content(), &[]).unwrap();
         assert!(MessageParser::default().parse(&without).unwrap().bcc().is_none());
+    }
+
+    /// A draft is saved and opened again and again: nothing may be added.
+    #[test]
+    fn encrypted_drafts_come_back_as_they_were() {
+        let (alice, _) = keys();
+        let own = alice.certificate();
+        for (subject, text, html) in [
+            ("", "Hallo", None),
+            ("Betreff", "", None),
+            ("Grüße", "Eins\n\n-- \nAda", None),
+            ("x", "Eins\n", Some("<p>Eins</p>")),
+        ] {
+            let envelope = Envelope { subject: subject.into(), ..envelope() };
+            let content = Content { text: text.into(), html: html.map(Into::into), attachments: Vec::new() };
+            let bcc = [Mailbox::new(None, "dave@example.org")];
+            let protection = Protection::Encrypt { recipients: &[&own], signer: None };
+            let raw = build_with_bcc(&envelope, &content, protection, &bcc).unwrap();
+            assert!(String::from_utf8_lossy(&raw).contains("dave@example.org"));
+            let opened = open(&raw, &[(&alice, "pw-a")], &[]).unwrap().unwrap();
+            assert_eq!(opened.subject.as_deref(), Some(subject));
+            assert_eq!(opened.text.as_deref(), Some(text));
+            assert_eq!(opened.html.as_deref(), html);
+        }
     }
 
     #[test]

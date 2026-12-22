@@ -22,6 +22,7 @@ use crate::a11y::Pressable;
 use crate::i18n::{I18n, t, t_args};
 use crate::incoming;
 use crate::mail_view::{DragPreview, safe_file_name};
+use crate::open_files;
 use crate::state::{AppState, CoreTask};
 use crate::toast;
 
@@ -245,12 +246,13 @@ impl FilesView {
 
     /// Opens a file in the app the system uses for its type.
     fn open_file(&mut self, node: FileNode, cx: &mut Context<Self>) {
-        let dir = std::env::temp_dir().join("kastell-files").join(safe_file_name(&node.id));
-        let path = dir.join(safe_file_name(&node.name));
-        if let Err(error) = std::fs::create_dir_all(&dir) {
-            toast::error(t_args(cx, "error-generic", &[("details", &error.to_string())]), cx);
-            return;
-        }
+        let path = match open_files::place(&safe_file_name(&node.name), cx) {
+            Ok(path) => path,
+            Err(error) => {
+                toast::error(t_args(cx, "error-generic", &[("details", &error.to_string())]), cx);
+                return;
+            }
+        };
         self.download(node, path, false, cx);
     }
 
@@ -275,15 +277,19 @@ impl FilesView {
         let core = state.core.clone();
         let account = self.account.clone();
         let target = path.clone();
-        let task = state.run(async move { core.download_file(&account, &node, &target).await });
+        let task = state.run(async move {
+            core.download_file(&account, &node, &target).await?;
+            incoming::mark_from_internet(&target);
+            if !saved {
+                open_files::seal(&target)?;
+            }
+            Ok(())
+        });
         self.busy = true;
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 this.busy = false;
-                if result.is_ok() {
-                    incoming::mark_from_internet(&path);
-                }
                 match result {
                     Ok(()) if saved => {
                         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
