@@ -18,9 +18,7 @@ pub mod client;
 pub mod convert;
 pub mod pim;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -31,7 +29,7 @@ use serde_json::{Value, json};
 use self::client::{BatchRequest, GraphClient, Page, is_not_found};
 use self::convert::{FOLDER, GraphFolder, GraphMessage, SUMMARY, WELL_KNOWN, id_path, odata_string};
 use super::imap::convert::{parse_blob_id, part_content};
-use super::{Capabilities, MailBackend};
+use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, Uploads};
 use crate::compose::Draft;
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
@@ -62,9 +60,6 @@ const INLINE_ATTACHMENT: usize = 3 * 1024 * 1024;
 /// The most pages one list asks for while collecting conversations.
 const MAX_LIST_PAGES: usize = 10;
 
-/// The prefix of blob ids of uploaded attachments.
-const UPLOAD: &str = "upload:";
-
 /// The id of the one sender identity of a Graph account.
 const IDENTITY: &str = "graph";
 
@@ -76,21 +71,8 @@ pub struct GraphBackend {
     /// The roles of the well-known folders by folder id, once asked.
     roles: tokio::sync::Mutex<Option<BTreeMap<String, MailboxRole>>>,
     /// Attachments uploaded for drafts, until the draft is saved or sent.
-    uploads: std::sync::Mutex<HashMap<String, Vec<u8>>>,
-    /// Messages held back for undo send, by submission id.
-    pending: Arc<std::sync::Mutex<HashMap<String, Arc<PendingSend>>>>,
+    uploads: Uploads,
 }
-
-/// A message waiting out its undo time.
-#[derive(Default)]
-struct PendingSend {
-    state: AtomicU8,
-    wake: tokio::sync::Notify,
-}
-
-const WAITING: u8 = 0;
-const SENDING: u8 = 1;
-const CANCELLED: u8 = 2;
 
 /// The delta state of one folder.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -119,14 +101,8 @@ fn now() -> i64 {
 }
 
 impl GraphBackend {
-    pub fn new(client: GraphClient, email: impl Into<String>) -> Self {
-        Self {
-            client,
-            email: email.into(),
-            roles: tokio::sync::Mutex::new(None),
-            uploads: std::sync::Mutex::new(HashMap::new()),
-            pending: Arc::default(),
-        }
+    pub fn new(client: GraphClient, email: impl Into<String>, uploads: Uploads) -> Self {
+        Self { client, email: email.into(), roles: tokio::sync::Mutex::new(None), uploads }
     }
 
     /// The Graph client, for calendars, contacts and settings.
@@ -234,6 +210,7 @@ impl GraphBackend {
         let mut attachments = Vec::new();
         for attachment in &draft.attachments {
             let data = self.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
+            self.uploads.keep_from_old_copy(draft, &attachment.blob_id, &data);
             attachments.push(MimeAttachment {
                 name: attachment.name.clone(),
                 media_type: attachment.media_type.clone(),
@@ -259,43 +236,28 @@ impl GraphBackend {
         }
     }
 
-    /// Sends `payload` now, or after `hold_secs` with a copy in drafts
-    /// meanwhile, so that nothing is lost if Kastell quits during the
-    /// wait. Undo send cancels the wait; the copy stays in drafts.
-    async fn dispatch(&self, payload: Payload, draft: &Draft, hold_secs: u32) -> Result<SentMessage> {
-        let submission_id = format!("graph:{}", uuid::Uuid::new_v4());
-        let client = self.client.clone();
-        if hold_secs == 0 {
-            deliver(&client, &payload, None).await?;
-            if let Some(old) = &draft.saved_as {
-                delete_message(&client, old).await;
+    /// Sends a message now, in place of the saved draft.
+    async fn send_now(&self, payload: &Payload, draft: &Draft) -> Result<SentMessage> {
+        match payload {
+            Payload::Mime(raw) => {
+                self.client.post_mime("me/sendMail", raw).await?;
             }
-            return Ok(SentMessage { email_id: String::new(), submission_id, send_at: None });
+            Payload::Large { draft, attachments } => {
+                let id = large_draft(&self.client, draft, attachments).await?;
+                self.send_copy(&id).await?;
+            }
         }
-        let copy = save_draft_copy(&client, &payload).await?;
         if let Some(old) = &draft.saved_as {
-            delete_message(&client, old).await;
+            delete_message(&self.client, old).await;
         }
-        let pending = Arc::new(PendingSend::default());
-        self.pending.lock().expect("pending sends").insert(submission_id.clone(), pending.clone());
-        let all_pending = self.pending.clone();
-        let id = submission_id.clone();
-        let hold = std::time::Duration::from_secs(hold_secs.into());
-        let draft_copy = copy.clone();
-        tokio::spawn(async move {
-            tokio::select! {
-                _ = tokio::time::sleep(hold) => {}
-                _ = pending.wake.notified() => {}
-            }
-            let go = pending.state.compare_exchange(WAITING, SENDING, Ordering::SeqCst, Ordering::SeqCst).is_ok();
-            if go && let Err(error) = deliver(&client, &payload, Some(&draft_copy)).await {
-                // The message is still in drafts, where the user finds it.
-                tracing::warn!("sending a held-back message failed: {error}");
-            }
-            all_pending.lock().expect("pending sends").remove(&id);
-        });
-        let send_at = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(hold_secs.into());
-        Ok(SentMessage { email_id: copy, submission_id, send_at: Some(send_at.to_string()) })
+        let submission_id = format!("graph:{}", uuid::Uuid::new_v4());
+        Ok(SentMessage { email_id: String::new(), submission_id, send_at: None })
+    }
+
+    /// Sends a draft as it is, which moves it to sent items.
+    async fn send_copy(&self, id: &str) -> Result<()> {
+        self.client.post(&format!("me/messages/{}/send", id_path(id)), Value::Null).await?;
+        Ok(())
     }
 
     /// Follows the delta of one folder from `link`, at most `max` messages.
@@ -445,25 +407,20 @@ async fn large_draft(client: &GraphClient, draft: &Draft, attachments: &[MimeAtt
     Ok(id)
 }
 
-/// Sends a message. With `copy`, the draft that holds it meanwhile.
-async fn deliver(client: &GraphClient, payload: &Payload, copy: Option<&str>) -> Result<()> {
-    match (payload, copy) {
-        (Payload::Mime(raw), copy) => {
-            client.post_mime("me/sendMail", raw).await?;
-            if let Some(copy) = copy {
-                delete_message(client, copy).await;
-            }
-        }
-        // Sending a draft moves it to sent items.
-        (Payload::Large { .. }, Some(copy)) => {
-            client.post(&format!("me/messages/{}/send", id_path(copy)), Value::Null).await?;
-        }
-        (Payload::Large { draft, attachments }, None) => {
-            let id = large_draft(client, draft, attachments).await?;
-            client.post(&format!("me/messages/{}/send", id_path(&id)), Value::Null).await?;
-        }
+/// A message built elsewhere (signed or encrypted), if Graph can take it.
+fn mime_payload(raw: Vec<u8>, draft: &Draft) -> Result<Payload> {
+    let raw = with_bcc(raw, &draft.bcc);
+    if raw.len() > MIME_LIMIT {
+        // It must stay as it is, and Graph takes MIME only up to this size.
+        return Err(Error::Graph {
+            code: "tooLarge".into(),
+            message: format!(
+                "signed or encrypted messages to Microsoft accounts may have at most {} MB",
+                MIME_LIMIT / (1024 * 1024)
+            ),
+        });
     }
-    Ok(())
+    Ok(Payload::Mime(raw))
 }
 
 /// Puts the Bcc recipients into a message built elsewhere (signed or
@@ -831,10 +788,7 @@ impl MailBackend for GraphBackend {
     }
 
     fn upload<'a>(&'a self, data: Vec<u8>, media_type: &'a str) -> BoxFuture<'a, Result<UploadedBlob>> {
-        let blob_id = format!("{UPLOAD}{}", uuid::Uuid::new_v4());
-        let blob =
-            UploadedBlob { blob_id: blob_id.clone(), media_type: media_type.to_owned(), size: data.len() as u64 };
-        self.uploads.lock().expect("uploads").insert(blob_id, data);
+        let blob = self.uploads.add(data, media_type);
         async move { Ok(blob) }.boxed()
     }
 
@@ -844,12 +798,11 @@ impl MailBackend for GraphBackend {
         _media_type: &'a str,
         _name: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>>> {
-        if blob_id.starts_with(UPLOAD) {
-            let data = self.uploads.lock().expect("uploads").get(blob_id).cloned();
-            return async move {
-                data.ok_or_else(|| Error::Graph { code: "uploadGone".into(), message: format!("{blob_id} is gone") })
-            }
-            .boxed();
+        if let Some(data) = self.uploads.get(blob_id) {
+            return async move { Ok(data.to_vec()) }.boxed();
+        }
+        if Uploads::is_upload(blob_id) {
+            return async move { Err(Error::Graph { code: "uploadGone".into(), message: format!("{blob_id} is gone") }) }.boxed();
         }
         async move {
             let (email_id, part) = parse_blob_id(blob_id);
@@ -906,11 +859,11 @@ impl MailBackend for GraphBackend {
         draft: &'a Draft,
         _drafts: &'a str,
         _sent: &'a str,
-        hold_secs: u32,
+        _hold_secs: u32,
     ) -> BoxFuture<'a, Result<SentMessage>> {
         async move {
             let payload = self.payload(draft).await?;
-            self.dispatch(payload, draft, hold_secs).await
+            self.send_now(&payload, draft).await
         }
         .boxed()
     }
@@ -921,45 +874,50 @@ impl MailBackend for GraphBackend {
         draft: &'a Draft,
         _drafts: &'a str,
         _sent: &'a str,
-        hold_secs: u32,
+        _hold_secs: u32,
     ) -> BoxFuture<'a, Result<SentMessage>> {
+        async move { self.send_now(&mime_payload(raw, draft)?, draft).await }.boxed()
+    }
+
+    fn hold<'a>(
+        &'a self,
+        raw: Option<Vec<u8>>,
+        draft: &'a Draft,
+        _drafts: &'a str,
+    ) -> BoxFuture<'a, Result<HeldMessage>> {
         async move {
-            let raw = with_bcc(raw, &draft.bcc);
-            if raw.len() > MIME_LIMIT {
-                // Signed or encrypted messages must stay as they are, and
-                // Graph takes MIME only up to this size.
-                return Err(Error::Graph {
-                    code: "tooLarge".into(),
-                    message: format!(
-                        "signed or encrypted messages to Microsoft accounts may have at most {} MB",
-                        MIME_LIMIT / (1024 * 1024)
-                    ),
-                });
+            let payload = match raw {
+                Some(raw) => mime_payload(raw, draft)?,
+                None => self.payload(draft).await?,
+            };
+            let copy = save_draft_copy(&self.client, &payload).await?;
+            if let Some(old) = &draft.saved_as {
+                delete_message(&self.client, old).await;
             }
-            self.dispatch(Payload::Mime(raw), draft, hold_secs).await
+            let raw = match payload {
+                Payload::Mime(raw) => Some(raw),
+                Payload::Large { .. } => None,
+            };
+            Ok(HeldMessage { copy, envelope: String::new(), raw })
         }
         .boxed()
     }
 
-    fn cancel_send<'a>(
-        &'a self,
-        sent: &'a SentMessage,
-        _drafts: &'a str,
-        _sent_mailbox: &'a str,
-    ) -> BoxFuture<'a, Result<()>> {
-        let pending = self.pending.lock().expect("pending sends").get(&sent.submission_id).cloned();
-        let cancelled = pending.is_some_and(|pending| {
-            let stopped =
-                pending.state.compare_exchange(WAITING, CANCELLED, Ordering::SeqCst, Ordering::SeqCst).is_ok();
-            pending.wake.notify_one();
-            stopped
-        });
+    fn deliver<'a>(&'a self, held: &'a HeldMessage, _sent: &'a str) -> BoxFuture<'a, Result<(), DeliveryError>> {
         async move {
-            if cancelled {
-                Ok(())
-            } else {
-                Err(Error::Graph { code: "alreadySent".into(), message: "the message has already been sent".into() })
+            let sent = match &held.raw {
+                Some(raw) => self.client.post_mime("me/sendMail", raw).await.map(|_| ()),
+                None => self.send_copy(&held.copy).await,
+            };
+            sent.map_err(|error| match error {
+                Error::Http(http) if http.is_connect() => DeliveryError::NotReached(Error::Http(http)),
+                Error::Http(http) => DeliveryError::Unclear(Error::Http(http)),
+                other => DeliveryError::Refused(other),
+            })?;
+            if held.raw.is_some() {
+                delete_message(&self.client, &held.copy).await;
             }
+            Ok(())
         }
         .boxed()
     }

@@ -61,7 +61,7 @@ impl MainWindow {
         if page == SettingsPage::Themes && self.themes.is_none() {
             self.themes = Some(cx.new(|_| ThemesView::new()));
         }
-        self.compose = None;
+        self.leave_compose(cx);
         self.settings_page = Some(page);
         cx.notify();
     }
@@ -208,7 +208,7 @@ impl MainWindow {
             let result = task.await;
             this.update(cx, |this, cx| match result {
                 // On Windows the setup has already taken over.
-                Ok(()) => cx.restart(),
+                Ok(()) => crate::closing::restart(cx),
                 Err(error) => {
                     tracing::warn!(%error, "update failed");
                     this.update = Some(UpdateStatus::Failed { update: found, kind, error: error.into() });

@@ -113,6 +113,8 @@ async fn sends_over_smtp_and_takes_back_held_mail() {
     // Held back briefly: sent once the time is up.
     let later = format!("Später {}", tag());
     let draft = draft_to_self(&kastell, &account, &server, &later).await;
+    let kastell = Arc::new(kastell);
+    let _engine = kastell_core::sync::SyncEngine::new(kastell.clone(), tokio::runtime::Handle::current());
     let sent = kastell.send(&account, &draft, 1).await.unwrap();
     wait_for(&kastell, &account, MailboxRole::Inbox, &later).await;
     assert!(!in_mailbox(&kastell, &account, MailboxRole::Drafts, &sent.email_id).await, "the copy is gone");

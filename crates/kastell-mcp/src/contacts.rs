@@ -75,6 +75,7 @@ impl KastellMcp {
             emails: emails(&args.emails)?,
             phones: phones(&args.phones),
             note: text(args.note),
+            etag: None,
         };
         if draft.given.is_empty() && draft.surname.is_empty() && draft.organization.is_empty() {
             return Err("The contact needs a name or an organization.".into());

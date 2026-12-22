@@ -49,10 +49,17 @@ impl AppState {
     /// An in-memory state with accounts saved as they are, without asking
     /// any server, for tests.
     pub fn in_memory_with_accounts(accounts: &[kastell_core::account::Account]) -> Self {
+        Self::in_memory_with_store(|store| {
+            for account in accounts {
+                store.save_account(account).expect("account saved");
+            }
+        })
+    }
+
+    /// An in-memory state whose database `fill` prepares, for tests.
+    pub fn in_memory_with_store(fill: impl FnOnce(&Store)) -> Self {
         let store = Store::open_in_memory().expect("in-memory database");
-        for account in accounts {
-            store.save_account(account).expect("account saved");
-        }
+        fill(&store);
         Self::with(store, Arc::new(MemoryStore::default()), &HttpOptions::default()).expect("state")
     }
 

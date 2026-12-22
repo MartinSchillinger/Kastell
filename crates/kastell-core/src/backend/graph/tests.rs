@@ -2,7 +2,7 @@
 //! Graph test server like Stalwart's, so these mocks answer as Graph does
 //! (recorded shapes of its answers: paging, `@removed`, throttling).
 
-use std::sync::Mutex as StdMutex;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use base64::Engine;
 use serde_json::{Value, json};
@@ -17,7 +17,7 @@ async fn graph() -> (MockServer, GraphBackend) {
     let server = MockServer::start().await;
     let api = url::Url::parse(&format!("{}/v1.0/", server.uri())).unwrap();
     let client = GraphClient::new(reqwest::Client::new(), api, Arc::new("token".to_owned()));
-    (server, GraphBackend::new(client, "ada@outlook.com"))
+    (server, GraphBackend::new(client, "ada@outlook.com", Uploads::default()))
 }
 
 /// Answers `$batch` requests one by one with `answer(method, url, body)`.
@@ -362,29 +362,6 @@ async fn large_attachments_go_through_an_upload_session() {
     });
     graph.send(&large, "drafts-id", "sent-id", 0).await.unwrap();
     assert_eq!(*uploaded.lock().unwrap(), data.len());
-}
-
-#[tokio::test]
-async fn held_back_messages_can_be_taken_back() {
-    let (server, graph) = graph().await;
-    Mock::given(method("POST"))
-        .and(path("/v1.0/me/messages"))
-        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": "copy-1"})))
-        .expect(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("POST"))
-        .and(path("/v1.0/me/sendMail"))
-        .respond_with(ResponseTemplate::new(202))
-        .expect(0)
-        .mount(&server)
-        .await;
-    let sent = graph.send(&draft("Doch nicht"), "drafts-id", "sent-id", 30).await.unwrap();
-    assert_eq!(sent.email_id, "copy-1", "the copy waits in drafts");
-    assert!(sent.send_at.is_some());
-    graph.cancel_send(&sent, "drafts-id", "sent-id").await.unwrap();
-    assert!(graph.cancel_send(&sent, "drafts-id", "sent-id").await.is_err(), "only once");
-    tokio::time::sleep(std::time::Duration::from_millis(50)).await;
 }
 
 #[tokio::test]

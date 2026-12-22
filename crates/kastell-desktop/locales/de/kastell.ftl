@@ -136,6 +136,7 @@ error-generic = Etwas ist schiefgelaufen: { $details }
 error-second-factor = Der Server verlangt zusätzlich einen Einmal-Code (Zwei-Faktor-Anmeldung). Lege in der Weboberfläche deines Servers ein App-Passwort an und melde dich damit an.
 error-account = { $account }: { $details }
 error-offline = Der Server ist nicht erreichbar. Bitte prüfe deine Internetverbindung.
+error-changed-elsewhere = Der Eintrag wurde inzwischen auf einem anderen Gerät geändert oder gelöscht. Es wurde nichts überschrieben, und Kastell hat die aktuelle Fassung geladen. Bitte prüfe sie und versuche es noch einmal.
 
 list-loading = Lade Nachrichten …
 list-older = Ältere Nachrichten laden
@@ -214,6 +215,14 @@ compose-close = Schließen
 compose-loading = Lade Absender …
 compose-saving = Speichere Entwurf …
 compose-saved = Entwurf gespeichert
+compose-only-here = Entwurf nur auf diesem Gerät gespeichert
+draft-error-save = Der Entwurf konnte nicht gespeichert werden: { $details }
+draft-error-discard = Der Entwurf konnte auf dem Server nicht gelöscht werden: { $details }
+drafts-only-here = { $count ->
+    [one] Ein Entwurf ist nur auf diesem Gerät gespeichert. Kastell überträgt ihn, sobald der Server erreichbar ist.
+   *[other] { $count } Entwürfe sind nur auf diesem Gerät gespeichert. Kastell überträgt sie, sobald der Server erreichbar ist.
+}
+drafts-open = Öffnen
 compose-reply-header = Am { $date } schrieb { $name }:
 compose-forward-header = ---------- Weitergeleitete Nachricht ----------
 error-no-recipients = Bitte gib mindestens einen Empfänger an.
@@ -225,6 +234,11 @@ undo-sending = Nachricht wird gesendet …
 undo-send = Rückgängig
 undo-canceled = Senden abgebrochen. Die Nachricht liegt wieder in den Entwürfen.
 undo-too-late = Zu spät, die Nachricht wurde schon gesendet.
+unsent-title = Nachricht nicht gesendet
+unsent-delayed = „{ $subject }“ ist noch nicht gesendet, weil der Server nicht erreichbar ist. Kastell sendet die Nachricht, sobald er wieder antwortet.
+unsent-failed = „{ $subject }“ wurde nicht gesendet und liegt in den Entwürfen. { $details }
+unsent-unclear = Beim Senden von „{ $subject }“ brach die Verbindung ab. Es ist unklar, ob die Nachricht angekommen ist. Sie liegt noch in den Entwürfen; frag am besten nach, bevor du sie noch einmal sendest.
+quit-finishing = Kastell sendet und speichert noch und beendet sich dann.
 
 sidebar-settings = Einstellungen für { $account }
 settings-title = Einstellungen für { $account }

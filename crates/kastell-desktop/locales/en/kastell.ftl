@@ -136,6 +136,7 @@ error-generic = Something went wrong: { $details }
 error-second-factor = The server also asks for a one-time code (two-factor authentication). Create an app password in your server's web interface and sign in with it.
 error-account = { $account }: { $details }
 error-offline = The server cannot be reached. Please check your internet connection.
+error-changed-elsewhere = This was changed or deleted on another device in the meantime. Nothing was overwritten, and Kastell has loaded the current version. Please check it and try again.
 
 list-loading = Loading messages …
 list-older = Load older messages
@@ -214,6 +215,14 @@ compose-close = Close
 compose-loading = Loading senders …
 compose-saving = Saving draft …
 compose-saved = Draft saved
+compose-only-here = Draft saved on this device only
+draft-error-save = The draft could not be saved: { $details }
+draft-error-discard = The draft could not be deleted on the server: { $details }
+drafts-only-here = { $count ->
+    [one] One draft is saved on this device only. Kastell uploads it as soon as the server can be reached.
+   *[other] { $count } drafts are saved on this device only. Kastell uploads them as soon as the server can be reached.
+}
+drafts-open = Open
 compose-reply-header = On { $date }, { $name } wrote:
 compose-forward-header = ---------- Forwarded message ----------
 error-no-recipients = Please enter at least one recipient.
@@ -225,6 +234,11 @@ undo-sending = Sending message …
 undo-send = Undo
 undo-canceled = Sending cancelled. The message is back in your drafts.
 undo-too-late = Too late, the message has already been sent.
+unsent-title = Message not sent
+unsent-delayed = “{ $subject }” has not been sent yet because the server cannot be reached. Kastell will send the message as soon as it answers again.
+unsent-failed = “{ $subject }” was not sent and is in your drafts. { $details }
+unsent-unclear = The connection broke while sending “{ $subject }”. It is unclear whether the message arrived. It is still in your drafts; it is best to ask before you send it again.
+quit-finishing = Kastell is still sending and saving, and will quit afterwards.
 
 sidebar-settings = Settings for { $account }
 settings-title = Settings for { $account }

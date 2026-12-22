@@ -10,6 +10,12 @@ use crate::account::{Account, AccountId};
 use crate::mcp::{Access, Request, RequestStatus};
 use crate::model::{AddressBook, Calendar, Contact, Email, EmailPage, Event, Mailbox, sort_for_display};
 
+mod drafts;
+mod outbox;
+
+pub use drafts::LocalDraft;
+pub use outbox::{OutboxEntry, SendProblem, Undelivered};
+
 /// Schema migrations. Index `i` upgrades the database to version `i + 1`.
 const MIGRATIONS: &[&str] = &[
     "
@@ -188,6 +194,42 @@ const MIGRATIONS: &[&str] = &[
         WHERE c.source IN ('own', 'import', 'contact') OR json_array_length(c.emails) = 1;
     DELETE FROM smime_certificates WHERE source = 'message';
 ",
+    // Messages Kastell holds back for "Undo send", where the server cannot.
+    // The message itself goes once Kastell gave up on it: a copy is in
+    // drafts.
+    "
+    CREATE TABLE outbox (
+        id         TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        subject    TEXT NOT NULL,
+        copy       TEXT NOT NULL,
+        envelope   TEXT NOT NULL,
+        raw        BLOB,
+        send_at    INTEGER NOT NULL,
+        state      TEXT NOT NULL DEFAULT 'waiting',
+        claimed_at INTEGER,
+        attempts   INTEGER NOT NULL DEFAULT 0,
+        details    TEXT,
+        reported   INTEGER NOT NULL DEFAULT 0
+    );
+",
+    // Drafts whose latest text is not on the server yet, with the
+    // attachments that only this device has.
+    "
+    CREATE TABLE local_drafts (
+        id         TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        draft      TEXT NOT NULL,
+        revision   INTEGER NOT NULL DEFAULT 1,
+        updated_at INTEGER NOT NULL
+    );
+    CREATE TABLE local_draft_files (
+        draft_id TEXT NOT NULL REFERENCES local_drafts(id) ON DELETE CASCADE,
+        blob_id  TEXT NOT NULL,
+        data     BLOB NOT NULL,
+        PRIMARY KEY (draft_id, blob_id)
+    );
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -319,6 +361,12 @@ impl Store {
             tx.execute(&format!("DELETE FROM {table} WHERE account_id = ?1"), [&id])?;
         }
         tx.execute("DELETE FROM sync_state WHERE account_id = ?1 AND data_type NOT LIKE 'x:%'", [&id])?;
+        // The ids of their copies in drafts count no longer.
+        tx.execute(
+            "UPDATE outbox SET state = 'failed', raw = NULL WHERE account_id = ?1 AND state = 'waiting'",
+            [&id],
+        )?;
+        tx.execute("UPDATE local_drafts SET draft = json_set(draft, '$.saved_as', NULL) WHERE account_id = ?1", [&id])?;
         tx.commit()?;
         Ok(())
     }
@@ -1810,7 +1858,7 @@ mod tests {
                 .conn
                 .execute_batch(
                     "DROP TRIGGER emails_search_delete; DROP TABLE email_search; DROP TABLE local_identities;
-                     DROP TABLE files; DROP TABLE openpgp_key_addresses;",
+                     DROP TABLE files; DROP TABLE openpgp_key_addresses; DROP TABLE outbox; DROP TABLE local_draft_files; DROP TABLE local_drafts;",
                 )
                 .unwrap();
             store.conn.pragma_update(None, "user_version", 10).unwrap();
@@ -1840,7 +1888,7 @@ mod tests {
                     StoredSmimeCertificate { fingerprint, pem: String::new(), emails: vec![], source, trusted: false };
                 store.save_smime_certificate(&certificate).unwrap();
             }
-            store.conn.execute_batch("DROP TABLE openpgp_key_addresses;").unwrap();
+            store.conn.execute_batch("DROP TABLE openpgp_key_addresses; DROP TABLE outbox; DROP TABLE local_draft_files; DROP TABLE local_drafts;").unwrap();
             store.conn.pragma_update(None, "user_version", 13).unwrap();
         }
         let store = Store::open(&path).unwrap();

@@ -14,12 +14,23 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 use super::convert::FetchMeta;
+use super::stream::{Patience, PatientStream};
 use crate::account::{Endpoint, Security};
 use crate::model::MailboxRole;
 use crate::{Error, Result};
 
 /// How long Kastell waits for the server to accept a connection.
 const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// How long a new connection may take until it is signed in.
+const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(45);
+
+/// How long the server may stay silent while Kastell waits for an answer.
+/// Generous: some servers search large folders without an index.
+const ANSWER_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// How long a connection that was unused may take to show that it is alive.
+const CHECK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How to sign in.
 #[derive(Clone)]
@@ -60,7 +71,7 @@ pub struct ImapConfig {
     pub accept_invalid_certs: bool,
 }
 
-type Session = async_imap::Session<TlsStream<TcpStream>>;
+type Session = async_imap::Session<TlsStream<PatientStream<TcpStream>>>;
 
 /// A folder as LIST reports it.
 #[derive(Debug, Clone)]
@@ -142,6 +153,7 @@ const POLL_EVERY: std::time::Duration = std::time::Duration::from_secs(3 * 60);
 
 pub struct Connection {
     session: Session,
+    patience: Patience,
     capabilities: ImapCapabilities,
     selected: Option<(String, Selected)>,
     names: Option<Vec<Name>>,
@@ -165,18 +177,29 @@ fn imap_error(error: async_imap::error::Error) -> Error {
     }
 }
 
+fn not_answering(config: &ImapConfig) -> Error {
+    let message = format!("{}:{} did not answer", config.host, config.port);
+    Error::Io(std::io::Error::new(std::io::ErrorKind::TimedOut, message))
+}
+
 impl Connection {
     /// Connects, secures the connection and signs in.
     pub async fn open(config: &ImapConfig) -> Result<Self> {
+        tokio::time::timeout(OPEN_TIMEOUT, Self::connect(config)).await.map_err(|_| not_answering(config))?
+    }
+
+    async fn connect(config: &ImapConfig) -> Result<Self> {
         let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((config.host.as_str(), config.port)))
             .await
-            .map_err(|_| Error::Imap(format!("{}:{} did not answer", config.host, config.port)))??;
+            .map_err(|_| not_answering(config))??;
         let tcp = match config.security {
             Security::Tls => tcp,
             Security::StartTls => starttls(tcp).await?,
         };
         let server_name = ServerName::try_from(config.host.clone())
             .map_err(|_| Error::Imap(format!("invalid host name {}", config.host)))?;
+        let patience = Patience::new(ANSWER_TIMEOUT);
+        let tcp = PatientStream::new(tcp, patience.clone());
         let tls = TlsConnector::from(tls_config(config.accept_invalid_certs)?).connect(server_name, tcp).await?;
         let mut client = async_imap::Client::new(tls);
         if config.security == Security::Tls {
@@ -196,6 +219,7 @@ impl Connection {
         let capabilities = session.capabilities().await.map_err(imap_error)?;
         Ok(Self {
             session,
+            patience,
             capabilities,
             selected: None,
             names: None,
@@ -207,7 +231,13 @@ impl Connection {
     }
 
     pub async fn logout(mut self) {
-        let _ = self.session.logout().await;
+        let _ = tokio::time::timeout(CHECK_TIMEOUT, self.session.logout()).await;
+    }
+
+    /// Whether the server still answers, for a connection that was unused
+    /// for a while.
+    pub async fn is_alive(&mut self) -> bool {
+        matches!(tokio::time::timeout(CHECK_TIMEOUT, self.run("NOOP")).await, Ok(Ok(())))
     }
 
     /// How long the connection has been unused.
@@ -492,10 +522,13 @@ impl Connection {
         loop {
             let mut handle = session.idle();
             handle.init().await.map_err(imap_error)?;
+            // Silence is what IDLE is about; `IDLE_RENEW` ends the wait.
+            self.patience.set(IDLE_RENEW * 2);
             let response = {
                 let (wait, _stop) = handle.wait_with_timeout(IDLE_RENEW);
                 wait.await.map_err(imap_error)?
             };
+            self.patience.set(ANSWER_TIMEOUT);
             session = handle.done().await.map_err(imap_error)?;
             if matches!(response, async_imap::extensions::idle::IdleResponse::NewData(_)) {
                 on_change();

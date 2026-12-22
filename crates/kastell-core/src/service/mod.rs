@@ -9,7 +9,7 @@ use url::Url;
 use crate::account::{Account, AccountId, AuthMethod, DavServers, EmailAddress, ImapServers, Server};
 use crate::backend::graph::GraphBackend;
 use crate::backend::imap::{ImapAuth, ImapBackend, ImapConfig};
-use crate::backend::{Capabilities, MailBackend};
+use crate::backend::{Capabilities, MailBackend, Uploads};
 use crate::compose::{Attachment, Draft};
 use crate::crypto::keys::{Keyring, Source as KeySource, UnlockedKey};
 use crate::crypto::openpgp::Certificate;
@@ -103,6 +103,18 @@ pub struct Kastell {
     /// Tells [`Kastell::watch`] that an account's connection settings
     /// changed, so it starts over with them.
     restarts: tokio::sync::broadcast::Sender<AccountId>,
+    /// Attachments of drafts, for servers that cannot keep them.
+    uploads: Uploads,
+    /// The drafts being written, by the key their compose pane chose.
+    drafts: Mutex<std::collections::HashMap<String, Arc<drafts::OpenDraft>>>,
+    /// How many drafts are being saved and messages handed over right now,
+    /// so that quitting can wait for them.
+    saving_drafts: Counter,
+    sending: Counter,
+    /// Messages were added to the outbox, or are due earlier.
+    outbox_changed: tokio::sync::Notify,
+    /// The held messages being sent right now, by submission id.
+    delivering: Mutex<std::collections::HashSet<String>>,
 }
 
 struct CachedClient {
@@ -110,6 +122,30 @@ struct CachedClient {
     connected: std::time::Instant,
     /// When the access token expires, for OAuth accounts.
     expires: Option<SystemTime>,
+}
+
+/// Counts work that is going on.
+#[derive(Clone, Default)]
+struct Counter(Arc<std::sync::atomic::AtomicUsize>);
+
+/// One piece of work, until it is dropped.
+struct Counted(Counter);
+
+impl Counter {
+    fn begin(&self) -> Counted {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Counted(self.clone())
+    }
+
+    fn is_busy(&self) -> bool {
+        self.0.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+}
+
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.0.0.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
+    }
 }
 
 /// New connection settings for an account, as typed in its settings. See
@@ -147,15 +183,18 @@ mod calendar;
 mod contacts;
 mod crypto;
 mod dav;
+mod drafts;
 mod files;
 mod filters;
 mod graph;
 mod mail;
 mod mcp;
+mod outbox;
 mod security;
 mod sieve;
 mod sources;
 
+pub use drafts::KeptDraft;
 use sources::{calendar_source, contact_source, filter_source};
 
 impl Kastell {
@@ -174,6 +213,12 @@ impl Kastell {
             syncing: Mutex::new(Default::default()),
             accept_invalid_certs: false,
             restarts: tokio::sync::broadcast::channel(16).0,
+            uploads: Uploads::default(),
+            drafts: Mutex::new(Default::default()),
+            saving_drafts: Counter::default(),
+            sending: Counter::default(),
+            outbox_changed: tokio::sync::Notify::new(),
+            delivering: Mutex::new(Default::default()),
         }
     }
 
@@ -366,7 +411,7 @@ impl Kastell {
                 if let Some(backend) = self.imap.lock().expect("imap mutex").get(&account.id) {
                     return Ok(backend.clone());
                 }
-                let backend = Arc::new(ImapBackend::new(self.imap_config(account).await?));
+                let backend = Arc::new(ImapBackend::new(self.imap_config(account).await?, self.uploads.clone()));
                 self.imap.lock().expect("imap mutex").insert(account.id, backend.clone());
                 Ok(backend)
             }
@@ -435,7 +480,7 @@ impl Kastell {
         let saved = async {
             let config = self.imap_config(&account).await?;
             ImapBackend::check(&config).await?;
-            let mailboxes = ImapBackend::new(config).mailboxes().await?;
+            let mailboxes = ImapBackend::new(config, Uploads::default()).mailboxes().await?;
             let store = self.store();
             store.save_account(&account)?;
             store.replace_mailboxes(account.id, &mailboxes)

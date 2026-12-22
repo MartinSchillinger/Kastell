@@ -156,6 +156,7 @@ impl Kastell {
         let mut attachments = Vec::new();
         for attachment in &draft.attachments {
             let data = mail.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
+            self.uploads.keep_from_old_copy(draft, &attachment.blob_id, &data);
             attachments.push(MimeAttachment {
                 name: attachment.name.clone(),
                 media_type: attachment.media_type.clone(),

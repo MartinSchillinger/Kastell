@@ -55,6 +55,8 @@ pub struct Editor {
     pub emails: Vec<FieldRow>,
     pub phones: Vec<FieldRow>,
     pub note: Entity<TextareaState>,
+    /// The version of the CardDAV card the form was filled from.
+    pub etag: Option<String>,
 }
 
 impl Editor {
@@ -75,6 +77,7 @@ impl Editor {
                 .map(|row| ContactPhone { number: value(&row.input), label: row.label })
                 .collect(),
             note: self.note.read(cx).value().to_string(),
+            etag: self.etag.clone(),
         }
     }
 }
@@ -330,7 +333,7 @@ impl ContactsView {
         let note_text = draft.note.clone();
         let note = cx.new(|cx| TextareaState::new(window, cx).default_value(note_text));
         window.focus(&given.focus_handle(cx), cx);
-        self.editor = Some(Editor { id, given, surname, organization, emails, phones, note });
+        self.editor = Some(Editor { id, given, surname, organization, emails, phones, note, etag: draft.etag });
         self.confirm_delete = false;
         self.error = None;
         cx.notify();
@@ -447,6 +450,7 @@ impl ContactsView {
                         toast::success(t(cx, "toast-saved"), cx);
                     }
                     Err(error) => {
+                        this.take_current(&error, cx);
                         toast::failed("contacts-error-save", &error, cx);
                     }
                 }
@@ -454,6 +458,24 @@ impl ContactsView {
             },
         );
         cx.notify();
+    }
+
+    /// After a change was refused because the contact had changed on another
+    /// device: shows the current version and puts it under the open form.
+    /// What is typed there stays, and saving again is then a decision to
+    /// replace that version.
+    fn take_current(&mut self, error: &kastell_core::Error, cx: &mut Context<Self>) {
+        if !matches!(error, kastell_core::Error::ChangedElsewhere) {
+            return;
+        }
+        self.reload_cached(cx);
+        let Some(edited) = self.editor.as_ref().and_then(|e| e.id.clone()) else { return };
+        let current = self.contacts.iter().find(|c| contact_key(c) == edited).map(|c| c.etag.clone());
+        if let Some(editor) = &mut self.editor {
+            // A deleted contact is saved as a new one.
+            editor.id = editor.id.take().filter(|_| current.is_some());
+            editor.etag = current.flatten();
+        }
     }
 
     /// The keys of the contacts chosen for an action on all of them.
@@ -578,6 +600,7 @@ impl ContactsView {
                     }
                 }
                 if let Some(error) = failure {
+                    this.take_current(&error, cx);
                     toast::failed("contacts-error-delete", &error, cx);
                 }
                 if this.selected.is_none() {
@@ -619,6 +642,7 @@ impl ContactsView {
                         this.contacts.get(index.min(this.contacts.len().saturating_sub(1))).map(contact_key);
                 }
                 Err(error) => {
+                    this.take_current(&error, cx);
                     toast::failed("contacts-error-delete", &error, cx);
                 }
             }

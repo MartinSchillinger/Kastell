@@ -340,23 +340,36 @@ impl Kastell {
         Ok(Attachment { blob_id: blob.blob_id, name, media_type: media_type.to_owned(), size: blob.size })
     }
 
-    /// Sends a message, held back by the server for `undo_secs` seconds.
-    /// Signed or encrypted drafts are built locally and sent as they are.
+    /// Sends a message, held back for `undo_secs` seconds: by the server
+    /// where it can, or else by Kastell, which has to run a
+    /// [`SyncEngine`](crate::sync::SyncEngine) for that. Signed or encrypted
+    /// drafts are built locally and sent as they are.
     pub async fn send(&self, account: &Account, draft: &Draft, undo_secs: u32) -> Result<SentMessage> {
+        let _busy = self.sending.begin();
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
         let sent = self.mailbox_with_role(account, MailboxRole::Sent).await?;
         let mut draft = draft.clone();
         draft.autocrypt = self.autocrypt_header(account, &draft);
         let draft = &draft;
-        if draft.sign || draft.encrypt {
-            let raw = self.protected_message(account, draft).await?;
-            return self.mail(account).await?.send_raw(raw, draft, &drafts, &sent, undo_secs).await;
+        let raw = match draft.sign || draft.encrypt {
+            true => Some(self.protected_message(account, draft).await?),
+            false => None,
+        };
+        let mail = self.mail(account).await?;
+        if undo_secs > 0 && !mail.capabilities().server_undo_send {
+            return self.hold(account, &*mail, raw, draft, undo_secs).await;
         }
-        self.mail(account).await?.send(draft, &drafts, &sent, undo_secs).await
+        match raw {
+            Some(raw) => mail.send_raw(raw, draft, &drafts, &sent, undo_secs).await,
+            None => mail.send(draft, &drafts, &sent, undo_secs).await,
+        }
     }
 
-    /// Undoes sending while the server still holds the message. It is back in drafts afterwards.
+    /// Undoes sending while the message is still held back. It is back in drafts afterwards.
     pub async fn cancel_send(&self, account: &Account, sent: &SentMessage) -> Result<()> {
+        if let Some(taken_back) = self.take_back(sent) {
+            return taken_back;
+        }
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
         let sent_box = self.mailbox_with_role(account, MailboxRole::Sent).await?;
         self.mail(account).await?.cancel_send(sent, &drafts, &sent_box).await

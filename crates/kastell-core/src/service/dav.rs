@@ -9,7 +9,7 @@ use url::Url;
 
 use super::{Kastell, OAUTH_TIMEOUT};
 use crate::account::{Account, DavAccess};
-use crate::dav::{self, Changes, Collection, DavClient, Kind};
+use crate::dav::{self, Changes, Collection, DavClient, Expected, Kind};
 use crate::google::{self, GoogleOAuth};
 use crate::model::{
     AddressBook, AddressBookRights, Calendar, CalendarRights, Contact, ContactDraft, Event, EventDraft,
@@ -392,12 +392,43 @@ impl Kastell {
             Some(url) if !moved => url.clone(),
             _ => Url::parse(&calendar_id)?.join(&format!("{name}.ics"))?,
         };
-        let event =
-            Event { id: url.to_string(), calendar_ids: [(calendar_id, true)].into(), owner: String::new(), data };
+        let collection = Url::parse(&calendar_id)?;
+        let mut event = Event {
+            id: url.to_string(),
+            calendar_ids: [(calendar_id, true)].into(),
+            owner: String::new(),
+            etag: None,
+            data,
+        };
         let client = self.dav_client(account).await?;
-        client.put(&url, Kind::Calendars, dav::event_to_ical(&event)?, Some(&url) != old.as_ref()).await?;
-        if let Some(old) = old.filter(|_| moved) {
-            client.delete(&old).await?;
+        // Checked before a move writes anything.
+        let version = match existing {
+            Some(existing) => Some(self.dav_event_version(account, &client, existing).await?),
+            None => None,
+        };
+        let expected = match &version {
+            Some(version) if !moved => Expected::Version(version),
+            _ => Expected::Nothing,
+        };
+        event.etag = match client.put(&url, Kind::Calendars, dav::event_to_ical(&event)?, expected).await {
+            Ok(etag) => self.dav_version_after(&client, Kind::Calendars, &collection, &url, etag).await,
+            Err(Error::ChangedElsewhere) => {
+                return Err(self.reload_dav_event(account, &client, &collection, &url).await);
+            }
+            Err(error) => return Err(error),
+        };
+        if let (Some(old), Some(version), true) = (old, version, moved) {
+            match client.delete(&old, &version).await {
+                Err(Error::ChangedElsewhere) => {
+                    // The old one stays as it is now; the copy goes again.
+                    if let Some(copy) = &event.etag {
+                        client.delete(&url, copy).await?;
+                    }
+                    let collection = Url::parse(&existing.map(Event::calendar_id).unwrap_or_default())?;
+                    return Err(self.reload_dav_event(account, &client, &collection, &old).await);
+                }
+                other => other?,
+            }
             self.store().delete_events(account.id, "", &[old.to_string()])?;
         }
         self.store().save_events(account.id, std::slice::from_ref(&event))?;
@@ -427,17 +458,125 @@ impl Kastell {
         let name = uuid::Uuid::new_v4().to_string();
         data.insert("uid".into(), name.clone().into());
         let url = Url::parse(&calendar_id)?.join(&format!("{name}.ics"))?;
-        let event =
-            Event { id: url.to_string(), calendar_ids: [(calendar_id, true)].into(), owner: String::new(), data };
+        let collection = Url::parse(&calendar_id)?;
+        let mut event = Event {
+            id: url.to_string(),
+            calendar_ids: [(calendar_id, true)].into(),
+            owner: String::new(),
+            etag: None,
+            data,
+        };
         let client = self.dav_client(account).await?;
-        client.put(&url, Kind::Calendars, dav::event_to_ical(&event)?, true).await?;
+        let etag = client.put(&url, Kind::Calendars, dav::event_to_ical(&event)?, Expected::Nothing).await?;
+        event.etag = self.dav_version_after(&client, Kind::Calendars, &collection, &url, etag).await;
         self.store().save_events(account.id, std::slice::from_ref(&event))?;
         Ok(event)
     }
 
+    /// The version of an event a change starts from. Events cached before
+    /// Kastell kept versions have none: they are compared with what the
+    /// server has now.
+    async fn dav_event_version(&self, account: &Account, client: &DavClient, event: &Event) -> Result<String> {
+        if let Some(etag) = &event.etag {
+            return Ok(etag.clone());
+        }
+        let collection = Url::parse(&event.calendar_id())?;
+        let url = Url::parse(event.id.split('#').next().unwrap_or(&event.id))?;
+        if let Some(resource) = client.resource(&collection, Kind::Calendars, &url).await?
+            && dav::events_from_ical(&resource, &collection).iter().any(|e| e.id == event.id && e.data == event.data)
+        {
+            return Ok(resource.etag);
+        }
+        Err(self.reload_dav_event(account, client, &collection, &url).await)
+    }
+
+    /// Like [`Self::dav_event_version`], for a contact card.
+    async fn dav_contact_version(&self, account: &Account, client: &DavClient, contact: &Contact) -> Result<String> {
+        if let Some(etag) = &contact.etag {
+            return Ok(etag.clone());
+        }
+        let collection = Url::parse(contact.address_book_ids.keys().next().map_or("", String::as_str))?;
+        let url = Url::parse(&contact.id)?;
+        if let Some(resource) = client.resource(&collection, Kind::Contacts, &url).await?
+            && dav::contact_from_vcard(&resource, &collection).is_some_and(|c| c.card == contact.card)
+        {
+            return Ok(resource.etag);
+        }
+        Err(self.reload_dav_contact(account, client, &collection, &url).await)
+    }
+
+    /// The version a resource has after it was written: many servers say
+    /// so in the answer, others have to be asked.
+    async fn dav_version_after(
+        &self,
+        client: &DavClient,
+        kind: Kind,
+        collection: &Url,
+        url: &Url,
+        etag: Option<String>,
+    ) -> Option<String> {
+        if etag.is_some() {
+            return etag;
+        }
+        match client.resource(collection, kind, url).await {
+            Ok(resource) => resource.map(|r| r.etag),
+            Err(error) => {
+                // The next change compares with the server instead.
+                tracing::debug!(%error, "no version for {url}");
+                None
+            }
+        }
+    }
+
+    /// Caches an event resource as the server has it now, after a change
+    /// was refused because someone else was faster. Returns the error to
+    /// report.
+    async fn reload_dav_event(&self, account: &Account, client: &DavClient, collection: &Url, url: &Url) -> Error {
+        let current = match client.resource(collection, Kind::Calendars, url).await {
+            Ok(resource) => resource.map(|r| dav::events_from_ical(&r, collection)).unwrap_or_default(),
+            Err(error) => return error,
+        };
+        let reload = || -> Result<()> {
+            let store = self.store();
+            let gone: Vec<String> = store
+                .events(account.id)?
+                .into_iter()
+                .filter(|e| of_resource(&e.id, url.as_str()) && !current.iter().any(|c| c.id == e.id))
+                .map(|e| e.id)
+                .collect();
+            store.save_events(account.id, &current)?;
+            store.delete_events(account.id, "", &gone)
+        };
+        reload().err().unwrap_or(Error::ChangedElsewhere)
+    }
+
+    /// Like [`Self::reload_dav_event`], for a contact card.
+    async fn reload_dav_contact(&self, account: &Account, client: &DavClient, collection: &Url, url: &Url) -> Error {
+        let current = match client.resource(collection, Kind::Contacts, url).await {
+            Ok(resource) => resource.and_then(|r| dav::contact_from_vcard(&r, collection)),
+            Err(error) => return error,
+        };
+        let saved = match &current {
+            Some(contact) => self.store().save_contacts(account.id, std::slice::from_ref(contact)),
+            None => self.store().delete_contacts(account.id, "", &[url.to_string()]),
+        };
+        saved.err().unwrap_or(Error::ChangedElsewhere)
+    }
+
     pub(super) async fn delete_dav_event(&self, account: &Account, id: &str) -> Result<()> {
         let url = Url::parse(id.split('#').next().unwrap_or(id))?;
-        self.dav_client(account).await?.delete(&url).await?;
+        let cached = self.store().events(account.id)?.into_iter().find(|e| e.id == id);
+        if let Some(event) = cached {
+            let client = self.dav_client(account).await?;
+            let version = self.dav_event_version(account, &client, &event).await?;
+            match client.delete(&url, &version).await {
+                Err(Error::ChangedElsewhere) => {
+                    let collection = Url::parse(&event.calendar_id())?;
+                    return Err(self.reload_dav_event(account, &client, &collection, &url).await);
+                }
+                other => other?,
+            }
+        }
         let ids: Vec<String> = self
             .store()
             .events(account.id)?
@@ -466,6 +605,14 @@ impl Kastell {
             ),
             None => None,
         };
+        let client = self.dav_client(account).await?;
+        let version = match &existing {
+            // What the user saw while editing counts, not what a sync
+            // brought since.
+            Some(_) if draft.etag.is_some() => draft.etag.clone(),
+            Some(contact) => Some(self.dav_contact_version(account, &client, contact).await?),
+            None => None,
+        };
         let (url, book, mut card) = match existing {
             Some(contact) => {
                 let book = contact.address_book_ids.keys().next().cloned().unwrap_or_default();
@@ -490,19 +637,41 @@ impl Kastell {
                 card.insert(key, value);
             }
         }
-        let contact =
-            Contact { id: url.to_string(), address_book_ids: [(book, true)].into(), owner: String::new(), card };
-        self.dav_client(account)
-            .await?
-            .put(&url, Kind::Contacts, dav::contact_to_vcard(&contact)?, id.is_none())
-            .await?;
+        let collection = Url::parse(&book)?;
+        let mut contact = Contact {
+            id: url.to_string(),
+            address_book_ids: [(book, true)].into(),
+            owner: String::new(),
+            etag: None,
+            card,
+        };
+        let expected = version.as_deref().map_or(Expected::Nothing, Expected::Version);
+        contact.etag = match client.put(&url, Kind::Contacts, dav::contact_to_vcard(&contact)?, expected).await {
+            Ok(etag) => self.dav_version_after(&client, Kind::Contacts, &collection, &url, etag).await,
+            Err(Error::ChangedElsewhere) => {
+                return Err(self.reload_dav_contact(account, &client, &collection, &url).await);
+            }
+            Err(error) => return Err(error),
+        };
         self.store().save_contacts(account.id, std::slice::from_ref(&contact))?;
         self.learn_contact_keys(std::slice::from_ref(&contact));
         Ok(contact)
     }
 
     pub(super) async fn delete_dav_contact(&self, account: &Account, id: &str) -> Result<()> {
-        self.dav_client(account).await?.delete(&Url::parse(id)?).await?;
+        let cached = self.store().contacts(account.id)?.into_iter().find(|c| c.id == id);
+        if let Some(contact) = cached {
+            let client = self.dav_client(account).await?;
+            let version = self.dav_contact_version(account, &client, &contact).await?;
+            let url = Url::parse(id)?;
+            match client.delete(&url, &version).await {
+                Err(Error::ChangedElsewhere) => {
+                    let collection = Url::parse(contact.address_book_ids.keys().next().map_or("", String::as_str))?;
+                    return Err(self.reload_dav_contact(account, &client, &collection, &url).await);
+                }
+                other => other?,
+            }
+        }
         self.store().delete_contacts(account.id, "", &[id.to_owned()])
     }
 
@@ -604,6 +773,287 @@ mod tests {
         account.extra.caldav = Some(dav.clone());
         assert_eq!(starts(&account, Kind::Calendars), [dav]);
         assert_eq!(starts(&account, Kind::Contacts).len(), 1);
+    }
+
+    /// Two devices change the same event or contact.
+    mod changed_elsewhere {
+        use std::collections::BTreeMap;
+        use std::sync::{Arc, Mutex};
+
+        use jiff::tz::TimeZone;
+        use wiremock::matchers::any;
+        use wiremock::{Mock, MockServer, Request, Respond, ResponseTemplate};
+
+        use super::*;
+        use crate::account::{AuthMethod, EmailAddress, Endpoint, ImapServers, Security, Server};
+        use crate::secrets::{MemoryStore, SecretStore};
+        use crate::store::Store;
+
+        /// The resources of a server, by path: version and content.
+        #[derive(Clone, Default)]
+        struct Files {
+            files: Arc<Mutex<BTreeMap<String, (u32, String)>>>,
+            /// Whether a `PUT` is answered with the new ETag.
+            tells_etag: bool,
+        }
+
+        impl Files {
+            fn put(&self, path: &str, data: &str) {
+                let mut files = self.files.lock().unwrap();
+                let version = files.get(path).map_or(1, |(version, _)| version + 1);
+                files.insert(path.into(), (version, data.into()));
+            }
+
+            fn get(&self, path: &str) -> Option<String> {
+                self.files.lock().unwrap().get(path).map(|(_, data)| data.clone())
+            }
+
+            fn remove(&self, path: &str) {
+                self.files.lock().unwrap().remove(path);
+            }
+
+            fn paths(&self) -> Vec<String> {
+                self.files.lock().unwrap().keys().cloned().collect()
+            }
+        }
+
+        fn etag(version: u32) -> String {
+            format!("\"v{version}\"")
+        }
+
+        impl Respond for Files {
+            fn respond(&self, request: &Request) -> ResponseTemplate {
+                let path = request.url.path().to_owned();
+                let current = self.files.lock().unwrap().get(&path).map(|(version, _)| etag(*version));
+                let header = |name: &str| request.headers.get(name).map(|v| v.to_str().unwrap().to_owned());
+                let refused = header("If-Match").is_some_and(|wanted| current.as_ref() != Some(&wanted))
+                    || header("If-None-Match").is_some() && current.is_some();
+                match request.method.as_str() {
+                    "PUT" | "DELETE" if refused => ResponseTemplate::new(412),
+                    "PUT" => {
+                        self.put(&path, &String::from_utf8_lossy(&request.body));
+                        let answer = ResponseTemplate::new(204);
+                        match self.tells_etag {
+                            true => answer.insert_header("ETag", etag(self.files.lock().unwrap()[&path].0)),
+                            false => answer,
+                        }
+                    }
+                    "DELETE" => {
+                        self.remove(&path);
+                        ResponseTemplate::new(204)
+                    }
+                    "REPORT" => {
+                        let asked = String::from_utf8_lossy(&request.body).into_owned();
+                        let files = self.files.lock().unwrap();
+                        let answers: String = files
+                            .iter()
+                            .filter(|(path, _)| asked.contains(path.as_str()))
+                            .map(|(path, (version, data))| {
+                                let kind = if path.ends_with(".ics") { "c:calendar-data" } else { "a:address-data" };
+                                format!(
+                                    "<d:response><d:href>{path}</d:href><d:propstat><d:prop><d:getetag>{}</d:getetag>\
+                                     <{kind}>{data}</{kind}></d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>\
+                                     </d:response>",
+                                    etag(*version)
+                                )
+                            })
+                            .collect();
+                        ResponseTemplate::new(207).set_body_raw(
+                            format!(
+                                r#"<d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:a="urn:ietf:params:xml:ns:carddav">{answers}</d:multistatus>"#
+                            ),
+                            "application/xml",
+                        )
+                    }
+                    _ => ResponseTemplate::new(405),
+                }
+            }
+        }
+
+        const EVENT: &str = "/cal/home/e1.ics";
+        const CARD: &str = "/card/home/c1.vcf";
+
+        fn event(title: &str) -> String {
+            format!(
+                "BEGIN:VCALENDAR\r\nVERSION:2.0\r\nPRODID:-//Other//EN\r\nBEGIN:VEVENT\r\nUID:e1\r\nDTSTAMP:20261201T000000Z\r\n\
+                 DTSTART:20261220T100000Z\r\nDTEND:20261220T110000Z\r\nSUMMARY:{title}\r\nEND:VEVENT\r\nEND:VCALENDAR\r\n"
+            )
+        }
+
+        fn card(name: &str) -> String {
+            format!("BEGIN:VCARD\r\nVERSION:3.0\r\nUID:c1\r\nFN:{name}\r\nEND:VCARD\r\n")
+        }
+
+        struct Setup {
+            files: Files,
+            kastell: Kastell,
+            account: Account,
+            server: MockServer,
+        }
+
+        /// An account whose cache holds what the server has at first.
+        async fn setup(tells_etag: bool) -> Setup {
+            let files = Files { tells_etag, ..Files::default() };
+            files.put(EVENT, &event("Zahnarzt"));
+            files.put(CARD, &card("Bea Beispiel"));
+            let server = MockServer::start().await;
+            Mock::given(any()).respond_with(files.clone()).mount(&server).await;
+            let endpoint = |port| Endpoint { host: "mail.test".into(), port, security: Security::Tls };
+            let account = Account::new(
+                EmailAddress::parse("ada@mail.test").unwrap(),
+                Server::Imap(ImapServers { imap: endpoint(993), smtp: endpoint(465) }),
+                AuthMethod::Password { username: "ada".into() },
+            );
+            let store = Store::open_in_memory().unwrap();
+            store.save_account(&account).unwrap();
+            let secrets = Arc::new(MemoryStore::default());
+            secrets.set(account.id, SecretKind::Password, &uuid::Uuid::new_v4().to_string()).unwrap();
+            let setup = Setup { files, kastell: Kastell::new(reqwest::Client::new(), store, secrets), account, server };
+            let client = setup.kastell.dav_client(&setup.account).await.unwrap();
+            let (home, url) = (setup.url("/cal/home/"), setup.url(EVENT));
+            let resource = client.resource(&home, Kind::Calendars, &url).await.unwrap().unwrap();
+            let events = dav::events_from_ical(&resource, &home);
+            setup.kastell.store().save_events(setup.account.id, &events).unwrap();
+            let (home, url) = (setup.url("/card/home/"), setup.url(CARD));
+            let resource = client.resource(&home, Kind::Contacts, &url).await.unwrap().unwrap();
+            let contact = dav::contact_from_vcard(&resource, &home).unwrap();
+            setup.kastell.store().save_contacts(setup.account.id, &[contact]).unwrap();
+            setup
+        }
+
+        impl Setup {
+            fn url(&self, path: &str) -> Url {
+                Url::parse(&self.server.uri()).unwrap().join(path).unwrap()
+            }
+
+            fn event(&self) -> Event {
+                let events = self.kastell.cached_events(self.account.id).unwrap();
+                assert_eq!(events.len(), 1);
+                events[0].clone()
+            }
+
+            fn contact(&self) -> Contact {
+                let contacts = self.kastell.cached_contacts(self.account.id).unwrap();
+                assert_eq!(contacts.len(), 1);
+                contacts[0].clone()
+            }
+
+            async fn rename_event(&self, event: &Event, title: &str) -> Result<Event> {
+                let draft = EventDraft { title: title.into(), ..EventDraft::from_event(event, &TimeZone::UTC) };
+                self.kastell.save_dav_event(&self.account, Some(event), &draft).await
+            }
+
+            async fn rename_contact(&self, contact: &Contact, name: &str) -> Result<Contact> {
+                let draft = ContactDraft { given: name.into(), ..ContactDraft::from_contact(contact) };
+                self.kastell.save_dav_contact(&self.account, Some(&contact.id), &draft).await
+            }
+        }
+
+        fn title(event: &Event) -> &str {
+            event.data.get("title").and_then(|t| t.as_str()).unwrap_or_default()
+        }
+
+        #[tokio::test]
+        async fn one_change_after_the_other_is_saved() {
+            for tells_etag in [true, false] {
+                let setup = setup(tells_etag).await;
+                let first = setup.rename_event(&setup.event(), "Zahnarzt um elf").await.unwrap();
+                assert!(first.etag.is_some());
+                setup.rename_event(&first, "Zahnarzt um zwölf").await.unwrap();
+                assert!(setup.files.get(EVENT).unwrap().contains("Zahnarzt um zwölf"));
+                assert!(!setup.files.get(EVENT).unwrap().contains("kastellEtag"));
+                setup.kastell.delete_dav_event(&setup.account, &first.id).await.unwrap();
+                let first = setup.rename_contact(&setup.contact(), "Bea Eins").await.unwrap();
+                setup.rename_contact(&first, "Bea Zwei").await.unwrap();
+                assert!(setup.files.get(CARD).unwrap().contains("Bea Zwei"));
+                setup.kastell.delete_dav_contact(&setup.account, &first.id).await.unwrap();
+                assert!(setup.files.paths().is_empty());
+            }
+        }
+
+        #[tokio::test]
+        async fn an_event_changed_on_another_device_is_not_overwritten() {
+            let setup = setup(true).await;
+            let mine = setup.event();
+            setup.files.put(EVENT, &event("Zahnarzt fällt aus"));
+            let error = setup.rename_event(&mine, "Zahnarzt um elf").await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error:?}");
+            assert!(setup.files.get(EVENT).unwrap().contains("fällt aus"));
+            assert_eq!(title(&setup.event()), "Zahnarzt fällt aus", "the cache has the current version");
+            // The user has seen it and saves again.
+            setup.rename_event(&setup.event(), "Zahnarzt um elf").await.unwrap();
+            assert!(setup.files.get(EVENT).unwrap().contains("um elf"));
+
+            let mine = setup.event();
+            setup.files.put(EVENT, &event("Doch wieder"));
+            let error = setup.kastell.delete_dav_event(&setup.account, &mine.id).await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error:?}");
+            assert_eq!(title(&setup.event()), "Doch wieder");
+        }
+
+        #[tokio::test]
+        async fn an_event_deleted_on_another_device_does_not_come_back() {
+            let setup = setup(true).await;
+            let mine = setup.event();
+            setup.files.remove(EVENT);
+            let error = setup.rename_event(&mine, "Zahnarzt um elf").await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error:?}");
+            assert!(setup.kastell.cached_events(setup.account.id).unwrap().is_empty());
+            assert_eq!(setup.files.get(EVENT), None);
+        }
+
+        #[tokio::test]
+        async fn moving_a_changed_event_leaves_it_where_it_is() {
+            let setup = setup(true).await;
+            let mine = setup.event();
+            setup.files.put(EVENT, &event("Zahnarzt fällt aus"));
+            let mut draft = EventDraft::from_event(&mine, &TimeZone::UTC);
+            draft.calendar_id = setup.url("/cal/work/").to_string();
+            let error = setup.kastell.save_dav_event(&setup.account, Some(&mine), &draft).await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error:?}");
+            assert_eq!(setup.files.paths(), [EVENT, CARD], "no second copy");
+            assert_eq!(title(&setup.event()), "Zahnarzt fällt aus");
+        }
+
+        #[tokio::test]
+        async fn a_contact_changed_on_another_device_is_not_overwritten() {
+            let setup = setup(true).await;
+            let mine = setup.contact();
+            setup.files.put(CARD, &card("Bea Neumann"));
+            let error = setup.rename_contact(&mine, "Bea Eins").await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error:?}");
+            assert!(setup.files.get(CARD).unwrap().contains("Bea Neumann"));
+            // A form that was open before the cache got the new version
+            // still counts as old.
+            let error = setup.rename_contact(&mine, "Bea Eins").await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error:?}");
+            setup.files.put(CARD, &card("Bea Altmann"));
+            let error = setup.kastell.delete_dav_contact(&setup.account, &mine.id).await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error:?}");
+            setup.rename_contact(&setup.contact(), "Bea Eins").await.unwrap();
+            assert!(setup.files.get(CARD).unwrap().contains("Bea Eins"));
+        }
+
+        /// Caches from before Kastell kept versions.
+        #[tokio::test]
+        async fn without_a_known_version_the_content_decides() {
+            let setup = setup(true).await;
+            let old = |event: Event| Event { etag: None, ..event };
+            setup.rename_event(&old(setup.event()), "Zahnarzt um elf").await.unwrap();
+            let mine = old(setup.event());
+            setup.files.put(EVENT, &event("Zahnarzt fällt aus"));
+            let error = setup.rename_event(&mine, "Zahnarzt um zwölf").await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error:?}");
+
+            let contact = Contact { etag: None, ..setup.contact() };
+            setup.kastell.store().save_contacts(setup.account.id, std::slice::from_ref(&contact)).unwrap();
+            setup.rename_contact(&contact, "Bea Eins").await.unwrap();
+            let contact = Contact { etag: None, ..setup.contact() };
+            setup.kastell.store().save_contacts(setup.account.id, std::slice::from_ref(&contact)).unwrap();
+            setup.files.put(CARD, &card("Bea Neumann"));
+            let error = setup.kastell.delete_dav_contact(&setup.account, &contact.id).await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error:?}");
+        }
     }
 
     mod google_sign_in {

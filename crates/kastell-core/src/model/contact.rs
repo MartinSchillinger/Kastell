@@ -65,6 +65,10 @@ pub struct Contact {
     /// Set by Kastell, not by the server.
     #[serde(rename = "kastellOwner", default, skip_serializing_if = "String::is_empty")]
     pub owner: String,
+    /// The version of the CalDAV/CardDAV resource this was read from, so that a
+    /// change does not overwrite a newer one. Set by Kastell.
+    #[serde(rename = "kastellEtag", default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
     /// All other JSContact properties, unchanged.
     #[serde(flatten)]
     pub card: Map<String, Value>,
@@ -245,6 +249,8 @@ pub struct ContactDraft {
     pub emails: Vec<ContactEmail>,
     pub phones: Vec<ContactPhone>,
     pub note: String,
+    /// The version of the CardDAV card the form was filled from.
+    pub etag: Option<String>,
 }
 
 impl ContactDraft {
@@ -263,6 +269,7 @@ impl ContactDraft {
             emails: contact.emails(),
             phones: contact.phones(),
             note: contact.note(),
+            etag: contact.etag.clone(),
         }
     }
 

@@ -10,7 +10,7 @@
 //! tray share one set of connections.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use std::time::SystemTime;
 
 use tokio::sync::{broadcast, mpsc};
@@ -105,6 +105,9 @@ pub enum SyncEvent {
     Calendars { account: AccountId, changed: bool },
     /// The address books are up to date; `changed` if anything differs.
     Contacts { account: AccountId, changed: bool },
+    /// Messages could not be sent as planned:
+    /// [`Kastell::take_undelivered`] says which.
+    Undelivered { account: AccountId },
     /// A round ended. `errors` names the parts that failed.
     Finished { account: AccountId, reason: SyncReason, errors: Vec<(SyncPart, Arc<Error>)> },
 }
@@ -116,6 +119,7 @@ impl SyncEvent {
             | Self::Mail { account, .. }
             | Self::Calendars { account, .. }
             | Self::Contacts { account, .. }
+            | Self::Undelivered { account }
             | Self::Finished { account, .. } => *account,
         }
     }
@@ -138,6 +142,8 @@ pub struct SyncEngine {
     runtime: tokio::runtime::Handle,
     events: broadcast::Sender<SyncEvent>,
     accounts: Mutex<HashMap<AccountId, Running>>,
+    /// Sends the messages Kastell holds back for "Undo send".
+    _outbox: AbortOnDrop,
 }
 
 struct Running {
@@ -156,7 +162,8 @@ impl Drop for Running {
 impl SyncEngine {
     /// An engine that runs its tasks on `runtime`.
     pub fn new(core: Arc<Kastell>, runtime: tokio::runtime::Handle) -> Arc<Self> {
-        Arc::new(Self {
+        Arc::new_cyclic(|engine| Self {
+            _outbox: AbortOnDrop(runtime.spawn(send_held(core.clone(), engine.clone()))),
             core,
             runtime,
             events: broadcast::channel(EVENT_BUFFER).0,
@@ -270,6 +277,33 @@ async fn run(
     }
 }
 
+/// Sends the messages Kastell holds back, each when it is due, for as long
+/// as the engine runs.
+async fn send_held(core: Arc<Kastell>, engine: Weak<SyncEngine>) {
+    loop {
+        if core.note_interrupted().unwrap_or(false)
+            && let Some(engine) = engine.upgrade()
+        {
+            for account in engine.running() {
+                let _ = engine.events.send(SyncEvent::Undelivered { account });
+            }
+        }
+        for message in core.wait_for_due().await {
+            let (core, engine, account) = (core.clone(), engine.clone(), message.account);
+            // Side by side: one slow server does not hold up the others.
+            tokio::spawn(async move {
+                let sent = core.deliver_held(message).await;
+                let Some(engine) = engine.upgrade() else { return };
+                if sent {
+                    engine.request(account, SyncPart::Mail);
+                } else {
+                    let _ = engine.events.send(SyncEvent::Undelivered { account });
+                }
+            });
+        }
+    }
+}
+
 /// One round: mail, calendars and contacts side by side.
 async fn round(
     core: &Arc<Kastell>,
@@ -288,6 +322,8 @@ async fn round(
             return Ok(());
         }
         let changes = core.sync_changes(account).await?;
+        core.retry_delayed(account.id);
+        core.upload_kept_drafts(account).await;
         let mailboxes = core.sync_mailboxes(account).await?;
         if !features.server_search {
             tokio::spawn(fill_search_index(core.clone(), account.clone()));
