@@ -214,13 +214,34 @@ command palette); it offers a version again that was put off with "Later". Set
    *Run workflow* on `main` and tick *publish*. The workflow then creates the
    tag itself.
 
-The release workflow then builds the installers and signs
-the update packages. It publishes them as a pre-release and points the
-`updates` release at the new `latest.json`. The signing key lives only in the
+The release workflow then builds the installers, signs the update packages and
+runs every check of the CI workflow on the same commit. Only if all of that
+worked, it publishes a pre-release and points the `updates` release at the new
+`latest.json`. Started without *publish*, it does the same but publishes
+nothing. The signing key lives only in the
 repository secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and
 `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`. Its public half is
 `crates/kastell-desktop/update-key.pub`. Installed copies accept no update
 signed with another key, so keep a backup of the private key.
+
+### Taking back a bad release
+
+Installed copies only ever move to a higher version, so a bad release is
+replaced by a newer one, never by deleting it.
+
+1. Stop it from spreading: download `latest.json` from the last good release
+   and upload it to the `updates` release in place of the one there, or run
+
+   ```sh
+   gh release download v0.2.0 --pattern latest.json
+   gh release upload updates latest.json --clobber
+   ```
+
+   Whoever has not updated yet stays on the good version.
+2. Fix the problem on `main`, or revert the change that caused it. Keep its
+   database migrations: databases that went through them cannot go back.
+3. Raise the version above the bad one and publish as usual. Everybody gets
+   it, also those who have the bad release.
 
 ## AI assistants (MCP)
 

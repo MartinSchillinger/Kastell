@@ -1135,6 +1135,10 @@ fn a_message_that_was_not_sent_is_announced(cx: &mut TestAppContext) {
         in_window.core.take_undelivered().unwrap().is_empty()
     });
 
+    // As when Kastell goes into the tray: an open window would show the
+    // message itself.
+    cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();
+    cx.run_until_parked();
     let in_tray = state();
     cx.update(|cx| {
         cx.set_app_identity(kastell_desktop::IDENTIFIER, "Kastell");
