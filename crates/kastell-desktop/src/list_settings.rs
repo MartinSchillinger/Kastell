@@ -78,6 +78,20 @@ impl QuickAction {
     pub fn parse(value: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|a| a.as_str() == value.trim())
     }
+
+    /// The translation key of its name in the settings.
+    pub fn label_key(self) -> &'static str {
+        match self {
+            QuickAction::Reply => "reader-reply",
+            QuickAction::ReplyAll => "reader-reply-all",
+            QuickAction::Read => "quick-action-read",
+            QuickAction::Flag => "action-flag",
+            QuickAction::Pin => "action-pin",
+            QuickAction::Archive => "action-archive",
+            QuickAction::Junk => "action-junk",
+            QuickAction::Delete => "action-delete",
+        }
+    }
 }
 
 /// The chosen quick actions, always in the order of [`QuickAction::ALL`].
@@ -104,6 +118,10 @@ impl QuickActions {
         self.0.iter().copied()
     }
 
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -114,11 +132,11 @@ impl QuickActions {
         *self = Self::new(self.iter().filter(|a| *a != action).chain(on.then_some(action)));
     }
 
-    fn parse(value: &str) -> Self {
+    pub(crate) fn parse(value: &str) -> Self {
         Self::new(value.split(',').filter_map(QuickAction::parse))
     }
 
-    fn to_text(&self) -> String {
+    pub(crate) fn to_text(&self) -> String {
         self.iter().map(QuickAction::as_str).collect::<Vec<_>>().join(",")
     }
 }

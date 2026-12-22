@@ -707,6 +707,19 @@ impl Store {
         Ok(usize::try_from(count).unwrap_or(0))
     }
 
+    /// A cached email, with or without its body.
+    pub fn email(&self, account: AccountId, email_id: &str) -> Result<Option<Email>> {
+        let data: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT data FROM emails WHERE account_id = ?1 AND id = ?2",
+                params![account.to_string(), email_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        data.map(|data| Ok(serde_json::from_str(&data)?)).transpose()
+    }
+
     /// Updates a cached email in place, for example after marking it read.
     pub fn update_email(&self, account: AccountId, email_id: &str, update: impl FnOnce(&mut Email)) -> Result<()> {
         let data: Option<(String, i64)> = self

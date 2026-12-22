@@ -5787,6 +5787,7 @@ dependencies = [
  "jiff 1.1.1",
  "kastell-core",
  "ksni",
+ "notify-rust",
  "open",
  "png",
  "rand 0.10.5",

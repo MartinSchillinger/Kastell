@@ -66,6 +66,11 @@ pub enum Error {
     #[error("the account has no {0} mailbox")]
     MissingMailbox(String),
 
+    /// A message the user acted on from a notification was deleted or
+    /// moved in the meantime. Nothing was changed.
+    #[error("the message is no longer in the inbox")]
+    NotInInbox,
+
     #[error("OAuth error: {0}")]
     OAuth(String),
 

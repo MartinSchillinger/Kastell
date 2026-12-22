@@ -169,6 +169,14 @@ pub enum ReplyKind {
     Forward,
 }
 
+/// An answer that waits until its conversation is loaded.
+struct PendingReply {
+    thread_id: String,
+    /// The message to answer; `None` for the latest one.
+    email_id: Option<String>,
+    kind: ReplyKind,
+}
+
 /// What a context menu item does to the mail view.
 type MenuAction = Box<dyn Fn(&mut MailView, &mut Context<MailView>)>;
 
@@ -445,7 +453,7 @@ pub struct MailView {
     anchor: Option<String>,
     /// An answer asked for from the context menu, written once the
     /// conversation is loaded.
-    pending_reply: Option<(String, ReplyKind)>,
+    pending_reply: Option<PendingReply>,
     /// The row under the mouse: it shows its quick actions in place of the time.
     hovered_row: Option<String>,
     /// The row the mouse just left: its time fades back in.
@@ -975,7 +983,7 @@ impl MailView {
                         {
                             entry.email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
                         }
-                        let pending = this.pending_reply.take_if(|(id, _)| *id == thread_id).map(|(_, kind)| kind);
+                        let pending = this.pending_reply.take_if(|pending| pending.thread_id == thread_id);
                         match this.thread.as_mut().filter(|t| t.thread_id == thread_id) {
                             // Shown from the cache with the same messages: what
                             // was opened (decrypted, invitations) stays.
@@ -987,12 +995,22 @@ impl MailView {
                                 this.load_inline_images(cx);
                             }
                         }
-                        if let Some(kind) = pending {
-                            this.answer(kind, cx);
+                        match pending {
+                            Some(PendingReply { email_id: Some(id), kind, .. }) => {
+                                if !this.answer_shown(&id, kind, cx) {
+                                    toast::error(t(cx, "error-message-gone"), cx);
+                                }
+                            }
+                            Some(PendingReply { kind, .. }) => this.answer(kind, cx),
+                            None => {}
                         }
                         this.error = None;
                     }
-                    Err(error) => this.error = Some(load_error("conversation", &error, cx)),
+                    Err(error) => {
+                        // Opening it again later must not start the answer.
+                        this.pending_reply = None;
+                        this.error = Some(load_error("conversation", &error, cx));
+                    }
                 }
                 cx.notify();
             })
@@ -1030,8 +1048,35 @@ impl MailView {
         }
         self.checked.clear();
         self.anchor = Some(thread_id.clone());
-        self.pending_reply = Some((thread_id.clone(), kind));
+        self.pending_reply = Some(PendingReply { thread_id: thread_id.clone(), email_id: None, kind });
         self.select_thread(thread_id, cx);
+    }
+
+    /// Replies to or forwards one message of a conversation, once the
+    /// conversation is loaded.
+    pub fn answer_message(&mut self, thread_id: String, email_id: String, kind: ReplyKind, cx: &mut Context<Self>) {
+        let open = self.thread.as_ref().is_some_and(|t| t.thread_id == thread_id);
+        if open && self.answer_shown(&email_id, kind, cx) {
+            return;
+        }
+        self.pending_reply = Some(PendingReply { thread_id: thread_id.clone(), email_id: Some(email_id), kind });
+        if self.opening.as_ref() != Some(&thread_id) {
+            self.select_thread(thread_id, cx);
+        }
+    }
+
+    /// Replies to or forwards a message of the open conversation; `false`
+    /// if it is not there.
+    fn answer_shown(&mut self, email_id: &str, kind: ReplyKind, cx: &mut Context<Self>) -> bool {
+        let Some(thread) = &self.thread else { return false };
+        let Some(email) = thread.emails.iter().find(|e| e.id == email_id) else { return false };
+        let original = Box::new(thread.shown_email(email));
+        cx.emit(MailViewEvent::Compose(match kind {
+            ReplyKind::Reply => ComposeMode::Reply { original, all: false },
+            ReplyKind::ReplyAll => ComposeMode::Reply { original, all: true },
+            ReplyKind::Forward => ComposeMode::Forward(original),
+        }));
+        true
     }
 
     /// What an action from the context menu of a row works on: the whole

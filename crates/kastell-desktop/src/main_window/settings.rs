@@ -577,18 +577,8 @@ impl MainWindow {
         );
         let chosen = crate::list_settings::list_settings(cx).quick_actions;
         let actions = crate::list_settings::QuickAction::ALL.map(|action| {
-            let key = match action {
-                crate::list_settings::QuickAction::Reply => "reader-reply",
-                crate::list_settings::QuickAction::ReplyAll => "reader-reply-all",
-                crate::list_settings::QuickAction::Read => "quick-action-read",
-                crate::list_settings::QuickAction::Flag => "action-flag",
-                crate::list_settings::QuickAction::Pin => "action-pin",
-                crate::list_settings::QuickAction::Archive => "action-archive",
-                crate::list_settings::QuickAction::Junk => "action-junk",
-                crate::list_settings::QuickAction::Delete => "action-delete",
-            };
             Checkbox::new(SharedString::from(format!("quick-action-option-{}", action.as_str())))
-                .label(t(cx, key))
+                .label(t(cx, action.label_key()))
                 .checked(chosen.contains(action))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     crate::list_settings::update_list_settings(cx, |settings| settings.quick_actions.toggle(action));

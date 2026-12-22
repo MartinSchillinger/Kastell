@@ -137,6 +137,9 @@ error-second-factor = Der Server verlangt zusätzlich einen Einmal-Code (Zwei-Fa
 error-account = { $account }: { $details }
 error-offline = Der Server ist nicht erreichbar. Bitte prüfe deine Internetverbindung.
 error-changed-elsewhere = Der Eintrag wurde inzwischen auf einem anderen Gerät geändert oder gelöscht. Es wurde nichts überschrieben, und Kastell hat die aktuelle Fassung geladen. Bitte prüfe sie und versuche es noch einmal.
+error-not-in-inbox = Die Nachricht liegt nicht mehr im Posteingang. Es wurde nichts geändert.
+error-message-gone = Die Nachricht gibt es nicht mehr.
+settings-not-saved = Die Einstellung gilt nur bis zum Beenden, sie konnte nicht gespeichert werden: { $details }
 
 list-loading = Lade Nachrichten …
 list-older = Ältere Nachrichten laden
@@ -623,6 +626,13 @@ notify-new = Neue Nachricht
 notify-many = { $count } neue Nachrichten
 notify-test-title = Kastell kann Benachrichtigungen zeigen
 notify-test-body = So sieht ein Hinweis auf neue Mails aus.
+notify-test-pressed = Der Knopf „{ $action }“ funktioniert. Im Test ändert er nichts.
+notify-action-read = Gelesen
+notify-action-junk = Spam
+notify-failed = „{ $action }“ hat nicht geklappt.
+notify-actions-card = Knöpfe in Benachrichtigungen
+notify-actions-hint = Bis zu { $count } Aktionen, die du direkt in der Benachrichtigung über eine neue Mail ausführen kannst. Sie gelten nur für diese eine Nachricht.
+notify-actions-not-here = Die Benachrichtigungen deiner Arbeitsumgebung zeigen keine Knöpfe. Die Auswahl gilt, sobald sie es können.
 
 window-settings-title = Fenster und Benachrichtigungen
 close-title = Kastell schließen?

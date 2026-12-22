@@ -153,6 +153,7 @@ mod tests {
         ("sender", "Ada"),
         ("target", "bea@example.com"),
         ("type", "exe"),
+        ("action", "Löschen"),
     ];
 
     #[test]

@@ -9,17 +9,18 @@ use std::time::Duration;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
-use gpui_kit::component::{ActiveTheme, Icon};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon};
 use gpui_kit::{
-    AnyElement, App, Context, FontWeight, Global, IntoElement, ParentElement, Role, SharedString, Styled,
+    AnyElement, App, AsyncApp, Context, FontWeight, Global, IntoElement, ParentElement, Role, SharedString, Styled,
     TestSupportExt, Window, div, prelude::*, px,
 };
 
 use crate::a11y::Pressable;
 use crate::account_settings::{settings_card, settings_page};
-use crate::i18n::t;
+use crate::i18n::{t, t_args};
+use crate::list_settings::{QuickAction, QuickActions};
 use crate::main_window::MainWindow;
-use crate::notifications;
+use crate::notifications::{self, Buttons, MAX_BUTTONS};
 use crate::state::AppState;
 use crate::toast;
 
@@ -51,11 +52,20 @@ impl CloseBehavior {
     }
 }
 
-/// The user's choice, and where it is saved. Tests run without a file.
-#[derive(Debug, Clone, Default)]
+/// The user's choices on the settings page, and where they are saved. Tests
+/// run without a file.
+#[derive(Debug, Clone)]
 pub struct WindowSettings {
     pub close: CloseBehavior,
+    /// The buttons on notifications, at most [`MAX_BUTTONS`].
+    pub notification_actions: QuickActions,
     pub path: Option<PathBuf>,
+}
+
+impl Default for WindowSettings {
+    fn default() -> Self {
+        Self { close: CloseBehavior::default(), notification_actions: notifications::default_actions(), path: None }
+    }
 }
 
 impl Global for WindowSettings {}
@@ -77,24 +87,20 @@ impl WindowSettings {
         let mut settings = Self::default();
         for line in text.lines() {
             let Some((key, value)) = line.split_once('=') else { continue };
-            if key.trim() == "close"
-                && let Some(close) = CloseBehavior::parse(value)
-            {
-                settings.close = close;
+            match key.trim() {
+                "close" => settings.close = CloseBehavior::parse(value).unwrap_or_default(),
+                "notification_actions" => {
+                    let chosen = QuickActions::parse(value);
+                    settings.notification_actions = QuickActions::new(chosen.iter().take(MAX_BUTTONS));
+                }
+                _ => {}
             }
         }
         settings
     }
 
     pub fn to_text(&self) -> String {
-        format!("close={}\n", self.close.as_str())
-    }
-
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
-        if let Err(error) = std::fs::write(path, self.to_text()) {
-            tracing::warn!(%error, "could not save the window settings");
-        }
+        format!("close={}\nnotification_actions={}\n", self.close.as_str(), self.notification_actions.to_text())
     }
 }
 
@@ -115,9 +121,30 @@ pub fn close_behavior(cx: &App) -> CloseBehavior {
 
 /// Changes what closing the window does, and remembers it.
 pub fn set_close_behavior(close: CloseBehavior, cx: &mut App) {
+    update_settings(cx, |settings| settings.close = close);
+}
+
+/// The quick actions notifications have as buttons.
+pub fn notification_actions(cx: &App) -> QuickActions {
+    cx.try_global::<WindowSettings>().cloned().unwrap_or_default().notification_actions
+}
+
+/// Adds a button to notifications, unless they are full, or takes it away.
+pub fn toggle_notification_action(action: QuickAction, cx: &mut App) {
+    let actions = notification_actions(cx);
+    if actions.contains(action) || actions.len() < MAX_BUTTONS {
+        update_settings(cx, |settings| settings.notification_actions.toggle(action));
+    }
+}
+
+fn update_settings(cx: &mut App, change: impl FnOnce(&mut WindowSettings)) {
     let mut settings = cx.try_global::<WindowSettings>().cloned().unwrap_or_default();
-    settings.close = close;
-    settings.save();
+    change(&mut settings);
+    if let Some(path) = &settings.path
+        && let Err(error) = std::fs::write(path, settings.to_text())
+    {
+        toast::error(t_args(cx, "settings-not-saved", &[("details", &error.to_string())]), cx);
+    }
     cx.set_global(settings);
 }
 
@@ -143,6 +170,13 @@ const FINISH_SENDING: Duration = Duration::from_secs(15);
 /// this device in any case.
 const FINISH_DRAFTS: Duration = Duration::from_secs(5);
 
+/// How long it waits for the buttons pressed on notifications. After that
+/// the messages may still be as they were.
+const FINISH_BUTTONS: Duration = Duration::from_secs(5);
+
+/// How long the system gets to take back notifications.
+const FINISH_WITHDRAWING: Duration = Duration::from_secs(1);
+
 /// Set while Kastell finishes its work before it quits.
 struct Finishing;
 
@@ -151,11 +185,12 @@ impl Global for Finishing {}
 /// Whether something would be left undone if Kastell ended now.
 fn must_finish(cx: &App) -> bool {
     let core = &cx.global::<AppState>().core;
-    !cx.has_global::<Finishing>() && (core.outbox_busy() || core.drafts_busy())
+    !cx.has_global::<Finishing>() && (core.outbox_busy() || core.drafts_busy() || notifications::is_working(cx))
 }
 
-/// Quits Kastell, after sending the messages it holds back for "Undo send"
-/// and saving the draft that is being written.
+/// Quits Kastell, after sending the messages it holds back for "Undo send",
+/// saving the draft that is being written and carrying out the buttons
+/// pressed on notifications.
 pub fn quit(cx: &mut App) {
     finish(cx, |cx| cx.quit());
 }
@@ -171,8 +206,18 @@ fn finish(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
     // Whoever quits may be the main window, in the middle of an update.
     cx.defer(move |cx| {
         crate::update_main_window(cx, |main, cx| main.leave_compose(cx));
+        // Their buttons would do nothing once Kastell is gone.
+        let withdrawn = notifications::withdraw(cx);
         if !must_finish(cx) {
-            end(cx);
+            let Some(withdrawn) = withdrawn else {
+                end(cx);
+                return;
+            };
+            cx.spawn(async move |cx| {
+                within(FINISH_WITHDRAWING, withdrawn, cx).await;
+                cx.update(end);
+            })
+            .detach();
             return;
         }
         cx.set_global(Finishing);
@@ -184,10 +229,20 @@ fn finish(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
         });
         cx.spawn(async move |cx| {
             finished.await;
+            within(FINISH_BUTTONS, notifications::finished(cx), cx).await;
             cx.update(end);
         })
         .detach();
     });
+}
+
+/// Waits for `work`, but no longer than `limit`.
+async fn within(limit: Duration, work: impl Future<Output = ()>, cx: &AsyncApp) {
+    let timer = cx.background_executor().timer(limit);
+    tokio::select! {
+        () = work => {}
+        () = timer => tracing::warn!("quitting without waiting any longer"),
+    }
 }
 
 /// The window is about to close: returns whether it may. Asks first if the
@@ -199,6 +254,9 @@ pub fn should_close(main: &mut MainWindow, window: &mut Window, cx: &mut Context
         if must_finish(cx) {
             quit(cx);
             return false;
+        }
+        if let Some(withdrawn) = notifications::withdraw(cx) {
+            withdrawn.detach();
         }
         return true;
     }
@@ -301,7 +359,34 @@ pub fn render_prompt(main: &MainWindow, cx: &mut Context<MainWindow>) -> Option<
     )
 }
 
-/// The settings page: what closing the window does, and a test notification.
+/// The card that chooses the buttons on notifications, where there can be any.
+fn render_notification_actions(cx: &mut Context<MainWindow>) -> Option<AnyElement> {
+    let hint = match notifications::buttons(cx) {
+        Buttons::Shown => t_args(cx, "notify-actions-hint", &[("count", &MAX_BUTTONS.to_string())]),
+        Buttons::NotOnThisDesktop => t(cx, "notify-actions-not-here"),
+        Buttons::NotYet => return None,
+    };
+    let chosen = notification_actions(cx);
+    let full = chosen.len() >= MAX_BUTTONS;
+    let boxes = QuickAction::ALL.map(|action| {
+        let checked = chosen.contains(action);
+        Checkbox::new(SharedString::from(format!("notify-action-{}", action.as_str())))
+            .label(t(cx, notifications::label_key(action)))
+            .checked(checked)
+            .disabled(full && !checked)
+            .on_click(cx.listener(move |_, _, _, cx| {
+                toggle_notification_action(action, cx);
+                cx.notify();
+            }))
+    });
+    let content = div().flex().flex_col().gap_2().children(boxes);
+    Some(
+        settings_card("notification-actions", t(cx, "notify-actions-card"), Some(hint), content, cx).into_any_element(),
+    )
+}
+
+/// The settings page: what closing the window does, the buttons on
+/// notifications, and a test notification.
 pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
     let current = close_behavior(cx);
     let theme = cx.theme().clone();
@@ -353,15 +438,10 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
         Button::new("notify-test").label(t(cx, "notify-test")).on_click(|_, _, cx| notifications::show_test(cx)),
         cx,
     );
+    let mut cards = vec![closing.into_any_element(), test.into_any_element()];
+    cards.extend(render_notification_actions(cx));
     let label = t(cx, "window-settings-title");
-    settings_page(
-        "window-settings-page",
-        label.clone(),
-        label,
-        None,
-        vec![closing.into_any_element(), test.into_any_element()],
-        cx,
-    )
+    settings_page("window-settings-page", label.clone(), label, None, cards, cx)
 }
 
 #[cfg(test)]
@@ -371,9 +451,22 @@ mod tests {
     #[test]
     fn the_choice_round_trips_through_the_file_format() {
         for close in CloseBehavior::ALL {
-            let settings = WindowSettings { close, path: None };
+            let settings = WindowSettings { close, ..Default::default() };
             assert_eq!(WindowSettings::parse(&settings.to_text()).close, close);
         }
+    }
+
+    #[test]
+    fn notification_buttons_round_trip_and_stay_few() {
+        let read = |text: &str| WindowSettings::parse(text).notification_actions.iter().collect::<Vec<_>>();
+        // Saved before there were buttons.
+        assert_eq!(read("close=tray\n"), [QuickAction::Read, QuickAction::Archive, QuickAction::Delete]);
+        assert_eq!(read("notification_actions=\n"), []);
+        assert_eq!(read("notification_actions=delete,unknown,reply\n"), [QuickAction::Reply, QuickAction::Delete]);
+        assert_eq!(read("notification_actions=reply,read,flag,pin,delete\n").len(), MAX_BUTTONS);
+        let settings =
+            WindowSettings { notification_actions: QuickActions::new([QuickAction::Junk]), ..Default::default() };
+        assert_eq!(read(&settings.to_text()), [QuickAction::Junk]);
     }
 
     #[test]

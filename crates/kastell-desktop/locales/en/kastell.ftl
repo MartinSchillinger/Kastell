@@ -137,6 +137,9 @@ error-second-factor = The server also asks for a one-time code (two-factor authe
 error-account = { $account }: { $details }
 error-offline = The server cannot be reached. Please check your internet connection.
 error-changed-elsewhere = This was changed or deleted on another device in the meantime. Nothing was overwritten, and Kastell has loaded the current version. Please check it and try again.
+error-not-in-inbox = The message is no longer in the inbox. Nothing was changed.
+error-message-gone = The message no longer exists.
+settings-not-saved = This setting only lasts until you quit, it could not be saved: { $details }
 
 list-loading = Loading messages …
 list-older = Load older messages
@@ -623,6 +626,13 @@ notify-new = New message
 notify-many = { $count } new messages
 notify-test-title = Kastell can show notifications
 notify-test-body = This is what a notice about new mail looks like.
+notify-test-pressed = The “{ $action }” button works. In the test it changes nothing.
+notify-action-read = Read
+notify-action-junk = Spam
+notify-failed = “{ $action }” did not work.
+notify-actions-card = Buttons on notifications
+notify-actions-hint = Up to { $count } actions you can use right on the notification for a new message. They only affect that one message.
+notify-actions-not-here = The notifications of your desktop show no buttons. Your choice applies once they do.
 
 window-settings-title = Window and notifications
 close-title = Close Kastell?

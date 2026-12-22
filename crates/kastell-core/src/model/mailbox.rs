@@ -74,7 +74,13 @@ impl Mailbox {
     /// Whether the folder can be opened: IMAP folders that only hold
     /// others (`\Noselect`) cannot.
     pub fn may_read(&self) -> bool {
-        self.my_rights.as_ref().is_none_or(|r| r["mayReadItems"].as_bool().unwrap_or(true))
+        self.may("mayReadItems")
+    }
+
+    /// Whether the server grants a right of RFC 8621, such as
+    /// `mayRemoveItems`. What it does not mention is allowed.
+    pub fn may(&self, right: &str) -> bool {
+        self.my_rights.as_ref().is_none_or(|r| r[right].as_bool().unwrap_or(true))
     }
 
     /// Whether the user may share this folder with others.
