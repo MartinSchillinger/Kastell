@@ -75,12 +75,13 @@ impl Kastell {
         let mail = self.mail(account).await?;
         // Looked up through its conversation, so that an id the server gave
         // to another message meanwhile does not count.
-        let members = mail.thread_members(&[thread_id.to_owned()]).await?;
+        let members = self.or_reload(account, mail.thread_members(&[thread_id.to_owned()]).await).await?;
         let in_inbox: Vec<Email> = members.into_iter().filter(|e| e.is_in(&inbox)).collect();
         let Some(email) = in_inbox.iter().find(|e| e.id == email_id) else { return Err(Error::NotInInbox) };
         if let Some(keyword) = action.keyword() {
             if !email.has_keyword(keyword) {
-                mail.set_keyword(std::slice::from_ref(&email.id), keyword, true).await?;
+                let changed = mail.set_keyword(std::slice::from_ref(&email.id), keyword, true).await;
+                self.or_reload(account, changed).await?;
             }
             return self.store().update_email(account.id, email_id, |email| {
                 email.keywords.insert(keyword.to_owned(), true);
@@ -89,10 +90,11 @@ impl Kastell {
         let Some(role) = action.target() else { return Ok(()) };
         let to = self.mailbox_with_role(account, role).await?;
         let moved = std::slice::from_ref(email);
-        match action {
-            MessageAction::Junk => mail.mark_junk(moved, &inbox, &to, true).await?,
-            _ => mail.move_emails(moved, &inbox, &to).await?,
-        }
+        let done = match action {
+            MessageAction::Junk => mail.mark_junk(moved, &inbox, &to, true).await,
+            _ => mail.move_emails(moved, &inbox, &to).await,
+        };
+        self.or_reload(account, done).await?;
         // The cached list shows conversations: this one stays in it while
         // the inbox holds more of it.
         if in_inbox.len() == 1 {

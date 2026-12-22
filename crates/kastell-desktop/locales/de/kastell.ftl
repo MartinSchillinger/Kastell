@@ -138,6 +138,7 @@ error-account = { $account }: { $details }
 error-offline = Der Server ist nicht erreichbar. Bitte prüfe deine Internetverbindung.
 error-changed-elsewhere = Der Eintrag wurde inzwischen auf einem anderen Gerät geändert oder gelöscht. Es wurde nichts überschrieben, und Kastell hat die aktuelle Fassung geladen. Bitte prüfe sie und versuche es noch einmal.
 error-not-in-inbox = Die Nachricht liegt nicht mehr im Posteingang. Es wurde nichts geändert.
+error-folder-recreated = Der Ordner wurde auf dem Server inzwischen neu angelegt. Es wurde nichts geändert, und Kastell hat ihn neu geladen. Bitte versuche es noch einmal.
 error-message-gone = Die Nachricht gibt es nicht mehr.
 settings-not-saved = Die Einstellung gilt nur bis zum Beenden, sie konnte nicht gespeichert werden: { $details }
 

@@ -138,6 +138,7 @@ error-account = { $account }: { $details }
 error-offline = The server cannot be reached. Please check your internet connection.
 error-changed-elsewhere = This was changed or deleted on another device in the meantime. Nothing was overwritten, and Kastell has loaded the current version. Please check it and try again.
 error-not-in-inbox = The message is no longer in the inbox. Nothing was changed.
+error-folder-recreated = The folder was created again on the server in the meantime. Nothing was changed, and Kastell has loaded it again. Please try again.
 error-message-gone = The message no longer exists.
 settings-not-saved = This setting only lasts until you quit, it could not be saved: { $details }
 

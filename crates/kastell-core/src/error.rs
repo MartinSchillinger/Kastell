@@ -63,6 +63,12 @@ pub enum Error {
     #[error("it was changed on another device meanwhile; nothing was overwritten")]
     ChangedElsewhere,
 
+    /// An IMAP folder was deleted and created again (or moved to another
+    /// server) since Kastell read it, so the ids of its messages may now
+    /// belong to others. Nothing was changed. Holds the folder's id.
+    #[error("the folder {0} was created again on the server meanwhile; nothing was changed, list it again")]
+    FolderRecreated(String),
+
     #[error("the account has no {0} mailbox")]
     MissingMailbox(String),
 

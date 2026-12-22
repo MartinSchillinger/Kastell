@@ -626,6 +626,12 @@ impl Store {
         Ok(())
     }
 
+    /// The ids of all cached messages of an account.
+    pub fn email_ids(&self, account: AccountId) -> Result<Vec<String>> {
+        let mut stmt = self.conn.prepare("SELECT id FROM emails WHERE account_id = ?1")?;
+        Ok(stmt.query_map([account.to_string()], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Forgets emails that were deleted on the server.
     pub fn delete_emails(&self, account: AccountId, email_ids: &[String]) -> Result<()> {
         let tx = self.write()?;
