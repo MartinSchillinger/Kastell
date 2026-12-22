@@ -98,6 +98,22 @@ pub struct Resource {
     pub data: String,
 }
 
+/// What a write expects to find at its URL.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Expected<'a> {
+    /// Nothing: the resource is new.
+    Nothing,
+    /// The version with this ETag.
+    Version(&'a str),
+}
+
+/// `If-Match` compares strongly, and no weak ETag ever matches (RFC 9110,
+/// section 13.1.1). Servers that only give weak ones (behind a proxy that
+/// compresses, say) mean the same version by the tag itself.
+fn strong(etag: &str) -> &str {
+    etag.strip_prefix("W/").unwrap_or(etag)
+}
+
 /// What changed in a collection.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Changes {
@@ -404,35 +420,49 @@ impl DavClient {
         })
     }
 
-    /// Writes a resource. `create` makes sure no other resource is
-    /// overwritten at that URL.
-    pub async fn put(&self, url: &Url, kind: Kind, data: String, create: bool) -> Result<()> {
+    /// Writes a resource and returns its new ETag, where the server says it.
+    /// Fails with [`Error::ChangedElsewhere`] if the resource is not (or no
+    /// longer) what `expected` says.
+    pub async fn put(&self, url: &Url, kind: Kind, data: String, expected: Expected<'_>) -> Result<Option<String>> {
         let content_type = match kind {
             Kind::Calendars => "text/calendar; charset=utf-8",
             Kind::Contacts => "text/vcard; charset=utf-8",
         };
         let mut request = self.http.put(url.clone()).header("Content-Type", content_type).body(data);
-        if create && self.create_guard {
-            request = request.header("If-None-Match", "*");
+        match expected {
+            Expected::Nothing if self.create_guard => request = request.header("If-None-Match", "*"),
+            Expected::Nothing => {}
+            Expected::Version(etag) => request = request.header("If-Match", strong(etag)),
         }
         require_secure(url)?;
-        let status = self.credentials.apply(request).send().await?.status();
-        match status {
+        let response = self.credentials.apply(request).send().await?;
+        match response.status() {
             StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
-            s if s.is_success() => Ok(()),
+            StatusCode::PRECONDITION_FAILED => Err(Error::ChangedElsewhere),
+            s if s.is_success() => {
+                Ok(response.headers().get("ETag").and_then(|etag| etag.to_str().ok()).map(str::to_owned))
+            }
             s => Err(Error::from_status(s.as_u16(), url.to_string())),
         }
     }
 
-    /// Deletes a resource; one that is already gone is no error.
-    pub async fn delete(&self, url: &Url) -> Result<()> {
+    /// Deletes the version `etag` of a resource; one that is already gone
+    /// is no error.
+    pub async fn delete(&self, url: &Url, etag: &str) -> Result<()> {
         require_secure(url)?;
-        let status = self.credentials.apply(self.http.delete(url.clone())).send().await?.status();
+        let request = self.http.delete(url.clone()).header("If-Match", strong(etag));
+        let status = self.credentials.apply(request).send().await?.status();
         match status {
             StatusCode::UNAUTHORIZED => Err(Error::Unauthorized),
-            s if s.is_success() || s == StatusCode::NOT_FOUND => Ok(()),
+            StatusCode::PRECONDITION_FAILED => Err(Error::ChangedElsewhere),
+            s if s.is_success() || s == StatusCode::NOT_FOUND || s == StatusCode::GONE => Ok(()),
             s => Err(Error::from_status(s.as_u16(), url.to_string())),
         }
+    }
+
+    /// One resource as the server has it now; `None` if it is gone.
+    pub async fn resource(&self, collection: &Url, kind: Kind, url: &Url) -> Result<Option<Resource>> {
+        Ok(self.fetch(collection, kind, std::slice::from_ref(url)).await?.into_iter().next())
     }
 
     /// The content of resources, fetched in batches with a multiget report.
@@ -524,6 +554,7 @@ pub fn events_from_ical(resource: &Resource, collection: &Url) -> Vec<crate::mod
                 id,
                 calendar_ids: [(collection.to_string(), true)].into(),
                 owner: String::new(),
+                etag: Some(resource.etag.clone()),
                 data: data.into_iter().collect(),
             }
         })
@@ -542,6 +573,7 @@ pub fn contact_from_vcard(resource: &Resource, collection: &Url) -> Option<crate
         id: resource.url.to_string(),
         address_book_ids: [(collection.to_string(), true)].into(),
         owner: String::new(),
+        etag: Some(resource.etag.clone()),
         card: data.into_iter().collect(),
     })
 }
@@ -549,7 +581,7 @@ pub fn contact_from_vcard(resource: &Resource, collection: &Url) -> Option<crate
 /// The iCalendar text of an event, as one resource.
 pub fn event_to_ical(event: &crate::model::Event) -> Result<String> {
     let mut data = event.data.clone();
-    for key in ["id", "calendarIds", "kastellOwner", "iCalendar"] {
+    for key in ["id", "calendarIds", "kastellOwner", "kastellEtag", "iCalendar"] {
         data.remove(key);
     }
     data.insert("@type".into(), "Event".into());
@@ -577,7 +609,7 @@ pub fn event_to_ical(event: &crate::model::Event) -> Result<String> {
 /// The vCard text of a contact card.
 pub fn contact_to_vcard(contact: &crate::model::Contact) -> Result<String> {
     let mut data = contact.card.clone();
-    for key in ["id", "addressBookIds", "kastellOwner", "vCard"] {
+    for key in ["id", "addressBookIds", "kastellOwner", "kastellEtag", "vCard"] {
         data.remove(key);
     }
     data.insert("@type".into(), "Card".into());
@@ -665,6 +697,7 @@ EMAIL;TYPE=work:erika@example.com\r\nTEL:+49 1\r\nEND:VCARD\r\n";
             id: "https://dav.test/cal/home/a.ics".into(),
             calendar_ids: [(collection.to_string(), true)].into(),
             owner: String::new(),
+            etag: Some("\"1\"".into()),
             data,
         };
         let ics = event_to_ical(&event).unwrap();
@@ -685,16 +718,19 @@ EMAIL;TYPE=work:erika@example.com\r\nTEL:+49 1\r\nEND:VCARD\r\n";
             surname: "Lovelace".into(),
             emails: vec![ContactEmail { address: "ada@example.com".into(), label: Label::Work }],
             note: "Notiz".into(),
+            etag: Some("\"1\"".into()),
             ..Default::default()
         };
         let contact = crate::model::Contact {
             id: "https://dav.test/card/home/a.vcf".into(),
             address_book_ids: Default::default(),
             owner: String::new(),
+            etag: Some("\"1\"".into()),
             card: card.properties().into_iter().filter(|(_, v)| !v.is_null()).collect(),
         };
         let vcf = contact_to_vcard(&contact).unwrap();
         let back = contact_from_vcard(&resource(&vcf), &collection).unwrap();
+        assert!(!vcf.contains("kastellEtag"), "{vcf}");
         assert_eq!(ContactDraft::from_contact(&back), card, "{vcf}");
     }
 

@@ -64,12 +64,24 @@ pub fn error_text(error: &kastell_core::Error, cx: &App) -> SharedString {
         Error::SecondFactorRequired => t(cx, "error-second-factor"),
         Error::Insecure(host) => t_args(cx, "error-insecure", &[("host", host)]),
         Error::Http(http) if http.is_connect() || http.is_timeout() => t(cx, "error-offline"),
+        Error::Io(io) if unreachable_server(io) => t(cx, "error-offline"),
+        Error::ChangedElsewhere => t(cx, "error-changed-elsewhere"),
         Error::NotSent { source, .. } => t_args(cx, "error-send", &[("details", &error_text(source, cx))]),
         Error::NotMoved { source, .. } => {
             t_args(cx, "calendar-error-move-delete", &[("details", &error_text(source, cx))])
         }
         other => t_args(cx, "error-generic", &[("details", &other.to_string())]),
     }
+}
+
+/// Whether a mail server did not answer at all, the way IMAP and SMTP
+/// connections say so.
+fn unreachable_server(error: &std::io::Error) -> bool {
+    use std::io::ErrorKind::*;
+    matches!(
+        error.kind(),
+        TimedOut | ConnectionRefused | ConnectionReset | ConnectionAborted | HostUnreachable | NetworkUnreachable
+    )
 }
 
 /// Shows that `key` failed, with the error in the user's words, and logs it.

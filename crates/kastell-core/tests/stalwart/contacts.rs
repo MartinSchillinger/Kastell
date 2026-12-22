@@ -35,6 +35,7 @@ async fn creates_edits_and_deletes_a_contact() {
         emails: vec![ContactEmail { address: format!("grace-{tag}@kastell.test"), label: Label::Work }],
         phones: vec![ContactPhone { number: "+1 555 0100".into(), label: Label::Mobile }],
         note: "Erfand den Compiler".into(),
+        etag: None,
     };
     let created = kastell.save_contact(&account, None, &draft).await.unwrap();
     assert_eq!(ContactDraft::from_contact(&created), draft);
@@ -131,6 +132,7 @@ async fn shares_an_address_book_with_another_user() {
         emails: vec![ContactEmail { address: format!("ada-{tag}@kastell.test"), label: Label::Work }],
         phones: Vec::new(),
         note: String::new(),
+        etag: None,
     };
     let created = peer.save_contact_in(&peer_account, &theirs.owner, None, &draft).await.unwrap();
     assert_eq!(created.owner, theirs.owner);

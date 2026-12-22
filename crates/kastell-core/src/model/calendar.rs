@@ -168,6 +168,10 @@ pub struct Event {
     /// As [`Calendar::owner`]: empty for the user's own events.
     #[serde(default, rename = "kastellOwner", skip_serializing_if = "String::is_empty")]
     pub owner: String,
+    /// The version of the CalDAV/CardDAV resource this was read from, so that a
+    /// change does not overwrite a newer one. Set by Kastell.
+    #[serde(rename = "kastellEtag", default, skip_serializing_if = "Option::is_none")]
+    pub etag: Option<String>,
     /// All other JSCalendar properties, unchanged.
     #[serde(flatten)]
     pub data: Map<String, Value>,

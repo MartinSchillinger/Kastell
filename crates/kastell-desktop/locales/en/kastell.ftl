@@ -136,6 +136,7 @@ error-generic = Something went wrong: { $details }
 error-second-factor = The server also asks for a one-time code (two-factor authentication). Create an app password in your server's web interface and sign in with it.
 error-account = { $account }: { $details }
 error-offline = The server cannot be reached. Please check your internet connection.
+error-changed-elsewhere = This was changed or deleted on another device in the meantime. Nothing was overwritten, and Kastell has loaded the current version. Please check it and try again.
 
 list-loading = Loading messages …
 list-older = Load older messages

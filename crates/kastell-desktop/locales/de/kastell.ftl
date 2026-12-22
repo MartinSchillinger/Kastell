@@ -136,6 +136,7 @@ error-generic = Etwas ist schiefgelaufen: { $details }
 error-second-factor = Der Server verlangt zusätzlich einen Einmal-Code (Zwei-Faktor-Anmeldung). Lege in der Weboberfläche deines Servers ein App-Passwort an und melde dich damit an.
 error-account = { $account }: { $details }
 error-offline = Der Server ist nicht erreichbar. Bitte prüfe deine Internetverbindung.
+error-changed-elsewhere = Der Eintrag wurde inzwischen auf einem anderen Gerät geändert oder gelöscht. Es wurde nichts überschrieben, und Kastell hat die aktuelle Fassung geladen. Bitte prüfe sie und versuche es noch einmal.
 
 list-loading = Lade Nachrichten …
 list-older = Ältere Nachrichten laden

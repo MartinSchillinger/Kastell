@@ -165,6 +165,7 @@ mod tests {
                 id: String::new(),
                 calendar_ids: Default::default(),
                 owner: String::new(),
+                etag: None,
                 data: event.as_object().unwrap().clone(),
             },
             existing: existing.map(|e| serde_json::from_value(e).unwrap()),

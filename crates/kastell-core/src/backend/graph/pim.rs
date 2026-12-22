@@ -76,7 +76,7 @@ pub fn event_from_graph(value: &Value, calendar_id: &str, zone: &TimeZone) -> Op
             data.insert("recurrenceRules".into(), json!([rule]));
         }
     }
-    Some(Event { id, calendar_ids: [(calendar_id.to_owned(), true)].into(), owner: String::new(), data })
+    Some(Event { id, calendar_ids: [(calendar_id.to_owned(), true)].into(), owner: String::new(), etag: None, data })
 }
 
 /// Title, description and place of a Graph event.
@@ -449,7 +449,7 @@ pub fn contact_from_graph(value: &Value, book: &str) -> Option<Contact> {
     if let Some(note) = text("personalNotes") {
         card.insert("notes".into(), json!({"n1": {"note": note}}));
     }
-    Some(Contact { id, address_book_ids: [(book.to_owned(), true)].into(), owner: String::new(), card })
+    Some(Contact { id, address_book_ids: [(book.to_owned(), true)].into(), owner: String::new(), etag: None, card })
 }
 
 /// The Graph contact for a draft, to create one or as the PATCH that

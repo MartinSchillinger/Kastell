@@ -53,6 +53,12 @@ pub enum Error {
     #[error("the event was copied but is still in its old calendar: {source}")]
     NotMoved { copy_id: String, source: Box<Error> },
 
+    /// An event or contact was changed or deleted on another device since
+    /// Kastell read it. Nothing was written; the cache has the current
+    /// version now.
+    #[error("it was changed on another device meanwhile; nothing was overwritten")]
+    ChangedElsewhere,
+
     #[error("the account has no {0} mailbox")]
     MissingMailbox(String),
 

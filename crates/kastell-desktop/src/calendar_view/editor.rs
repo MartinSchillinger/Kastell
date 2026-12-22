@@ -220,6 +220,7 @@ impl CalendarView {
                         toast::success(t(cx, "toast-saved"), cx);
                     }
                     Err(error) => {
+                        this.take_current(account_id, &error, cx);
                         toast::failed("calendar-error-save", &error, cx);
                     }
                 }
@@ -227,6 +228,27 @@ impl CalendarView {
             },
         );
         cx.notify();
+    }
+
+    /// After a change was refused because the event had changed on another
+    /// device: shows the current version in the calendar and puts it under
+    /// the open form. What is typed there stays, and saving again is then a
+    /// decision to replace that version.
+    fn take_current(&mut self, account: AccountId, error: &kastell_core::Error, cx: &mut Context<Self>) {
+        if !matches!(error, kastell_core::Error::ChangedElsewhere) {
+            return;
+        }
+        self.reload_account(account, cx);
+        let Some(edited) = self.editor.as_ref().filter(|e| e.from == account).and_then(|e| e.event.clone()) else {
+            return;
+        };
+        let current = self
+            .source(account)
+            .and_then(|s| s.events.iter().find(|e| e.owner == edited.owner && e.id == edited.id))
+            .cloned();
+        if let Some(editor) = &mut self.editor {
+            editor.event = current;
+        }
     }
 
     /// Saves the event into a calendar of another account or owner: it is
@@ -303,6 +325,7 @@ impl CalendarView {
                     this.editor = None;
                 }
                 Err(error) => {
+                    this.take_current(account_id, &error, cx);
                     toast::failed("calendar-error-delete", &error, cx);
                 }
             }
