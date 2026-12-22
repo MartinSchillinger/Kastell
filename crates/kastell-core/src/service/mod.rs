@@ -27,6 +27,8 @@ use crate::secrets::{SecretKind, SecretStore};
 use crate::store::{ListingEntry, Store};
 use crate::{Error, Result};
 
+pub use message_action::MessageAction;
+
 /// Pauses between reconnects of the push connection.
 const PUSH_RETRY_MIN: std::time::Duration = std::time::Duration::from_secs(2);
 const PUSH_RETRY_MAX: std::time::Duration = std::time::Duration::from_secs(300);
@@ -189,6 +191,7 @@ mod filters;
 mod graph;
 mod mail;
 mod mcp;
+mod message_action;
 mod outbox;
 mod security;
 mod sieve;

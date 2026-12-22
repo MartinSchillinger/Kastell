@@ -3,15 +3,106 @@
 //! A message that arrives unread in the inbox is announced with the sender
 //! and the subject. Many at once are summed up in one notification. A click
 //! opens the conversation (see `MainWindow::open_notification`).
+//!
+//! The notification for a single message has buttons for the quick actions
+//! chosen in the settings. They work on that message alone, without opening
+//! the window, except for the replies.
 
-use gpui_kit::{App, SharedString, SystemNotification};
-use kastell_core::account::Account;
+use std::collections::HashSet;
+
+use gpui_kit::{
+    App, AsyncApp, Global, SharedString, SystemNotification, SystemNotificationAction, SystemNotificationResponse, Task,
+};
+use kastell_core::account::{Account, AccountId};
 use kastell_core::model::{Email, Mailbox, MailboxRole, keyword};
+use kastell_core::service::MessageAction;
+use kastell_core::sync::SyncPart;
+use kastell_core::{Error, Result};
 
 use crate::i18n::{t, t_args};
+use crate::list_settings::{QuickAction, QuickActions};
+use crate::mail_view::ReplyKind;
+use crate::state::AppState;
+use crate::toast;
 
 /// More new messages than this are announced together.
 pub const MAX_SINGLE: usize = 3;
+
+/// As many buttons as every system shows side by side with readable labels.
+pub const MAX_BUTTONS: usize = 3;
+
+/// Whether notifications can have buttons here.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Buttons {
+    Shown,
+    /// The desktop's notification service (Linux) shows none.
+    NotOnThisDesktop,
+    /// Kastell does not offer them on this system yet (macOS).
+    NotYet,
+}
+
+impl Global for Buttons {}
+
+impl Default for Buttons {
+    fn default() -> Self {
+        if cfg!(target_os = "macos") { Buttons::NotYet } else { Buttons::Shown }
+    }
+}
+
+pub fn buttons(cx: &App) -> Buttons {
+    cx.try_global::<Buttons>().copied().unwrap_or_default()
+}
+
+/// The notifications with buttons that may still be shown, and the buttons
+/// Kastell is carrying out right now.
+#[derive(Default)]
+struct Open {
+    tags: HashSet<SharedString>,
+    working: tokio::sync::watch::Sender<usize>,
+}
+
+impl Global for Open {}
+
+/// Shows a notification, and remembers it if it has buttons.
+fn show(notification: SystemNotification, cx: &mut App) {
+    let tag = notification.tag.clone();
+    let tags = &mut cx.default_global::<Open>().tags;
+    // It replaces the one with the same tag.
+    if notification.actions.is_empty() {
+        tags.remove(&tag)
+    } else {
+        tags.insert(tag)
+    };
+    cx.show_system_notification(notification);
+}
+
+/// Takes back the notifications with buttons, where the system allows it
+/// (not on Linux). `None` if there are none.
+pub fn withdraw(cx: &mut App) -> Option<Task<()>> {
+    let tags = std::mem::take(&mut cx.default_global::<Open>().tags);
+    let tasks: Vec<Task<()>> = tags.iter().map(|tag| cx.dismiss_system_notification(tag)).collect();
+    (!tasks.is_empty()).then(|| {
+        cx.spawn(async move |_| {
+            for task in tasks {
+                task.await;
+            }
+        })
+    })
+}
+
+/// Whether a pressed button is still being carried out.
+pub fn is_working(cx: &App) -> bool {
+    cx.try_global::<Open>().is_some_and(|open| *open.working.borrow() > 0)
+}
+
+/// Waits until every pressed button is carried out.
+pub fn finished(cx: &AsyncApp) -> impl Future<Output = ()> + use<> {
+    let mut working = cx.update(|cx| cx.default_global::<Open>().working.subscribe());
+    async move {
+        // An error means that Kastell is ending anyway.
+        let _ = working.wait_for(|working| *working == 0).await;
+    }
+}
 
 /// Shows system notifications for new unread mail in the account's inbox.
 pub fn announce(account: &Account, mailboxes: &[Mailbox], created: &[Email], cx: &mut App) {
@@ -23,8 +114,9 @@ pub fn announce(account: &Account, mailboxes: &[Mailbox], created: &[Email], cx:
     // Without these lines a log could not tell a notification the system
     // swallowed from one Kastell never showed.
     tracing::info!(account = %account.id, count = arrivals.len(), "announcing new mail");
-    for notification in notifications(account, &arrivals, cx) {
-        cx.show_system_notification(notification);
+    let actions = offered(mailboxes, cx);
+    for notification in notifications(account, &arrivals, &actions, cx) {
+        show(notification, cx);
     }
 }
 
@@ -49,9 +141,9 @@ pub fn show_test(cx: &mut App) {
         tag: TEST_TAG.into(),
         title: t(cx, "notify-test-title"),
         body: t(cx, "notify-test-body"),
-        actions: Vec::new(),
+        actions: chosen(cx).into_iter().map(|action| button(action, "", cx)).collect(),
     };
-    cx.show_system_notification(notification);
+    show(notification, cx);
 }
 
 /// The tag of a notification: which account, and which conversation (empty
@@ -65,8 +157,164 @@ pub fn parse_tag(tag: &str) -> Option<(&str, &str)> {
     tag.strip_prefix("mail:")?.split_once(':')
 }
 
-/// The notifications for new messages of one account.
-pub fn notifications(account: &Account, arrivals: &[&Email], cx: &App) -> Vec<SystemNotification> {
+/// The quick actions the user wants on notifications, if there can be any.
+fn chosen(cx: &App) -> Vec<QuickAction> {
+    match buttons(cx) {
+        Buttons::Shown => crate::closing::notification_actions(cx).iter().take(MAX_BUTTONS).collect(),
+        Buttons::NotOnThisDesktop | Buttons::NotYet => Vec::new(),
+    }
+}
+
+/// The chosen quick actions that work in an account with these folders.
+fn offered(mailboxes: &[Mailbox], cx: &App) -> Vec<QuickAction> {
+    chosen(cx)
+        .into_iter()
+        .filter(|action| match work(*action) {
+            Work::Answer(_) => true,
+            Work::Change(action) => action.is_available(mailboxes),
+        })
+        .collect()
+}
+
+/// What a button does.
+enum Work {
+    /// Opens the window with an answer.
+    Answer(ReplyKind),
+    /// Changes the message in the background.
+    Change(MessageAction),
+}
+
+fn work(action: QuickAction) -> Work {
+    match action {
+        QuickAction::Reply => Work::Answer(ReplyKind::Reply),
+        QuickAction::ReplyAll => Work::Answer(ReplyKind::ReplyAll),
+        QuickAction::Read => Work::Change(MessageAction::Read),
+        QuickAction::Flag => Work::Change(MessageAction::Flag),
+        QuickAction::Pin => Work::Change(MessageAction::Pin),
+        QuickAction::Archive => Work::Change(MessageAction::Archive),
+        QuickAction::Junk => Work::Change(MessageAction::Junk),
+        QuickAction::Delete => Work::Change(MessageAction::Delete),
+    }
+}
+
+/// The name of an action in the settings. A new message is unread, so its
+/// button only marks it as read.
+pub fn label_key(action: QuickAction) -> &'static str {
+    match action {
+        QuickAction::Read => "selection-read",
+        other => other.label_key(),
+    }
+}
+
+/// The button for an action on one message. Its label is short: three have
+/// to fit side by side.
+fn button(action: QuickAction, email_id: &str, cx: &App) -> SystemNotificationAction {
+    let key = match action {
+        QuickAction::Read => "notify-action-read",
+        QuickAction::Junk => "notify-action-junk",
+        other => other.label_key(),
+    };
+    SystemNotificationAction { id: format!("{}:{email_id}", action.as_str()).into(), label: t(cx, key) }
+}
+
+/// The action and message of a pressed button.
+fn parse_button(id: &str) -> Option<(QuickAction, &str)> {
+    let (action, email_id) = id.split_once(':')?;
+    Some((QuickAction::parse(action)?, email_id))
+}
+
+/// The user clicked a notification or one of its buttons.
+pub fn respond(response: &SystemNotificationResponse, cx: &mut App) {
+    let tag = response.tag.clone();
+    // The system takes away a notification that was used.
+    cx.default_global::<Open>().tags.remove(&tag);
+    let Some((action, email_id)) = response.action_id.as_deref().and_then(parse_button) else {
+        crate::with_main_window(cx, move |main, window, cx| main.open_notification(&tag, window, cx));
+        return;
+    };
+    if tag == TEST_TAG {
+        crate::with_main_window(cx, move |_, _, cx| {
+            let label = t(cx, label_key(action));
+            toast::success(t_args(cx, "notify-test-pressed", &[("action", &label)]), cx);
+        });
+        return;
+    }
+    let email_id = email_id.to_owned();
+    match work(action) {
+        Work::Answer(kind) => crate::with_main_window(cx, move |main, window, cx| {
+            main.answer_notification(&tag, email_id, kind, window, cx);
+        }),
+        Work::Change(change) => run(tag, email_id, action, change, cx),
+    }
+}
+
+/// Changes a message in the background, with or without a window.
+fn run(tag: SharedString, email_id: String, action: QuickAction, change: MessageAction, cx: &mut App) {
+    let Some((account, thread)) = parse_tag(&tag) else { return };
+    let (account, thread) = (account.to_owned(), thread.to_owned());
+    tracing::info!(account, action = action.as_str(), "button on a notification pressed");
+    cx.default_global::<Open>().working.send_modify(|working| *working += 1);
+    let state = cx.global::<AppState>().clone();
+    let core = state.core.clone();
+    let id = email_id.clone();
+    let task = state.run(async move {
+        let accounts = core.accounts()?;
+        // The account was removed since: its mail is not Kastell's any more.
+        let account = accounts.into_iter().find(|a| a.id.to_string() == account).ok_or(Error::NotInInbox)?;
+        core.act_on_message(&account, &thread, &id, change).await?;
+        Ok(account.id)
+    });
+    cx.spawn(async move |cx| {
+        let result: Result<AccountId> = task.await;
+        cx.update(|cx| {
+            match result {
+                // The list and the unread count follow from the sync.
+                Ok(account) => state.sync.request(account, SyncPart::Mail),
+                Err(error) => failed(tag, &email_id, action, &error, cx),
+            }
+            cx.default_global::<Open>().working.send_modify(|working| *working -= 1);
+        });
+    })
+    .detach();
+}
+
+/// Says that a button did not work. The notification is gone and the user
+/// may not be looking at Kastell, or it may have no window: then a new
+/// notification says so.
+fn failed(tag: SharedString, email_id: &str, action: QuickAction, error: &Error, cx: &mut App) {
+    tracing::warn!(%error, ?error, action = action.as_str(), "button on a notification failed");
+    let label = t(cx, label_key(action));
+    let title = t_args(cx, "notify-failed", &[("action", &label)]);
+    let details = toast::error_text(error, cx);
+    let known = parse_tag(&tag).and_then(|(account, _)| {
+        let core = &cx.global::<AppState>().core;
+        let account = core.accounts().ok()?.into_iter().find(|a| a.id.to_string() == account)?;
+        // Only makes the text more helpful; the error is shown either way.
+        core.cached_email(account.id, email_id).ok()?
+    });
+    let body: SharedString = match known {
+        Some(email) => format!("{}: {details}", subject(&email, cx)).into(),
+        None => details,
+    };
+    toast::error(format!("{title} {body}"), cx);
+    if cx.active_window().is_none() {
+        show(SystemNotification { tag, title, body, actions: Vec::new() }, cx);
+    }
+}
+
+fn subject(email: &Email, cx: &App) -> SharedString {
+    let subject = email.subject.clone().filter(|s| !s.trim().is_empty());
+    subject.map_or_else(|| t(cx, "list-no-subject"), SharedString::from)
+}
+
+/// The notifications for new messages of one account, with buttons for
+/// `actions` on those for a single message.
+pub fn notifications(
+    account: &Account,
+    arrivals: &[&Email],
+    actions: &[QuickAction],
+    cx: &App,
+) -> Vec<SystemNotification> {
     if arrivals.len() > MAX_SINGLE {
         let count = arrivals.len().to_string();
         return vec![SystemNotification {
@@ -83,16 +331,53 @@ pub fn notifications(account: &Account, arrivals: &[&Email], cx: &App) -> Vec<Sy
                 .sender()
                 .map(|a| a.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| a.email.clone()))
                 .unwrap_or_default();
-            let subject = email.subject.clone().filter(|s| !s.trim().is_empty());
             SystemNotification {
                 tag: tag(account, &email.thread_id),
                 title: if sender.is_empty() { t(cx, "notify-new") } else { sender.into() },
-                body: subject.map_or_else(|| t(cx, "list-no-subject"), SharedString::from),
-                actions: Vec::new(),
+                body: subject(email, cx),
+                actions: actions.iter().map(|action| button(*action, &email.id, cx)).collect(),
             }
         })
         .collect()
 }
+
+/// The buttons a new user gets.
+pub fn default_actions() -> QuickActions {
+    QuickActions::new([QuickAction::Read, QuickAction::Archive, QuickAction::Delete])
+}
+
+/// Asks the desktop's notification service whether it shows buttons. Some
+/// that do not would show the labels in other ways, or not show the
+/// notification at all.
+#[cfg(target_os = "linux")]
+pub fn detect_buttons(cx: &mut App) {
+    let (sender, answer) = tokio::sync::oneshot::channel();
+    // On a thread of its own: the service may take its time to start.
+    let asking = std::thread::Builder::new().name("notification-buttons".into()).spawn(move || {
+        let _ = sender.send(notify_rust::get_capabilities());
+    });
+    if let Err(error) = asking {
+        tracing::warn!(%error, "could not ask about notifications");
+        return;
+    }
+    cx.spawn(async move |cx| match answer.await {
+        Ok(Ok(capabilities)) => {
+            tracing::info!(?capabilities, "notification service");
+            if !capabilities.iter().any(|c| c == "actions") {
+                cx.update(|cx| cx.set_global(Buttons::NotOnThisDesktop));
+            }
+        }
+        // Without a service there are no notifications either; the test in
+        // the settings shows that.
+        Ok(Err(error)) => tracing::info!(%error, "no notification service"),
+        Err(_) => {}
+    })
+    .detach();
+}
+
+/// Windows always shows buttons, and macOS has none yet.
+#[cfg(not(target_os = "linux"))]
+pub fn detect_buttons(_cx: &mut App) {}
 
 #[cfg(test)]
 mod tests {
@@ -129,5 +414,14 @@ mod tests {
         assert_eq!(parse_tag("mail:abc-1:t42"), Some(("abc-1", "t42")));
         assert_eq!(parse_tag("mail:abc-1:"), Some(("abc-1", "")));
         assert_eq!(parse_tag("update:1"), None);
+    }
+
+    #[test]
+    fn buttons_name_action_and_message() {
+        assert_eq!(parse_button("read:m1"), Some((QuickAction::Read, "m1")));
+        // IMAP ids hold the folder's name.
+        assert_eq!(parse_button("delete:a:b:7"), Some((QuickAction::Delete, "a:b:7")));
+        assert_eq!(parse_button("explode:m1"), None);
+        assert_eq!(parse_button("read"), None);
     }
 }

@@ -58,7 +58,10 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   read, star"), kept on the server (JMAP VacationResponse and Sieve), so they
   work while Kastell is closed.
 - System notifications for new mail while Kastell is in the background; a
-  click opens the conversation.
+  click opens the conversation. On Windows and Linux they have up to three
+  buttons, chosen in the settings (by default mark as read, archive and
+  delete), that act on the new message without opening Kastell. On Linux
+  the desktop has to support buttons on notifications.
 - An icon in the system tray (notification area, menu bar, or a
   StatusNotifierItem on Linux) with a gold dot and tooltip count for unread
   mail. While it is there, closing the window keeps Kastell running in the

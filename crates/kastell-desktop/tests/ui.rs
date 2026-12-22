@@ -24,6 +24,8 @@ mod compose;
 mod contacts;
 #[path = "ui/mail.rs"]
 mod mail;
+#[path = "ui/notifications.rs"]
+mod notifications;
 #[path = "ui/rich_text.rs"]
 mod rich_text;
 #[path = "ui/security.rs"]

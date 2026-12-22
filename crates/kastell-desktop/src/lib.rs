@@ -83,6 +83,7 @@ pub fn init(cx: &mut App, state: state::AppState) {
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");
     commands::bind_keys(cx);
+    notifications::detect_buttons(cx);
 }
 
 /// The app's identity towards the system, as in the installers.

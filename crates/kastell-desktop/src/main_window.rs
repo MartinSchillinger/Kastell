@@ -36,7 +36,7 @@ use crate::files_view::FilesView;
 use crate::i18n::{t, t_args};
 use crate::layout::{self, Pane};
 use crate::logging;
-use crate::mail_view::{DraggedThreads, MailView, MailViewEvent};
+use crate::mail_view::{DraggedThreads, MailView, MailViewEvent, ReplyKind};
 use crate::notifications;
 use crate::share_folder::{ShareFolderEvent, ShareFolderView};
 use crate::sidebar_settings::{sidebar_settings, update_sidebar_settings};
@@ -250,7 +250,7 @@ impl MainWindow {
             weak.update(cx, |this, cx| crate::closing::should_close(this, window, cx)).unwrap_or(true)
         });
         cx.on_system_notification_response(move |response, cx| {
-            crate::with_main_window(cx, move |this, window, cx| this.open_notification(&response.tag, window, cx));
+            notifications::respond(&response, cx);
         });
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
@@ -343,6 +343,25 @@ impl MainWindow {
         {
             let thread = thread.to_owned();
             view.update(cx, |view, cx| view.select_thread(thread, cx));
+        }
+    }
+
+    /// "Reply" on a notification: show the conversation and answer the
+    /// message it announced.
+    pub fn answer_notification(
+        &mut self,
+        tag: &str,
+        email_id: String,
+        kind: ReplyKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_notification(tag, window, cx);
+        if let Some((_, thread)) = notifications::parse_tag(tag)
+            && let Some((view, _)) = &self.mail_view
+        {
+            let thread = thread.to_owned();
+            view.update(cx, |view, cx| view.answer_message(thread, email_id, kind, cx));
         }
     }
 
