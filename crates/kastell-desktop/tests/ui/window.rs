@@ -1168,3 +1168,32 @@ fn closing_waits_for_held_messages(cx: &mut TestAppContext) {
     let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
     assert!(visual.simulate_close());
 }
+
+/// When the database does not open, a window says why. After an update was
+/// undone, it leads to the newest version.
+#[gpui_kit::test]
+fn says_why_kastell_cannot_start(cx: &mut TestAppContext) {
+    use kastell_core::Error;
+    use kastell_desktop::startup_error::StartupError;
+    cx.update(|cx| {
+        gpui_kit::init(cx);
+        cx.set_global(I18n::new("de"));
+    });
+    let mut open = |error: Error| {
+        let window = cx.open_window(size(px(520.), px(260.)), |window: &mut Window, cx: &mut Context<Root>| {
+            let view = cx.new(|cx| StartupError::new(&error, window, cx));
+            Root::new(view, window, cx)
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("startup-error-quit").visible());
+            let text = window.find("startup-error").label().unwrap().to_owned();
+            (text, window.try_find("startup-error-download").is_some())
+        })
+        .unwrap()
+    };
+    let (text, download) = open(Error::DatabaseTooNew { found: 99, known: 16 });
+    assert!(text.contains("neueren Version von Kastell") && download, "{text}");
+    let (text, download) = open(Error::Io(std::io::Error::other("disk on fire")));
+    assert!(text.contains("disk on fire") && !download, "{text}");
+}

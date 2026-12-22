@@ -74,6 +74,14 @@ pub enum Error {
     #[error("OAuth error: {0}")]
     OAuth(String),
 
+    /// A newer Kastell has changed the database since. This one leaves it
+    /// alone, because it could damage what it does not know.
+    #[error(
+        "the database is from a newer version of Kastell (format {found}, this one knows {known}); \
+         please update Kastell"
+    )]
+    DatabaseTooNew { found: usize, known: usize },
+
     #[error("database error: {0}")]
     Database(#[from] rusqlite::Error),
 

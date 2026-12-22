@@ -40,6 +40,7 @@ pub mod rich_text;
 pub mod security_settings;
 pub mod share_folder;
 pub mod sidebar_settings;
+pub mod startup_error;
 pub mod state;
 pub mod theme;
 pub mod theme_settings;

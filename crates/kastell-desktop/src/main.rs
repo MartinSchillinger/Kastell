@@ -32,6 +32,9 @@ fn main() {
         Err(error) => {
             tracing::error!(%error, "Kastell could not start");
             eprintln!("Kastell could not start: {error}");
+            // On Windows nobody sees that, so a window says it.
+            let app = gpui_kit::application().with_assets(kastell_desktop::assets::KastellAssets);
+            app.run(move |cx| kastell_desktop::startup_error::open(error, cx));
             drop(log_guard);
             std::process::exit(1);
         }

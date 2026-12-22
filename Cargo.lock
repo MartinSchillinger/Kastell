@@ -5815,6 +5815,7 @@ dependencies = [
  "jiff 1.1.1",
  "kastell-core",
  "rmcp",
+ "rusqlite",
  "schemars",
  "serde",
  "serde_json",
