@@ -15,10 +15,10 @@ use crate::account::AccountId;
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Access {
-    /// The account is invisible to assistants.
+    /// The account is invisible to assistants. The user opens it.
+    #[default]
     Off,
     /// Read mailboxes and messages, search.
-    #[default]
     Read,
     /// Also write drafts. Sending and deleting additionally need the user's
     /// confirmation in Kastell, every time.
@@ -53,8 +53,18 @@ impl Access {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Action {
-    /// Send a saved draft.
-    Send { draft_id: String, to: Vec<String>, subject: String },
+    /// Send a saved draft. `text` is what the recipients will read, `None`
+    /// when an older `kastell-mcp` asked and did not say.
+    Send {
+        draft_id: String,
+        to: Vec<String>,
+        subject: String,
+        #[serde(default)]
+        text: Option<String>,
+        /// The names of the attached files.
+        #[serde(default)]
+        attachments: Vec<String>,
+    },
     /// Move a conversation to the trash.
     Delete { thread_id: String, mailbox_id: String, subject: String },
     /// Add an event to a calendar. `when` is the start as people read it.
@@ -148,8 +158,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn access_defaults_to_read_only() {
-        assert_eq!(Access::default(), Access::Read);
+    fn accounts_are_closed_until_the_user_opens_them() {
+        assert_eq!(Access::default(), Access::Off);
         assert!(Access::Read.can_read() && !Access::Read.can_write());
         assert!(!Access::Off.can_read());
         assert!(Access::Draft.can_write());
@@ -163,12 +173,21 @@ mod tests {
     fn requests_round_trip() {
         let request = Request::new(
             AccountId::new(),
-            Action::Send { draft_id: "d".into(), to: vec!["a@b.c".into()], subject: "Hi".into() },
+            Action::Send {
+                draft_id: "d".into(),
+                to: vec!["a@b.c".into()],
+                subject: "Hi".into(),
+                text: Some("Hello".into()),
+                attachments: vec!["a.pdf".into()],
+            },
         );
         let json = serde_json::to_string(&request).unwrap();
         assert!(json.contains("\"type\":\"send\""));
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), request);
         assert_eq!(RequestStatus::parse("approved"), Some(RequestStatus::Approved));
+
+        let old: Action = serde_json::from_str(r#"{"type":"send","draft_id":"d","to":[],"subject":"Hi"}"#).unwrap();
+        assert!(matches!(old, Action::Send { text: None, attachments, .. } if attachments.is_empty()));
 
         let action = Action::SetVacation { enabled: true, subject: "Weg".into() };
         let json = serde_json::to_string(&action).unwrap();

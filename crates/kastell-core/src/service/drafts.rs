@@ -100,7 +100,7 @@ impl Kastell {
             .attachments
             .iter()
             .filter(|a| !saved.contains(&a.blob_id))
-            .filter_map(|a| Some((a.blob_id.clone(), self.uploads.get(&a.blob_id)?)))
+            .filter_map(|a| Some((a.blob_id.clone(), self.uploads.content(account.id, &a.blob_id)?)))
             .collect();
         store.save_local_draft(key, account.id, &draft, &files)
     }
@@ -159,9 +159,15 @@ impl Kastell {
     /// Makes the attachments saved with a draft available again.
     fn restore_files(&self, key: &str) -> Result<()> {
         let store = self.store();
-        if store.local_draft_file_ids(key)?.iter().any(|id| self.uploads.get(id).is_none()) {
+        let Some(LocalDraft { account, .. }) = store.local_draft(key)? else { return Ok(()) };
+        if store.local_draft_file_ids(key)?.iter().any(|id| self.uploads.content(account, id).is_none()) {
+            let is_jmap = store.account(account)?.is_some_and(|account| account.is_jmap());
             for (id, data) in store.local_draft_files(key)? {
-                self.uploads.keep(&id, data);
+                // Other servers' ids for blobs are not unique among accounts.
+                match is_jmap && !Uploads::is_upload(&id) {
+                    true => self.uploads.keep_download(account, &id, &data),
+                    false => self.uploads.keep(&id, data),
+                }
             }
         }
         Ok(())
@@ -497,6 +503,72 @@ mod tests {
             kastell.upload_draft(&account, "b").await.unwrap();
             assert!(messages.only().contains("a.csv"));
         }
+    }
+
+    /// What the account's key makes of the only message on the server.
+    fn opened(kastell: &Kastell, account: &Account, raw: &str) -> Opened {
+        let open = |keyring: &Keyring<'_>| {
+            let keys = keyring.secret_keys(account.id)?;
+            let pgp: Vec<_> = keys.iter().map(UnlockedKey::as_pair).collect();
+            pgp_mime::open(raw.as_bytes(), &pgp, &[])
+        };
+        kastell.keyring(open).unwrap().expect("a protected message")
+    }
+
+    #[tokio::test]
+    async fn the_server_gets_drafts_of_encrypted_mail_encrypted() {
+        let messages = Messages::default();
+        let (_server, kastell, account) = setup(&messages).await;
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("zahlen.csv");
+        std::fs::write(&path, "geheim;1").unwrap();
+        let file = kastell.attach_file_here(&path).await.unwrap();
+        let bcc = vec![Address { name: None, email: "chef@example.org".into() }];
+        let plain = Draft { attachments: vec![file], bcc, subject: "Vorhaben".into(), ..text("Streng geheim") };
+        kastell.keep_draft(&account, "a", 1, &plain).unwrap();
+        kastell.upload_draft(&account, "a").await.unwrap();
+        assert!(messages.only().contains("Streng geheim"));
+
+        // Without a key the draft stays here, and the server's copy as it was.
+        let secret = Draft { encrypt: true, body: "Noch geheimer".into(), ..plain };
+        kastell.keep_draft(&account, "a", 2, &secret).unwrap();
+        assert!(matches!(kastell.upload_draft(&account, "a").await, Err(Error::Crypto(_))));
+        assert_eq!(kastell.store().local_drafts().unwrap()[0].draft.body, "Noch geheimer");
+        assert!(messages.only().contains("Streng geheim"));
+
+        // Nobody has a key of the recipients: that matters for sending only.
+        kastell.create_openpgp_key(&account).unwrap();
+        kastell.upload_draft(&account, "a").await.unwrap();
+        let raw = messages.only();
+        for hidden in ["geheim", "Vorhaben", "zahlen.csv", "Autocrypt"] {
+            assert!(!raw.contains(hidden), "{hidden} is readable: {raw}");
+        }
+        assert!(raw.contains("chef@example.org"), "Bcc is not forgotten");
+        let opened = opened(&kastell, &account, &raw);
+        assert!(opened.encrypted);
+        assert_eq!(opened.text.as_deref().map(str::trim_end), Some("Noch geheimer"));
+        assert_eq!(opened.subject.as_deref(), Some("Vorhaben"));
+        assert_eq!(opened.attachments[0].name, "zahlen.csv");
+        assert_eq!(opened.attachments[0].data, b"geheim;1");
+        assert!(kastell.store().local_drafts().unwrap().is_empty());
+    }
+
+    /// Encryption is switched on and off again: the file comes along, though
+    /// the copy it was a part of is gone.
+    #[tokio::test]
+    async fn attachments_survive_switching_encryption() {
+        let messages = Messages::default();
+        let (_server, kastell, account) = setup(&messages).await;
+        kastell.create_openpgp_key(&account).unwrap();
+        let file = attachment(&kastell, &account).await;
+        let mut draft = Draft { attachments: vec![file], ..text("Eins") };
+        for (version, encrypt) in [false, true, false, true].into_iter().enumerate() {
+            draft.encrypt = encrypt;
+            kastell.keep_draft(&account, "a", version as u64, &draft).unwrap();
+            kastell.upload_draft(&account, "a").await.unwrap();
+            assert_eq!(messages.only().contains("a.csv"), !encrypt);
+        }
+        assert_eq!(opened(&kastell, &account, &messages.only()).attachments[0].data, b"a;b");
     }
 
     /// Attachments that only this device has come back after a restart.

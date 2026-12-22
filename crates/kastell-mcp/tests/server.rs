@@ -26,14 +26,14 @@ fn account(store: &Store, email: &str) -> Account {
     account
 }
 
-/// Three accounts: read-only (the default), draft and off.
+/// Three accounts: read-only, draft and off (the default).
 fn core() -> (Arc<Kastell>, [Account; 3]) {
     let store = Store::open_in_memory().unwrap();
     let read = account(&store, "read@example.com");
     let draft = account(&store, "draft@example.com");
     let off = account(&store, "off@example.com");
     store.set_mcp_access(draft.id, Access::Draft).unwrap();
-    store.set_mcp_access(off.id, Access::Off).unwrap();
+    store.set_mcp_access(read.id, Access::Read).unwrap();
     let core = Kastell::new(http::client(&HttpOptions::default()).unwrap(), store, Arc::new(MemoryStore::default()));
     (Arc::new(core), [read, draft, off])
 }

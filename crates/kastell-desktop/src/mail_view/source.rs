@@ -201,11 +201,10 @@ impl MailView {
             (None, None) => kastell_core::html::text_to_html(&email.preview),
         };
         let subject = email.subject.clone().unwrap_or_default();
-        let page = kastell_core::html::browser_page(&html, &subject, thread.remote_images, &thread.inline_images);
-        let dir = std::env::temp_dir().join("kastell-browser");
-        let path = dir.join(format!("{}.html", safe_file_name(&email.id)));
-        match write_private(&dir, &path, page.as_bytes()) {
-            Ok(()) => {
+        let images = reader::remote_images_of(&email, thread.remote_images);
+        let page = kastell_core::html::browser_page(&html, &subject, images, &thread.inline_images);
+        match open_files::write_page(&format!("{}.html", safe_file_name(&email.id)), &page, cx) {
+            Ok(path) => {
                 cx.open_with_system(&path);
                 self.last_browser_page = Some(path);
             }
@@ -457,8 +456,7 @@ pub(super) fn message_menu(
             }
         }
     };
-    let compose =
-        |mode: ComposeMode| -> WindowAction { Box::new(move |_, _, cx| cx.emit(MailViewEvent::Compose(mode.clone()))) };
+    let compose = |mode: ComposeMode| -> WindowAction { Box::new(move |this, _, cx| this.compose(mode.clone(), cx)) };
     let mut menu = menu.accessibility_label(t(cx, "message-menu"));
     menu = menu
         .item(item("menu-copy", IconName::Copy, cx).disabled(selected.is_empty()).on_click(
@@ -502,18 +500,4 @@ pub(super) fn message_menu(
             item("menu-browser", IconName::Globe, cx)
                 .on_click(act(Box::new(move |this, _, cx| this.open_in_browser(message, cx)))),
         )
-}
-
-/// Writes a file only the user can read, in a folder of its own.
-fn write_private(dir: &std::path::Path, path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
-    std::fs::create_dir_all(dir)?;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    use std::io::Write as _;
-    options.open(path)?.write_all(bytes)
 }

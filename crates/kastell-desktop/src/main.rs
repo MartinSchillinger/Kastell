@@ -3,6 +3,7 @@
 
 use kastell_desktop::instance::{self, Claim};
 use kastell_desktop::logging::{self, LogSettings};
+use kastell_desktop::open_files;
 use kastell_desktop::state::AppState;
 
 fn main() {
@@ -46,6 +47,7 @@ fn main() {
             let _ = sender.send(urls);
         });
     }
+    open_files::clean_up();
     app.run(move |cx| {
         cx.set_global(log_settings);
         kastell_desktop::init(cx, state);

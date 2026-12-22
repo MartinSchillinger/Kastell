@@ -17,6 +17,7 @@ use crate::model::{BodyPart, Email};
 
 pub mod images;
 mod layout;
+mod page;
 
 /// Whether images from the internet may load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,7 +228,8 @@ pub fn text_to_html(text: &str) -> String {
 }
 
 /// A message's HTML as a page of its own for a web browser: the sender's
-/// layout and styles kept, unlike [`sanitize`]. Embedded (`cid:`) images
+/// layout and styles kept, unlike [`sanitize`], but nothing that leads the
+/// browser elsewhere by itself (see [`page`]). Embedded (`cid:`) images
 /// become `data:` URLs. A Content-Security-Policy at the top keeps scripts,
 /// frames and forms from running and, unless `remote_images` allows them,
 /// anything from loading off the internet.
@@ -245,7 +247,7 @@ pub fn browser_page(html: &str, title: &str, remote_images: RemoteImages, inline
     format!(
         "<meta charset=\"utf-8\">\n<meta http-equiv=\"Content-Security-Policy\" content=\"{policy}\">\n\
          <meta name=\"referrer\" content=\"no-referrer\">\n<title>{title}</title>\n{}",
-        replace_cids(html, inline)
+        replace_cids(&page::passive(html), inline)
     )
 }
 

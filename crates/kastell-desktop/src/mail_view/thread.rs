@@ -308,21 +308,13 @@ impl MailView {
         cx.notify();
     }
 
-    /// Opens an attachment in the app the system uses for its type. The
-    /// file goes to a folder of its own in the temporary directory.
+    /// Opens an attachment in the app the system uses for its type (see
+    /// [`open_files`]).
     pub fn open_attachment_now(&mut self, message: usize, index: usize, cx: &mut Context<Self>) {
         self.risky_attachment = None;
-        let blob = self.attachment(message, index).and_then(|p| p.blob_id).unwrap_or_else(|| {
-            // Decrypted attachments have no blob; keep them apart per message.
-            let id = self.thread.as_ref().and_then(|t| t.emails.get(message)).map(|e| e.id.clone());
-            format!("{}-{index}", id.unwrap_or_default())
-        });
         self.download_attachment(message, index, cx, move |this, name, bytes, cx| {
-            let dir = std::env::temp_dir().join("kastell-attachments").join(safe_file_name(&blob));
-            let path = dir.join(name);
-            match std::fs::create_dir_all(&dir).and_then(|()| std::fs::write(&path, bytes)) {
-                Ok(()) => {
-                    incoming::mark_from_internet(&path);
+            match open_files::write(&name, &bytes, cx) {
+                Ok(path) => {
                     cx.open_with_system(&path);
                     this.last_attachment = Some(path);
                 }
@@ -435,7 +427,7 @@ impl MailView {
     }
 
     pub(super) fn render_actions(email: &Email, index: usize, cx: &mut Context<Self>) -> AnyElement {
-        let compose = |mode: ComposeMode| cx.listener(move |_, _, _, cx| cx.emit(MailViewEvent::Compose(mode.clone())));
+        let compose = |mode: ComposeMode| cx.listener(move |this, _, _, cx| this.compose(mode.clone(), cx));
         let boxed = Box::new(email.clone());
         let mut row = div().flex().flex_wrap().gap_2();
         if email.has_keyword(kastell_core::model::keyword::DRAFT) {
@@ -989,11 +981,15 @@ impl MailView {
             .map(|(i, email)| self.shows_details(i).then(|| self.render_details(email, i, cx)))
             .collect();
         let thread = self.thread.as_ref().expect("checked above");
-        let blocked: usize = views.iter().map(MessageView::blocked_images).sum();
-        let banner = (blocked > 0).then(|| {
-            let text = t_args(cx, "reader-images-blocked", &[("count", &blocked.to_string())]);
+        let blocked = |decrypted: bool| -> usize {
+            let messages =
+                views.iter().zip(&shown).filter(|(_, email)| email.has_keyword(reader::DECRYPTED) == decrypted);
+            messages.map(|(view, _)| view.blocked_images()).sum()
+        };
+        let banner = |id: &'static str, key: &str, count: usize| {
+            let text = t_args(cx, key, &[("count", &count.to_string())]);
             div()
-                .id("images-blocked")
+                .id(id)
                 .role(Role::Status)
                 .test_support()
                 .aria_label(text.clone())
@@ -1008,12 +1004,17 @@ impl MailView {
                 .text_color(theme.info_foreground)
                 .text_sm()
                 .child(div().flex_1().min_w_0().child(text))
-                .child(
-                    Button::new("load-images")
-                        .small()
-                        .label(t(cx, "reader-load-images"))
-                        .on_click(cx.listener(|this, _, _, cx| this.load_remote_images(cx))),
-                )
+        };
+        let (blocked, blocked_for_good) = (blocked(false), blocked(true));
+        let refused =
+            (blocked_for_good > 0).then(|| banner("images-refused", "reader-images-refused", blocked_for_good));
+        let banner = (blocked > 0).then(|| banner("images-blocked", "reader-images-blocked", blocked)).map(|banner| {
+            banner.child(
+                Button::new("load-images")
+                    .small()
+                    .label(t(cx, "reader-load-images"))
+                    .on_click(cx.listener(|this, _, _, cx| this.load_remote_images(cx))),
+            )
         });
         let subject = reader::thread_subject(&shown);
         let toolbar = self.render_toolbar(thread, cx);
@@ -1061,6 +1062,7 @@ impl MailView {
                         .py_6()
                         .child(div().text_2xl().font_weight(FontWeight::BOLD).child(subject))
                         .children(banner)
+                        .children(refused)
                         .children(messages),
                 ),
             )

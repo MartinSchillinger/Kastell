@@ -3,6 +3,9 @@
 
 use super::*;
 
+/// How much of a message an assistant wants to send shows in the request.
+const REQUEST_TEXT: usize = 20_000;
+
 impl MainWindow {
     pub fn palette(&self) -> Option<&Entity<CommandState>> {
         self.palette.as_ref().map(|(state, _)| state)
@@ -200,11 +203,10 @@ impl MainWindow {
         }
     }
 
-    /// Answers the oldest request of an assistant.
-    pub fn decide_mcp_request(&mut self, approve: bool, cx: &mut Context<Self>) {
-        let Some(request) = self.mcp_requests.first() else { return };
-        if let Err(error) = cx.global::<AppState>().core.decide_mcp_request(&request.id, approve) {
-            tracing::warn!(%error, "answering an MCP request failed");
+    /// Answers the request `id` of an assistant.
+    pub fn decide_mcp_request(&mut self, id: &str, approve: bool, cx: &mut Context<Self>) {
+        if let Err(error) = cx.global::<AppState>().core.decide_mcp_request(id, approve) {
+            crate::toast::core_error("answering a request of an assistant", &error, cx);
         }
         self.refresh_mcp_requests(cx);
         if approve {
@@ -286,34 +288,111 @@ impl MainWindow {
             let count = (self.mcp_requests.len() - 1).to_string();
             div().text_sm().child(t_args(cx, "mcp-request-more", &[("count", &count)]))
         });
+        let content = match &request.action {
+            Action::Send { text, attachments, .. } => {
+                Some(self.render_mcp_message(&request.id, text.as_deref(), attachments, cx))
+            }
+            _ => None,
+        };
+        // Both answer the request that is shown, not one that takes its place.
+        let id = request.id.clone();
+        let deny = cx.listener(move |this, _: &ClickEvent, _, cx| this.decide_mcp_request(&id, false, cx));
+        let id = request.id.clone();
+        let approve = cx.listener(move |this, _: &ClickEvent, _, cx| this.decide_mcp_request(&id, true, cx));
         let theme = cx.theme();
+        let question = div()
+            .flex()
+            .items_center()
+            .gap_3()
+            .child(div().flex_1().min_w_0().child(message.clone()))
+            .children(more)
+            .child(Button::new("mcp-deny").label(t(cx, "mcp-deny")).on_click(deny))
+            .child(Button::new("mcp-approve").primary().label(t(cx, "mcp-approve")).on_click(approve));
         Some(
             div()
                 .id("mcp-request")
                 .role(Role::Alert)
                 .test_support()
-                .aria_label(message.clone())
+                .aria_label(message)
                 .flex()
-                .items_center()
-                .gap_3()
+                .flex_col()
+                .gap_2()
                 .px_4()
                 .py_2()
                 .bg(theme.warning)
                 .text_color(theme.warning_foreground)
-                .child(div().flex_1().min_w_0().child(message))
-                .children(more)
-                .child(
-                    Button::new("mcp-deny")
-                        .label(t(cx, "mcp-deny"))
-                        .on_click(cx.listener(|this, _, _, cx| this.decide_mcp_request(false, cx))),
-                )
-                .child(
-                    Button::new("mcp-approve")
-                        .primary()
-                        .label(t(cx, "mcp-approve"))
-                        .on_click(cx.listener(|this, _, _, cx| this.decide_mcp_request(true, cx))),
-                )
+                .child(question)
+                .children(content)
                 .into_any_element(),
         )
+    }
+
+    /// The message an assistant wants to send, to read before allowing it.
+    fn render_mcp_message(
+        &self,
+        request: &str,
+        text: Option<&str>,
+        attachments: &[String],
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let files = (!attachments.is_empty())
+            .then(|| t_args(cx, "mcp-request-attachments", &[("names", &attachments.join(", "))]));
+        let shown = match text {
+            None => t(cx, "mcp-request-text-unknown"),
+            Some("") => t(cx, "mcp-request-text-empty"),
+            Some(text) => SharedString::from(text.chars().take(REQUEST_TEXT).collect::<String>()),
+        };
+        // The end must not go missing unnoticed: this stays below the text
+        // that scrolls.
+        let cut = text
+            .is_some_and(|text| text.chars().nth(REQUEST_TEXT).is_some())
+            .then(|| div().text_sm().child(t(cx, "mcp-request-text-cut")));
+        let theme = cx.theme();
+        let scroll = self.mcp_scroll.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                div()
+                    // Another request starts at its top again.
+                    .id(SharedString::from(format!("mcp-request-text-{request}")))
+                    .debug_selector(|| "mcp-request-text".into())
+                    .test_support()
+                    .role(Role::Document)
+                    .aria_label(shown.clone())
+                    .pressable(cx)
+                    .max_h(px(160.))
+                    .overflow_y_scroll()
+                    .track_scroll(&self.mcp_scroll)
+                    .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, _| {
+                        let lines = match event.keystroke.key.as_str() {
+                            "down" => -2.,
+                            "up" => 2.,
+                            _ => return,
+                        };
+                        let mut offset = scroll.offset();
+                        offset.y = (offset.y + window.line_height() * lines).clamp(-scroll.max_offset().y, px(0.));
+                        scroll.set_offset(offset);
+                        window.refresh();
+                    })
+                    .p_2()
+                    .rounded_md()
+                    .bg(theme.background)
+                    .text_color(theme.foreground)
+                    .text_sm()
+                    .child(shown),
+            )
+            .children(cut)
+            .children(files.map(|files| {
+                div()
+                    .id("mcp-request-attachments")
+                    .test_support()
+                    .role(Role::Label)
+                    .aria_label(files.clone())
+                    .text_sm()
+                    .child(files)
+            }))
+            .into_any_element()
     }
 }

@@ -537,3 +537,77 @@ async fn stores_mail_encrypted_and_shows_the_quota() {
     assert_eq!(kastell.storage_key(&account).unwrap(), None);
     assert!(kastell.quotas(&account).await.unwrap().unwrap()[0].used > 0, "the mail takes space");
 }
+
+/// Saves the draft of an encrypted message and changes it, with OpenPGP and
+/// S/MIME: the server never gets its text, and Kastell reads it back whole.
+#[tokio::test]
+async fn drafts_of_encrypted_mail_reach_the_server_encrypted() {
+    let Some(server) = server() else { return };
+    let (kastell, account) = signed_in(&server).await;
+    check_encrypted_drafts(&kastell, &account, &server, false).await;
+    if server.email == "martin@kastell.test" {
+        check_encrypted_drafts(&kastell, &account, &server, true).await;
+    }
+}
+
+#[tokio::test]
+async fn drafts_of_encrypted_mail_reach_an_imap_server_encrypted() {
+    let (Some(server), Some(servers)) = (server(), imap_server()) else { return };
+    let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+        .accepting_invalid_certs(true);
+    let email = EmailAddress::parse(&server.email).unwrap();
+    let account =
+        kastell.add_imap_account(email, servers, server.email.clone(), server.password.clone()).await.unwrap();
+    check_encrypted_drafts(&kastell, &account, &server, false).await;
+}
+
+async fn check_encrypted_drafts(kastell: &Kastell, account: &Account, server: &Server, smime: bool) {
+    if smime {
+        let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/crypto/testdata");
+        let p12 = std::fs::read(testdata.join("martin.p12")).unwrap();
+        let password = std::fs::read_to_string(testdata.join("martin.pw")).unwrap();
+        kastell.import_smime_identity(account.id, &p12, password.trim()).unwrap();
+    } else {
+        kastell.create_openpgp_key(account).unwrap();
+    }
+    let subject = format!("Entwurf {}", tag());
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("geheim.txt");
+    std::fs::write(&file, "Anhang-Inhalt").unwrap();
+
+    // First saved readable, then encryption is switched on.
+    let mut draft = draft_to_self(kastell, account, server, &subject).await;
+    draft.to.push(Address { name: None, email: "nobody@kastell.test".into() });
+    draft.attachments.push(kastell.attach_file(account, &file).await.unwrap());
+    let readable = kastell.save_draft(account, &draft).await.unwrap();
+    draft.saved_as = Some(readable.clone());
+    draft.attachments.push(kastell.attach_file_here(&file).await.unwrap());
+    (draft.encrypt, draft.sign, draft.smime) = (true, true, smime);
+    for _ in 0..2 {
+        draft.saved_as = Some(kastell.save_draft(account, &draft).await.unwrap());
+    }
+    assert!(kastell.email(account, &readable).await.unwrap().is_none(), "the readable version is gone");
+    let id = draft.saved_as.clone().unwrap();
+    assert!(in_mailbox(kastell, account, MailboxRole::Drafts, &id).await);
+    let saved = kastell.email(account, &id).await.unwrap().unwrap();
+    let raw = kastell.message_source(account, &saved).await.unwrap().raw;
+    assert!(!raw.contains("Hallo") && !raw.contains("geheim.txt") && !raw.contains("Autocrypt"), "{raw}");
+    assert_eq!(raw.contains(&subject), smime, "only S/MIME cannot hide the subject");
+    assert!(kastell_core::crypto::hides_content(&saved));
+
+    let opened = kastell.open_protected(account, &saved).await.unwrap().expect("an encrypted draft");
+    assert!(opened.encrypted);
+    assert_eq!(opened.text.as_deref(), Some(draft.body.as_str()));
+    assert_eq!(opened.html, draft.html);
+    let files: Vec<_> = opened.attachments.iter().map(|a| (a.name.as_str(), a.data.as_slice())).collect();
+    assert_eq!(files, [("geheim.txt", b"Anhang-Inhalt".as_slice()); 2]);
+
+    // Switched off again, the server gets the files that only Kastell had.
+    draft.encrypt = false;
+    draft.sign = false;
+    let id = kastell.save_draft(account, &draft).await.unwrap();
+    let saved = kastell.email(account, &id).await.unwrap().unwrap();
+    assert_eq!(saved.subject.as_deref(), Some(subject.as_str()));
+    assert_eq!(saved.attachments.len(), 2);
+    kastell.discard_draft(account, &id).await.unwrap();
+}

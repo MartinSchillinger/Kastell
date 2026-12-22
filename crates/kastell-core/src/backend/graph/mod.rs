@@ -853,6 +853,17 @@ impl MailBackend for GraphBackend {
         .boxed()
     }
 
+    fn save_raw_draft<'a>(&'a self, raw: Vec<u8>, draft: &'a Draft, _drafts: &'a str) -> BoxFuture<'a, Result<String>> {
+        async move {
+            let id = save_draft_copy(&self.client, &mime_payload(raw, draft)?).await?;
+            if let Some(old) = &draft.saved_as {
+                delete_message(&self.client, old).await;
+            }
+            Ok(id)
+        }
+        .boxed()
+    }
+
     /// Graph keeps the copy in sent items by itself.
     fn send<'a>(
         &'a self,

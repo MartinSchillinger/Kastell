@@ -34,6 +34,7 @@ pub mod mail_view;
 pub mod main_window;
 pub mod modal;
 pub mod notifications;
+pub mod open_files;
 pub mod reader;
 pub mod remote_images;
 pub mod rich_text;
@@ -84,7 +85,12 @@ pub fn init(cx: &mut App, state: state::AppState) {
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");
     commands::bind_keys(cx);
-    notifications::detect_buttons(cx);
+    notifications::ask_service(cx);
+    cx.on_app_quit(|cx| {
+        open_files::remove_all(cx);
+        async {}
+    })
+    .detach();
 }
 
 /// The app's identity towards the system, as in the installers.

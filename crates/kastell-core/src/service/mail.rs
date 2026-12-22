@@ -325,16 +325,66 @@ impl Kastell {
         find(&synced).ok_or_else(|| Error::MissingMailbox(format!("{role:?}").to_lowercase()))
     }
 
-    /// Saves a draft on the server and returns its new id.
+    /// Saves a draft on the server and returns its new id. The server gets
+    /// the draft of an encrypted message encrypted as well.
     pub async fn save_draft(&self, account: &Account, draft: &Draft) -> Result<String> {
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
-        self.mail(account).await?.save_draft(draft, &drafts).await
+        if draft.encrypt {
+            let raw = self.encrypted_draft(account, draft).await?;
+            return self.mail(account).await?.save_raw_draft(raw, draft, &drafts).await;
+        }
+        let draft = self.with_files_on_server(account, draft).await?;
+        let saved = self.mail(account).await?.save_draft(&draft, &drafts).await;
+        if saved.is_err() {
+            self.uploads.forget_server_copies(account.id);
+        }
+        saved
+    }
+
+    /// The draft for a server that builds the message itself: it gets the
+    /// attachments that only this session has so far.
+    async fn with_files_on_server(&self, account: &Account, draft: &Draft) -> Result<Draft> {
+        let mut draft = draft.clone();
+        if !account.is_jmap() {
+            return Ok(draft);
+        }
+        for attachment in &mut draft.attachments {
+            // Also files the server had once: it may have deleted them since
+            // the draft was saved encrypted.
+            let Some(data) = self.uploads.content(account.id, &attachment.blob_id) else { continue };
+            let on_server = match self.uploads.server_copy(account.id, &attachment.blob_id) {
+                Some(blob) => blob,
+                None => {
+                    let blob = self.mail(account).await?.upload(data.to_vec(), &attachment.media_type).await?.blob_id;
+                    self.uploads.set_server_copy(account.id, &attachment.blob_id, blob.clone());
+                    blob
+                }
+            };
+            attachment.blob_id = on_server;
+        }
+        Ok(draft)
     }
 
     /// Deletes a saved draft.
     pub async fn discard_draft(&self, account: &Account, draft_id: &str) -> Result<()> {
         let destroyed = self.mail(account).await?.destroy_emails(&[draft_id.to_owned()]).await;
         self.or_reload(account, destroyed).await
+    }
+
+    /// Takes a file as an attachment without giving it to a server: for
+    /// messages that are to be encrypted. It goes there with the message.
+    pub async fn attach_file_here(&self, path: &std::path::Path) -> Result<Attachment> {
+        let data = tokio::fs::read(path).await?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
+        let media_type = media_type_for(&name);
+        let blob = self.keep_file(data, media_type);
+        Ok(Attachment { blob_id: blob.blob_id, name, media_type: media_type.to_owned(), size: blob.size })
+    }
+
+    /// Keeps a file for this session, such as an attachment of a decrypted
+    /// message, and gives it an id that drafts can name.
+    pub fn keep_file(&self, data: Vec<u8>, media_type: &str) -> crate::model::UploadedBlob {
+        self.uploads.add(data, media_type)
     }
 
     /// Uploads a file from disk as an attachment.
@@ -361,13 +411,27 @@ impl Kastell {
             true => Some(self.protected_message(account, draft).await?),
             false => None,
         };
+        let prepared;
+        let draft = match &raw {
+            Some(_) => draft,
+            None => {
+                prepared = self.with_files_on_server(account, draft).await?;
+                &prepared
+            }
+        };
         let mail = self.mail(account).await?;
         if undo_secs > 0 && !mail.capabilities().server_undo_send {
             return self.hold(account, &*mail, raw, draft, undo_secs).await;
         }
         match raw {
             Some(raw) => mail.send_raw(raw, draft, &drafts, &sent, undo_secs).await,
-            None => mail.send(draft, &drafts, &sent, undo_secs).await,
+            None => {
+                let sent = mail.send(draft, &drafts, &sent, undo_secs).await;
+                if sent.is_err() {
+                    self.uploads.forget_server_copies(account.id);
+                }
+                sent
+            }
         }
     }
 

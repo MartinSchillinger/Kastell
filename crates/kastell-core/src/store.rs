@@ -231,6 +231,11 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (draft_id, blob_id)
     );
 ",
+    // Until here an account without a level was open for reading. It stays
+    // that way; new accounts start closed.
+    "
+    INSERT OR IGNORE INTO mcp_access (account_id, level) SELECT id, 'read' FROM accounts;
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -321,12 +326,20 @@ impl Store {
     /// Inserts a new account at the end, or updates an existing one in place.
     pub fn save_account(&self, account: &Account) -> Result<()> {
         let data = serde_json::to_string(account)?;
-        self.conn.execute(
+        let tx = self.write()?;
+        tx.execute(
             "INSERT INTO accounts (id, position, data)
              VALUES (?1, (SELECT COALESCE(MAX(position), -1) + 1 FROM accounts), ?2)
              ON CONFLICT(id) DO UPDATE SET data = excluded.data",
             params![account.id.to_string(), data],
         )?;
+        // Written down, because an older `kastell-mcp` on the same database
+        // takes a missing level for permission to read.
+        tx.execute(
+            "INSERT OR IGNORE INTO mcp_access (account_id, level) VALUES (?1, ?2)",
+            params![account.id.to_string(), Access::default().as_str()],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -520,7 +533,8 @@ impl Store {
         Ok(entries)
     }
 
-    /// How AI assistants may use an account through MCP. Read-only unless set.
+    /// How AI assistants may use an account through MCP. Not at all
+    /// unless set.
     pub fn mcp_access(&self, account: AccountId) -> Result<Access> {
         let level: Option<String> = self
             .conn
@@ -586,6 +600,10 @@ impl Store {
             return Ok(false);
         }
         request.status = status;
+        // The answer stays for the assistant; nobody needs the message again.
+        if let crate::mcp::Action::Send { text, .. } = &mut request.action {
+            *text = None;
+        }
         let changed = self.conn.execute(
             "UPDATE mcp_requests SET status = ?2, data = ?3 WHERE id = ?1 AND status = 'pending'",
             params![id, status.as_str(), serde_json::to_string(&request)?],
@@ -1603,9 +1621,12 @@ mod tests {
         let store = Store::open_in_memory().unwrap();
         let acc = account("a@example.org");
         store.save_account(&acc).unwrap();
-        assert_eq!(store.mcp_access(acc.id).unwrap(), Access::Read, "read-only by default");
+        assert_eq!(store.mcp_access(acc.id).unwrap(), Access::Off, "closed by default");
+        let level: String = store.conn.query_row("SELECT level FROM mcp_access", [], |row| row.get(0)).unwrap();
+        assert_eq!(level, "off", "older versions have to see it as well");
         store.set_mcp_access(acc.id, Access::Draft).unwrap();
-        assert_eq!(store.mcp_access(acc.id).unwrap(), Access::Draft);
+        store.save_account(&acc).unwrap();
+        assert_eq!(store.mcp_access(acc.id).unwrap(), Access::Draft, "saving the account again changes nothing");
 
         let request =
             Request::new(acc.id, Action::Delete { thread_id: "t".into(), mailbox_id: "m".into(), subject: "s".into() });
@@ -1616,8 +1637,44 @@ mod tests {
         assert_eq!(store.mcp_request(&request.id).unwrap().unwrap().status, RequestStatus::Approved);
         assert!(store.pending_mcp_requests().unwrap().is_empty());
 
+        let send = Request::new(
+            acc.id,
+            Action::Send {
+                draft_id: "d".into(),
+                to: vec![],
+                subject: "s".into(),
+                text: Some("Private words".into()),
+                attachments: vec![],
+            },
+        );
+        store.save_mcp_request(&send).unwrap();
+        assert_eq!(store.pending_mcp_requests().unwrap(), vec![send.clone()]);
+        assert!(store.decide_mcp_request(&send.id, RequestStatus::Denied).unwrap());
+        let kept = store.mcp_request(&send.id).unwrap().unwrap();
+        assert!(matches!(kept.action, Action::Send { text: None, .. }), "the text goes once it was decided");
+
         store.delete_account(acc.id).unwrap();
         assert!(store.mcp_request(&request.id).unwrap().is_none(), "removed with the account");
+    }
+
+    #[test]
+    fn accounts_open_to_assistants_stay_open_when_upgrading() {
+        use crate::mcp::Access;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kastell.db");
+        let (never_set, closed) = (account("a@example.org"), account("b@example.org"));
+        {
+            let store = Store::open(&path).unwrap();
+            store.save_account(&never_set).unwrap();
+            store.save_account(&closed).unwrap();
+            // As the version before left it.
+            store.conn.execute("DELETE FROM mcp_access WHERE account_id = ?1", [never_set.id.to_string()]).unwrap();
+            let writes_it_down = MIGRATIONS.iter().position(|m| m.contains("SELECT id, 'read' FROM accounts")).unwrap();
+            store.conn.pragma_update(None, "user_version", i64::try_from(writes_it_down).unwrap()).unwrap();
+        }
+        let store = Store::open(&path).unwrap();
+        assert_eq!(store.mcp_access(never_set.id).unwrap(), Access::Read);
+        assert_eq!(store.mcp_access(closed.id).unwrap(), Access::Off);
     }
 
     #[test]

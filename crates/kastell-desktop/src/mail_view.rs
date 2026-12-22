@@ -30,6 +30,7 @@ use crate::i18n::{I18n, t, t_args};
 use crate::list_settings::{Density, QuickAction, list_settings, update_list_settings};
 use crate::loading;
 use crate::main_window::avatar;
+use crate::open_files;
 use crate::reader::{self, Body, MessageView};
 use crate::state::{AppState, CoreTask};
 use crate::theme;
@@ -750,16 +751,39 @@ impl MailView {
         thread.emails.iter().rev().find(|e| !e.has_keyword(keyword::DRAFT)).map(|e| thread.shown_email(e))
     }
 
+    /// Asks for the compose pane, with a message as the reader shows it.
+    fn compose(&mut self, mut mode: ComposeMode, cx: &mut Context<Self>) {
+        let is_draft = matches!(mode, ComposeMode::SavedDraft(_));
+        if let ComposeMode::SavedDraft(email) | ComposeMode::Forward(email) = &mut mode {
+            match self.thread.as_ref().and_then(|thread| thread.protected.get(&email.id)) {
+                // The files of an opened message are on no server.
+                Some(Protected::Opened(opened)) => {
+                    let core = cx.global::<AppState>().core.clone();
+                    for (part, file) in email.attachments.iter_mut().zip(&opened.attachments) {
+                        part.blob_id = Some(core.keep_file(file.data.clone(), &file.media_type).blob_id);
+                    }
+                }
+                // Saving it again would replace it with an empty message.
+                _ if is_draft && kastell_core::crypto::hides_content(email) => {
+                    toast::error(t(cx, "draft-still-encrypted"), cx);
+                    return;
+                }
+                _ => {}
+            }
+        }
+        cx.emit(MailViewEvent::Compose(mode));
+    }
+
     /// Answers the open conversation (keyboard and command palette).
     pub fn reply(&mut self, all: bool, cx: &mut Context<Self>) {
         if let Some(email) = self.latest_message() {
-            cx.emit(MailViewEvent::Compose(ComposeMode::Reply { original: Box::new(email), all }));
+            self.compose(ComposeMode::Reply { original: Box::new(email), all }, cx);
         }
     }
 
     pub fn forward(&mut self, cx: &mut Context<Self>) {
         if let Some(email) = self.latest_message() {
-            cx.emit(MailViewEvent::Compose(ComposeMode::Forward(Box::new(email))));
+            self.compose(ComposeMode::Forward(Box::new(email)), cx);
         }
     }
 
@@ -1071,11 +1095,12 @@ impl MailView {
         let Some(thread) = &self.thread else { return false };
         let Some(email) = thread.emails.iter().find(|e| e.id == email_id) else { return false };
         let original = Box::new(thread.shown_email(email));
-        cx.emit(MailViewEvent::Compose(match kind {
+        let mode = match kind {
             ReplyKind::Reply => ComposeMode::Reply { original, all: false },
             ReplyKind::ReplyAll => ComposeMode::Reply { original, all: true },
             ReplyKind::Forward => ComposeMode::Forward(original),
-        }));
+        };
+        self.compose(mode, cx);
         true
     }
 

@@ -52,12 +52,20 @@ impl MessageView {
     }
 }
 
+/// Whether the images of a message may load when the user wants to see
+/// images. Those of a decrypted message never do: someone who changed the
+/// message on its way could make their addresses carry off its text.
+pub fn remote_images_of(email: &Email, wanted: RemoteImages) -> RemoteImages {
+    if email.has_keyword(DECRYPTED) { RemoteImages::Block } else { wanted }
+}
+
 pub fn message_view(email: &Email, remote_images: RemoteImages) -> MessageView {
     message_view_with(email, remote_images, &InlineImages::default())
 }
 
 /// Like [`message_view`], with the embedded images loaded so far.
 pub fn message_view_with(email: &Email, remote_images: RemoteImages, inline: &InlineImages) -> MessageView {
+    let remote_images = remote_images_of(email, remote_images);
     let body = match (email.html(), email.text()) {
         (Some(html), _) => Body::Html(sanitize_with(&html, remote_images, inline)),
         (None, Some(text)) => Body::Html(SafeHtml { html: text_to_html(&text), ..SafeHtml::default() }),
@@ -82,13 +90,7 @@ pub fn message_view_with(email: &Email, remote_images: RemoteImages, inline: &In
     }
 }
 
-/// A local keyword that marks an email Kastell has decrypted. It never
-/// goes to the server.
-pub const DECRYPTED: &str = "$kastell-decrypted";
-
-/// A local keyword that marks an email protected with S/MIME, so that
-/// answers use S/MIME too.
-pub const SMIME: &str = "$kastell-smime";
+pub use kastell_core::model::keyword::{DECRYPTED, SMIME};
 
 /// The email as the reader shows it once a signed or encrypted message has
 /// been opened: the protected subject, the decrypted bodies and the real
@@ -300,6 +302,7 @@ mod tests {
         assert_eq!(shown.attachments[0].name.as_deref(), Some("a.txt"));
         assert_eq!(shown.attachments[0].size, 3);
         assert!(shown.attachments[0].blob_id.is_none());
+        assert_eq!(message_view(&shown, RemoteImages::Allow).remote_images(), []);
         let view = message_view(&shown, RemoteImages::Block);
         let Body::Html(html) = view.body else { panic!() };
         assert!(html.html.contains("Klartext"));

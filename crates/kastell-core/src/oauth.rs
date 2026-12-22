@@ -15,6 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use url::Url;
 
+use crate::jmap::require_secure;
 use crate::{Error, Result};
 
 /// Client id used when the server does not offer dynamic registration.
@@ -60,6 +61,16 @@ impl ServerMetadata {
         grant_ok && pkce_ok
     }
 
+    /// Checks that every address Kastell would send a code, a token or the
+    /// user to is encrypted.
+    pub(crate) fn require_secure(&self) -> Result<()> {
+        let optional = [&self.registration_endpoint, &self.revocation_endpoint, &self.device_authorization_endpoint];
+        [&self.authorization_endpoint, &self.token_endpoint]
+            .into_iter()
+            .chain(optional.into_iter().flatten())
+            .try_for_each(require_secure)
+    }
+
     /// The scopes to request: the wanted ones the server supports.
     pub fn scopes(&self) -> Vec<&str> {
         WANTED_SCOPES.iter().copied().filter(|s| self.scopes_supported.iter().any(|supported| supported == s)).collect()
@@ -78,6 +89,11 @@ pub async fn fetch_metadata(http: &reqwest::Client, origin: &Url) -> Result<Opti
             continue;
         }
         if let Ok(metadata) = response.json::<ServerMetadata>().await {
+            // Without the browser sign-in the password one stays possible.
+            if let Err(error) = metadata.require_secure() {
+                tracing::warn!(%origin, %error, "ignoring the browser sign-in of this server");
+                continue;
+            }
             return Ok(Some(metadata));
         }
     }
@@ -196,6 +212,7 @@ pub async fn register_client(
     struct Registered {
         client_id: String,
     }
+    require_secure(registration_endpoint)?;
     let mut body = serde_json::json!({
         "client_name": "Kastell",
         "application_type": "native",
@@ -260,6 +277,7 @@ struct TokenError {
 }
 
 async fn token_request(http: &reqwest::Client, token_endpoint: &Url, form: &[(&str, &str)]) -> Result<Tokens> {
+    require_secure(token_endpoint)?;
     let response = http.post(token_endpoint.clone()).form(form).send().await?;
     let status = response.status();
     let body = response.bytes().await?;
@@ -625,6 +643,45 @@ mod tests {
             let refreshed = refresh(&http, &metadata.token_endpoint, &client_id, None, "rt-1").await.unwrap();
             assert_eq!(refreshed.access_token, "at-2");
             assert_eq!(refreshed.refresh_token.as_deref(), Some("rt-1"), "old refresh token is kept");
+        }
+
+        /// Metadata with one endpoint that is not encrypted.
+        fn with_open(endpoint: &str) -> ServerMetadata {
+            let mut metadata = serde_json::to_value(stalwart_metadata()).unwrap();
+            metadata[endpoint] = "http://mail.example.org/open".into();
+            serde_json::from_value(metadata).unwrap()
+        }
+
+        #[tokio::test]
+        async fn sign_in_with_an_unencrypted_endpoint_is_not_offered() {
+            for endpoint in [
+                "authorization_endpoint",
+                "token_endpoint",
+                "registration_endpoint",
+                "revocation_endpoint",
+                "device_authorization_endpoint",
+            ] {
+                let server = MockServer::start().await;
+                Mock::given(path("/.well-known/oauth-authorization-server"))
+                    .respond_with(ResponseTemplate::new(200).set_body_json(with_open(endpoint)))
+                    .mount(&server)
+                    .await;
+                let origin = Url::parse(&server.uri()).unwrap();
+                let found = fetch_metadata(&reqwest::Client::new(), &origin).await.unwrap();
+                assert_eq!(found, None, "{endpoint}");
+            }
+        }
+
+        #[tokio::test]
+        async fn codes_and_tokens_never_go_over_an_open_connection() {
+            let http = reqwest::Client::new();
+            let open = with_open("token_endpoint").token_endpoint;
+            assert_eq!(open.scheme(), "http");
+            let redirect = Url::parse("http://127.0.0.1:9/callback").unwrap();
+            let request = authorization_request(&stalwart_metadata(), "c", &redirect, None);
+            assert!(matches!(register_client(&http, &open, &redirect, &[]).await, Err(Error::Insecure(_))));
+            assert!(matches!(exchange_code(&http, &open, &request, "code").await, Err(Error::Insecure(_))));
+            assert!(matches!(refresh(&http, &open, "c", None, "r").await, Err(Error::Insecure(_))));
         }
 
         #[tokio::test]

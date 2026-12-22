@@ -165,6 +165,10 @@ pub trait MailBackend: Send + Sync {
     /// Saves a draft in the `drafts` folder and returns its id.
     fn save_draft<'a>(&'a self, draft: &'a Draft, drafts: &'a str) -> BoxFuture<'a, Result<String>>;
 
+    /// Saves a draft built locally (encrypted) as it is, in place of the
+    /// saved one, and returns its id.
+    fn save_raw_draft<'a>(&'a self, raw: Vec<u8>, draft: &'a Draft, drafts: &'a str) -> BoxFuture<'a, Result<String>>;
+
     /// Sends a draft. It is held back for `hold_secs` seconds where the
     /// server can ([`Capabilities::server_undo_send`]) and sent at once
     /// elsewhere: there Kastell holds messages back itself, see

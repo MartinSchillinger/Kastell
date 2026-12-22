@@ -820,7 +820,14 @@ impl ComposeView {
             self.uploading += 1;
             let core = state.core.clone();
             let account = self.account.clone();
-            let task = state.run(async move { core.attach_file(&account, &path).await });
+            let encrypted = self.draft.encrypt;
+            let task = state.run(async move {
+                match encrypted {
+                    // The server only gets it encrypted.
+                    true => core.attach_file_here(&path).await,
+                    false => core.attach_file(&account, &path).await,
+                }
+            });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 this.update(cx, |this, cx| {

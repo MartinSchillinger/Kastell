@@ -1046,6 +1046,14 @@ impl MailBackend for ImapBackend {
         .boxed()
     }
 
+    fn save_raw_draft<'a>(&'a self, raw: Vec<u8>, draft: &'a Draft, drafts: &'a str) -> BoxFuture<'a, Result<String>> {
+        async move {
+            let message_id = convert::message_id_of(&raw).unwrap_or_default();
+            self.save_copy(&raw, &message_id, draft, drafts).await
+        }
+        .boxed()
+    }
+
     fn send<'a>(
         &'a self,
         draft: &'a Draft,

@@ -173,6 +173,10 @@ impl MailBackend for JmapClient {
         JmapClient::save_draft(self, draft, drafts).boxed()
     }
 
+    fn save_raw_draft<'a>(&'a self, raw: Vec<u8>, draft: &'a Draft, drafts: &'a str) -> BoxFuture<'a, Result<String>> {
+        JmapClient::save_raw_draft(self, raw, draft, drafts).boxed()
+    }
+
     fn send<'a>(
         &'a self,
         draft: &'a Draft,
