@@ -675,7 +675,8 @@ mod tests {
         #[tokio::test]
         async fn codes_and_tokens_never_go_over_an_open_connection() {
             let http = reqwest::Client::new();
-            let open = Url::parse("http://mail.example.org/open").unwrap();
+            let open = with_open("token_endpoint").token_endpoint;
+            assert_eq!(open.scheme(), "http");
             let redirect = Url::parse("http://127.0.0.1:9/callback").unwrap();
             let request = authorization_request(&stalwart_metadata(), "c", &redirect, None);
             assert!(matches!(register_client(&http, &open, &redirect, &[]).await, Err(Error::Insecure(_))));
