@@ -532,8 +532,10 @@ impl MainWindow {
 
     /// Opens the latest draft that only this device has.
     pub fn open_kept_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.kept_drafts.first().cloned();
         self.refresh_kept_drafts(cx);
-        let Some(kept) = self.kept_drafts.first().cloned() else { return };
+        // The list leaves out a draft while it is being saved on the server.
+        let Some(kept) = self.kept_drafts.first().cloned().or(shown) else { return };
         let Some(account) = self.account(kept.account) else { return };
         self.compose_from(account, ComposeMode::Kept(Box::new(kept)), window, cx);
         self.refresh_kept_drafts(cx);
@@ -561,15 +563,15 @@ impl MainWindow {
                 .border_b_1()
                 .border_color(theme.border)
                 .bg(theme.secondary)
-                // The button stays by the text: messages in the corner cover
-                // the right end.
-                .child(div().min_w_0().text_sm().child(text))
+                // The button comes first: messages in the corner cover the
+                // right end.
                 .child(
                     Button::new("open-kept-draft")
                         .small()
                         .label(t(cx, "drafts-open"))
                         .on_click(cx.listener(|this, _, window, cx| this.open_kept_draft(window, cx))),
                 )
+                .child(div().min_w_0().text_sm().child(text))
                 .into_any_element(),
         )
     }

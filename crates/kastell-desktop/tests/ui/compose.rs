@@ -260,7 +260,7 @@ fn is_editing(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> bool {
 /// without a connection: the draft stays on this device and opens again.
 #[gpui_kit::test]
 fn leaving_the_compose_pane_keeps_the_draft(cx: &mut TestAppContext) {
-    use gpui_kit::component::WindowExt;
+    use gpui_kit::component::ActiveTheme;
     use kastell_desktop::main_window::SettingsPage;
     type Leave = fn(&mut MainWindow, &mut Window, &mut gpui_kit::Context<MainWindow>);
     let ways: [(&str, Leave); 5] = [
@@ -279,8 +279,10 @@ fn leaving_the_compose_pane_keeps_the_draft(cx: &mut TestAppContext) {
             let bar = window.find("kept-drafts");
             assert!(bar.label().unwrap().starts_with("Ein Entwurf ist nur auf diesem Gerät gespeichert."), "{way}");
             // Without a connection there are messages in the corner, too.
-            window.clear_notifications(cx);
-            window.render_frame(cx);
+            // They must not cover the button.
+            let messages = &cx.theme().notification;
+            let covered_from = window.viewport_size().width - messages.margins.right - messages.width;
+            assert!(window.find("open-kept-draft").bounds().right() <= covered_from, "{way}");
             window.click("open-kept-draft", cx);
         })
         .unwrap();
@@ -291,6 +293,28 @@ fn leaving_the_compose_pane_keeps_the_draft(cx: &mut TestAppContext) {
             assert!(main.read(cx).kept_drafts().is_empty(), "the pane shows it now");
         });
     }
+}
+
+/// The bar opens the draft also while Kastell tries to save it on the server.
+#[gpui_kit::test]
+fn a_kept_draft_opens_while_it_is_being_saved(cx: &mut TestAppContext) {
+    let (state, window, main) = write_offline(cx, "Angebot");
+    cx.update(|cx| main.update(cx, |main, cx| main.leave_compose(cx)));
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).kept_drafts().len() == 1));
+    let key = cx.update(|cx| main.read(cx).kept_drafts()[0].key.clone());
+    let account = state.core.accounts().unwrap().remove(0);
+    // Counts as under way until it is dropped.
+    let _saving = state.core.upload_draft(&account, &key);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-kept-draft", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| is_editing(&main, cx));
+    cx.update(|cx| {
+        let draft = main.read(cx).compose_view().unwrap().read(cx).current_draft(cx);
+        assert_eq!(draft.subject, "Angebot");
+    });
 }
 
 /// Looking at an empty message and leaving it makes no draft.
