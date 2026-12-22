@@ -206,6 +206,11 @@ Kastell shows the version and has a "Check for updates" button (also in the
 command palette); it offers a version again that was put off with "Later". Set
 `KASTELL_NO_UPDATES=1` to turn the checks off; developer builds never check.
 
+When an update changes the database, Kastell first saves a copy of it next to
+the database, named `kastell.db.before-update-v…`. Only the newest copy is
+kept. It is deleted after 30 days, or as soon as you remove an account. An
+older Kastell does not open a database that a newer version has changed.
+
 ### Publishing a release
 
 1. Raise `version` in the workspace `Cargo.toml` and merge that.

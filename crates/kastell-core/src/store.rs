@@ -11,6 +11,7 @@ use crate::mcp::{Access, Request, RequestStatus};
 use crate::model::{AddressBook, Calendar, Contact, Email, EmailPage, Event, Mailbox, sort_for_display};
 
 mod drafts;
+mod migrate;
 mod outbox;
 
 pub use drafts::LocalDraft;
@@ -286,23 +287,11 @@ impl Store {
     }
 
     fn init(conn: Connection, path: Option<std::path::PathBuf>) -> Result<Self> {
+        conn.pragma_update(None, "foreign_keys", true)?;
+        migrate::prepare(&conn, path.as_deref())?;
         // The desktop app and the MCP server share the database file.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        conn.pragma_update(None, "foreign_keys", true)?;
-        conn.pragma_update(None, "journal_mode", "WAL")?;
-        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
-        let fresh = version == 0;
-        for (index, migration) in MIGRATIONS.iter().enumerate().skip(usize::try_from(version).unwrap_or(0)) {
-            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Immediate)?;
-            tx.execute_batch(migration)?;
-            tx.pragma_update(None, "user_version", i64::try_from(index + 1).unwrap_or(i64::MAX))?;
-            tx.commit()?;
-        }
-        let store = Self { conn, path };
-        if !fresh && usize::try_from(version).unwrap_or(0) < SEARCH_INDEX_VERSION {
-            store.rebuild_search_index()?;
-        }
-        Ok(store)
+        Ok(Self { conn, path })
     }
 
     pub fn schema_version(&self) -> Result<usize> {
@@ -341,8 +330,13 @@ impl Store {
         Ok(())
     }
 
-    /// Removes an account and its cached data.
+    /// Removes an account and its cached data, also from the copy an update
+    /// of the database left. That goes first: if it fails, the user hears
+    /// about it and can try again.
     pub fn delete_account(&self, id: AccountId) -> Result<()> {
+        if let Some(path) = &self.path {
+            migrate::remove_backups(path, |_| true)?;
+        }
         self.conn.execute("DELETE FROM accounts WHERE id = ?1", [id.to_string()])?;
         Ok(())
     }
@@ -757,6 +751,21 @@ fn index_email(conn: &Connection, rowid: i64, email: &Email) -> Result<()> {
     Ok(())
 }
 
+/// Indexes every cached email, after the index was added.
+fn index_all(conn: &Connection) -> Result<()> {
+    conn.execute("DELETE FROM email_search", [])?;
+    let mut stmt = conn.prepare("SELECT rowid, data FROM emails")?;
+    let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (rowid, data) = row?;
+        // An entry this version cannot read is left out of the index.
+        if let Ok(email) = serde_json::from_str::<Email>(&data) {
+            index_email(conn, rowid, &email)?;
+        }
+    }
+    Ok(())
+}
+
 /// A cached email found by [`Store::search_emails`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchHit {
@@ -766,25 +775,6 @@ pub struct SearchHit {
 
 /// The full-text index.
 impl Store {
-    /// Indexes every cached email again, after the index was added.
-    pub fn rebuild_search_index(&self) -> Result<()> {
-        let tx = self.write()?;
-        tx.execute("DELETE FROM email_search", [])?;
-        {
-            let mut stmt = tx.prepare("SELECT rowid, data FROM emails")?;
-            let rows = stmt.query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))?;
-            for row in rows {
-                let (rowid, data) = row?;
-                // An entry this version cannot read is left out of the index.
-                if let Ok(email) = serde_json::from_str::<Email>(&data) {
-                    index_email(&tx, rowid, &email)?;
-                }
-            }
-        }
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Cached emails that match `query`, newest first, at most `limit`.
     /// `accounts` narrows the search; `None` searches every account.
     pub fn search_emails(

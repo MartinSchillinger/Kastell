@@ -71,6 +71,7 @@ pub fn error_text(error: &kastell_core::Error, cx: &App) -> SharedString {
         Error::Insecure(host) => t_args(cx, "error-insecure", &[("host", host)]),
         Error::Http(http) if http.is_connect() || http.is_timeout() => t(cx, "error-offline"),
         Error::Io(io) if unreachable_server(io) => t(cx, "error-offline"),
+        Error::DatabaseTooNew { .. } => t(cx, "error-database-too-new"),
         Error::ChangedElsewhere => t(cx, "error-changed-elsewhere"),
         Error::NotSent { source, .. } => t_args(cx, "error-send", &[("details", &error_text(source, cx))]),
         Error::NotMoved { source, .. } => {
