@@ -203,7 +203,13 @@ impl MailView {
                         }
                         cx.emit(MailViewEvent::Changed);
                     }
-                    Err(error) => toast::core_error("set keyword", &error, cx),
+                    Err(error) => {
+                        toast::core_error("set keyword", &error, cx);
+                        // The messages have new ids now.
+                        if matches!(error, kastell_core::Error::FolderRecreated(_)) {
+                            this.refresh(cx);
+                        }
+                    }
                 }
                 cx.notify();
             },

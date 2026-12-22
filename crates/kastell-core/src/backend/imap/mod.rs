@@ -17,14 +17,16 @@ pub mod convert;
 pub mod sieve;
 mod smtp;
 mod stream;
+#[cfg(test)]
+pub(crate) mod test_server;
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet};
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde::{Deserialize, Serialize};
 
-use connection::{Connection, Fetched};
+use connection::{Connection, Fetched, VISIBLE, is_deleted};
 pub use connection::{ImapAuth, ImapConfig};
 use convert::{MessageRef, email_from_raw, keyword_for_flag, parse_blob_id, part_content, quote, uid_set};
 
@@ -148,7 +150,14 @@ impl ImapBackend {
         let saved = async {
             let id = c.append_message(drafts, "(\\Seen \\Draft)", raw, message_id).await?;
             if let Some(old) = &draft.saved_as {
-                c.destroy(std::slice::from_ref(old)).await?;
+                match c.destroy(std::slice::from_ref(old)).await {
+                    // The new copy is saved. The old one may be there twice
+                    // now, but another message must not go in its place.
+                    Err(Error::FolderRecreated(_)) => {
+                        tracing::info!("the drafts folder was created again, the old copy of a draft is left alone");
+                    }
+                    result => result?,
+                }
             }
             Ok(id)
         }
@@ -266,6 +275,26 @@ struct FolderState {
 type SyncState = BTreeMap<String, FolderState>;
 
 impl Connection {
+    /// Selects the folder of some messages. Fails if it is not the folder
+    /// their ids are from: they would name other messages in it.
+    async fn select_same(&mut self, messages: &InFolder) -> Result<()> {
+        let selected = self.select(&messages.mailbox).await?;
+        if selected.uid_validity != messages.uid_validity {
+            return Err(Error::FolderRecreated(messages.mailbox.clone()));
+        }
+        Ok(())
+    }
+
+    /// Makes sure that `folders` are still the ones the ids are from,
+    /// before anything in them is changed.
+    async fn check_same(&mut self, folders: &[InFolder]) -> Result<()> {
+        for messages in folders {
+            self.forget_selected();
+            self.select_same(messages).await?;
+        }
+        Ok(())
+    }
+
     /// The result of a command on one of several folders, `None` if the
     /// server refused it (the folder was deleted since it was listed, for
     /// example elsewhere or on the other connection): the folder is
@@ -331,7 +360,11 @@ impl Connection {
         let message = |uid: u32| MessageRef { mailbox: mailbox.to_owned(), uid_validity: selected.uid_validity, uid };
         if bodies {
             let fetched = self.fetch(&uid_set(uids.iter().copied()), None).await?;
-            return Ok(fetched.into_iter().map(|f| email_from_raw(&message(f.uid), &f.raw, &f.meta(), true)).collect());
+            return Ok(fetched
+                .into_iter()
+                .filter(|f| !f.is_deleted())
+                .map(|f| email_from_raw(&message(f.uid), &f.raw, &f.meta(), true))
+                .collect());
         }
         let cache = self.summaries.entry(mailbox.to_owned()).or_default();
         if cache.uid_validity != selected.uid_validity || cache.emails.len() > MAX_SUMMARIES {
@@ -340,7 +373,8 @@ impl Connection {
         let (known, missing): (Vec<u32>, Vec<u32>) = uids.iter().partition(|uid| cache.emails.contains_key(uid));
         let mut emails = Vec::with_capacity(uids.len());
         if !known.is_empty() {
-            let flags = self.fetch_flags(&uid_set(known.iter().copied())).await?;
+            let mut flags = self.fetch_flags(&uid_set(known.iter().copied())).await?;
+            flags.retain(|(_, flags)| !is_deleted(flags));
             let cache = self.summaries.entry(mailbox.to_owned()).or_default();
             let present: BTreeSet<u32> = flags.iter().map(|(uid, _)| *uid).collect();
             for (uid, flags) in flags {
@@ -349,7 +383,7 @@ impl Connection {
                     emails.push(email.clone());
                 }
             }
-            // Gone from the server meanwhile.
+            // Gone from the server meanwhile, or about to be.
             for uid in known.iter().filter(|uid| !present.contains(uid)) {
                 cache.emails.remove(uid);
             }
@@ -357,7 +391,7 @@ impl Connection {
         if !missing.is_empty() {
             let fetched = self.fetch_summaries(&uid_set(missing.iter().copied()), PREVIEW_BYTES).await?;
             let cache = self.summaries.entry(mailbox.to_owned()).or_default();
-            for f in fetched {
+            for f in fetched.into_iter().filter(|f| !f.is_deleted()) {
                 let email = email_from_raw(&message(f.uid), &f.raw, &f.meta(), false);
                 cache.emails.insert(f.uid, email.clone());
                 emails.push(email);
@@ -368,13 +402,19 @@ impl Connection {
 
     /// Messages for the search index: whole if they are small, otherwise
     /// their beginning, which holds the text. Each comes with whether it
-    /// is whole.
+    /// is whole. Those of a folder that was created again are gone.
     async fn fetch_for_index(&mut self, ids: &[String]) -> Result<Vec<(Email, bool)>> {
         let mut emails = Vec::new();
-        for (mailbox, uids) in by_folder(ids) {
-            let selected = self.select(&mailbox).await?;
-            for f in self.fetch(&uid_set(uids.iter().copied()), Some(INDEX_BYTES)).await? {
-                let message = MessageRef { mailbox: mailbox.clone(), uid_validity: selected.uid_validity, uid: f.uid };
+        self.forget_selected();
+        for messages in by_folder(ids) {
+            match self.select_same(&messages).await {
+                Err(Error::FolderRecreated(_)) => continue,
+                result => result?,
+            }
+            let InFolder { mailbox, uid_validity, uids } = messages;
+            let fetched = self.fetch(&uid_set(uids), Some(INDEX_BYTES)).await?;
+            for f in fetched.into_iter().filter(|f| !f.is_deleted()) {
+                let message = MessageRef { mailbox: mailbox.clone(), uid_validity, uid: f.uid };
                 let whole = f.raw.len() as u64 >= f.size;
                 emails.push((email_from_raw(&message, &f.raw, &f.meta(), true), whole));
             }
@@ -403,10 +443,12 @@ impl Connection {
 
     /// Deletes messages for good.
     async fn destroy(&mut self, ids: &[String]) -> Result<()> {
-        for (mailbox, uids) in by_folder(ids) {
-            self.select(&mailbox).await?;
-            self.store(&uids, "+FLAGS.SILENT (\\Deleted)").await?;
-            self.expunge(&uids).await?;
+        let folders = by_folder(ids);
+        self.check_same(&folders).await?;
+        for messages in &folders {
+            self.select_same(messages).await?;
+            self.store(&messages.uids, "+FLAGS.SILENT (\\Deleted)").await?;
+            self.expunge(&messages.uids).await?;
         }
         Ok(())
     }
@@ -430,6 +472,7 @@ impl Connection {
             Some(_) => format!("OR X-GM-RAW {} {criteria}", quote(&format!("rfc822msgid:{root}"))),
             None => criteria,
         };
+        let criteria = format!("{criteria} {VISIBLE}");
         let mut found = Vec::new();
         for name in names {
             if !name.selectable || folders.as_ref().is_some_and(|f| !f.contains(&name.name)) {
@@ -524,7 +567,11 @@ impl Connection {
     /// has the thread id `<` and its own id.
     async fn thread(&mut self, thread_id: &str, bodies: bool) -> Result<Vec<Email>> {
         match thread_id.strip_prefix('<').and_then(MessageRef::parse) {
-            Some(message) => self.fetch_emails(&message.mailbox, &[message.uid], bodies).await,
+            Some(MessageRef { mailbox, uid_validity, uid }) => {
+                let messages = InFolder { mailbox, uid_validity, uids: vec![uid] };
+                self.select_same(&messages).await?;
+                self.fetch_emails(&messages.mailbox, &messages.uids, bodies).await
+            }
             None => self.conversation(thread_id, bodies).await,
         }
     }
@@ -550,7 +597,7 @@ impl Connection {
                 continue;
             }
             let status = self.status(&name.name).await?;
-            let uids = self.search(&name.name, "ALL").await?;
+            let uids = self.search(&name.name, VISIBLE).await?;
             state.insert(
                 name.name,
                 FolderState {
@@ -588,12 +635,19 @@ impl Connection {
             let unchanged = status.uid_next == old.uid_next
                 && status.messages == old.messages
                 && (status.highest_modseq == 0 || status.highest_modseq == old.highest_modseq);
-            if unchanged {
+            // Without UIDPLUS a deleted message stays in the folder, and
+            // without CONDSTORE its mark does not show in the state.
+            let marks_show = self.has("UIDPLUS") || status.highest_modseq > 0;
+            if unchanged && marks_show {
                 new_state.insert(name.name, old.clone());
                 continue;
             }
-            let now: BTreeSet<u32> = self.search(&name.name, "ALL").await?.into_iter().collect();
+            let now: BTreeSet<u32> = self.search(&name.name, VISIBLE).await?.into_iter().collect();
             let before: BTreeSet<u32> = convert::parse_uid_set(&old.uids).into_iter().collect();
+            if unchanged && now == before {
+                new_state.insert(name.name, old.clone());
+                continue;
+            }
             let message =
                 |uid: u32| MessageRef { mailbox: name.name.clone(), uid_validity: status.uid_validity, uid }.id();
             changes.destroyed.extend(before.difference(&now).map(|&uid| message(uid)));
@@ -678,12 +732,28 @@ fn gmail_label_folders(names: &[connection::Name], all: &str, labels: &[String])
     folders
 }
 
-/// The messages among `ids`, grouped by folder.
-fn by_folder<'a>(ids: impl IntoIterator<Item = &'a String>) -> HashMap<String, Vec<u32>> {
-    let mut folders: HashMap<String, Vec<u32>> = HashMap::new();
+/// Some messages of a folder, as their ids name them.
+#[derive(Debug, PartialEq, Eq)]
+struct InFolder {
+    mailbox: String,
+    uid_validity: u32,
+    uids: Vec<u32>,
+}
+
+/// The messages among `ids`, grouped by folder. A folder comes twice if some
+/// of the ids are from before it was created again.
+fn by_folder<'a>(ids: impl IntoIterator<Item = &'a String>) -> Vec<InFolder> {
+    let mut folders: BTreeMap<(String, u32), Vec<u32>> = BTreeMap::new();
     for message in ids.into_iter().filter_map(|id| MessageRef::parse(id)) {
-        folders.entry(message.mailbox).or_default().push(message.uid);
+        folders.entry((message.mailbox, message.uid_validity)).or_default().push(message.uid);
     }
+    folders.into_iter().map(|((mailbox, uid_validity), uids)| InFolder { mailbox, uid_validity, uids }).collect()
+}
+
+/// The messages among `emails` that are in the folder `from`.
+fn in_folder(emails: &[Email], from: &str) -> Vec<InFolder> {
+    let mut folders = by_folder(emails.iter().map(|e| &e.id));
+    folders.retain(|messages| messages.mailbox == from);
     folders
 }
 
@@ -750,6 +820,8 @@ impl MailBackend for ImapBackend {
 
     fn delete_mailbox<'a>(&'a self, id: &'a str, trash: &'a str) -> BoxFuture<'a, Result<()>> {
         on_connection!(self, c => async {
+                // Also those marked as deleted, perhaps by another mail
+                // program: they would go for good with the folder.
                 let uids = c.search(id, "ALL").await?;
                 if !uids.is_empty() {
                     c.move_uids(id, &uids, trash).await?;
@@ -761,7 +833,7 @@ impl MailBackend for ImapBackend {
 
     fn mark_mailbox_read<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<Vec<String>>> {
         on_connection!(self, c => async {
-                let uids = c.search(id, "UNSEEN").await?;
+                let uids = c.search(id, &format!("UNSEEN {VISIBLE}")).await?;
                 if uids.is_empty() {
                     return Ok(Vec::new());
                 }
@@ -786,12 +858,14 @@ impl MailBackend for ImapBackend {
             QuickFilter::Flagged => "FLAGGED",
             QuickFilter::Pinned => "KEYWORD $Pinned",
         };
-        on_connection!(self, c => c.page(mailbox_id, criteria, limit, options.grouped))
+        on_connection!(self, c => async {
+                c.page(mailbox_id, &format!("{criteria} {VISIBLE}"), limit, options.grouped).await
+        })
     }
 
     fn search<'a>(&'a self, text: &'a str, limit: usize) -> BoxFuture<'a, Result<EmailPage>> {
         on_connection!(self, c => async {
-                let criteria = format!("TEXT {}", quote(text));
+                let criteria = format!("TEXT {} {VISIBLE}", quote(text));
                 let mut found = Vec::new();
                 let mut total = 0;
                 for name in c.list().await? {
@@ -810,14 +884,19 @@ impl MailBackend for ImapBackend {
     }
 
     fn thread<'a>(&'a self, thread_id: &'a str) -> BoxFuture<'a, Result<Vec<Email>>> {
-        on_connection!(self, c => c.thread(thread_id, true))
+        on_connection!(self, c => async {
+                c.forget_selected();
+                c.thread(thread_id, true).await
+        })
     }
 
     fn emails_with_bodies<'a>(&'a self, ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Email>>> {
         on_connection!(self, c => async {
                 let mut emails = Vec::new();
-                for (mailbox, uids) in by_folder(ids) {
-                    emails.extend(c.fetch_emails(&mailbox, &uids, true).await?);
+                c.forget_selected();
+                for messages in by_folder(ids) {
+                    c.select_same(&messages).await?;
+                    emails.extend(c.fetch_emails(&messages.mailbox, &messages.uids, true).await?);
                 }
                 Ok(emails)
         })
@@ -830,6 +909,7 @@ impl MailBackend for ImapBackend {
     fn thread_members<'a>(&'a self, thread_ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Email>>> {
         on_connection!(self, c => async {
                 let mut emails = Vec::new();
+                c.forget_selected();
                 for thread in thread_ids {
                     emails.extend(c.thread(thread, false).await?);
                 }
@@ -841,9 +921,11 @@ impl MailBackend for ImapBackend {
         on_connection!(self, c => async {
                 let flag = convert::flag_for_keyword(keyword);
                 let change = format!("{}FLAGS.SILENT ({flag})", if value { '+' } else { '-' });
-                for (mailbox, uids) in by_folder(ids) {
-                    c.select(&mailbox).await?;
-                    c.store(&uids, &change).await?;
+                let folders = by_folder(ids);
+                c.check_same(&folders).await?;
+                for messages in &folders {
+                    c.select_same(messages).await?;
+                    c.store(&messages.uids, &change).await?;
                 }
                 Ok(())
         })
@@ -854,13 +936,12 @@ impl MailBackend for ImapBackend {
                 if from == to {
                     return Ok(());
                 }
-                let uids: Vec<u32> = emails
-                    .iter()
-                    .filter_map(|e| MessageRef::parse(&e.id))
-                    .filter(|m| m.mailbox == from)
-                    .map(|m| m.uid)
-                    .collect();
-                c.move_uids(from, &uids, to).await
+                let folders = in_folder(emails, from);
+                c.check_same(&folders).await?;
+                for messages in &folders {
+                    c.move_uids(from, &messages.uids, to).await?;
+                }
+                Ok(())
         })
     }
 
@@ -872,21 +953,15 @@ impl MailBackend for ImapBackend {
         junk: bool,
     ) -> BoxFuture<'a, Result<()>> {
         on_connection!(self, c => async {
-                let uids: Vec<u32> = emails
-                    .iter()
-                    .filter_map(|e| MessageRef::parse(&e.id))
-                    .filter(|m| m.mailbox == from)
-                    .map(|m| m.uid)
-                    .collect();
-                if uids.is_empty() {
-                    return Ok(());
-                }
                 let (set, clear) = if junk { ("$Junk", "$NotJunk") } else { ("$NotJunk", "$Junk") };
-                c.select(from).await?;
-                c.store(&uids, &format!("+FLAGS.SILENT ({set})")).await?;
-                c.store(&uids, &format!("-FLAGS.SILENT ({clear})")).await?;
-                if from != to {
-                    c.move_uids(from, &uids, to).await?;
+                let folders = in_folder(emails, from);
+                c.check_same(&folders).await?;
+                for InFolder { uids, .. } in &folders {
+                    c.store(uids, &format!("+FLAGS.SILENT ({set})")).await?;
+                    c.store(uids, &format!("-FLAGS.SILENT ({clear})")).await?;
+                    if from != to {
+                        c.move_uids(from, uids, to).await?;
+                    }
                 }
                 Ok(())
         })
@@ -926,9 +1001,11 @@ impl MailBackend for ImapBackend {
         }
         on_connection!(self, c => async {
                 let (email_id, part) = parse_blob_id(blob_id);
-                let message = MessageRef::parse(email_id).ok_or_else(|| Error::Imap(format!("no message {email_id}")))?;
-                c.select(&message.mailbox).await?;
-                let fetched: Vec<Fetched> = c.fetch(&message.uid.to_string(), None).await?;
+                let MessageRef { mailbox, uid_validity, uid } =
+                    MessageRef::parse(email_id).ok_or_else(|| Error::Imap(format!("no message {email_id}")))?;
+                c.forget_selected();
+                c.select_same(&InFolder { mailbox, uid_validity, uids: vec![uid] }).await?;
+                let fetched: Vec<Fetched> = c.fetch(&uid.to_string(), None).await?;
                 let raw = fetched.into_iter().next().ok_or_else(|| Error::Imap(format!("message {email_id} is gone")))?.raw;
                 match part {
                     None => Ok(raw),
@@ -1033,8 +1110,9 @@ impl MailBackend for ImapBackend {
 
 #[cfg(test)]
 mod tests {
+    use super::test_server::{Folder, TestServer};
     use super::*;
-    use crate::account::{Endpoint, Security};
+    use crate::account::{Endpoint, ImapServers, Security};
 
     fn email(id: &str, thread: &str, received: &str) -> Email {
         serde_json::from_value(serde_json::json!({"id": id, "threadId": thread, "receivedAt": received})).unwrap()
@@ -1082,6 +1160,171 @@ mod tests {
         }
     }
 
+    fn backend(server: &TestServer) -> ImapBackend {
+        let ImapServers { imap, smtp } = server.servers();
+        let auth = ImapAuth::Password(uuid::Uuid::new_v4().to_string());
+        let config = ImapConfig {
+            host: imap.host.clone(),
+            port: imap.port,
+            security: imap.security,
+            username: "ada".into(),
+            auth: auth.clone(),
+            email: "ada@example.org".into(),
+            smtp,
+            smtp_username: "ada".into(),
+            smtp_auth: auth,
+            sieve: (imap.host, imap.port),
+            accept_invalid_certs: true,
+        };
+        ImapBackend::new(config, Uploads::default())
+    }
+
+    async fn listed(imap: &ImapBackend, folder: &str) -> Vec<Email> {
+        imap.list(folder, &ListOptions::default(), 50).await.unwrap().emails
+    }
+
+    fn subjects(emails: &[Email]) -> Vec<&str> {
+        let mut subjects: Vec<&str> = emails.iter().filter_map(|e| e.subject.as_deref()).collect();
+        subjects.sort_unstable();
+        subjects
+    }
+
+    /// Somebody deletes a folder and creates it again: its first message
+    /// gets the UID another one had before.
+    fn recreate(server: &TestServer, folder: &str) {
+        server.change(folder, |folder| {
+            *folder = Folder::new(folder.uid_validity + 1);
+            folder.add("innocent", None, &[]);
+        });
+    }
+
+    #[tokio::test]
+    async fn ids_from_before_a_folder_was_recreated_change_nothing() {
+        for extensions in ["UIDPLUS MOVE", "UIDPLUS", ""] {
+            let server = TestServer::start(extensions).await;
+            server.change("Trash", |trash| trash.add("old", None, &[]));
+            let imap = backend(&server);
+            let old = listed(&imap, "Trash").await;
+            assert_eq!(subjects(&old), ["old"]);
+            recreate(&server, "Trash");
+
+            let ids = [old[0].id.clone()];
+            let threads = [old[0].thread_id.clone()];
+            let draft = Draft { saved_as: Some(ids[0].clone()), ..Draft::default() };
+            let results = [
+                imap.destroy_emails(&ids).await,
+                imap.move_emails(&old, "Trash", "INBOX").await,
+                imap.mark_junk(&old, "Trash", "Junk", true).await,
+                imap.mark_junk(&old, "Trash", "Trash", false).await,
+                imap.set_keyword(&ids, "$seen", true).await,
+                // Reading must not pass the other message off as this one.
+                imap.thread_members(&threads).await.map(|_| ()),
+                imap.thread(&threads[0]).await.map(|_| ()),
+                imap.emails_with_bodies(&ids).await.map(|_| ()),
+                imap.download(&old[0].blob_id, "", "").await.map(|_| ()),
+            ];
+            for (number, result) in results.iter().enumerate() {
+                assert!(matches!(result, Err(Error::FolderRecreated(f)) if f == "Trash"), "{number}: {result:?}");
+            }
+            assert!(imap.emails_for_index(&ids).await.unwrap().is_empty());
+            // Saving a draft again keeps the new copy and spares the message.
+            imap.save_draft(&draft, "Drafts").await.unwrap();
+            assert_eq!(server.subjects("Drafts").len(), 1);
+
+            assert_eq!(server.subjects("Trash"), ["innocent"]);
+            assert_eq!(server.state().changes, Vec::<String>::new());
+            server.change("Trash", |trash| assert!(trash.mails[0].flags.is_empty()));
+            // The folder as it is now works.
+            let now = listed(&imap, "Trash").await;
+            imap.destroy_emails(&[now[0].id.clone()]).await.unwrap();
+            assert!(listed(&imap, "Trash").await.is_empty());
+        }
+    }
+
+    /// Of a conversation in two folders, one of them recreated, nothing is
+    /// changed in the other one either.
+    #[tokio::test]
+    async fn a_recreated_folder_stops_the_whole_change() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        server.change("INBOX", |inbox| inbox.add("first", None, &[]));
+        server.change("Trash", |trash| trash.add("second", None, &[]));
+        let imap = backend(&server);
+        let ids = [listed(&imap, "INBOX").await[0].id.clone(), listed(&imap, "Trash").await[0].id.clone()];
+        recreate(&server, "Trash");
+        assert!(matches!(imap.destroy_emails(&ids).await, Err(Error::FolderRecreated(_))));
+        assert!(matches!(imap.set_keyword(&ids, "$seen", true).await, Err(Error::FolderRecreated(_))));
+        assert_eq!(server.state().changes, Vec::<String>::new());
+        assert_eq!(server.subjects("INBOX"), ["first"]);
+    }
+
+    #[tokio::test]
+    async fn deleting_spares_messages_other_programs_marked() {
+        for extensions in ["UIDPLUS MOVE", "UIDPLUS", ""] {
+            let server = TestServer::start(extensions).await;
+            server.change("Trash", |trash| {
+                trash.add("mine", None, &[]);
+                trash.add("marked elsewhere", None, &["\\Deleted"]);
+                trash.add("other", None, &[]);
+            });
+            let imap = backend(&server);
+            let state = imap.mail_state().await.unwrap();
+            let trash = listed(&imap, "Trash").await;
+            assert_eq!(subjects(&trash), ["mine", "other"], "{extensions}");
+            let mine = trash.iter().find(|e| e.subject.as_deref() == Some("mine")).unwrap();
+            imap.destroy_emails(std::slice::from_ref(&mine.id)).await.unwrap();
+
+            let left = server.subjects("Trash");
+            match extensions {
+                "" => assert_eq!(left, ["mine*", "marked elsewhere*", "other"], "only marked"),
+                _ => assert_eq!(left, ["marked elsewhere*", "other"]),
+            }
+            assert_eq!(subjects(&listed(&imap, "Trash").await), ["other"], "{extensions}");
+            assert!(imap.thread(&mine.thread_id).await.unwrap().is_empty());
+            assert!(imap.emails_with_bodies(std::slice::from_ref(&mine.id)).await.unwrap().is_empty());
+            assert!(imap.emails_for_index(std::slice::from_ref(&mine.id)).await.unwrap().is_empty());
+            assert!(imap.mail_changes(&state, 500).await.unwrap().is_some());
+        }
+    }
+
+    #[tokio::test]
+    async fn moving_without_uidplus_takes_the_message_out_of_the_folder() {
+        let server = TestServer::start("").await;
+        server.change("INBOX", |inbox| {
+            inbox.add("moved", Some("a@example.org"), &[]);
+            inbox.add("marked elsewhere", Some("b@example.org"), &["\\Deleted"]);
+        });
+        let imap = backend(&server);
+        let state = imap.mail_state().await.unwrap();
+        let inbox = listed(&imap, "INBOX").await;
+        imap.move_emails(&inbox, "INBOX", "Archive").await.unwrap();
+        assert_eq!(server.subjects("INBOX"), ["moved*", "marked elsewhere*"]);
+        assert_eq!(server.subjects("Archive"), ["moved"]);
+        assert!(listed(&imap, "INBOX").await.is_empty());
+
+        // The conversation has the message once, the counts leave it out …
+        let conversation = imap.thread("a@example.org").await.unwrap();
+        assert_eq!(conversation.iter().map(|e| e.is_in("Archive")).collect::<Vec<_>>(), [true]);
+        let folders = imap.mailboxes().await.unwrap();
+        let counts = |id: &str| folders.iter().find(|m| m.id == id).map(|m| (m.total_emails, m.unread_emails));
+        assert_eq!((counts("INBOX"), counts("Archive")), (Some((0, 0)), Some((1, 1))));
+        // … and the next sync says that it is gone, although the server
+        // reports the same number of messages as before.
+        let changes = imap.mail_changes(&state, 500).await.unwrap().unwrap();
+        assert_eq!(changes.destroyed, [inbox[0].id.clone()]);
+        let changes = imap.mail_changes(&changes.new_state, 500).await.unwrap().unwrap();
+        assert!(changes.destroyed.is_empty() && changes.changed.is_empty(), "nothing new");
+    }
+
+    /// Deleting a folder moves everything in it to the trash first, also
+    /// what Kastell does not show.
+    #[tokio::test]
+    async fn deleting_a_folder_keeps_marked_messages() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        server.change("Archive", |folder| folder.add("marked elsewhere", None, &["\\Deleted"]));
+        backend(&server).delete_mailbox("Archive", "Trash").await.unwrap();
+        assert_eq!(server.subjects("Trash"), ["marked elsewhere*"]);
+    }
+
     fn name(name: &str, role: Option<MailboxRole>, important: bool) -> connection::Name {
         connection::Name { name: name.into(), delimiter: Some("/".into()), role, selectable: true, important }
     }
@@ -1107,10 +1350,13 @@ mod tests {
 
     #[test]
     fn ids_are_grouped_by_folder() {
-        let ids = ["1.9.INBOX".to_owned(), "5.9.INBOX".to_owned(), "2.3.Archiv".to_owned(), "junk".to_owned()];
-        let folders = by_folder(&ids);
-        assert_eq!(folders.get("INBOX"), Some(&vec![1, 5]));
-        assert_eq!(folders.get("Archiv"), Some(&vec![2]));
-        assert_eq!(folders.len(), 2);
+        let ids = ["1.9.INBOX", "5.9.INBOX", "2.3.Archiv", "7.8.INBOX", "junk"].map(String::from);
+        let messages = |mailbox: &str, uid_validity, uids: &[u32]| InFolder {
+            mailbox: mailbox.into(),
+            uid_validity,
+            uids: uids.to_vec(),
+        };
+        let expected = [messages("Archiv", 3, &[2]), messages("INBOX", 8, &[7]), messages("INBOX", 9, &[1, 5])];
+        assert_eq!(by_folder(&ids), expected);
     }
 }

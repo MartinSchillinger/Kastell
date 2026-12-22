@@ -113,6 +113,11 @@ pub struct Fetched {
 }
 
 impl Fetched {
+    /// Whether the message only waits to be removed, see [`VISIBLE`].
+    pub fn is_deleted(&self) -> bool {
+        is_deleted(&self.flags)
+    }
+
     pub fn meta(&self) -> FetchMeta {
         FetchMeta {
             flags: self.flags.clone(),
@@ -121,6 +126,15 @@ impl Fetched {
             has_attachment: self.has_attachment,
         }
     }
+}
+
+/// Finds the messages Kastell shows. The others are marked as deleted and
+/// wait to be removed: on servers without UIDPLUS Kastell leaves them like
+/// that, and other mail programs do so too.
+pub const VISIBLE: &str = "UNDELETED";
+
+pub fn is_deleted(flags: &[String]) -> bool {
+    flags.iter().any(|flag| flag.eq_ignore_ascii_case("\\Deleted"))
 }
 
 /// The header fields fetched for list entries: those [`super::convert::email_from_raw`]
@@ -366,6 +380,12 @@ impl Connection {
         Ok(selected)
     }
 
+    /// Makes the next [`Self::select`] ask the server again, which tells
+    /// whether the folder is still the same one.
+    pub fn forget_selected(&mut self) {
+        self.selected = None;
+    }
+
     /// Leaves a folder before it is renamed or deleted.
     pub async fn unselect_if(&mut self, mailbox: &str) -> Result<()> {
         if self.selected.as_ref().is_some_and(|(name, _)| name == mailbox) {
@@ -390,6 +410,13 @@ impl Connection {
 
     /// Message counts of a folder: all and unread.
     pub async fn counts(&mut self, mailbox: &str) -> Result<(u32, u32)> {
+        // STATUS also counts messages marked as deleted. Where Kastell
+        // leaves them like that, they would show as unread for good.
+        if !self.has("UIDPLUS") {
+            let all = self.search(mailbox, VISIBLE).await?.len();
+            let unread = self.search(mailbox, &format!("UNSEEN {VISIBLE}")).await?.len();
+            return Ok((all.try_into().unwrap_or(u32::MAX), unread.try_into().unwrap_or(u32::MAX)));
+        }
         match self.session.status(mailbox, "(MESSAGES UNSEEN)").await {
             Ok(status) => Ok((status.exists, status.unseen.unwrap_or_default())),
             Err(error) => Err(self.fail(error)),
@@ -560,18 +587,19 @@ impl Connection {
         result.map(|_| ()).map_err(|error| self.fail(error))
     }
 
-    /// Removes deleted messages of the selected folder: only `uids` where
-    /// the server can (UIDPLUS).
+    /// Removes `uids`, which are marked as deleted, from the selected
+    /// folder. Servers without UIDPLUS can only remove every message marked
+    /// as deleted, also those another mail program marked and may still
+    /// take back. There the marks stay, and Kastell does not show the
+    /// messages ([`VISIBLE`]).
     pub async fn expunge(&mut self, uids: &[u32]) -> Result<()> {
-        let uidplus = self.has("UIDPLUS");
+        if !self.has("UIDPLUS") {
+            return Ok(());
+        }
         let set = super::convert::uid_set(uids.iter().copied());
         let session = &mut self.session;
         let result: std::result::Result<(), _> = async {
-            if uidplus {
-                session.uid_expunge(&set).await?.try_collect::<Vec<_>>().await?;
-            } else {
-                session.expunge().await?.try_collect::<Vec<_>>().await?;
-            }
+            session.uid_expunge(&set).await?.try_collect::<Vec<_>>().await?;
             Ok(())
         }
         .await;
