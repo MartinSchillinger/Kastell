@@ -27,6 +27,7 @@ use crate::a11y::Pressable;
 use crate::compose_view::ComposeMode;
 use crate::format;
 use crate::i18n::{self, I18n, t, t_args};
+use crate::list_selection::ListSelection;
 use crate::list_settings::{Density, QuickAction, list_settings, update_list_settings};
 use crate::loading;
 use crate::main_window::avatar;
@@ -448,10 +449,8 @@ pub struct MailView {
     /// The attachment that could start a program and is only opened after
     /// another click: email id, attachment index.
     risky_attachment: Option<(String, usize)>,
-    /// The conversations chosen with Ctrl or Shift for an action on all of them.
-    checked: Vec<String>,
-    /// Where a Shift range starts.
-    anchor: Option<String>,
+    /// The conversations chosen for an action on all of them.
+    checked: ListSelection,
     /// An answer asked for from the context menu, written once the
     /// conversation is loaded.
     pending_reply: Option<PendingReply>,
@@ -513,8 +512,7 @@ impl MailView {
             last_attachment: None,
             risky_attachment: None,
             files: false,
-            checked: Vec::new(),
-            anchor: None,
+            checked: ListSelection::default(),
             pending_reply: None,
             hovered_row: None,
             left_row: None,
@@ -596,6 +594,11 @@ impl MailView {
             self.clear_search_results(cx);
             return;
         }
+        // The results of another search show other conversations. What was
+        // chosen before must not stay chosen out of sight.
+        if self.searching.as_deref() != Some(text.as_str()) {
+            self.checked.clear();
+        }
         self.searching = Some(text.clone());
         self.loading = true;
         let state = cx.global::<AppState>().clone();
@@ -655,7 +658,9 @@ impl MailView {
     }
 
     fn clear_search_results(&mut self, cx: &mut Context<Self>) {
-        self.searching = None;
+        if self.searching.take().is_some() {
+            self.checked.clear();
+        }
         self.elsewhere.clear();
         let core = cx.global::<AppState>().core.clone();
         self.limit = PAGE_SIZE;
@@ -1070,7 +1075,6 @@ impl MailView {
             return;
         }
         self.checked.clear();
-        self.anchor = Some(thread_id.clone());
         self.pending_reply = Some(PendingReply { thread_id: thread_id.clone(), email_id: None, kind });
         self.select_thread(thread_id, cx);
     }
@@ -1106,75 +1110,12 @@ impl MailView {
     /// What an action from the context menu of a row works on: the whole
     /// selection if the row is part of it, else that row's conversation.
     pub fn menu_targets(&self, thread_id: &str) -> Vec<String> {
-        if self.checked.iter().any(|id| id == thread_id) { self.checked.clone() } else { vec![thread_id.to_owned()] }
+        if self.checked.contains(thread_id) { self.checked.ids().to_vec() } else { vec![thread_id.to_owned()] }
     }
 
     /// The conversations chosen for an action on several at once.
     pub fn checked(&self) -> &[String] {
-        &self.checked
-    }
-
-    /// A click on a row: Ctrl (Cmd on macOS) adds or removes it from the
-    /// selection, Shift selects the range from the last chosen row, a plain
-    /// click opens the conversation alone.
-    pub fn click_row(
-        &mut self,
-        thread_id: String,
-        email_id: String,
-        modifiers: gpui_kit::Modifiers,
-        cx: &mut Context<Self>,
-    ) {
-        if modifiers.shift {
-            self.select_range(thread_id, cx);
-        } else if modifiers.secondary(cx) {
-            self.toggle_checked(thread_id, cx);
-        } else {
-            self.checked.clear();
-            self.anchor = Some(thread_id.clone());
-            self.selected_email = Some(email_id);
-            self.select_thread(thread_id, cx);
-        }
-    }
-
-    /// Adds a conversation to the selection or takes it out. The open (or
-    /// last clicked) conversation joins the selection when it starts.
-    pub fn toggle_checked(&mut self, thread_id: String, cx: &mut Context<Self>) {
-        if self.checked.is_empty()
-            && let Some(open) = self.thread.as_ref().map(|t| t.thread_id.clone()).or_else(|| self.anchor.clone())
-            && open != thread_id
-        {
-            self.checked.push(open);
-        }
-        if let Some(position) = self.checked.iter().position(|id| *id == thread_id) {
-            self.checked.remove(position);
-        } else {
-            self.checked.push(thread_id.clone());
-        }
-        self.anchor = Some(thread_id);
-        cx.notify();
-    }
-
-    /// Selects every conversation from the last chosen one to this one.
-    pub fn select_range(&mut self, thread_id: String, cx: &mut Context<Self>) {
-        let start = self.anchor.clone().or_else(|| self.thread.as_ref().map(|t| t.thread_id.clone()));
-        let rows: Vec<String> = self.rows().into_iter().map(|(e, _)| e.email.thread_id.clone()).collect();
-        let position = |id: &str| rows.iter().position(|row| row == id);
-        let (Some(from), Some(to)) = (start.as_deref().and_then(position), position(&thread_id)) else {
-            return self.toggle_checked(thread_id, cx);
-        };
-        let (low, high) = if from <= to { (from, to) } else { (to, from) };
-        self.checked.clear();
-        for id in &rows[low..=high] {
-            if !self.checked.contains(id) {
-                self.checked.push(id.clone());
-            }
-        }
-        cx.notify();
-    }
-
-    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.checked.clear();
-        cx.notify();
+        self.checked.ids()
     }
 
     /// The panel in place of the reader while conversations are chosen:
@@ -1183,7 +1124,7 @@ impl MailView {
         let theme = cx.theme().clone();
         let count = self.checked.len().to_string();
         let title = t_args(cx, "selection-count", &[("count", &count)]);
-        let ids = self.checked.clone();
+        let ids = self.checked.ids().to_vec();
         let action = |id: &'static str, icon: IconName, key: &str, cx: &mut Context<Self>| {
             Button::new(id).outline().icon(Icon::new(icon)).label(t(cx, key))
         };

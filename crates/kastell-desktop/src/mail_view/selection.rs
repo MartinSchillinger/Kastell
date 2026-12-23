@@ -2,6 +2,7 @@
 //!
 //! The list shows a checkbox on each row (in place of the avatar while the
 //! mouse is over it or while anything is chosen) and one to choose all.
+//! What a click chooses is decided in [`crate::list_selection`].
 //! While conversations are chosen, a bar over the list offers the actions
 //! for all of them. The bar is built from [`BulkAction`], so the same
 //! actions can move into a toolbar elsewhere.
@@ -11,14 +12,15 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, Context, FontWeight, IntoElement, ParentElement, Role, SharedString, Styled, TestSupportExt, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, FontWeight, IntoElement, ParentElement, Pixels, Role, SharedString, Styled,
+    TestSupportExt, div, prelude::*, px,
 };
 
-use kastell_core::model::keyword;
+use kastell_core::model::{Email, keyword};
 
 use super::MailView;
 use crate::i18n::{t, t_args};
+use crate::list_selection::{Row, RowClick, check_area};
 
 /// An action on every chosen conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -101,7 +103,7 @@ impl MailView {
             if any && all_flagged { BulkAction::Unflag } else { BulkAction::Flag },
         ];
         if self.searching.is_none() {
-            let all_pinned = self.checked.iter().all(|id| self.is_pinned(id));
+            let all_pinned = self.checked.ids().iter().all(|id| self.is_pinned(id));
             actions.push(if all_pinned { BulkAction::Unpin } else { BulkAction::Pin });
         }
         if self.quick_archive().is_some() {
@@ -115,7 +117,7 @@ impl MailView {
 
     /// Runs an action on every chosen conversation.
     pub fn run_bulk_action(&mut self, action: BulkAction, cx: &mut Context<Self>) {
-        let ids = self.checked.clone();
+        let ids = self.checked.ids().to_vec();
         if ids.is_empty() {
             return;
         }
@@ -140,28 +142,54 @@ impl MailView {
     /// What a shortcut acts on: the chosen conversations, else the open one.
     pub fn command_targets(&self) -> Vec<String> {
         if !self.checked.is_empty() {
-            self.checked.clone()
+            self.checked.ids().to_vec()
         } else {
             self.thread.iter().map(|t| t.thread_id.clone()).collect()
         }
     }
 
-    /// The conversations of the list, each once, in list order.
-    fn listed_threads(&self) -> Vec<String> {
-        let rows = self.rows();
-        let mut ids: Vec<String> = Vec::with_capacity(rows.len());
-        for (entry, _) in rows {
-            if !ids.contains(&entry.email.thread_id) {
-                ids.push(entry.email.thread_id.clone());
-            }
+    /// The rows of the list. A row is a conversation, or a message when the
+    /// list shows every message on its own.
+    fn listed_rows(&self) -> Vec<Row> {
+        self.rows().into_iter().map(|(entry, _)| self.row_of(&entry.email.thread_id, &entry.email.id)).collect()
+    }
+
+    fn row_of(&self, thread_id: &str, email_id: &str) -> Row {
+        let key = if self.single_messages() { email_id } else { thread_id };
+        Row { key: key.to_owned(), id: thread_id.to_owned() }
+    }
+
+    /// The row of the conversation being read (or loaded).
+    fn open_row(&self, rows: &[Row]) -> Option<String> {
+        let thread = self.opening.as_ref().or(self.thread.as_ref().map(|t| &t.thread_id))?;
+        let email = self.selected_email.as_ref().filter(|_| self.single_messages());
+        let mut of_thread = rows.iter().filter(|row| row.id == *thread);
+        let first = of_thread.clone().next()?;
+        Some(of_thread.find(|row| Some(&row.key) == email).unwrap_or(first).key.clone())
+    }
+
+    /// A click on a row: opens the conversation, or chooses it, as
+    /// [`ListSelection::click`](crate::list_selection::ListSelection::click)
+    /// says.
+    pub fn click_row(&mut self, thread_id: String, email_id: String, click: RowClick, cx: &mut Context<Self>) {
+        let rows = self.listed_rows();
+        let (row, open) = (self.row_of(&thread_id, &email_id), self.open_row(&rows));
+        if self.checked.click(&row, click, &rows, open.as_deref()) {
+            self.selected_email = Some(email_id);
+            self.select_thread(thread_id, cx);
+        } else {
+            cx.notify();
         }
-        ids
     }
 
     /// Chooses every conversation the list has loaded.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.checked = self.listed_threads();
-        self.anchor = self.checked.last().cloned();
+        self.checked.select_all(&self.listed_rows());
+        cx.notify();
+    }
+
+    pub fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.checked.clear();
         cx.notify();
     }
 
@@ -175,33 +203,41 @@ impl MailView {
         !rows.is_empty() && rows.iter().all(|(e, _)| self.checked.contains(&e.email.thread_id))
     }
 
-    /// The checkbox of a row: adds the conversation to the choice or takes
-    /// it out, without opening it and without adding the open one.
-    pub fn check_row(&mut self, thread_id: String, cx: &mut Context<Self>) {
-        if let Some(position) = self.checked.iter().position(|id| *id == thread_id) {
-            self.checked.remove(position);
-        } else {
-            self.checked.push(thread_id.clone());
-        }
-        self.anchor = Some(thread_id);
-        cx.notify();
-    }
-
     /// The checkbox of a row, shown in place of the avatar (or in front of
     /// the row when the list is compact).
-    pub(super) fn render_row_check(&self, thread_id: &str, row_id: &str, cx: &mut Context<Self>) -> AnyElement {
-        let checked = self.checked.iter().any(|id| id == thread_id);
+    pub(super) fn render_row_check(&self, email: &Email, row_id: &str, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
-        let thread_id = thread_id.to_owned();
+        let (thread_id, email_id) = (email.thread_id.clone(), email.id.clone());
         let label = t(cx, "selection-choose");
         Checkbox::new(SharedString::from(format!("check-{row_id}")))
-            .checked(checked)
+            .checked(self.checked.contains(&email.thread_id))
             .accessibility_label(label)
-            .on_click(move |_, _, cx| {
+            .on_click(move |_, window, cx| {
                 // The row itself must not open the conversation.
                 cx.stop_propagation();
-                view.update(cx, |view, cx| view.check_row(thread_id.clone(), cx)).ok();
+                let click = RowClick::checkbox(window.modifiers(), cx);
+                view.update(cx, |view, cx| view.click_row(thread_id.clone(), email_id.clone(), click, cx)).ok();
             })
+            .into_any_element()
+    }
+
+    /// The left end of a row, up to its text: a click there counts as one
+    /// on the checkbox, so that a near miss does not open the conversation.
+    /// Only for the mouse; the checkbox is the control.
+    pub(super) fn render_check_area(
+        &self,
+        email: &Email,
+        row_id: &str,
+        width: Pixels,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let (thread_id, email_id) = (email.thread_id.clone(), email.id.clone());
+        check_area(row_id, width)
+            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                cx.stop_propagation();
+                let click = RowClick::checkbox(event.modifiers(), cx);
+                this.click_row(thread_id.clone(), email_id.clone(), click, cx);
+            }))
             .into_any_element()
     }
 

@@ -4,6 +4,8 @@
 use super::*;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
+use crate::list_selection::{ROW_GAP, ROW_PADDING, RowClick};
+
 impl MailView {
     /// The buttons that take the place of the time while the mouse is over a row.
     pub(super) fn render_quick_actions(&self, email: &Email, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -348,7 +350,7 @@ impl MailView {
             let dragged = if self.checked.contains(&email.thread_id) {
                 DraggedThreads {
                     account: self.account.id,
-                    thread_ids: self.checked.clone(),
+                    thread_ids: self.checked.ids().to_vec(),
                     label: t_args(cx, "selection-count", &[("count", &self.checked.len().to_string())]),
                 }
             } else {
@@ -409,8 +411,9 @@ impl MailView {
             let hover_key = row_id.clone();
             // The checkbox shows while the mouse is over the row or while
             // anything is chosen, in place of the avatar.
-            let check =
-                (hovered || !self.checked.is_empty()).then(|| self.render_row_check(&email.thread_id, &row_id, cx));
+            let check = (hovered || !self.checked.is_empty()).then(|| self.render_row_check(email, &row_id, cx));
+            let leading = if compact { px(16.) } else { theme::AVATAR_SIZE };
+            let check_area = self.render_check_area(email, &row_id, ROW_PADDING + leading + ROW_GAP, cx);
             list = list.child(
                 div()
                     .id(SharedString::from(row_id))
@@ -420,9 +423,8 @@ impl MailView {
                     .test_support()
                     .aria_label(subject.clone())
                     .flex()
-                    .gap_3()
-                    .pl_4()
-                    .pr_4()
+                    .gap(ROW_GAP)
+                    .px(ROW_PADDING)
                     .when(compact, |el| el.py_2())
                     .when(!compact, |el| el.py_3())
                     .relative()
@@ -443,9 +445,10 @@ impl MailView {
                         )
                     })
                     .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
+                    .child(check_area)
                     .child(match (compact, check) {
                         (true, check) => {
-                            div().flex_none().w(px(16.)).flex().items_center().children(check).into_any_element()
+                            div().flex_none().w(leading).flex().items_center().children(check).into_any_element()
                         }
                         (false, Some(check)) => div()
                             .flex_none()
@@ -572,8 +575,8 @@ impl MailView {
                         cx.new(|_| DragPreview(label))
                     })
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
-                        let modifiers = event.modifiers();
-                        this.click_row(thread_id.clone(), email_id.clone(), modifiers, cx)
+                        let click = RowClick::row(event.modifiers(), cx);
+                        this.click_row(thread_id.clone(), email_id.clone(), click, cx)
                     }))
                     .context_menu({
                         let (view, thread) = (view.clone(), menu_thread);

@@ -55,6 +55,10 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Contacts from the server's address books (JMAP for Contacts): search,
   create, edit and delete them, write to them, and get them suggested while
   typing recipients. Cards keep everything Kastell does not edit.
+- Choose several mails or contacts like files in Windows Explorer: Shift
+  chooses everything in between, Ctrl (Cmd on macOS) adds or takes out one,
+  Ctrl+Shift adds a range. While anything is chosen, a click anywhere on a
+  row adds it or takes it out; Escape ends the choice.
 - Calendars from the server (JMAP for Calendars): a week view, and events
   you can create, edit, repeat and delete. Repeating events are expanded by
   Kastell itself, so every server shows them the same way. Events move
