@@ -7,6 +7,7 @@ use url::Url;
 use std::collections::BTreeMap;
 
 use super::{Email, EmailPage, Mailbox, Session, Thread, capability, mailbox::sort_for_display};
+use crate::http::HttpClient;
 use crate::{Error, Result};
 
 /// Email properties fetched for list entries.
@@ -124,7 +125,7 @@ pub struct EmailChanges {
 /// An authenticated connection to one JMAP server.
 #[derive(Debug, Clone)]
 pub struct JmapClient {
-    http: reqwest::Client,
+    http: HttpClient,
     credentials: Credentials,
     session: Session,
     api_url: Url,
@@ -138,7 +139,8 @@ pub struct JmapClient {
 
 impl JmapClient {
     /// Fetches the session resource and checks that the credentials work.
-    pub async fn connect(http: reqwest::Client, session_url: &Url, credentials: Credentials) -> Result<Self> {
+    pub async fn connect(http: impl Into<HttpClient>, session_url: &Url, credentials: Credentials) -> Result<Self> {
+        let http = http.into();
         let session = fetch_session(&http, session_url, Some(&credentials)).await?;
         if !session.is_authenticated() {
             return Err(Error::Unauthorized);
@@ -157,7 +159,7 @@ impl JmapClient {
         &self.session
     }
 
-    pub(super) fn http(&self) -> &reqwest::Client {
+    pub(super) fn http(&self) -> &HttpClient {
         &self.http
     }
 
@@ -248,6 +250,125 @@ impl JmapClient {
         Ok(response.list)
     }
 
+    /// Calls `Foo/get` with `args` for `ids`, in as many requests as the
+    /// server's limit needs.
+    pub(super) async fn get_by_ids<T: DeserializeOwned>(
+        &self,
+        using: &[&str],
+        method: &str,
+        args: &Value,
+        ids: &[String],
+    ) -> Result<Vec<T>> {
+        let mut list = Vec::with_capacity(ids.len());
+        for block in ids.chunks(self.session.max_objects_in_get()) {
+            let mut args = args.clone();
+            args["ids"] = json!(block);
+            let responses = self.call(using, &[MethodCall(method.to_owned(), args, "g".into())]).await?;
+            let got: GetResponse<T> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
+            list.extend(got.list);
+        }
+        Ok(list)
+    }
+
+    /// Every object of a type (`Foo` in `Foo/get`) and the state to ask for
+    /// changes from. With more objects than one request may ask for, some
+    /// servers refuse and others leave the rest out without a word.
+    pub(super) async fn get_everything<T: DeserializeOwned>(
+        &self,
+        using: &[&str],
+        data_type: &str,
+        args: &Value,
+    ) -> Result<(String, Vec<T>)> {
+        let get = format!("{data_type}/get");
+        let get_with = |ids: Value| {
+            let mut args = args.clone();
+            args["ids"] = ids;
+            [MethodCall(get.clone(), args, "g".into())]
+        };
+        let everything = async {
+            let responses = self.call(using, &get_with(Value::Null)).await?;
+            Ok(serde_json::from_value::<GetResponse<T>>(response_args(&responses, "g")?.clone())?)
+        };
+        match everything.await {
+            Ok(got) if got.list.len() < self.session.max_objects_in_get() => return Ok((got.state, got.list)),
+            Ok(_) => {}
+            Err(error) if is_too_large(&error) => {}
+            Err(error) => return Err(error),
+        }
+        // The state comes first, so that nothing that changes meanwhile is
+        // missed.
+        let responses = self.call(using, &get_with(json!([]))).await?;
+        let state = response_args(&responses, "g")?["state"].as_str().unwrap_or_default().to_owned();
+        let ids = self.query_ids(using, &format!("{data_type}/query"), json!({"accountId": args["accountId"]})).await?;
+        Ok((state, self.get_by_ids(using, &get, args, &ids).await?))
+    }
+
+    /// Every id a `Foo/query` with `args` finds, in as many requests as the
+    /// server needs.
+    pub(super) async fn query_ids(&self, using: &[&str], method: &str, mut args: Value) -> Result<Vec<String>> {
+        const PAGE: u64 = 500;
+        let mut ids: Vec<String> = Vec::new();
+        loop {
+            args["position"] = json!(ids.len());
+            args["limit"] = json!(PAGE);
+            let responses = self.call(using, &[MethodCall(method.to_owned(), args.clone(), "q".into())]).await?;
+            let answer = response_args(&responses, "q")?;
+            let page: Vec<String> = serde_json::from_value(answer["ids"].clone())?;
+            // The server says so if it allows less than was asked for.
+            let limit = answer["limit"].as_u64().map_or(PAGE, |limit| limit.min(PAGE));
+            let done = page.is_empty() || (page.len() as u64) < limit;
+            ids.extend(page);
+            if done {
+                return Ok(ids);
+            }
+        }
+    }
+
+    /// Changes or deletes objects with `Foo/set`, in as many requests as the
+    /// server's limit needs. If only some of them worked, the error is
+    /// [`Error::PartlyDone`].
+    pub(super) async fn set_in_blocks(&self, using: &[&str], method: &str, args: &Value, change: Change) -> Result<()> {
+        let (refused, mut waiting) = match change {
+            Change::Update(patches) => ("notUpdated", patches),
+            Change::Destroy(ids) => ("notDestroyed", ids.into_iter().map(|id| (id, Value::Null)).collect()),
+        };
+        let total = waiting.len();
+        let mut done = 0;
+        let mut first_error = None;
+        while !waiting.is_empty() {
+            let rest = waiting.split_off(waiting.len().min(self.session.max_objects_in_set()));
+            let block = std::mem::replace(&mut waiting, rest);
+            let size = block.len();
+            let mut args = args.clone();
+            if refused == "notUpdated" {
+                args["update"] = block.into_iter().collect::<serde_json::Map<_, _>>().into();
+            } else {
+                args["destroy"] = block.into_iter().map(|(id, _)| id).collect();
+            }
+            let answer = async {
+                let responses = self.call(using, &[MethodCall(method.to_owned(), args, "s".into())]).await?;
+                Ok(response_args(&responses, "s")?.clone())
+            };
+            let answer = match answer.await {
+                Ok(answer) => answer,
+                // The next blocks would hardly do better.
+                Err(error) => {
+                    first_error.get_or_insert(error);
+                    break;
+                }
+            };
+            done += size - answer[refused].as_object().map_or(0, |errors| errors.len().min(size));
+            if let Err(error) = check_set_errors(&answer, refused) {
+                first_error.get_or_insert(error);
+            }
+        }
+        match first_error {
+            None => Ok(()),
+            Some(error) if done == 0 => Err(error),
+            Some(error) => Err(Error::PartlyDone { done, total, source: Box::new(error) }),
+        }
+    }
+
     /// The id of the primary mail account.
     pub fn mail_account_id(&self) -> Result<String> {
         if let Some(owner) = &self.shared_owner {
@@ -304,6 +425,33 @@ impl JmapClient {
         limit: u64,
         collapse_threads: bool,
     ) -> Result<EmailPage> {
+        // Every email of a page is fetched in the same request.
+        let most = self.session.max_objects_in_get() as u64;
+        let mut page = self.query_page_part(&filter, position, limit.min(most), collapse_threads).await?;
+        let mut asked = limit.min(most);
+        let mut found = page.found;
+        while found == asked && asked < limit {
+            let next =
+                self.query_page_part(&filter, position + asked, (limit - asked).min(most), collapse_threads).await?;
+            asked += (limit - asked).min(most);
+            found += next.found;
+            // Mail that arrives meanwhile moves the rest down.
+            let known: std::collections::HashSet<&str> = page.page.emails.iter().map(|e| e.id.as_str()).collect();
+            let new: Vec<Email> = next.page.emails.into_iter().filter(|e| !known.contains(e.id.as_str())).collect();
+            page.page.emails.extend(new);
+            page.page.thread_sizes.extend(next.page.thread_sizes);
+        }
+        Ok(page.page)
+    }
+
+    /// One request of [`Self::query_page_with`].
+    async fn query_page_part(
+        &self,
+        filter: &Value,
+        position: u64,
+        limit: u64,
+        collapse_threads: bool,
+    ) -> Result<PagePart> {
         let account = self.mail_account_id()?;
         let calls = [
             MethodCall(
@@ -342,39 +490,51 @@ impl JmapClient {
         let ids: Vec<String> = serde_json::from_value(query["ids"].clone())?;
         let emails: GetResponse<Email> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
         let threads: GetResponse<Thread> = serde_json::from_value(response_args(&responses, "t")?.clone())?;
-        Ok(EmailPage {
+        let page = EmailPage {
             emails: order_by_ids(emails.list, &ids),
             thread_sizes: threads.list.into_iter().map(|t| (t.id, t.email_ids.len())).collect(),
             position: query["position"].as_u64().unwrap_or(position),
             total: query["total"].as_u64(),
             query_state: query["queryState"].as_str().unwrap_or_default().to_owned(),
-        })
+        };
+        Ok(PagePart { page, found: ids.len() as u64 })
     }
 
     /// All emails of a conversation with their bodies, oldest first.
     pub async fn thread_emails(&self, thread_id: &str) -> Result<Vec<Email>> {
         let account = self.mail_account_id()?;
-        let properties: Vec<&str> = SUMMARY_PROPERTIES.iter().chain(BODY_PROPERTIES).copied().collect();
-        let calls = [
-            MethodCall("Thread/get".into(), json!({"accountId": account, "ids": [thread_id]}), "t".into()),
-            MethodCall(
-                "Email/get".into(),
-                json!({
-                    "accountId": account,
-                    "#ids": {"resultOf": "t", "name": "Thread/get", "path": "/list/*/emailIds"},
-                    "properties": properties,
-                    "fetchTextBodyValues": true,
-                    "fetchHTMLBodyValues": true,
-                    "maxBodyValueBytes": MAX_BODY_BYTES
-                }),
-                "g".into(),
-            ),
-        ];
-        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
-        let threads: GetResponse<Thread> = serde_json::from_value(response_args(&responses, "t")?.clone())?;
-        let order = threads.list.into_iter().next().map(|t| t.email_ids).unwrap_or_default();
-        let emails: GetResponse<Email> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
-        Ok(order_by_ids(emails.list, &order))
+        let (threads, emails) = self.emails_of_threads(&[thread_id.to_owned()], &with_bodies(&account)).await?;
+        let order = threads.into_iter().next().map(|t| t.email_ids).unwrap_or_default();
+        Ok(order_by_ids(emails, &order))
+    }
+
+    /// Conversations and their emails, fetched with `Email/get` and `args`.
+    async fn emails_of_threads(&self, thread_ids: &[String], args: &Value) -> Result<(Vec<Thread>, Vec<Email>)> {
+        const USING: &[&str] = &[capability::CORE, capability::MAIL];
+        let thread_args = json!({"accountId": args["accountId"]});
+        if thread_ids.len() <= self.session.max_objects_in_get() {
+            let (mut threads, mut emails) = (thread_args.clone(), args.clone());
+            threads["ids"] = json!(thread_ids);
+            emails["#ids"] = json!({"resultOf": "t", "name": "Thread/get", "path": "/list/*/emailIds"});
+            let calls = [
+                MethodCall("Thread/get".into(), threads, "t".into()),
+                MethodCall("Email/get".into(), emails, "g".into()),
+            ];
+            match self.call(USING, &calls).await {
+                Ok(responses) => {
+                    let threads: GetResponse<Thread> = serde_json::from_value(response_args(&responses, "t")?.clone())?;
+                    let emails: GetResponse<Email> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
+                    return Ok((threads.list, emails.list));
+                }
+                // The conversations hold more emails than one request may ask for.
+                Err(error) if is_too_large(&error) => {}
+                Err(error) => return Err(error),
+            }
+        }
+        let threads: Vec<Thread> = self.get_by_ids(USING, "Thread/get", &thread_args, thread_ids).await?;
+        let ids: Vec<String> = threads.iter().flat_map(|t| t.email_ids.iter().cloned()).collect();
+        let emails = self.get_by_ids(USING, "Email/get", args, &ids).await?;
+        Ok((threads, emails))
     }
 
     /// The current `Email` state, to start delta sync from.
@@ -388,6 +548,7 @@ impl JmapClient {
     /// What changed since a state (RFC 8620, 5.2), with the summaries of
     /// created and updated emails.
     pub async fn email_changes(&self, since_state: &str, max_changes: u64) -> Result<EmailChanges> {
+        let max_changes = self.max_changes(max_changes);
         let account = self.mail_account_id()?;
         let calls = [
             MethodCall(
@@ -431,75 +592,30 @@ impl JmapClient {
     /// The ids and mailboxes of all emails in some conversations.
     pub async fn thread_members(&self, thread_ids: &[String]) -> Result<Vec<Email>> {
         let account = self.mail_account_id()?;
-        let calls = [
-            MethodCall("Thread/get".into(), json!({"accountId": account, "ids": thread_ids}), "t".into()),
-            MethodCall(
-                "Email/get".into(),
-                json!({
-                    "accountId": account,
-                    "#ids": {"resultOf": "t", "name": "Thread/get", "path": "/list/*/emailIds"},
-                    "properties": ["id", "threadId", "mailboxIds", "keywords"]
-                }),
-                "g".into(),
-            ),
-        ];
-        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
-        let emails: GetResponse<Email> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
-        Ok(emails.list)
+        let args = json!({"accountId": account, "properties": ["id", "threadId", "mailboxIds", "keywords"]});
+        Ok(self.emails_of_threads(thread_ids, &args).await?.1)
     }
 
     /// Applies `Email/set` patches, for example to move emails or change
     /// keywords. Each entry maps an email id to its patch object.
     pub async fn update_emails(&self, patches: serde_json::Map<String, Value>) -> Result<()> {
-        if patches.is_empty() {
-            return Ok(());
-        }
-        let account = self.mail_account_id()?;
-        let calls = [MethodCall("Email/set".into(), json!({"accountId": account, "update": patches}), "s".into())];
-        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
-        check_set_errors(response_args(&responses, "s")?, "notUpdated")
+        let args = json!({"accountId": self.mail_account_id()?});
+        let change = Change::Update(patches.into_iter().collect());
+        self.set_in_blocks(&[capability::CORE, capability::MAIL], "Email/set", &args, change).await
     }
 
     /// Emails with their bodies, in the order of `ids`.
     pub async fn emails_with_bodies(&self, ids: &[String]) -> Result<Vec<Email>> {
         let account = self.mail_account_id()?;
-        let properties: Vec<&str> = SUMMARY_PROPERTIES.iter().chain(BODY_PROPERTIES).copied().collect();
-        let calls = [MethodCall(
-            "Email/get".into(),
-            json!({
-                "accountId": account,
-                "ids": ids,
-                "properties": properties,
-                "fetchTextBodyValues": true,
-                "fetchHTMLBodyValues": true,
-                "maxBodyValueBytes": MAX_BODY_BYTES
-            }),
-            "g".into(),
-        )];
-        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
-        let emails: GetResponse<Email> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
-        Ok(order_by_ids(emails.list, ids))
+        let using = [capability::CORE, capability::MAIL];
+        let emails = self.get_by_ids(&using, "Email/get", &with_bodies(&account), ids).await?;
+        Ok(order_by_ids(emails, ids))
     }
 
     /// The ids of all emails matching a filter, in pages.
     pub async fn email_ids(&self, filter: Value) -> Result<Vec<String>> {
-        const PAGE: u64 = 500;
-        let account = self.mail_account_id()?;
-        let mut ids = Vec::new();
-        loop {
-            let call = MethodCall(
-                "Email/query".into(),
-                json!({"accountId": account, "filter": filter, "position": ids.len(), "limit": PAGE}),
-                "q".into(),
-            );
-            let responses = self.call(&[capability::CORE, capability::MAIL], &[call]).await?;
-            let page: Vec<String> = serde_json::from_value(response_args(&responses, "q")?["ids"].clone())?;
-            let done = (page.len() as u64) < PAGE;
-            ids.extend(page);
-            if done {
-                return Ok(ids);
-            }
-        }
+        let args = json!({"accountId": self.mail_account_id()?, "filter": filter});
+        self.query_ids(&[capability::CORE, capability::MAIL], "Email/query", args).await
     }
 
     /// Creates a mailbox, at the top or inside another one, and returns its id.
@@ -547,14 +663,48 @@ impl JmapClient {
 
     /// Sets or clears a keyword such as `$seen` on several emails.
     pub async fn set_keyword(&self, email_ids: &[String], keyword: &str, value: bool) -> Result<()> {
-        let account = self.mail_account_id()?;
         let patch = if value { Value::Bool(true) } else { Value::Null };
-        let update: serde_json::Map<String, Value> =
-            email_ids.iter().map(|id| (id.clone(), json!({ format!("keywords/{keyword}"): patch }))).collect();
-        let calls = [MethodCall("Email/set".into(), json!({"accountId": account, "update": update}), "s".into())];
-        let responses = self.call(&[capability::CORE, capability::MAIL], &calls).await?;
-        check_set_errors(response_args(&responses, "s")?, "notUpdated")
+        self.update_emails(
+            email_ids.iter().map(|id| (id.clone(), json!({ format!("keywords/{keyword}"): patch }))).collect(),
+        )
+        .await
     }
+
+    /// How many changes to ask for at once: the created and the updated
+    /// objects are fetched in the same request.
+    pub(super) fn max_changes(&self, wanted: u64) -> u64 {
+        wanted.min(self.session.max_objects_in_get() as u64)
+    }
+}
+
+/// What [`JmapClient::set_in_blocks`] does to objects.
+pub(super) enum Change {
+    /// Patches by id.
+    Update(Vec<(String, Value)>),
+    Destroy(Vec<String>),
+}
+
+/// A part of a page, and how many entries the query found for it.
+struct PagePart {
+    page: EmailPage,
+    found: u64,
+}
+
+/// Whether one request asked for more than the server allows.
+fn is_too_large(error: &Error) -> bool {
+    matches!(error, Error::Jmap { kind, .. } if kind == "requestTooLarge")
+}
+
+/// The arguments of an `Email/get` for whole messages.
+fn with_bodies(account: &str) -> Value {
+    let properties: Vec<&str> = SUMMARY_PROPERTIES.iter().chain(BODY_PROPERTIES).copied().collect();
+    json!({
+        "accountId": account,
+        "properties": properties,
+        "fetchTextBodyValues": true,
+        "fetchHTMLBodyValues": true,
+        "maxBodyValueBytes": MAX_BODY_BYTES
+    })
 }
 
 /// Bodies larger than this are truncated by the server.

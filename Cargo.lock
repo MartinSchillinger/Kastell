@@ -318,9 +318,9 @@ checksum = "57b212daf2e827b1ccdd778b7eb48ba433e58cb0e4f27b43cd6b7a608425a014"
 
 [[package]]
 name = "ammonia"
-version = "4.2.6"
+version = "4.2.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "89ff51a816ac1c26ca15222a619c97b5a88a6b5ffc6884d3c4fdd72bb210b7be"
+checksum = "46e8e86c5554732f3adf61fa85d9e5acd628c3399fce7211147b32a724532156"
 dependencies = [
  "cssparser",
  "html5ever 0.40.1",
@@ -5718,12 +5718,13 @@ dependencies = [
 
 [[package]]
 name = "kastell-core"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "aes 0.8.4",
  "ammonia",
  "async-imap",
  "base64 0.23.1",
+ "bytes",
  "calcard",
  "cbc 0.1.2",
  "cms 0.2.3",
@@ -5735,6 +5736,7 @@ dependencies = [
  "hickory-resolver",
  "hmac 0.12.1",
  "html5ever 0.40.1",
+ "http-body",
  "jiff 1.1.1",
  "keyring",
  "mail-builder 2.0.2",
@@ -5775,7 +5777,7 @@ dependencies = [
 
 [[package]]
 name = "kastell-desktop"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -5809,7 +5811,7 @@ dependencies = [
 
 [[package]]
 name = "kastell-mcp"
-version = "0.11.4"
+version = "0.11.5"
 dependencies = [
  "base64 0.23.1",
  "jiff 1.1.1",

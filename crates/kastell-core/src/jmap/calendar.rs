@@ -107,14 +107,10 @@ impl JmapClient {
         }
         let account = self.calendars_account_id()?;
         let using = [capability::CORE, capability::PRINCIPALS];
-        let call = MethodCall(
-            "Principal/get".into(),
-            json!({"accountId": account, "ids": ids, "properties": ["name", "email"]}),
-            "g".into(),
-        );
-        let responses = self.call(&using, &[call]).await?;
+        let args = json!({"accountId": account, "properties": ["name", "email"]});
+        let principals: Vec<Value> = self.get_by_ids(&using, "Principal/get", &args, ids).await?;
         let mut names = BTreeMap::new();
-        for principal in response_args(&responses, "g")?["list"].as_array().into_iter().flatten() {
+        for principal in principals {
             let id = principal["id"].as_str().unwrap_or_default().to_owned();
             let name = principal["email"].as_str().or_else(|| principal["name"].as_str()).unwrap_or(&id).to_owned();
             names.insert(id, name);
@@ -146,20 +142,12 @@ impl JmapClient {
     /// Every event and the state to sync on from.
     pub async fn all_events(&self) -> Result<(String, Vec<Event>)> {
         let account = self.calendars_account_id()?;
-        let calls = [MethodCall("CalendarEvent/get".into(), json!({"accountId": account, "ids": null}), "g".into())];
-        let responses = self.call(USING, &calls).await?;
-        let args = response_args(&responses, "g")?;
-        let state = args["state"].as_str().unwrap_or_default().to_owned();
-        let events: GetResponse<Event> = serde_json::from_value(args.clone())?;
-        Ok((state, events.list))
+        self.get_everything(USING, "CalendarEvent", &json!({"accountId": account})).await
     }
 
     pub async fn events(&self, ids: &[String]) -> Result<Vec<Event>> {
         let account = self.calendars_account_id()?;
-        let calls = [MethodCall("CalendarEvent/get".into(), json!({"accountId": account, "ids": ids}), "g".into())];
-        let responses = self.call(USING, &calls).await?;
-        let events: GetResponse<Event> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
-        Ok(events.list)
+        self.get_by_ids(USING, "CalendarEvent/get", &json!({"accountId": account}), ids).await
     }
 
     pub async fn event_changes(&self, since_state: &str, max_changes: u64) -> Result<EventChanges> {
@@ -177,7 +165,7 @@ impl JmapClient {
         let calls = [
             MethodCall(
                 "CalendarEvent/changes".into(),
-                json!({"accountId": account, "sinceState": since_state, "maxChanges": max_changes}),
+                json!({"accountId": account, "sinceState": since_state, "maxChanges": self.max_changes(max_changes)}),
                 "c".into(),
             ),
             get("/created", "n"),
