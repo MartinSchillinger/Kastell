@@ -126,13 +126,13 @@ impl Store {
         Ok(())
     }
 
-    /// Notes a message that was not sent although the user sent it, and
-    /// whose compose pane is gone.
-    pub fn note_unsent(&self, account: AccountId, subject: &str, details: &str) -> Result<()> {
+    /// Notes a message that goes to the server right now, without waiting
+    /// here first.
+    pub fn note_sending(&self, id: &str, account: AccountId, subject: &str, now: i64) -> Result<()> {
         self.conn.execute(
-            "INSERT INTO outbox (id, account_id, subject, copy, envelope, send_at, state, details)
-             VALUES (?1, ?2, ?3, '', '', 0, 'failed', ?4)",
-            params![uuid::Uuid::new_v4().to_string(), account.to_string(), subject, details],
+            "INSERT INTO outbox (id, account_id, subject, copy, envelope, send_at, state, claimed_at)
+             VALUES (?1, ?2, ?3, '', '', ?4, 'sending', ?4)",
+            params![id, account.to_string(), subject, now],
         )?;
         Ok(())
     }

@@ -175,20 +175,38 @@ impl Kastell {
 
     /// Sends a draft like [`Self::send`]. Until that worked, it stays on
     /// this device.
-    pub async fn send_draft(
-        &self,
+    pub fn send_draft(
+        self: &Arc<Self>,
         account: &Account,
         key: &str,
         version: u64,
         draft: &Draft,
         undo_secs: u32,
+    ) -> impl Future<Output = Result<SentMessage>> + Send + use<> {
+        // Counts from now on, so that quitting right away waits for it.
+        let busy = self.sending.begin();
+        let (core, account, key, draft) = (self.clone(), account.clone(), key.to_owned(), draft.clone());
+        async move {
+            let _busy = busy;
+            core.send_kept(&account, &key, version, draft, undo_secs).await
+        }
+    }
+
+    async fn send_kept(
+        &self,
+        account: &Account,
+        key: &str,
+        version: u64,
+        mut draft: Draft,
+        undo_secs: u32,
     ) -> Result<SentMessage> {
-        let _busy = self.sending.begin();
-        self.keep_draft(account, key, version, draft)?;
+        self.keep_draft(account, key, version, &draft)?;
+        // If Kastell ends before this does, the user hears of it at the next
+        // start.
+        let note = self.note_sending(account.id, &draft.subject)?;
         let slot = self.open_draft(key);
         // A save that is under way replaces the copy the message replaces.
         let _saving = slot.saving.lock().await;
-        let mut draft = draft.clone();
         if let Some(saved_as) = slot.state().saved_as.clone() {
             draft.saved_as = Some(saved_as);
         }
@@ -196,6 +214,7 @@ impl Kastell {
         match &result {
             Ok(_) => {
                 slot.state().gone = true;
+                self.sending_ended(&note, None);
                 self.store().delete_local_draft(key)?;
             }
             Err(error) => {
@@ -206,10 +225,10 @@ impl Kastell {
                     }
                     state.open
                 };
-                if !open {
-                    // No pane is left to show the error.
-                    self.store().note_unsent(account.id, &draft.subject, &error.to_string())?;
-                }
+                // Without a pane nobody sees the error, nor in one that goes
+                // with Kastell.
+                let unseen = !open || self.quitting.load(std::sync::atomic::Ordering::SeqCst);
+                self.sending_ended(&note, unseen.then_some(error));
             }
         }
         result
@@ -217,17 +236,27 @@ impl Kastell {
 
     /// Deletes a draft here and on the server. `saved_as` is its copy
     /// there, if the pane knows one.
-    pub async fn discard_kept(&self, account: &Account, key: &str, saved_as: Option<String>) -> Result<()> {
-        let _busy = self.saving_drafts.begin();
-        let slot = self.open_draft(key);
-        slot.state().gone = true;
-        self.store().delete_local_draft(key)?;
-        // A save under way makes one more copy, which goes too.
-        let _saving = slot.saving.lock().await;
-        let copy = slot.state().saved_as.clone().or(saved_as);
-        match copy {
-            Some(id) => self.discard_draft(account, &id).await,
-            None => Ok(()),
+    pub fn discard_kept(
+        self: &Arc<Self>,
+        account: &Account,
+        key: &str,
+        saved_as: Option<String>,
+    ) -> impl Future<Output = Result<()>> + Send + 'static {
+        // Counts from now on, so that quitting right away waits for it.
+        let busy = self.saving_drafts.begin();
+        let (core, account, key) = (self.clone(), account.clone(), key.to_owned());
+        async move {
+            let _busy = busy;
+            let slot = core.open_draft(&key);
+            slot.state().gone = true;
+            core.store().delete_local_draft(&key)?;
+            // A save under way makes one more copy, which goes too.
+            let _saving = slot.saving.lock().await;
+            let copy = slot.state().saved_as.clone().or(saved_as);
+            match copy {
+                Some(id) => core.discard_draft(&account, &id).await,
+                None => Ok(()),
+            }
         }
     }
 
@@ -297,6 +326,7 @@ mod tests {
 
     use super::super::outbox::tests::{account, draft, kastell};
     use super::*;
+    use crate::store::SendProblem;
 
     /// A stand-in for the messages of Microsoft Graph, by id.
     #[derive(Clone, Default)]
@@ -305,7 +335,7 @@ mod tests {
         created: Arc<std::sync::atomic::AtomicUsize>,
         /// Every request fails like this while set.
         failure: Arc<Mutex<Option<u16>>>,
-        /// How long saving takes.
+        /// How long saving and sending take.
         slow: Option<Duration>,
     }
 
@@ -362,7 +392,7 @@ mod tests {
                     let responses: Vec<_> = requests.iter().map(answer).collect();
                     ResponseTemplate::new(200).set_body_json(json!({"responses": responses}))
                 }
-                ("POST", "sendMail") => ResponseTemplate::new(202),
+                ("POST", "sendMail") => ResponseTemplate::new(202).set_delay(self.slow.unwrap_or_default()),
                 ("DELETE", _) if stored.remove(&id).is_some() => ResponseTemplate::new(204),
                 ("GET", _) if stored.contains_key(&id) => {
                     ResponseTemplate::new(200).set_body_bytes(stored[&id].clone())
@@ -474,6 +504,125 @@ mod tests {
         assert_eq!(saving.await.unwrap().unwrap(), None);
         assert!(messages.is_empty());
         assert!(kastell.kept_drafts().unwrap().is_empty());
+    }
+
+    /// Whoever quits right after discarding has to wait for it, or the draft
+    /// is back at the next start.
+    #[tokio::test]
+    async fn discarding_counts_before_its_work_begins() {
+        let messages = Messages::default();
+        let (_server, kastell, account) = setup(&messages).await;
+        kastell.keep_draft(&account, "a", 1, &text("Eins")).unwrap();
+        kastell.upload_draft(&account, "a").await.unwrap();
+        kastell.keep_draft(&account, "a", 2, &text("Zwei")).unwrap();
+        assert!(!kastell.drafts_busy());
+        let discarding = kastell.discard_kept(&account, "a", None);
+        assert!(kastell.drafts_busy(), "nothing has run yet, but quitting waits");
+        discarding.await.unwrap();
+        assert!(!kastell.drafts_busy());
+        assert!(messages.is_empty());
+        assert!(kastell.store().local_drafts().unwrap().is_empty());
+    }
+
+    async fn sent(server: &MockServer) -> usize {
+        let requests = server.received_requests().await.unwrap();
+        requests.iter().filter(|r| r.url.path() == "/v1.0/me/sendMail").count()
+    }
+
+    #[tokio::test]
+    async fn quitting_waits_for_a_message_on_its_way() {
+        // Sent at once, and held back for "Undo send" by Kastell.
+        for undo_secs in [0, 30] {
+            let messages = Messages::slow();
+            let (server, kastell, account) = setup(&messages).await;
+            let _engine = crate::sync::SyncEngine::new(kastell.clone(), tokio::runtime::Handle::current());
+            kastell.begin_draft("a");
+            let text = text("Wichtig");
+            let sending = kastell.send_draft(&account, "a", 1, &text, undo_secs);
+            let quitting = async {
+                // The server works on it by now.
+                tokio::time::sleep(Duration::from_millis(50)).await;
+                kastell.finish_outbox(Duration::from_secs(5)).await;
+                assert_eq!(sent(&server).await, 1, "undo time {undo_secs}");
+            };
+            let (result, ()) = tokio::join!(sending, quitting);
+            result.unwrap();
+            assert!(!kastell.outbox_busy());
+            assert!(kastell.store().local_drafts().unwrap().is_empty());
+            assert!(kastell.take_undelivered().unwrap().is_empty(), "all went well");
+        }
+    }
+
+    /// Whoever quits right after "Send" must not lose the message.
+    #[tokio::test]
+    async fn sending_counts_before_its_work_begins() {
+        let (_server, kastell, account) = setup(&Messages::default()).await;
+        let text = text("Wichtig");
+        let sending = kastell.send_draft(&account, "a", 1, &text, 0);
+        assert!(kastell.outbox_busy(), "nothing has run yet, but quitting waits");
+        sending.await.unwrap();
+        assert!(!kastell.outbox_busy());
+    }
+
+    /// The pane that would show the error goes with Kastell, so the user
+    /// hears of it at the next start.
+    #[tokio::test]
+    async fn a_send_that_fails_while_quitting_is_reported() {
+        let messages = Messages::default();
+        messages.fail(Some(403));
+        let (_server, kastell, online) = setup(&messages).await;
+        // Nothing listens here.
+        let offline = super::super::outbox::tests::account("http://127.0.0.1:1");
+        kastell.store().save_account(&offline).unwrap();
+        kastell.begin_quitting();
+        for account in [online, offline] {
+            let key = account.id.to_string();
+            kastell.begin_draft(&key);
+            let text = text("Wichtig");
+            let sending = kastell.send_draft(&account, &key, 1, &text, 0);
+            let (result, ()) = tokio::join!(sending, kastell.finish_outbox(Duration::from_secs(5)));
+            assert!(result.is_err());
+            assert!(!kastell.outbox_busy());
+            let undelivered = kastell.take_undelivered().unwrap();
+            assert_eq!(undelivered.len(), 1);
+            assert_eq!((undelivered[0].account, undelivered[0].problem), (account.id, SendProblem::Failed));
+            assert!(!undelivered[0].details.is_empty());
+            assert_eq!(kastell.store().local_draft(&key).unwrap().unwrap().draft.body, "Wichtig");
+        }
+    }
+
+    /// Quitting does not wait forever for a server that stops answering. The
+    /// text is still here at the next start, and the user hears that nobody
+    /// knows whether the message was sent.
+    #[tokio::test]
+    async fn quitting_gives_up_on_a_server_that_stops_answering() {
+        let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("kastell.db");
+        let messages = Messages { slow: Some(Duration::from_secs(60)), ..Messages::default() };
+        let server = MockServer::start().await;
+        Mock::given(any()).respond_with(messages).mount(&server).await;
+        let account = account(&server.uri());
+        {
+            let kastell = kastell(Store::open(&file).unwrap(), &account);
+            kastell.begin_draft("a");
+            let text = text("Wichtig");
+            tokio::select! {
+                _ = kastell.send_draft(&account, "a", 1, &text, 0) => panic!("the server does not answer"),
+                () = async {
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                    let start = std::time::Instant::now();
+                    kastell.finish_outbox(Duration::from_millis(300)).await;
+                    assert!(start.elapsed() >= Duration::from_millis(300), "it waits");
+                    assert!(start.elapsed() < Duration::from_secs(5), "but not for long");
+                } => {}
+            }
+        }
+        // The next start.
+        let kastell = kastell(Store::open(&file).unwrap(), &account);
+        assert_eq!(kastell.kept_drafts().unwrap()[0].draft.body, "Wichtig");
+        let later = jiff::Timestamp::now().as_millisecond() + 600_000;
+        assert!(kastell.note_interrupted_before(later).unwrap());
+        assert_eq!(kastell.take_undelivered().unwrap()[0].problem, SendProblem::Unclear);
     }
 
     /// The attachments of a draft that is opened again are parts of its copy
