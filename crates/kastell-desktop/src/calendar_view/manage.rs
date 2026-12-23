@@ -144,8 +144,8 @@ impl CalendarView {
             let shared_with: Vec<String> =
                 calendar.and_then(|c| c.share_with.as_ref()).map(|m| m.keys().cloned().collect()).unwrap_or_default();
             let input = cx.new(|cx| InputState::new(window, cx).default_value(name));
-            let placeholder = t(cx, "calendar-share-placeholder");
-            let share = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            let share =
+                cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "calendar-share-placeholder", window, cx));
             self.managing = Some(Managing {
                 account,
                 calendar: id.to_owned(),
@@ -301,8 +301,8 @@ impl CalendarView {
 
     /// Shows the field for a new calendar's name under an account.
     pub fn start_create(&mut self, account: AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = t(cx, "calendar-create-placeholder");
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let input =
+            cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "calendar-create-placeholder", window, cx));
         let subscription = cx.subscribe(&input, |this, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::PressEnter { .. }) {
                 this.create(cx);

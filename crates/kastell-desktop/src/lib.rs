@@ -25,6 +25,7 @@ pub mod format;
 pub mod i18n;
 pub mod incoming;
 pub mod instance;
+pub mod language_settings;
 pub mod layout;
 pub mod list_settings;
 pub mod loading;
@@ -80,7 +81,7 @@ pub fn init(cx: &mut App, state: state::AppState) {
     if !cx.has_global::<logging::LogSettings>() {
         cx.set_global(logging::LogSettings::load(logging::LogSettings::default_path()));
     }
-    cx.set_global(i18n::I18n::from_system());
+    language_settings::init(language_settings::LanguageSettings::default_path(), cx);
     remote_images::install(&state, cx);
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");

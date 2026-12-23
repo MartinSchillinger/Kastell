@@ -31,6 +31,12 @@ pub struct Labels {
     pub quit: String,
 }
 
+impl Labels {
+    fn translated(cx: &App) -> Self {
+        Self { open: t(cx, "tray-open").into(), compose: t(cx, "tray-compose").into(), quit: t(cx, "tray-quit").into() }
+    }
+}
+
 /// The running tray icon and the unread counts it shows.
 pub struct Tray {
     icon: platform::Icon,
@@ -43,13 +49,8 @@ impl Global for Tray {}
 /// tray (for example GNOME without an extension); Kastell then quits when
 /// its window closes, as before.
 pub fn start(cx: &mut App) -> Option<UnboundedReceiver<TrayEvent>> {
-    let labels = Labels {
-        open: t(cx, "tray-open").into(),
-        compose: t(cx, "tray-compose").into(),
-        quit: t(cx, "tray-quit").into(),
-    };
     let (sender, receiver) = unbounded_channel();
-    match platform::Icon::new(labels, tooltip(0, cx), sender) {
+    match platform::Icon::new(Labels::translated(cx), tooltip(0, cx), sender) {
         Ok(icon) => {
             cx.set_global(Tray { icon, unread: HashMap::new() });
             Some(receiver)
@@ -82,6 +83,15 @@ pub fn set_mailboxes(account: AccountId, mailboxes: &[Mailbox], cx: &mut App) {
 /// Forgets a removed account.
 pub fn forget(account: AccountId, cx: &mut App) {
     if cx.has_global::<Tray>() && cx.global_mut::<Tray>().unread.remove(&account).is_some() {
+        refresh(cx);
+    }
+}
+
+/// Shows the menu and the tooltip in the language that was just chosen.
+pub fn language_changed(cx: &mut App) {
+    if cx.has_global::<Tray>() {
+        let labels = Labels::translated(cx);
+        cx.global_mut::<Tray>().icon.relabel(labels);
         refresh(cx);
     }
 }
@@ -220,6 +230,10 @@ mod platform {
                 item.tooltip = tooltip;
             });
         }
+
+        pub fn relabel(&mut self, labels: Labels) {
+            self.0.update(|item| item.labels = labels);
+        }
     }
 }
 
@@ -231,7 +245,12 @@ mod platform {
 
     use super::{Labels, TrayEvent, pixels};
 
-    pub struct Icon(TrayIcon);
+    pub struct Icon {
+        tray: TrayIcon,
+        open: MenuItem,
+        compose: MenuItem,
+        quit: MenuItem,
+    }
 
     fn image(unread: bool) -> Result<tray_icon::Icon, String> {
         let (rgba, width, height) = pixels(unread);
@@ -263,22 +282,28 @@ mod platform {
                     let _ = events.send(TrayEvent::Open);
                 }
             }));
-            TrayIconBuilder::new()
+            let tray = TrayIconBuilder::new()
                 .with_id("kastell")
                 .with_menu(Box::new(menu))
                 .with_menu_on_left_click(false)
                 .with_tooltip(tooltip)
                 .with_icon(image(false)?)
                 .build()
-                .map(Icon)
-                .map_err(|e| e.to_string())
+                .map_err(|e| e.to_string())?;
+            Ok(Self { tray, open, compose, quit })
         }
 
         pub fn show(&mut self, unread: u64, tooltip: String) {
             if let Ok(icon) = image(unread > 0) {
-                let _ = self.0.set_icon(Some(icon));
+                let _ = self.tray.set_icon(Some(icon));
             }
-            let _ = self.0.set_tooltip(Some(tooltip));
+            let _ = self.tray.set_tooltip(Some(tooltip));
+        }
+
+        pub fn relabel(&mut self, labels: Labels) {
+            self.open.set_text(labels.open);
+            self.compose.set_text(labels.compose);
+            self.quit.set_text(labels.quit);
         }
     }
 }
@@ -297,6 +322,8 @@ mod platform {
         }
 
         pub fn show(&mut self, _: u64, _: String) {}
+
+        pub fn relabel(&mut self, _: Labels) {}
     }
 }
 

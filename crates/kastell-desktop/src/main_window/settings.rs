@@ -336,6 +336,13 @@ impl MainWindow {
                 cx,
             ))
             .child(item(
+                "settings-nav-language".into(),
+                IconName::Languages,
+                t(cx, "language-title"),
+                SettingsPage::Language,
+                cx,
+            ))
+            .child(item(
                 "settings-nav-window".into(),
                 IconName::Bell,
                 t(cx, "window-settings-title"),

@@ -20,7 +20,7 @@ use kastell_core::model::{Mailbox, Rule, RuleField, RuleMailbox, Vacation};
 
 use crate::account_settings::settings_card;
 use crate::calendar_view::{format_date, parse_date};
-use crate::i18n::{I18n, t, t_args};
+use crate::i18n::{self, I18n, t, t_args};
 use crate::rich_text::RichTextEditor;
 use crate::state::{AppState, CoreTask};
 use crate::toast;
@@ -84,22 +84,22 @@ pub struct VacationView {
 
 impl VacationView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let placeholder = t(cx, "vacation-date-placeholder");
-        let input = |placeholder: Option<SharedString>, window: &mut Window, cx: &mut Context<Self>| {
+        let date = "vacation-date-placeholder";
+        let input = |placeholder: Option<&'static str>, window: &mut Window, cx: &mut Context<Self>| {
             cx.new(|cx| {
                 let state = InputState::new(window, cx);
                 match placeholder {
-                    Some(text) => state.placeholder(text),
+                    Some(key) => i18n::placeholder(state, key, window, cx),
                     None => state,
                 }
             })
         };
-        let from = input(Some(placeholder.clone()), window, cx);
-        let to = input(Some(placeholder), window, cx);
+        let from = input(Some(date), window, cx);
+        let to = input(Some(date), window, cx);
         let subject = input(None, window, cx);
-        let plain_hint = (!account.html_vacation()).then(|| t(cx, "rich-plain-sieve"));
+        let plain_hint = (!account.html_vacation()).then_some("rich-plain-sieve");
         let body = cx.new(|cx| {
-            let mut editor = RichTextEditor::new("vacation-body", t(cx, "vacation-body"), window, cx);
+            let mut editor = RichTextEditor::new("vacation-body", "vacation-body", window, cx);
             editor.set_plain_only(plain_hint, cx);
             editor
         });
@@ -382,10 +382,12 @@ impl FiltersView {
 
     fn row(&self, rule: &Rule, window: &mut Window, cx: &mut Context<Self>) -> RuleRow {
         let value = rule.value.clone();
-        let placeholder = t(cx, "filters-value-placeholder");
         RuleRow {
             field: rule.field,
-            value: cx.new(|cx| InputState::new(window, cx).placeholder(placeholder).default_value(value)),
+            value: cx.new(|cx| {
+                let input = InputState::new(window, cx).default_value(value);
+                i18n::placeholder(input, "filters-value-placeholder", window, cx)
+            }),
             move_to: rule.move_to.clone(),
             mark_read: rule.mark_read,
             flag: rule.flag,
