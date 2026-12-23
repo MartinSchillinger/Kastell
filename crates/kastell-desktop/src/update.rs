@@ -38,6 +38,8 @@ pub struct UpdateSource {
     pub manifest: Url,
     pub public_key: String,
     pub current_version: Version,
+    /// How long the server may take to say whether there is an update.
+    pub check_limit: Duration,
 }
 
 impl UpdateSource {
@@ -47,6 +49,7 @@ impl UpdateSource {
             manifest: Url::parse(MANIFEST_URL).expect("valid manifest URL"),
             public_key: PUBLIC_KEY.trim().to_owned(),
             current_version: current_version(),
+            check_limit: Duration::from_secs(30),
         }
     }
 }
@@ -102,7 +105,7 @@ impl std::fmt::Debug for Available {
 pub fn check(source: &UpdateSource) -> Result<Option<Available>, String> {
     let config = Config { endpoints: vec![source.manifest.clone()], pubkey: source.public_key.clone(), windows: None };
     let updater = UpdaterBuilder::new(source.current_version.clone(), config)
-        .timeout(Duration::from_secs(30))
+        .timeout(source.check_limit)
         .header("User-Agent", format!("Kastell/{}", source.current_version))
         .map_err(|e| e.to_string())?
         .build()
@@ -117,7 +120,11 @@ pub fn check(source: &UpdateSource) -> Result<Option<Available>, String> {
 
 /// Downloads the package and checks its signature. Blocks.
 pub fn download(available: &Available) -> Result<Vec<u8>, String> {
-    available.update.download().map_err(|e| e.to_string())
+    let mut update = Update::clone(&available.update);
+    // The limit of the check would cover the whole package and cut it off on
+    // a slow line. Without one, only 30 seconds without any data end it.
+    update.timeout = None;
+    update.download().map_err(|e| e.to_string())
 }
 
 /// Installs a downloaded package. On Windows the setup takes over and

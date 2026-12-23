@@ -32,7 +32,7 @@ pub(crate) type AccessToken = (String, Option<SystemTime>);
 
 /// Renews OAuth sign-ins, each by one caller at a time.
 pub(crate) struct SignIns {
-    http: reqwest::Client,
+    http: HttpClient,
     secrets: Arc<dyn SecretStore>,
     /// Where the lock files are that other programs see. `None` for a
     /// database in memory, which no other program uses.
@@ -56,7 +56,7 @@ struct Unsaved {
 
 impl SignIns {
     /// `database` is the file whose accounts these sign-ins belong to.
-    pub(crate) fn new(http: reqwest::Client, secrets: Arc<dyn SecretStore>, database: Option<&Path>) -> Self {
+    pub(crate) fn new(http: HttpClient, secrets: Arc<dyn SecretStore>, database: Option<&Path>) -> Self {
         let locks = database.and_then(Path::parent).map(|dir| dir.join("sign-in-locks"));
         Self { http, secrets, locks, slots: Mutex::default() }
     }

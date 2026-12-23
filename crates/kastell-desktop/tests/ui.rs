@@ -250,6 +250,7 @@ fn update_server(
         manifest: format!("{}/latest.json", server.uri()).parse().unwrap(),
         public_key: include_str!("fixtures/update-test-key.pub").trim().to_owned(),
         current_version: current.parse().unwrap(),
+        check_limit: std::time::Duration::from_secs(30),
     };
     (server, source)
 }

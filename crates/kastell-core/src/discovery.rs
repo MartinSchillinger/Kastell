@@ -28,6 +28,7 @@ use hickory_resolver::proto::rr::{RData, RecordType};
 use url::Url;
 
 use crate::account::{EmailAddress, Endpoint};
+use crate::http::HttpClient;
 use crate::jmap::{Session, capability};
 use crate::mail_settings::{self, ImapSettings};
 use crate::oauth::{self, ServerMetadata};
@@ -218,13 +219,13 @@ pub fn autoconfig_host(xml: &str) -> Option<String> {
 
 /// Discovers servers. Generic over the DNS resolver so tests can fake it.
 pub struct Discoverer<R> {
-    http: reqwest::Client,
+    http: HttpClient,
     resolver: R,
 }
 
 impl<R: SrvResolver> Discoverer<R> {
-    pub fn new(http: reqwest::Client, resolver: R) -> Self {
-        Self { http, resolver }
+    pub fn new(http: impl Into<HttpClient>, resolver: R) -> Self {
+        Self { http: http.into(), resolver }
     }
 
     /// Finds the server for an email address.
