@@ -53,7 +53,12 @@ fn offers_a_newer_version(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn sidebar_width_can_be_dragged(cx: &mut TestAppContext) {
     use gpui_kit::point;
+    use kastell_desktop::layout::PaneWidths;
+    use kastell_desktop::settings_file::SettingsFile;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
     let (window, _) = open_main_window_sized(cx, AppState::in_memory(), size(px(1600.), px(900.)));
+    cx.update(|cx| cx.set_global(SettingsFile::open(path.clone())));
     let compose_width = |cx: &mut TestAppContext| {
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
@@ -72,7 +77,16 @@ fn sidebar_width_can_be_dragged(cx: &mut TestAppContext) {
     // The edge follows the pointer, give or take where on the edge it was grabbed.
     let grown = compose_width(cx) - start;
     assert!(grown > px(77.) && grown < px(83.), "grew by {grown:?}");
-    cx.update(|cx| assert!(cx.global::<kastell_desktop::layout::PaneWidths>().sidebar > px(320.)));
+    let width = cx.update(|cx| cx.global::<PaneWidths>().sidebar);
+    assert!(width > px(320.));
+    // Saved once the drag is over for a moment, or when Kastell quits.
+    assert!(!path.exists());
+    cx.update(kastell_desktop::layout::save_now);
+    assert_eq!(SettingsFile::open(path.clone()).load::<PaneWidths>().sidebar, width);
+    std::fs::remove_file(&path).unwrap();
+    cx.executor().advance_clock(std::time::Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(SettingsFile::open(path.clone()).load::<PaneWidths>().sidebar, width);
 
     cx.update_window(window.into(), |_, window, cx| {
         use gpui_kit::{Modifiers, MouseButton, MouseDownEvent, MouseUpEvent};
@@ -988,10 +1002,11 @@ fn close_behavior_is_chosen_in_the_settings(cx: &mut TestAppContext) {
 fn the_language_is_chosen_in_the_settings(cx: &mut TestAppContext) {
     use kastell_desktop::language_settings::{self, LanguageChoice, LanguageSettings};
     use kastell_desktop::main_window::SettingsPage;
+    use kastell_desktop::settings_file::SettingsFile;
     let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("language");
+    let path = dir.path().join("settings.json");
     let (window, main) = open_main_window(cx);
-    cx.update(|cx| cx.set_global(LanguageSettings::load(path.clone())));
+    cx.update(|cx| cx.set_global(SettingsFile::open(path.clone())));
     cx.update_window(window.into(), |_, window, cx| {
         window.click("nav-settings", cx);
         window.render_frame(cx);
@@ -1010,16 +1025,16 @@ fn the_language_is_chosen_in_the_settings(cx: &mut TestAppContext) {
         assert_eq!(window.find("language-option-de").label(), Some("Deutsch"), "everyone finds their own language");
     })
     .unwrap();
-    assert_eq!(std::fs::read_to_string(&path).unwrap(), "en");
+    assert_eq!(SettingsFile::open(path.clone()).load::<LanguageSettings>().choice.as_str(), "en");
 
     // The next start speaks it from the beginning.
     cx.update(|cx| {
         cx.set_global(I18n::new("de"));
-        language_settings::init(path.clone(), cx);
+        language_settings::init(&SettingsFile::open(path.clone()), cx);
         assert_eq!(cx.global::<I18n>().language(), "en");
         language_settings::set_language(LanguageChoice::System, cx);
         assert_eq!(cx.global::<I18n>().language(), I18n::from_system().language());
-        assert_eq!(LanguageSettings::load(path).choice, LanguageChoice::System);
+        assert_eq!(SettingsFile::open(path).load::<LanguageSettings>().choice, LanguageChoice::System);
     });
 }
 
@@ -1028,13 +1043,14 @@ fn the_language_is_chosen_in_the_settings(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn says_when_the_language_is_not_saved(cx: &mut TestAppContext) {
     use gpui_kit::component::WindowExt;
-    use kastell_desktop::language_settings::{self, LanguageChoice, LanguageSettings};
+    use kastell_desktop::language_settings::{self, LanguageChoice};
+    use kastell_desktop::settings_file::SettingsFile;
     let dir = tempfile::tempdir().unwrap();
     let (window, _) = open_main_window(cx);
     cx.update_window(window.into(), |_, window, cx| window.render_frame(cx)).unwrap();
     cx.update(|cx| {
         // A folder is in the way of the file.
-        cx.set_global(LanguageSettings::load(dir.path().to_path_buf()));
+        cx.set_global(SettingsFile::open(dir.path().to_path_buf()));
         language_settings::set_language(LanguageChoice::parse("en"), cx);
         assert_eq!(cx.global::<I18n>().language(), "en");
     });

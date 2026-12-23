@@ -6,13 +6,14 @@
 //! sizes that are not part of the theme file are the constants below.
 //!
 //! Kastell follows the operating system by default. The user can pin light
-//! or dark instead; that choice is kept in a small file next to the database.
+//! or dark instead.
 
-use std::path::PathBuf;
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeSet};
 use gpui_kit::{App, Global, Hsla, Image, ImageFormat, Pixels, Subscription, Window, WindowAppearance, px};
+
+use crate::settings_file::{self, Section, Setting};
 
 /// Width of the navigation bar on the far left.
 pub const RAIL_WIDTH: Pixels = px(56.);
@@ -94,40 +95,29 @@ impl Appearance {
     }
 }
 
-/// The user's appearance choice, and where it is saved. Tests run without a
-/// file, so their choice lasts only as long as the app.
+/// The user's appearance choice.
 #[derive(Debug, Clone, Default)]
 pub struct AppearanceSetting {
     pub appearance: Appearance,
-    pub path: Option<PathBuf>,
 }
 
 impl Global for AppearanceSetting {}
 
-impl AppearanceSetting {
-    /// Reads the saved choice; a missing or unreadable file means "system".
-    pub fn load(path: PathBuf) -> Self {
-        let appearance =
-            std::fs::read_to_string(&path).ok().and_then(|value| Appearance::parse(&value)).unwrap_or_default();
-        Self { appearance, path: Some(path) }
+impl Setting for AppearanceSetting {
+    const SECTION: &'static str = "appearance";
+
+    fn read(section: &Section) -> Self {
+        Self { appearance: section.text("mode").and_then(Appearance::parse).unwrap_or_default() }
     }
 
-    /// The file next to the database that keeps the choice.
-    pub fn default_path() -> PathBuf {
-        kastell_core::store::default_path().with_file_name("appearance")
-    }
-
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
-        if let Err(error) = std::fs::write(path, self.appearance.as_str()) {
-            tracing::warn!(%error, "could not save the appearance");
-        }
+    fn write(&self, section: &mut Section) {
+        section.set("mode", self.appearance.as_str());
     }
 }
 
 /// The current appearance choice.
 pub fn appearance(cx: &App) -> Appearance {
-    cx.try_global::<AppearanceSetting>().map(|s| s.appearance).unwrap_or_default()
+    settings_file::get::<AppearanceSetting>(cx).appearance
 }
 
 /// Maps the system appearance to the theme mode.
@@ -170,10 +160,7 @@ pub fn follow_system(window: &mut Window, cx: &mut App) -> Subscription {
 
 /// Switches to another appearance and remembers it.
 pub fn set_appearance(appearance: Appearance, window: &mut Window, cx: &mut App) {
-    let mut setting = cx.try_global::<AppearanceSetting>().cloned().unwrap_or_default();
-    setting.appearance = appearance;
-    setting.save();
-    cx.set_global(setting);
+    settings_file::update::<AppearanceSetting>(cx, |setting| setting.appearance = appearance);
     apply(window, cx);
 }
 
@@ -245,16 +232,6 @@ mod tests {
         }
         assert_eq!(Appearance::parse("dark\n"), Some(Appearance::Dark));
         assert_eq!(Appearance::parse("lila"), None);
-    }
-
-    #[test]
-    fn the_appearance_choice_survives_a_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("appearance");
-        assert_eq!(AppearanceSetting::load(path.clone()).appearance, Appearance::System);
-        let setting = AppearanceSetting { appearance: Appearance::Dark, path: Some(path.clone()) };
-        setting.save();
-        assert_eq!(AppearanceSetting::load(path).appearance, Appearance::Dark);
     }
 
     #[test]

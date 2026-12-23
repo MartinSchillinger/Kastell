@@ -1,18 +1,19 @@
 //! How wide the window's columns are: the sidebar and the message list can
 //! be dragged wider or narrower at their right edge, a double click puts
-//! them back, and the widths are kept next to the database. The window
+//! them back, and the widths are remembered. The window
 //! itself has a minimum size, so everything still fits when it is small.
 
-use std::path::PathBuf;
+use std::time::Duration;
 
 use gpui_kit::component::InteractiveElementExt as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
 use gpui_kit::{
     App, AppContext, Axis, Context, DragMoveEvent, Global, IntoElement, ParentElement, Pixels, Render, Role, Size,
-    Stateful, Styled, Window, div, prelude::*, px, size,
+    Stateful, Styled, Task, Window, div, prelude::*, px, size,
 };
 
 use crate::i18n::t;
+use crate::settings_file::{self, Section, Setting};
 use crate::theme::RAIL_WIDTH;
 
 /// The smallest the window can be made.
@@ -31,61 +32,41 @@ const LIST_MAX: Pixels = px(640.);
 /// The reader keeps at least this much room; the columns give way first.
 const READER_MIN: Pixels = px(480.);
 
-/// The column widths the user chose, and where they are saved. Tests run
-/// without a file.
+/// The column widths the user chose.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaneWidths {
     pub sidebar: Pixels,
     pub list: Pixels,
-    pub path: Option<PathBuf>,
 }
 
 impl Default for PaneWidths {
     fn default() -> Self {
-        Self { sidebar: SIDEBAR_DEFAULT, list: LIST_DEFAULT, path: None }
+        Self { sidebar: SIDEBAR_DEFAULT, list: LIST_DEFAULT }
     }
 }
 
 impl Global for PaneWidths {}
 
+impl Setting for PaneWidths {
+    const SECTION: &'static str = "columns";
+
+    fn read(section: &Section) -> Self {
+        let width = |key: &str, default, min, max| {
+            section.number(key).map_or(default, |value| clamp(px(value as f32), min, max))
+        };
+        Self {
+            sidebar: width("sidebar", SIDEBAR_DEFAULT, SIDEBAR_MIN, SIDEBAR_MAX),
+            list: width("list", LIST_DEFAULT, LIST_MIN, LIST_MAX),
+        }
+    }
+
+    fn write(&self, section: &mut Section) {
+        section.set("sidebar", f32::from(self.sidebar).round());
+        section.set("list", f32::from(self.list).round());
+    }
+}
+
 impl PaneWidths {
-    /// Reads the saved widths; missing or broken lines keep the defaults.
-    pub fn load(path: PathBuf) -> Self {
-        let mut widths = std::fs::read_to_string(&path).map(|text| Self::parse(&text)).unwrap_or_default();
-        widths.path = Some(path);
-        widths
-    }
-
-    /// The file next to the database that keeps the widths.
-    pub fn default_path() -> PathBuf {
-        kastell_core::store::default_path().with_file_name("pane-widths")
-    }
-
-    pub fn parse(text: &str) -> Self {
-        let mut widths = Self::default();
-        for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else { continue };
-            let Ok(value) = value.trim().parse::<f32>() else { continue };
-            match key.trim() {
-                "sidebar" => widths.sidebar = clamp(px(value), SIDEBAR_MIN, SIDEBAR_MAX),
-                "list" => widths.list = clamp(px(value), LIST_MIN, LIST_MAX),
-                _ => {}
-            }
-        }
-        widths
-    }
-
-    pub fn to_text(&self) -> String {
-        format!("sidebar={}\nlist={}\n", f32::from(self.sidebar).round(), f32::from(self.list).round())
-    }
-
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
-        if let Err(error) = std::fs::write(path, self.to_text()) {
-            tracing::warn!(%error, "could not save the column widths");
-        }
-    }
-
     /// The widths to draw in a window `available` wide (next to the
     /// navigation bar): the list gives way first, then the sidebar, so the
     /// reader keeps its room. The saved widths stay as they are, and come
@@ -103,7 +84,7 @@ fn clamp(value: Pixels, min: Pixels, max: Pixels) -> Pixels {
 }
 
 fn widths(cx: &App) -> PaneWidths {
-    cx.try_global::<PaneWidths>().cloned().unwrap_or_default()
+    settings_file::get(cx)
 }
 
 fn available(window: &Window) -> Pixels {
@@ -125,8 +106,32 @@ fn change(cx: &mut App, f: impl FnOnce(&mut PaneWidths)) {
     let before = widths.clone();
     f(&mut widths);
     if widths != before {
-        widths.save();
         cx.set_global(widths);
+        save_later(cx);
+    }
+}
+
+/// Saves the widths once they stay the same for a moment: a drag changes
+/// them with every movement of the mouse. A new wait ends the one before.
+struct SaveLater(#[expect(dead_code, reason = "dropping it ends the wait")] Task<()>);
+
+impl Global for SaveLater {}
+
+const SAVE_AFTER: Duration = Duration::from_millis(500);
+
+fn save_later(cx: &mut App) {
+    let timer = cx.background_executor().timer(SAVE_AFTER);
+    let task = cx.spawn(async move |cx| {
+        timer.await;
+        cx.update(settings_file::save::<PaneWidths>);
+    });
+    cx.set_global(SaveLater(task));
+}
+
+/// Saves widths that still wait for it, before Kastell quits.
+pub fn save_now(cx: &mut App) {
+    if cx.has_global::<SaveLater>() {
+        settings_file::save::<PaneWidths>(cx);
     }
 }
 
@@ -216,16 +221,18 @@ mod tests {
 
     #[test]
     fn widths_round_trip_and_stay_in_range() {
-        let widths = PaneWidths { sidebar: px(300.), list: px(420.), path: None };
-        assert_eq!(PaneWidths::parse(&widths.to_text()), widths);
-        let wild = PaneWidths::parse("sidebar=5\nlist=99999\nother=1\nbroken");
+        let widths = PaneWidths { sidebar: px(300.), list: px(420.) };
+        let mut section = Section::default();
+        widths.write(&mut section);
+        assert_eq!(PaneWidths::read(&section), widths);
+        let wild = PaneWidths::read(&Section::from_lines("sidebar=5\nlist=99999\nother=1\nbroken"));
         assert_eq!((wild.sidebar, wild.list), (SIDEBAR_MIN, LIST_MAX));
-        assert_eq!(PaneWidths::parse(""), PaneWidths::default());
+        assert_eq!(PaneWidths::read(&Section::from_lines("sidebar=wide")), PaneWidths::default());
     }
 
     #[test]
     fn columns_give_way_to_the_reader() {
-        let widths = PaneWidths { sidebar: px(400.), list: px(600.), path: None };
+        let widths = PaneWidths { sidebar: px(400.), list: px(600.) };
         // Plenty of room: the chosen widths.
         assert_eq!(widths.fitted(px(2000.)), (px(400.), px(600.)));
         // Less room: the list shrinks first, then the sidebar, never below their minimum.

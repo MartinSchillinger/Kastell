@@ -1,8 +1,5 @@
 //! The language Kastell speaks: that of the system, or one the user picked
-//! in the settings. Kept next to the database, like the other settings of
-//! the app.
-
-use std::path::PathBuf;
+//! in the settings.
 
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
@@ -14,7 +11,8 @@ use crate::a11y::Pressable;
 use crate::account_settings::{settings_card, settings_page};
 use crate::i18n::{self, I18n, LANGUAGES, Language, t, t_args};
 use crate::main_window::MainWindow;
-use crate::{toast, tray};
+use crate::settings_file::{self, Section, Setting, SettingsFile};
+use crate::tray;
 
 /// What the user chose.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -52,59 +50,42 @@ impl LanguageChoice {
     }
 }
 
-/// The choice, and where it is saved. Tests run without a file.
+/// The choice as it is saved.
 #[derive(Debug, Clone, Default)]
 pub struct LanguageSettings {
     pub choice: LanguageChoice,
-    pub path: Option<PathBuf>,
 }
 
 impl Global for LanguageSettings {}
 
-impl LanguageSettings {
-    /// Reads the saved choice; without one it is the system's language.
-    pub fn load(path: PathBuf) -> Self {
-        let choice = match std::fs::read_to_string(&path) {
-            Ok(text) => LanguageChoice::parse(&text),
-            Err(error) => {
-                if error.kind() != std::io::ErrorKind::NotFound {
-                    tracing::warn!(%error, "could not read the language setting");
-                }
-                LanguageChoice::System
-            }
-        };
-        Self { choice, path: Some(path) }
+impl Setting for LanguageSettings {
+    const SECTION: &'static str = "language";
+
+    fn read(section: &Section) -> Self {
+        Self { choice: section.text("language").map(LanguageChoice::parse).unwrap_or_default() }
     }
 
-    /// The file next to the database that keeps the choice.
-    pub fn default_path() -> PathBuf {
-        kastell_core::store::default_path().with_file_name("language")
+    fn write(&self, section: &mut Section) {
+        section.set("language", self.choice.as_str());
     }
 }
 
 /// Reads the saved choice and speaks that language from now on.
-pub fn init(path: PathBuf, cx: &mut App) {
-    let settings = LanguageSettings::load(path);
+pub fn init(file: &SettingsFile, cx: &mut App) {
+    let settings = file.load::<LanguageSettings>();
     cx.set_global(settings.choice.translations());
     cx.set_global(settings);
 }
 
 /// The current choice.
 pub fn language_choice(cx: &App) -> LanguageChoice {
-    cx.try_global::<LanguageSettings>().map(|s| s.choice).unwrap_or_default()
+    settings_file::get::<LanguageSettings>(cx).choice
 }
 
 /// Switches all of Kastell to another language at once, and remembers it.
 pub fn set_language(choice: LanguageChoice, cx: &mut App) {
-    let mut settings = cx.try_global::<LanguageSettings>().cloned().unwrap_or_default();
-    settings.choice = choice;
     cx.set_global(choice.translations());
-    if let Some(path) = &settings.path
-        && let Err(error) = std::fs::write(path, choice.as_str())
-    {
-        toast::error(t_args(cx, "settings-not-saved", &[("details", &error.to_string())]), cx);
-    }
-    cx.set_global(settings);
+    settings_file::update::<LanguageSettings>(cx, |settings| settings.choice = choice);
     tray::language_changed(cx);
     cx.refresh_windows();
 }
@@ -199,12 +180,5 @@ mod tests {
         assert_eq!(LanguageChoice::parse(""), LanguageChoice::System);
         assert_eq!(LanguageChoice::parse("tlh"), LanguageChoice::System, "a language only a newer Kastell has");
         assert_eq!(LanguageChoice::default(), LanguageChoice::System);
-    }
-
-    #[test]
-    fn a_missing_or_unreadable_file_means_the_system() {
-        let dir = tempfile::tempdir().unwrap();
-        assert_eq!(LanguageSettings::load(dir.path().join("language")).choice, LanguageChoice::System);
-        assert_eq!(LanguageSettings::load(dir.path().to_path_buf()).choice, LanguageChoice::System);
     }
 }

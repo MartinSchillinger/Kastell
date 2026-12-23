@@ -199,6 +199,7 @@ mod tests {
         ("provider", "GMX"),
         ("done", "500"),
         ("total", "620"),
+        ("file", "settings.damaged.json"),
     ];
 
     #[test]

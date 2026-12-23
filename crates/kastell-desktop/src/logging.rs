@@ -23,39 +23,31 @@ use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use tracing_subscriber::{EnvFilter, Registry, reload};
 
+use crate::settings_file::{self, Section, Setting};
+
 /// Overrides the level from the settings.
 pub const ENV: &str = "KASTELL_LOG";
 
 /// How many daily files are kept.
 const KEEP_FILES: usize = 7;
 
-/// Whether the log is detailed; kept in a file next to the database.
+/// Whether the log is detailed.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct LogSettings {
     pub verbose: bool,
-    path: Option<PathBuf>,
 }
 
 impl Global for LogSettings {}
 
-impl LogSettings {
-    /// Reads the choice; a missing or unreadable file means not verbose.
-    pub fn load(path: PathBuf) -> Self {
-        let verbose = std::fs::read_to_string(&path).is_ok_and(|value| value.trim() == "verbose");
-        Self { verbose, path: Some(path) }
+impl Setting for LogSettings {
+    const SECTION: &'static str = "logging";
+
+    fn read(section: &Section) -> Self {
+        Self { verbose: section.text("level") == Some("verbose") }
     }
 
-    /// The file next to the database that keeps the choice.
-    pub fn default_path() -> PathBuf {
-        kastell_core::store::default_path().with_file_name("logging")
-    }
-
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
-        let value = if self.verbose { "verbose" } else { "normal" };
-        if let Err(error) = std::fs::write(path, value) {
-            tracing::warn!(%error, "could not save the log setting");
-        }
+    fn write(&self, section: &mut Section) {
+        section.set("level", if self.verbose { "verbose" } else { "normal" });
     }
 }
 
@@ -71,10 +63,7 @@ pub fn verbose(cx: &App) -> bool {
 
 /// Turns the detailed log on or off, at once and for later starts.
 pub fn set_verbose(verbose: bool, cx: &mut App) {
-    let mut settings = cx.try_global::<LogSettings>().cloned().unwrap_or_default();
-    settings.verbose = verbose;
-    settings.save();
-    cx.set_global(settings);
+    settings_file::update::<LogSettings>(cx, |settings| settings.verbose = verbose);
     if let Some(handle) = FILTER.get()
         && std::env::var_os(ENV).is_none()
         && let Err(error) = handle.reload(filter(verbose))
@@ -353,15 +342,6 @@ mod tests {
             writeln!(writer, "geheim done").unwrap();
         }
         assert_eq!(String::from_utf8(out).unwrap(), "login password=[hidden] done\n");
-    }
-
-    #[test]
-    fn settings_survive_a_restart() {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("logging");
-        assert!(!LogSettings::load(path.clone()).verbose);
-        LogSettings { verbose: true, path: Some(path.clone()) }.save();
-        assert!(LogSettings::load(path).verbose);
     }
 
     #[test]

@@ -4,11 +4,12 @@
 use kastell_desktop::instance::{self, Claim};
 use kastell_desktop::logging::{self, LogSettings};
 use kastell_desktop::open_files;
+use kastell_desktop::settings_file::SettingsFile;
 use kastell_desktop::state::AppState;
 
 fn main() {
-    let log_settings = LogSettings::load(LogSettings::default_path());
-    let log_guard = logging::init(&logging::default_dir(), log_settings.verbose);
+    let settings = SettingsFile::open(SettingsFile::default_path());
+    let log_guard = logging::init(&logging::default_dir(), settings.load::<LogSettings>().verbose);
     // A second start hands its arguments (a `mailto:` link) to the running
     // Kastell and ends here.
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -35,7 +36,7 @@ fn main() {
             eprintln!("Kastell could not start: {error}");
             // On Windows nobody sees that, so a window says it.
             let app = gpui_kit::application().with_assets(kastell_desktop::assets::KastellAssets);
-            app.run(move |cx| kastell_desktop::startup_error::open(error, cx));
+            app.run(move |cx| kastell_desktop::startup_error::open(error, &settings, cx));
             drop(log_guard);
             std::process::exit(1);
         }
@@ -49,8 +50,7 @@ fn main() {
     }
     open_files::clean_up();
     app.run(move |cx| {
-        cx.set_global(log_settings);
-        kastell_desktop::init(cx, state);
+        kastell_desktop::init(cx, state, &settings);
         kastell_desktop::start_tray(cx);
         if let Some(requests) = requests {
             kastell_desktop::serve_launches(requests, cx);

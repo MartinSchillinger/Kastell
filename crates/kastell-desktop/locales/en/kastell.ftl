@@ -159,6 +159,8 @@ error-partly-done = Only { $done } of { $total } were changed. The rest is as it
 error-folder-recreated = The folder was created again on the server in the meantime. Nothing was changed, and Kastell has loaded it again. Please try again.
 error-message-gone = The message no longer exists.
 settings-not-saved = This setting only lasts until you quit, it could not be saved: { $details }
+settings-damaged = Your settings were damaged, so the defaults apply again. Accounts and messages are not affected. The old file is still in the data folder as { $file }.
+settings-unreadable = Your settings could not be read, so the defaults apply for now. Accounts and messages are not affected. { $details }
 
 list-loading = Loading messages …
 list-older = Load older messages
