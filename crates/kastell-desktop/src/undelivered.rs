@@ -4,6 +4,8 @@
 //! one, as a system notification.
 
 use gpui_kit::{App, SharedString, SystemNotification};
+use kastell_core::Error;
+use kastell_core::account::AccountId;
 use kastell_core::store::{SendProblem, Undelivered};
 
 use crate::i18n::{t, t_args};
@@ -13,24 +15,47 @@ use crate::toast;
 /// Shows what the user has not heard about yet in the main window.
 pub fn show(cx: &mut App) {
     for message in take(cx) {
-        let text = text(&message, cx);
-        match message.problem {
-            SendProblem::Delayed => toast::notice(text, cx),
-            SendProblem::Failed | SendProblem::Unclear => toast::error(text, cx),
-        }
+        show_one(&message, cx);
+    }
+}
+
+fn show_one(message: &Undelivered, cx: &mut App) {
+    let text = text(message, cx);
+    match message.problem {
+        SendProblem::Delayed => toast::notice(text, cx),
+        SendProblem::Failed | SendProblem::Unclear => toast::error(text, cx),
     }
 }
 
 /// Shows it as system notifications, while there is no window.
 pub fn notify(cx: &mut App) {
     for message in take(cx) {
-        let notification = SystemNotification {
-            tag: format!("unsent:{}", message.subject).into(),
-            title: t(cx, "unsent-title"),
-            body: text(&message, cx),
-            actions: Vec::new(),
-        };
-        crate::notifications::show(notification, cx);
+        notify_one(&message, cx);
+    }
+}
+
+fn notify_one(message: &Undelivered, cx: &mut App) {
+    let notification = SystemNotification {
+        tag: format!("unsent:{}", message.subject).into(),
+        title: t(cx, "unsent-title"),
+        body: text(message, cx),
+        actions: Vec::new(),
+    };
+    crate::notifications::show(notification, cx);
+}
+
+/// Sending failed after the window with the compose pane was closed. The
+/// core keeps a note of that, except when the pane was still there as it
+/// failed and went before it could show the error.
+pub fn failed_without_pane(account: AccountId, subject: &str, error: &Error, cx: &mut App) {
+    let mut messages = take(cx);
+    if !messages.iter().any(|message| message.account == account && message.subject == subject) {
+        let details = toast::error_text(error, cx).to_string();
+        messages.push(Undelivered { account, subject: subject.to_owned(), problem: SendProblem::Failed, details });
+    }
+    let has_window = !cx.windows().is_empty();
+    for message in &messages {
+        if has_window { show_one(message, cx) } else { notify_one(message, cx) }
     }
 }
 

@@ -373,3 +373,38 @@ fn a_failed_send_brings_the_message_back(cx: &mut TestAppContext) {
         assert!(view.error().is_some());
     });
 }
+
+/// Kastell runs on in the tray while a message is being sent. If that
+/// fails, no pane is left to say so: a notification does, and the draft is
+/// offered again once the window is back.
+#[gpui_kit::test]
+fn a_send_that_fails_without_a_window_is_announced(cx: &mut TestAppContext) {
+    let (state, window, main) = write_offline(cx, "Angebot");
+    cx.update(|cx| {
+        cx.set_app_identity(kastell_desktop::IDENTIFIER, "Kastell");
+        cx.set_quit_mode(gpui_kit::QuitMode::Explicit);
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("compose-to", cx);
+        window.input("ada@example.org", cx);
+        let view = main.read(cx).compose_view().unwrap().clone();
+        view.update(cx, |view, cx| view.send(cx));
+        main.update(cx, |main, cx| main.leave_compose(cx));
+        window.remove_window();
+        // What the tray does when the last window closes.
+        kastell_desktop::background::start(cx);
+    })
+    .unwrap();
+    drop(main);
+    // The window lets go of the pane when an update ends, before anything else.
+    cx.update(|_| {});
+    let told = |cx: &mut TestAppContext| {
+        cx.shown_system_notifications()
+            .iter()
+            .any(|n| n.title == "Nachricht nicht gesendet" && n.body.contains("Angebot"))
+    };
+    assert!(wait_for(cx, std::time::Duration::from_secs(10), told), "nobody says that it was not sent");
+    let kept = state.core.kept_drafts().unwrap();
+    assert_eq!(kept.iter().map(|kept| kept.draft.subject.as_str()).collect::<Vec<_>>(), ["Angebot"]);
+    assert!(state.core.take_undelivered().unwrap().is_empty(), "it is said once");
+}

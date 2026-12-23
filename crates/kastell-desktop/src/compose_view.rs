@@ -31,7 +31,7 @@ use crate::format;
 use crate::i18n::{I18n, t, t_args};
 use crate::rich_text::{RichTextEditor, RichTextEvent};
 use crate::state::{AppState, CoreTask};
-use crate::toast;
+use crate::{toast, undelivered};
 
 /// Seconds a sent message is held back, during which it can be undone.
 pub const UNDO_SECS: u32 = 10;
@@ -679,9 +679,18 @@ impl ComposeView {
         self.autosave = None;
         let (account, key, revision) = (self.account.clone(), self.key.clone(), self.revision);
         let sending = draft.clone();
-        cx.core_task(
-            move |core| async move { core.send_draft(&account, &key, revision, &sending, UNDO_SECS).await },
-            move |this, result, cx| {
+        let state = cx.global::<AppState>().clone();
+        let core = state.core.clone();
+        let (id, subject) = (account.id, sending.subject.clone());
+        let result = state.run(async move { core.send_draft(&account, &key, revision, &sending, UNDO_SECS).await });
+        cx.spawn(async move |this, cx| {
+            let result = result.await;
+            if let (None, Err(error)) = (this.upgrade(), &result) {
+                tracing::warn!(%error, ?error, "sending failed without a window");
+                cx.update(|cx| undelivered::failed_without_pane(id, &subject, error, cx));
+                return;
+            }
+            this.update(cx, |this, cx| {
                 match result {
                     Ok(sent) => {
                         this.status = Status::Done;
@@ -709,8 +718,10 @@ impl ComposeView {
                     }
                 }
                 cx.notify();
-            },
-        );
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
