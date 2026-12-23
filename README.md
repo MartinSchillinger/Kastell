@@ -247,6 +247,8 @@ notarized by Apple. That has two effects:
 Kastell updates itself only once it is in *Applications* or another folder.
 Started from the disk image, it links to the download page instead.
 
+### Updates
+
 Kastell looks for a new version 10 seconds after start and then every six
 hours. It reads `latest.json` from the `updates` release. A bar at the top
 offers the new version; Kastell downloads it, checks its signature against
