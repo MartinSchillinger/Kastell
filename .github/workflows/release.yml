@@ -135,13 +135,32 @@ jobs:
           cargo packager -p kastell-desktop --release --target ${{ matrix.target }} \
             --formats ${{ matrix.formats }} --out-dir ../../packages
       # The only part of the installer that cargo-packager downloads without
-      # checking it.
+      # checking it. (The script for the macOS disk image comes from a fixed
+      # commit.)
       - name: Check the installer plugin
         if: runner.os == 'Windows'
         shell: bash
         run: |
           plugin="$(cygpath "$LOCALAPPDATA")/.cargo-packager/NSIS/Plugins/x86-unicode/ApplicationID.dll"
           echo "f6851dcbf0a39edecd8a46564bc455e5273736c3dbcb02b954c201c79ccdf117 *$plugin" | sha256sum --check
+      # A bundle without a valid signature counts as damaged once it was
+      # downloaded. Starting it needs a Mac of the same kind.
+      - name: Check the app bundle
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          mkdir update
+          tar -xzf packages/Kastell.app.tar.gz -C update
+          for app in packages/Kastell.app update/Kastell.app; do
+            codesign --verify --deep --strict --verbose=2 "$app"
+          done
+          hdiutil verify packages/*.dmg
+          if [ "${TARGET%%-*}" = aarch64 ]; then
+            update/Kastell.app/Contents/MacOS/kastell &
+            sleep 15
+            kill $!
+          fi
       - name: Collect files
         shell: bash
         run: scripts/collect-release-files.sh packages dist ${{ matrix.platform }} ${{ matrix.target }}
