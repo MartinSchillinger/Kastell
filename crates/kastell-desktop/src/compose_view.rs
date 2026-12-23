@@ -159,7 +159,7 @@ impl ComposeView {
         let cc = cx.new(|cx| InputState::new(window, cx));
         let bcc = cx.new(|cx| InputState::new(window, cx));
         let subject = cx.new(|cx| InputState::new(window, cx));
-        let body = cx.new(|cx| RichTextEditor::new("compose-body-text", t(cx, "compose-body"), window, cx));
+        let body = cx.new(|cx| RichTextEditor::new("compose-body-text", "compose-body", window, cx));
         let mut subscriptions: Vec<Subscription> = [(&to, Field::To), (&cc, Field::Cc), (&bcc, Field::Bcc)]
             .into_iter()
             .map(|(input, field)| {

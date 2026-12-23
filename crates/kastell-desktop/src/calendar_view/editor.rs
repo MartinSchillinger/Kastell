@@ -41,14 +41,10 @@ impl CalendarView {
         let end_time = input(time(draft.end), window, cx);
         let location = input(draft.location.clone(), window, cx);
         let original_description = (draft.description.clone(), draft.description_html.clone());
-        let plain_hint = self.plain_description_hint(account, cx);
+        let plain_hint = self.plain_description_hint(account);
         let description = cx.new(|cx| {
-            let mut editor = crate::rich_text::RichTextEditor::new(
-                "calendar-description",
-                t(cx, "calendar-description"),
-                window,
-                cx,
-            );
+            let mut editor =
+                crate::rich_text::RichTextEditor::new("calendar-description", "calendar-description", window, cx);
             editor.set_plain_only(plain_hint, cx);
             match &original_description {
                 (_, Some(html)) => editor.set_html(html, cx),
@@ -164,7 +160,7 @@ impl CalendarView {
     pub fn choose_calendar(&mut self, account: AccountId, owner: String, id: String, cx: &mut Context<Self>) {
         let writable =
             self.writable_calendars(None).iter().any(|(a, c)| *a == account && c.owner == owner && c.id == id);
-        let hint = self.plain_description_hint(account, cx);
+        let hint = self.plain_description_hint(account);
         if let Some(editor) = &mut self.editor
             && writable
         {
@@ -175,10 +171,10 @@ impl CalendarView {
     }
 
     /// Why an account's event descriptions can only be plain text, if they
-    /// can: CalDAV keeps no formatting.
-    fn plain_description_hint(&self, account: AccountId, cx: &App) -> Option<SharedString> {
+    /// can, as a translation key: CalDAV keeps no formatting.
+    fn plain_description_hint(&self, account: AccountId) -> Option<&'static str> {
         let source = self.sources.iter().find(|s| s.account.id == account)?;
-        (!source.account.html_event_descriptions()).then(|| t(cx, "rich-plain-caldav"))
+        (!source.account.html_event_descriptions()).then_some("rich-plain-caldav")
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {

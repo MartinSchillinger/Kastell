@@ -94,6 +94,8 @@ pub enum SettingsPage {
     Appearance,
     /// The color themes for light and dark mode.
     Themes,
+    /// The language of Kastell itself.
+    Language,
     /// What closing the window does, and a test notification.
     Window,
     /// The version, and a button to look for updates.
@@ -971,6 +973,7 @@ impl MainWindow {
         match self.settings_page {
             Some(SettingsPage::Appearance) => return Self::render_appearance_page(cx),
             Some(SettingsPage::About) => return self.render_about_page(cx),
+            Some(SettingsPage::Language) => return crate::language_settings::render_page(cx),
             Some(SettingsPage::Window) => return crate::closing::render_page(cx),
             Some(SettingsPage::Themes) => {
                 if let Some(view) = &self.themes {

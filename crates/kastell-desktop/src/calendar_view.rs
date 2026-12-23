@@ -31,7 +31,7 @@ use crate::a11y::Pressable;
 pub use crate::calendar_period::{CalendarMode, week_start};
 use crate::calendar_period::{lay_out_side_by_side, month_weeks, week_number};
 use crate::calendar_settings::{calendar_settings, update_calendar_settings};
-use crate::i18n::{I18n, t, t_args};
+use crate::i18n::{self, I18n, t, t_args};
 use crate::state::AppState;
 use crate::toast;
 
@@ -1079,8 +1079,8 @@ impl CalendarView {
 impl Render for CalendarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         if self.jump.is_none() {
-            let placeholder = t(cx, "calendar-jump-placeholder");
-            let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+            let input =
+                cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "calendar-jump-placeholder", window, cx));
             let subscription = cx.subscribe(&input, |this, input, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::PressEnter { .. }) {
                     let text = input.read(cx).value().to_string();

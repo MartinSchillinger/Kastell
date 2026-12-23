@@ -24,7 +24,7 @@ use kastell_core::model::{
 
 use crate::a11y::Pressable;
 use crate::calendar_view::{owned_key, split_key};
-use crate::i18n::{t, t_args};
+use crate::i18n::{self, t, t_args};
 use crate::main_window::avatar;
 use crate::state::{AppState, CoreTask};
 use crate::theme;
@@ -143,8 +143,8 @@ impl ContactsView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let contacts = cx.global::<AppState>().core.cached_contacts(account.id).unwrap_or_default();
         let books = cx.global::<AppState>().core.cached_address_books(account.id).unwrap_or_default();
-        let placeholder = t(cx, "contacts-search-placeholder");
-        let filter = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let filter =
+            cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "contacts-search-placeholder", window, cx));
         let subscription = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {
             if matches!(event, InputEvent::Change) {
                 cx.notify();
@@ -667,8 +667,8 @@ impl ContactsView {
     }
 
     fn open_sharing(&mut self, book: String, window: &mut Window, cx: &mut Context<Self>) {
-        let placeholder = t(cx, "calendar-share-placeholder");
-        let input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let input =
+            cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "calendar-share-placeholder", window, cx));
         self.sharing = Some(Sharing { book, input, names: HashMap::new() });
         self.load_share_names(cx);
     }

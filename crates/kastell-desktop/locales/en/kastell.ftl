@@ -645,6 +645,12 @@ notify-actions-card = Buttons on notifications
 notify-actions-hint = Up to { $count } actions you can use right on the notification for a new message. They only affect that one message.
 notify-actions-not-here = The notifications of your desktop show no buttons. Your choice applies once they do.
 
+language-title = Language
+language-card = Language of Kastell
+language-hint = Applies at once and to all accounts. Your messages and the names of your own folders stay as they are.
+language-system = System ({ $name })
+language-system-hint = Like your operating system. If Kastell is not available in its language yet, it appears in English.
+
 window-settings-title = Window and notifications
 close-title = Close Kastell?
 close-text = In the notification area Kastell keeps running and announces new mail. Quit closes Kastell completely.

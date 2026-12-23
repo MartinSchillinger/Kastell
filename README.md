@@ -54,6 +54,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   Kastell itself, so every server shows them the same way. Events move
   between calendars, also to a calendar of another account (they are
   created there and deleted where they were; participants stay behind).
+- German and English: Kastell follows the language of the system, and speaks
+  English where that one is not translated yet. Settings › Language picks
+  another one at any time, without a restart.
 - Vacation reply and simple filters ("mail from … goes to folder …, mark as
   read, star"), kept on the server (JMAP VacationResponse and Sieve), so they
   work while Kastell is closed.

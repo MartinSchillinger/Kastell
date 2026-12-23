@@ -645,6 +645,12 @@ notify-actions-card = Knöpfe in Benachrichtigungen
 notify-actions-hint = Bis zu { $count } Aktionen, die du direkt in der Benachrichtigung über eine neue Mail ausführen kannst. Sie gelten nur für diese eine Nachricht.
 notify-actions-not-here = Die Benachrichtigungen deiner Arbeitsumgebung zeigen keine Knöpfe. Die Auswahl gilt, sobald sie es können.
 
+language-title = Sprache
+language-card = Sprache von Kastell
+language-hint = Gilt sofort und für alle Konten. Deine Nachrichten und die Namen eigener Ordner bleiben, wie sie sind.
+language-system = System ({ $name })
+language-system-hint = Wie dein Betriebssystem. Gibt es Kastell in dessen Sprache noch nicht, erscheint es auf Englisch.
+
 window-settings-title = Fenster und Benachrichtigungen
 close-title = Kastell schließen?
 close-text = Im Infobereich läuft Kastell weiter und meldet neue Mails. Beenden schließt Kastell ganz.

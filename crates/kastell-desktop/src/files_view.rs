@@ -19,7 +19,7 @@ use kastell_core::account::{Account, AccountId};
 use kastell_core::model::{FileKind, FileNode, OnExists, file_path, sort_files};
 
 use crate::a11y::Pressable;
-use crate::i18n::{I18n, t, t_args};
+use crate::i18n::{self, I18n, t, t_args};
 use crate::incoming;
 use crate::mail_view::{DragPreview, safe_file_name};
 use crate::open_files;
@@ -69,8 +69,8 @@ pub struct FilesView {
 impl FilesView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let files = cx.global::<AppState>().core.cached_files(account.id).unwrap_or_default();
-        let placeholder = t(cx, "files-search-placeholder");
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let search =
+            cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "files-search-placeholder", window, cx));
         let subscription = cx.subscribe(&search, |this: &mut Self, input, event: &InputEvent, cx| match event {
             InputEvent::PressEnter { .. } => {
                 let text = input.read(cx).value().to_string();
