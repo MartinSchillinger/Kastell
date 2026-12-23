@@ -118,9 +118,11 @@ pub struct Kastell {
     /// so that quitting can wait for them.
     saving_drafts: Counter,
     sending: Counter,
+    /// Kastell is about to quit, and its windows with it.
+    quitting: std::sync::atomic::AtomicBool,
     /// Messages were added to the outbox, or are due earlier.
     outbox_changed: tokio::sync::Notify,
-    /// The held messages being sent right now, by submission id.
+    /// The messages in the outbox being sent right now, by their ids there.
     delivering: Mutex<std::collections::HashSet<String>>,
 }
 
@@ -232,6 +234,7 @@ impl Kastell {
             drafts: Mutex::new(Default::default()),
             saving_drafts: Counter::default(),
             sending: Counter::default(),
+            quitting: Default::default(),
             outbox_changed: tokio::sync::Notify::new(),
             delivering: Mutex::new(Default::default()),
         }

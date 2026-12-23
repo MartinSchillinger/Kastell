@@ -352,6 +352,69 @@ fn autosave_without_a_connection_stays_on_this_device(cx: &mut TestAppContext) {
     cx.update(|cx| assert!(main.read(cx).compose_view().is_none()));
 }
 
+/// Keeps the core from beginning any work until the result is dropped.
+fn hold_core(state: &AppState) -> Vec<std::sync::mpsc::Sender<()>> {
+    let runtime = state.runtime();
+    let (started, all_started) = std::sync::mpsc::channel();
+    let workers = runtime.metrics().num_workers();
+    let held = (0..workers)
+        .map(|_| {
+            let (release, released) = std::sync::mpsc::channel::<()>();
+            let started = started.clone();
+            runtime.spawn(async move {
+                started.send(()).unwrap();
+                released.recv().ok();
+            });
+            release
+        })
+        .collect();
+    (0..workers).for_each(|_| all_started.recv().unwrap());
+    held
+}
+
+fn closes(window: WindowHandle<Root>, cx: &mut TestAppContext) -> bool {
+    gpui_kit::VisualTestContext::from_window(window.into(), cx).simulate_close()
+}
+
+/// Closing the window right after "Send" does not end Kastell before the
+/// message is sent. Here it cannot be: the user hears of it at the next
+/// start, because the pane goes with Kastell.
+#[gpui_kit::test]
+fn closing_right_after_send_waits_for_the_message(cx: &mut TestAppContext) {
+    let (state, window, main) = write_offline(cx, "Angebot");
+    let held = hold_core(&state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("compose-to", cx);
+        window.input("ada@example.org", cx);
+        window.click("compose-send", cx);
+        assert_eq!(*main.read(cx).compose_view().unwrap().read(cx).status(), compose_view::Status::Sending);
+    })
+    .unwrap();
+    assert!(!closes(window, cx), "Kastell still has something to do");
+    cx.run_until_parked();
+    drop(held);
+    wait_until(cx, |_| !state.core.outbox_busy());
+    let unsent = state.core.take_undelivered().unwrap();
+    assert_eq!(unsent.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["Angebot"]);
+}
+
+/// The same for "Discard", or the draft is back at the next start.
+#[gpui_kit::test]
+fn closing_right_after_discard_waits_for_it(cx: &mut TestAppContext) {
+    let (state, window, main) = write_offline(cx, "Angebot");
+    let held = hold_core(&state);
+    cx.update(|cx| {
+        let view = main.read(cx).compose_view().unwrap().clone();
+        view.update(cx, |view, cx| view.keep(cx)).unwrap();
+        view.update(cx, |view, cx| view.discard(cx));
+    });
+    assert!(!closes(window, cx), "Kastell still has something to do");
+    drop(held);
+    wait_until(cx, |_| !state.core.drafts_busy());
+    assert!(state.core.kept_drafts().unwrap().is_empty());
+    assert!(closes(window, cx));
+}
+
 /// A message that cannot be sent stays in the pane, which comes back if the
 /// user went elsewhere meanwhile.
 #[gpui_kit::test]
