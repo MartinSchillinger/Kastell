@@ -57,7 +57,7 @@ fn in_book(contact: &Contact, book: &str) -> bool {
 /// The access token of a Microsoft account, refreshed shortly before it
 /// runs out, one refresh at a time.
 struct AccountTokens {
-    http: reqwest::Client,
+    http: HttpClient,
     secrets: Arc<dyn SecretStore>,
     owner: AccountId,
     auth: AuthMethod,

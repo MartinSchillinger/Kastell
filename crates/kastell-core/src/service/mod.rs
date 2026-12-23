@@ -16,6 +16,7 @@ use crate::crypto::openpgp::Certificate;
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Envelope, Opened, Protection};
 use crate::crypto::smime::SmimeCertificate;
 use crate::discovery::Discovery;
+use crate::http::HttpClient;
 use crate::jmap::{AppPassword, Credentials, JmapClient, NewAppPassword, Quota, StorageEncryption, capability};
 use crate::model::{
     Address, AddressBook, Calendar, CalendarChange, Contact, ContactDraft, Email, Event, EventDraft, Filters, Identity,
@@ -82,7 +83,7 @@ const OAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 
 /// The Kastell core service: one per app instance.
 pub struct Kastell {
-    http: reqwest::Client,
+    http: HttpClient,
     store: Mutex<Store>,
     /// A read-only connection to the same file, so that the mail list and
     /// search stay quick while a large sync holds `store`.
@@ -201,11 +202,11 @@ pub use drafts::KeptDraft;
 use sources::{calendar_source, contact_source, filter_source};
 
 impl Kastell {
-    pub fn new(http: reqwest::Client, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
+    pub fn new(http: impl Into<HttpClient>, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
         // Without a second connection, reads share the writer.
         let reader = store.reader().ok().flatten().map(Mutex::new);
         Self {
-            http,
+            http: http.into(),
             store: Mutex::new(store),
             reader,
             secrets,
@@ -232,7 +233,7 @@ impl Kastell {
         self
     }
 
-    pub fn http(&self) -> &reqwest::Client {
+    pub fn http(&self) -> &HttpClient {
         &self.http
     }
 

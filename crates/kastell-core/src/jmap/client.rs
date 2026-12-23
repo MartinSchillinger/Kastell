@@ -7,6 +7,7 @@ use url::Url;
 use std::collections::BTreeMap;
 
 use super::{Email, EmailPage, Mailbox, Session, Thread, capability, mailbox::sort_for_display};
+use crate::http::HttpClient;
 use crate::{Error, Result};
 
 /// Email properties fetched for list entries.
@@ -124,7 +125,7 @@ pub struct EmailChanges {
 /// An authenticated connection to one JMAP server.
 #[derive(Debug, Clone)]
 pub struct JmapClient {
-    http: reqwest::Client,
+    http: HttpClient,
     credentials: Credentials,
     session: Session,
     api_url: Url,
@@ -138,7 +139,8 @@ pub struct JmapClient {
 
 impl JmapClient {
     /// Fetches the session resource and checks that the credentials work.
-    pub async fn connect(http: reqwest::Client, session_url: &Url, credentials: Credentials) -> Result<Self> {
+    pub async fn connect(http: impl Into<HttpClient>, session_url: &Url, credentials: Credentials) -> Result<Self> {
+        let http = http.into();
         let session = fetch_session(&http, session_url, Some(&credentials)).await?;
         if !session.is_authenticated() {
             return Err(Error::Unauthorized);
@@ -157,7 +159,7 @@ impl JmapClient {
         &self.session
     }
 
-    pub(super) fn http(&self) -> &reqwest::Client {
+    pub(super) fn http(&self) -> &HttpClient {
         &self.http
     }
 
