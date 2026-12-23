@@ -807,7 +807,7 @@ mod tests {
         let kastell = Kastell::new(reqwest::Client::new(), store, Arc::new(MemoryStore::default()));
         let reason = |result: Result<()>| match result {
             Err(Error::NotAllowed(reason)) => reason,
-            other => panic!("{other:?}"),
+            _ => panic!("not refused by Kastell itself"),
         };
         assert_eq!(reason(kastell.delete_app_password(&account, "p1").await), NotAllowed::OwnAppPassword);
         assert_eq!(reason(kastell.delete_mailbox(&account, "in").await.map(drop)), NotAllowed::SystemFolder);

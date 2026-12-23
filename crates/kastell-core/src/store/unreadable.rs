@@ -258,7 +258,7 @@ mod tests {
     /// `x'ff'` is not even text.
     fn break_row(store: &Store, table: &str, id: &str, value: &str) {
         let changed = store.conn.execute(&format!("UPDATE {table} SET data = {value} WHERE id = ?1"), [id]).unwrap();
-        assert_eq!(changed, 1, "{table} {id}");
+        assert_eq!(changed, 1, "{table}");
     }
 
     #[test]
