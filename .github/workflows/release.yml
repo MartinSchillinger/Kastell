@@ -103,6 +103,14 @@ jobs:
       - name: Prepare AppImage tools
         if: runner.os == 'Linux'
         run: scripts/fetch-appimage-tools.sh
+      # cargo-packager signs kastell first, and codesign refuses that while the
+      # program next to it has no signature. The linker signs only for Apple
+      # silicon.
+      - name: Sign kastell-mcp
+        if: runner.os == 'macOS'
+        env:
+          TARGET: ${{ matrix.target }}
+        run: codesign --force --sign - "target/$TARGET/release/kastell-mcp"
       - name: Build installers
         shell: bash
         env:
