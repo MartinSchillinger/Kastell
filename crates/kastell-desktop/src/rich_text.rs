@@ -150,7 +150,8 @@ const HISTORY: usize = 200;
 
 pub struct RichTextEditor {
     id: SharedString,
-    label: SharedString,
+    /// The translation key of what the field is called.
+    label: &'static str,
     focus_handle: FocusHandle,
     doc: Document,
     /// Where the selection started; the caret is at `head`.
@@ -176,8 +177,8 @@ pub struct RichTextEditor {
     reveal: bool,
     link: Option<LinkBar>,
     disabled: bool,
-    /// Only plain text is kept, and why (see [`RichTextEditor::set_plain_only`]).
-    plain_only: Option<SharedString>,
+    /// Only plain text is kept, and the translation key of why (see [`RichTextEditor::set_plain_only`]).
+    plain_only: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -197,8 +198,8 @@ impl Focusable for RichTextEditor {
 
 impl RichTextEditor {
     /// An empty editor. `id` names its text area for tests and assistive
-    /// technology, `label` is what it is called.
-    pub fn new(id: impl Into<SharedString>, label: SharedString, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// technology, `label` is the translation key of what it is called.
+    pub fn new(id: impl Into<SharedString>, label: &'static str, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             id: id.into(),
             label,
@@ -281,9 +282,9 @@ impl RichTextEditor {
     }
 
     /// Allows plain text only, where the field's account cannot keep
-    /// formatting: the toolbar is greyed out and shows `hint`, formatting
-    /// already in the text is dropped. `None` allows formatting again.
-    pub fn set_plain_only(&mut self, hint: Option<SharedString>, cx: &mut Context<Self>) {
+    /// formatting: the toolbar is greyed out and shows the translation of
+    /// `hint`, formatting already in the text is dropped. `None` allows formatting again.
+    pub fn set_plain_only(&mut self, hint: Option<&'static str>, cx: &mut Context<Self>) {
         if hint.is_some() && !self.is_plain() {
             // Undo would bring the formatting back.
             self.undo.clear();
@@ -1129,7 +1130,7 @@ impl RichTextEditor {
                         window.focus(&this.focus_handle, cx);
                     })),
             );
-        if let Some(hint) = &self.plain_only {
+        if let Some(hint) = self.plain_only.map(|key| t(cx, key)) {
             bar = bar.child(
                 div()
                     .id(id("plain-hint"))
@@ -1198,7 +1199,7 @@ impl Render for RichTextEditor {
                 .id(ElementId::Name(self.id.clone()))
                 .test_support()
                 .role(Role::MultilineTextInput)
-                .aria_label(self.label.clone())
+                .aria_label(t(cx, self.label))
                 .track_focus(&self.focus_handle)
                 .key_context(CONTEXT)
                 .flex_1()
@@ -1341,7 +1342,7 @@ mod tests {
         let mut app = gpui_kit::TestAppContext::single();
         let window = app.add_empty_window();
         window.update(|window, cx| {
-            let editor = cx.new(|cx| RichTextEditor::new("t", "t".into(), window, cx));
+            let editor = cx.new(|cx| RichTextEditor::new("t", "t", window, cx));
             editor.update(cx, |editor, cx| {
                 editor.set_text("Hallo  schöne, Welt", cx);
                 assert_eq!(editor.word_right(Pos::new(0, 0)), Pos::new(0, 5));

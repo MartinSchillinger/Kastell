@@ -18,7 +18,7 @@ use kastell_core::jmap::AppPassword;
 use kastell_core::totp::Secret;
 
 use crate::account_settings::settings_card;
-use crate::i18n::{t, t_args};
+use crate::i18n::{self, t, t_args};
 use crate::state::{AppState, CoreTask};
 use crate::toast;
 
@@ -77,7 +77,8 @@ impl SecurityView {
         let password = masked(window, cx);
         let replacement = masked(window, cx);
         let code = cx.new(|cx| InputState::new(window, cx).placeholder("123456"));
-        let description = cx.new(|cx| InputState::new(window, cx).placeholder(t(cx, "security-app-description-hint")));
+        let description =
+            cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "security-app-description-hint", window, cx));
         let mut this = Self {
             account,
             two_factor: TwoFactor::Loading,

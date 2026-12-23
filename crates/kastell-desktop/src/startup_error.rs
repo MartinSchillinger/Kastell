@@ -11,8 +11,8 @@ use gpui_kit::{
 };
 use kastell_core::Error;
 
-use crate::i18n::{I18n, t};
-use crate::{APP_ID, theme, themes, toast, update};
+use crate::i18n::t;
+use crate::{APP_ID, language_settings, theme, themes, toast, update};
 
 pub struct StartupError {
     text: SharedString,
@@ -79,7 +79,7 @@ pub fn open(error: Error, cx: &mut App) {
         themes::ThemeLibrary::default_dir(),
         themes::ThemeLibrary::default_choice_path(),
     ));
-    cx.set_global(I18n::from_system());
+    language_settings::init(language_settings::LanguageSettings::default_path(), cx);
     cx.set_quit_mode(QuitMode::LastWindowClosed);
     cx.activate(true);
     let bounds = Bounds::centered(None, size(px(520.), px(260.)), cx);

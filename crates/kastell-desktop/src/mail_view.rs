@@ -26,7 +26,7 @@ use kastell_core::store::ListingEntry;
 use crate::a11y::Pressable;
 use crate::compose_view::ComposeMode;
 use crate::format;
-use crate::i18n::{I18n, t, t_args};
+use crate::i18n::{self, I18n, t, t_args};
 use crate::list_settings::{Density, QuickAction, list_settings, update_list_settings};
 use crate::loading;
 use crate::main_window::avatar;
@@ -482,8 +482,7 @@ impl MailView {
         let pinned = core.cached_pinned(account.id, &mailbox_id, settings.options.grouped).unwrap_or_default();
         let mailboxes = core.cached_mailboxes(account.id).unwrap_or_default();
         let contacts = core.cached_contacts(account.id).unwrap_or_default();
-        let placeholder = t(cx, "search-placeholder");
-        let search = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let search = cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "search-placeholder", window, cx));
         let subscription = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = event {
                 this.run_search(cx);

@@ -25,7 +25,7 @@ fn open(cx: &mut TestAppContext) -> (gpui_kit::WindowHandle<Root>, Entity<RichTe
     });
     let mut editor = None;
     let window = cx.open_window(size(px(600.), px(400.)), |window: &mut Window, cx: &mut Context<Root>| {
-        let view = cx.new(|cx| RichTextEditor::new("rt", "Text".into(), window, cx));
+        let view = cx.new(|cx| RichTextEditor::new("rt", "Text", window, cx));
         editor = Some(view.clone());
         let host = cx.new(|_| Host(view));
         Root::new(host, window, cx)
@@ -104,7 +104,7 @@ fn plain_only_fields_take_no_formatting(cx: &mut TestAppContext) {
     let (window, editor) = open(cx);
     cx.update(|cx| {
         editor.update(cx, |editor, cx| editor.set_html("<div><b>Hallo</b></div><blockquote>zitiert</blockquote>", cx));
-        editor.update(cx, |editor, cx| editor.set_plain_only(Some("Nur Text".into()), cx));
+        editor.update(cx, |editor, cx| editor.set_plain_only(Some("Nur Text"), cx));
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);

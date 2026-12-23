@@ -636,7 +636,7 @@ impl AccountSettingsView {
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
             reply_to: cx.new(|cx| InputState::new(window, cx).default_value(reply_to)),
             signature: cx.new(|cx| {
-                let mut editor = RichTextEditor::new(index, t(cx, "settings-signature"), window, cx);
+                let mut editor = RichTextEditor::new(index, "settings-signature", window, cx);
                 match &html {
                     Some(html) => editor.set_html(html, cx),
                     None => editor.set_text(&text, cx),

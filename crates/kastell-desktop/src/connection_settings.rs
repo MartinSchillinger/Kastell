@@ -25,7 +25,7 @@ use kastell_core::service::ConnectionChange;
 use url::Url;
 
 use crate::account_settings::settings_card;
-use crate::i18n::{t, t_args};
+use crate::i18n::{self, t, t_args};
 use crate::security_settings::AccountChanged;
 use crate::state::AppState;
 use crate::toast;
@@ -142,6 +142,12 @@ impl ConnectionView {
             cx.new(|cx| InputState::new(window, cx).default_value(value))
         };
         let url = |url: &Option<Url>| url.as_ref().map(Url::to_string).unwrap_or_default();
+        let unchanged = |window: &mut Window, cx: &mut Context<Self>| {
+            cx.new(|cx| {
+                let input = InputState::new(window, cx).masked(true);
+                i18n::placeholder(input, "connection-password-unchanged", window, cx)
+            })
+        };
         let imap_host = imap.as_ref().map(|e| e.host.clone()).unwrap_or_default();
         let dav = account.dav_servers().cloned().unwrap_or_default();
         Self {
@@ -153,12 +159,10 @@ impl ConnectionView {
             imap: ServerInputs::new(imap.as_ref(), "imap.example.org", window, cx),
             smtp: ServerInputs::new(smtp.as_ref(), "smtp.example.org", window, cx),
             username: input(username, window, cx),
-            password: cx
-                .new(|cx| InputState::new(window, cx).masked(true).placeholder(t(cx, "connection-password-unchanged"))),
+            password: unchanged(window, cx),
             smtp_own_sign_in: account.extra.smtp_username.is_some(),
             smtp_username: input(account.extra.smtp_username.clone().unwrap_or_default(), window, cx),
-            smtp_password: cx
-                .new(|cx| InputState::new(window, cx).masked(true).placeholder(t(cx, "connection-password-unchanged"))),
+            smtp_password: unchanged(window, cx),
             sieve: ServerInputs::new(account.extra.sieve.as_ref(), &imap_host, window, cx),
             caldav: input(url(&account.extra.caldav), window, cx),
             carddav: input(url(&account.extra.carddav), window, cx),

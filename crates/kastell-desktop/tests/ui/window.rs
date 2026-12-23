@@ -758,7 +758,13 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| window.press("escape", cx)).unwrap();
     assert!(cx.update(|cx| main.read(cx).files_view().unwrap().read(cx).dialog().is_none()), "Escape closes it");
 
-    for page in [SettingsPage::Appearance, SettingsPage::Themes, SettingsPage::Window, SettingsPage::About] {
+    for page in [
+        SettingsPage::Appearance,
+        SettingsPage::Themes,
+        SettingsPage::Language,
+        SettingsPage::Window,
+        SettingsPage::About,
+    ] {
         cx.update_window(window.into(), |_, window, cx| {
             main.update(cx, |main, cx| main.show_settings(page, window, cx));
         })
@@ -974,6 +980,115 @@ fn close_behavior_is_chosen_in_the_settings(cx: &mut TestAppContext) {
     assert!(cx.shown_system_notifications().iter().any(|n| n.tag.as_ref() == kastell_desktop::notifications::TEST_TAG));
     let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
     assert!(visual.simulate_close(), "no tray: closing quits as before");
+}
+
+/// The settings change the language at once and remember it. The system's
+/// language is the default.
+#[gpui_kit::test]
+fn the_language_is_chosen_in_the_settings(cx: &mut TestAppContext) {
+    use kastell_desktop::language_settings::{self, LanguageChoice, LanguageSettings};
+    use kastell_desktop::main_window::SettingsPage;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("language");
+    let (window, main) = open_main_window(cx);
+    cx.update(|cx| cx.set_global(LanguageSettings::load(path.clone())));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("nav-settings", cx);
+        window.render_frame(cx);
+        window.click("settings-nav-language", cx);
+        window.render_frame(cx);
+        assert_eq!(main.read(cx).settings_page(), Some(SettingsPage::Language));
+        assert_eq!(window.find("language-page").label(), Some("Sprache"));
+        assert_eq!(window.find("language-option-system").selected(), Some(true));
+        assert_eq!(window.find("language-option-en").label(), Some("English"));
+        window.click("language-option-en", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("language-page").label(), Some("Language"));
+        assert_eq!(window.find("settings-nav").label(), Some("Settings"));
+        assert_eq!(window.find("language-option-en").selected(), Some(true));
+        assert_eq!(window.find("language-option-system").selected(), Some(false));
+        assert_eq!(window.find("language-option-de").label(), Some("Deutsch"), "everyone finds their own language");
+    })
+    .unwrap();
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), "en");
+
+    // The next start speaks it from the beginning.
+    cx.update(|cx| {
+        cx.set_global(I18n::new("de"));
+        language_settings::init(path.clone(), cx);
+        assert_eq!(cx.global::<I18n>().language(), "en");
+        language_settings::set_language(LanguageChoice::System, cx);
+        assert_eq!(cx.global::<I18n>().language(), I18n::from_system().language());
+        assert_eq!(LanguageSettings::load(path).choice, LanguageChoice::System);
+    });
+}
+
+/// A choice that cannot be saved still applies, and the user hears that it
+/// will not last.
+#[gpui_kit::test]
+fn says_when_the_language_is_not_saved(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    use kastell_desktop::language_settings::{self, LanguageChoice, LanguageSettings};
+    let dir = tempfile::tempdir().unwrap();
+    let (window, _) = open_main_window(cx);
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx)).unwrap();
+    cx.update(|cx| {
+        // A folder is in the way of the file.
+        cx.set_global(LanguageSettings::load(dir.path().to_path_buf()));
+        language_settings::set_language(LanguageChoice::parse("en"), cx);
+        assert_eq!(cx.global::<I18n>().language(), "en");
+    });
+    cx.run_until_parked();
+    let notes = cx.update_window(window.into(), |_, window, cx| window.notifications(cx).len()).unwrap();
+    assert_eq!(notes, 1);
+}
+
+/// Views that stay open behind the settings change their language too, and
+/// keep what the user is writing in them.
+#[gpui_kit::test]
+fn open_views_follow_the_language_and_keep_their_input(cx: &mut TestAppContext) {
+    use kastell_desktop::language_settings::{self, LanguageChoice};
+    use kastell_desktop::main_window::SettingsPage;
+    let Some((state, _account)) = stalwart_account() else { return };
+    let (window, main) = open_main_window_with(cx, state);
+    let choose = |id: &str, cx: &mut TestAppContext| {
+        let choice = LanguageChoice::parse(id);
+        cx.update(|cx| language_settings::set_language(choice, cx));
+        cx.run_until_parked();
+    };
+    let placeholder = |id: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.find(id).placeholder().map(str::to_owned)
+        })
+        .unwrap()
+    };
+    let (de, en) = (I18n::new("de"), I18n::new("en"));
+    choose("de", cx);
+    assert_eq!(placeholder("search", cx), Some(de.t("search-placeholder")));
+    cx.update_window(window.into(), |_, window, cx| window.click("nav-calendar", cx)).unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| !v.read(cx).is_loading())));
+    cx.update_window(window.into(), |_, window, cx| {
+        let calendar = main.read(cx).calendar_view().unwrap().clone();
+        calendar.update(cx, |view, cx| view.new_event(window, cx));
+        window.render_frame(cx);
+        window.click("calendar-title", cx);
+        window.input("Zahnarzt", cx);
+        main.update(cx, |main, cx| main.show_settings(SettingsPage::Language, window, cx));
+        window.render_frame(cx);
+        window.click("language-option-en", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("nav-calendar", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("calendar-title").label(), Some(en.t("calendar-event-title").as_str()));
+        assert_eq!(window.find("calendar-title").value(), Some("Zahnarzt"), "the open event is still there");
+        window.click("nav-mail", cx);
+    })
+    .unwrap();
+    assert_eq!(placeholder("search", cx), Some(en.t("search-placeholder")));
 }
 
 /// The file storage: the rail shows it for accounts whose server has one;
