@@ -255,7 +255,15 @@ The release workflow then builds the installers, signs the update packages and
 runs every check of the CI workflow on the same commit. Only if all of that
 worked, it publishes a pre-release and points the `updates` release at the new
 `latest.json`. Started without *publish*, it does the same but publishes
-nothing. The signing key lives only in the
+nothing.
+
+The macOS packages do not hold up the others. They join the release and
+`latest.json` once they are built and tested on a Mac. If GitHub had no Mac free
+and cancelled them, open the run again later and choose *Re-run failed jobs*.
+Until then Macs are offered no update, and the website needs a new build
+afterwards to link the `.dmg` files.
+
+The signing key lives only in the
 repository secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and
 `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`. Its public half is
 `crates/kastell-desktop/update-key.pub`. Installed copies accept no update
@@ -360,11 +368,8 @@ GitHub Actions runs formatting and Clippy on Linux and all tests on Linux,
 macOS and Windows for every push. Pushing a tag such as `v0.6.1` builds Kastell
 for all of them and publishes the packages as a GitHub pre-release (see above).
 
-A release waits until every package is built. If GitHub's macOS runners hold it
-up, set the repository variable `MACOS_BUILDS` to `false` (Settings, Secrets
-and variables, Actions, Variables). Tests and releases then leave macOS out,
-and Macs find no update until a later release includes them again. Delete the
-variable to turn macOS back on.
+GitHub often has no Mac free and cancels the macOS jobs after about 15 minutes.
+That blocks neither a merge nor a release: see "Publishing a release".
 
 ### Security checks
 

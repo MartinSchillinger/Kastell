@@ -106,6 +106,19 @@ async fn a_slow_download_may_take_longer_than_the_check() {
     assert_eq!(package, PACKAGE);
 }
 
+/// The macOS packages join a release later than the others.
+#[tokio::test]
+async fn a_release_without_a_package_for_this_system_is_no_update() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/latest.json"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "version": "0.2.0", "platforms": {} })))
+        .mount(&server)
+        .await;
+    let source = source(&server, "0.1.0", TEST_KEY);
+    assert!(blocking(move || update::check(&source)).await.unwrap().is_none());
+}
+
 #[tokio::test]
 async fn the_same_or_an_older_version_is_no_update() {
     let server = server("0.2.0", PACKAGE).await;

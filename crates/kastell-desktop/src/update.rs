@@ -115,7 +115,12 @@ pub fn check(source: &UpdateSource) -> Result<Option<Available>, String> {
         .map_err(|e| e.to_string())?
         .build()
         .map_err(|e| e.to_string())?;
-    let found = updater.check().map_err(|e| e.to_string())?;
+    let found = match updater.check() {
+        // There is a newer release, but nothing to install on this system yet:
+        // the macOS packages join a release later than the others.
+        Err(cargo_packager_updater::Error::TargetNotFound(_)) => None,
+        found => found.map_err(|e| e.to_string())?,
+    };
     Ok(found.map(|update| Available {
         version: update.version.clone(),
         notes: update.body.clone(),
