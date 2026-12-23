@@ -7,27 +7,12 @@
 use crate::account::{EmailAddress, Endpoint, ImapServers, Security};
 use crate::discovery::SrvTarget;
 
-/// What a provider needs beyond a password, shown when signing in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ProviderHint {
-    /// The normal password is refused; an app password from the
-    /// provider's security settings works (Google, Apple, Yahoo).
-    AppPassword,
-    /// IMAP must be switched on in the provider's web mail first (GMX,
-    /// WEB.DE).
-    EnableImap,
-    /// Only the provider's own sign-in works, which Kastell does not
-    /// offer yet (Microsoft).
-    OAuthOnly,
-}
-
 /// IMAP and SMTP settings found for an address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImapSettings {
     pub server: ImapServers,
     /// The user name to sign in with, usually the address itself.
     pub username: String,
-    pub hint: Option<ProviderHint>,
 }
 
 impl ImapSettings {
@@ -49,27 +34,25 @@ pub fn security_for_port(port: u16) -> Security {
 
 /// Settings of large providers that are known without asking anyone.
 pub fn known_provider(email: &EmailAddress) -> Option<ImapSettings> {
-    use ProviderHint::*;
-    let (imap, smtp, hint) = match email.domain() {
-        "gmail.com" | "googlemail.com" => (("imap.gmail.com", 993), ("smtp.gmail.com", 465), Some(AppPassword)),
+    let (imap, smtp) = match email.domain() {
+        "gmail.com" | "googlemail.com" => (("imap.gmail.com", 993), ("smtp.gmail.com", 465)),
         "outlook.com" | "outlook.de" | "hotmail.com" | "hotmail.de" | "live.com" | "live.de" | "msn.com" => {
-            (("outlook.office365.com", 993), ("smtp-mail.outlook.com", 587), Some(OAuthOnly))
+            (("outlook.office365.com", 993), ("smtp-mail.outlook.com", 587))
         }
-        "icloud.com" | "me.com" | "mac.com" => {
-            (("imap.mail.me.com", 993), ("smtp.mail.me.com", 587), Some(AppPassword))
-        }
-        "yahoo.com" | "yahoo.de" => (("imap.mail.yahoo.com", 993), ("smtp.mail.yahoo.com", 465), Some(AppPassword)),
-        "gmx.de" | "gmx.net" | "gmx.at" | "gmx.ch" => (("imap.gmx.net", 993), ("mail.gmx.net", 465), Some(EnableImap)),
-        "web.de" => (("imap.web.de", 993), ("smtp.web.de", 587), Some(EnableImap)),
-        "posteo.de" | "posteo.net" => (("posteo.de", 993), ("posteo.de", 465), None),
-        "mailbox.org" => (("imap.mailbox.org", 993), ("smtp.mailbox.org", 465), None),
-        "t-online.de" => (("secureimap.t-online.de", 993), ("securesmtp.t-online.de", 465), None),
+        "icloud.com" | "me.com" | "mac.com" => (("imap.mail.me.com", 993), ("smtp.mail.me.com", 587)),
+        "yahoo.com" | "yahoo.de" => (("imap.mail.yahoo.com", 993), ("smtp.mail.yahoo.com", 465)),
+        "gmx.de" | "gmx.net" | "gmx.at" | "gmx.ch" => (("imap.gmx.net", 993), ("mail.gmx.net", 465)),
+        "web.de" => (("imap.web.de", 993), ("smtp.web.de", 587)),
+        "posteo.de" | "posteo.net" => (("posteo.de", 993), ("posteo.de", 465)),
+        "mailbox.org" => (("imap.mailbox.org", 993), ("smtp.mailbox.org", 465)),
+        "t-online.de" | "magenta.de" => (("secureimap.t-online.de", 993), ("securesmtp.t-online.de", 465)),
+        "freenet.de" => (("mx.freenet.de", 993), ("mx.freenet.de", 465)),
+        "vodafonemail.de" | "arcor.de" => (("imap.vodafonemail.de", 993), ("smtp.vodafonemail.de", 465)),
         _ => return None,
     };
     Some(ImapSettings {
         server: ImapServers { imap: endpoint(imap.0, imap.1), smtp: endpoint(smtp.0, smtp.1) },
         username: email.to_string(),
-        hint,
     })
 }
 
@@ -79,7 +62,6 @@ pub fn google_hosted(email: &EmailAddress) -> ImapSettings {
     ImapSettings {
         server: ImapServers { imap: endpoint("imap.gmail.com", 993), smtp: endpoint("smtp.gmail.com", 465) },
         username: email.to_string(),
-        hint: Some(ProviderHint::AppPassword),
     }
 }
 
@@ -156,7 +138,7 @@ pub fn from_autoconfig(xml: &str, email: &EmailAddress) -> Option<ImapSettings> 
         .replace("%EMAILADDRESS%", &email.to_string())
         .replace("%EMAILLOCALPART%", email.local_part())
         .replace("%EMAILDOMAIN%", email.domain());
-    Some(ImapSettings { server: ImapServers { imap, smtp }, username, hint: None })
+    Some(ImapSettings { server: ImapServers { imap, smtp }, username })
 }
 
 /// Settings from SRV records (RFC 6186): `_imaps._tcp` (or `_imap._tcp`
@@ -176,7 +158,7 @@ pub fn from_srv(
     };
     let imap = best(imaps, Security::Tls).or_else(|| best(imap, Security::StartTls))?;
     let smtp = best(submissions, Security::Tls).or_else(|| best(submission, Security::StartTls))?;
-    Some(ImapSettings { server: ImapServers { imap, smtp }, username: email.to_string(), hint: None })
+    Some(ImapSettings { server: ImapServers { imap, smtp }, username: email.to_string() })
 }
 
 /// One server typed into separate fields. An empty port means the usual
@@ -227,11 +209,9 @@ mod tests {
     fn large_providers_are_known() {
         let gmail = known_provider(&email("ada@gmail.com")).unwrap();
         assert_eq!(gmail.host(), "imap.gmail.com");
-        assert_eq!(gmail.hint, Some(ProviderHint::AppPassword));
         let outlook = known_provider(&email("ada@hotmail.de")).unwrap();
         let ImapServers { smtp, .. } = &outlook.server;
         assert_eq!((smtp.port, smtp.security), (587, Security::StartTls));
-        assert_eq!(outlook.hint, Some(ProviderHint::OAuthOnly));
         assert!(known_provider(&email("ada@example.org")).is_none());
     }
 

@@ -32,6 +32,7 @@ use crate::jmap::{Session, capability};
 use crate::mail_settings::{self, ImapSettings};
 use crate::oauth::{self, ServerMetadata};
 use crate::pacc;
+use crate::provider::Provider;
 use crate::{Error, Result};
 
 /// One target of an SRV record.
@@ -528,15 +529,21 @@ impl<R: SrvResolver> Discoverer<R> {
     pub async fn survey(&self, email: &EmailAddress, progress: impl Fn(Probe, bool) + Send + Sync) -> ServiceReport {
         let domain = email.domain();
         if let Some(settings) = mail_settings::known_provider(email) {
-            let hosting = match (domain, settings.hint) {
-                ("gmail.com" | "googlemail.com", _) => Some(Hosting::Google),
-                (_, Some(mail_settings::ProviderHint::OAuthOnly)) => Some(Hosting::Microsoft),
+            let hosting = match Provider::of_imap_host(settings.host()) {
+                Some(Provider::Google) => Some(Hosting::Google),
+                Some(Provider::Microsoft) => Some(Hosting::Microsoft),
                 _ => None,
             };
             for probe in Probe::ALL {
                 progress(probe, probe == Probe::Imap);
             }
             return ServiceReport { imap: Some(settings), hosting, ..ServiceReport::default() };
+        }
+        if Provider::without_server(email).is_some() {
+            for probe in Probe::ALL {
+                progress(probe, false);
+            }
+            return ServiceReport::default();
         }
         let pacc = within(async {
             let found = self.provider_config(domain).await;
@@ -582,7 +589,6 @@ impl<R: SrvResolver> Discoverer<R> {
             (Some(imap), Some(smtp)) => Some(ImapSettings {
                 server: crate::account::ImapServers { imap: imap.clone(), smtp: smtp.clone() },
                 username: email.to_string(),
-                hint: None,
             }),
             _ => imap,
         };
@@ -830,6 +836,13 @@ mod tests {
         let gmail = discoverer.survey(&EmailAddress::parse("ada@gmail.com").unwrap(), |_, _| {}).await;
         assert_eq!(gmail.hosting, Some(Hosting::Google));
         assert!(matches!(gmail.available().as_slice(), [Offer::Imap(_)]));
+
+        // Nothing to find there, so nobody is asked.
+        probes.lock().unwrap().clear();
+        let proton = EmailAddress::parse("ada@proton.me").unwrap();
+        let report = discoverer.survey(&proton, |probe, found| probes.lock().unwrap().push((probe, found))).await;
+        assert_eq!(report, ServiceReport::default());
+        assert_eq!(*probes.lock().unwrap(), Probe::ALL.map(|probe| (probe, false)));
     }
 
     #[tokio::test]

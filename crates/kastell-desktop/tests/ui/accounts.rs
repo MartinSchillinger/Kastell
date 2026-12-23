@@ -148,6 +148,87 @@ fn microsoft_addresses_sign_in_with_microsoft(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// Enters an address in the dialog and waits until `field` is asked for.
+fn enter_address(cx: &mut TestAppContext, window: WindowHandle<Root>, address: &str, field: &'static str) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-first-account", cx);
+        window.click("email", cx);
+        window.input(address, cx);
+        window.click("continue", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(field).is_some()
+        })
+        .unwrap()
+    });
+}
+
+/// GMX keeps IMAP off until it is allowed in the web mail. The dialog says
+/// so before the sign-in and, instead of "check your password", after a
+/// refused one. The sign-in itself is played, because it needs GMX.
+#[gpui_kit::test]
+fn the_dialog_says_what_the_provider_needs(cx: &mut TestAppContext) {
+    use kastell_core::Error;
+    let (window, main) = open_main_window(cx);
+    enter_address(cx, window, "ada@gmx.de", "password");
+    cx.update_window(window.into(), |_, window, cx| {
+        let hint = window.find("provider-hint");
+        assert_eq!(hint.role(), Some(Role::Note));
+        assert!(hint.label().unwrap().starts_with("GMX lässt Mailprogramme erst zu"));
+        assert!(window.try_find("error").is_none());
+        assert_eq!(window.find("provider-help").label(), Some("Hilfeseite öffnen (GMX)"));
+        window.click("provider-help", cx);
+    })
+    .unwrap();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://hilfe.gmx.net/pop-imap/einschalten.html"));
+
+    let view = cx.update(|cx| main.read(cx).add_account_view().unwrap().clone());
+    let answer = |cx: &mut TestAppContext, error: Error| {
+        view.update(cx, |view, cx| {
+            view.flow_mut().start_password_sign_in().unwrap();
+            view.flow_mut().sign_in_finished(Err(error));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    answer(cx, Error::Unauthorized);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let hint = window.find("provider-hint");
+        assert_eq!(hint.role(), Some(Role::Alert));
+        let label = hint.label().unwrap();
+        assert!(label.starts_with("Anmeldung bei GMX abgelehnt.") && label.contains("POP3/IMAP"), "{label}");
+        assert!(window.try_find("error").is_none(), "said once");
+        assert!(window.find("provider-help").visible());
+        assert!(window.find("sign-in").visible(), "it can be tried again");
+    })
+    .unwrap();
+
+    // Being offline is not GMX's doing: the error stands on its own.
+    answer(cx, Error::Io(std::io::Error::other("offline")));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("provider-hint").role(), Some(Role::Note));
+        assert!(window.find("error").label().unwrap().contains("offline"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_dialog_explains_providers_without_a_server(cx: &mut TestAppContext) {
+    let (window, _) = open_main_window(cx);
+    enter_address(cx, window, "ada@tuta.com", "server");
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(window.find("provider-hint").label().unwrap().starts_with("Tuta lässt"));
+        assert!(window.try_find("error").is_none(), "no second message that nothing was found");
+    })
+    .unwrap();
+}
+
 /// Adds an account through the dialog against a real Stalwart server.
 /// Runs only when `KASTELL_TEST_JMAP_URL` is set (see scripts/stalwart-test-server.sh).
 #[gpui_kit::test]

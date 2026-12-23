@@ -154,6 +154,7 @@ mod tests {
         ("target", "bea@example.com"),
         ("type", "exe"),
         ("action", "Löschen"),
+        ("provider", "GMX"),
     ];
 
     #[test]
