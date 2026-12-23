@@ -205,6 +205,20 @@ Each release on GitHub has installers:
 | macOS | `Kastell_<version>_<arch>.dmg` | automatic |
 | Linux | `kastell_<version>_<arch>.AppImage` | automatic |
 | Debian, Ubuntu | `kastell_<version>_<arch>.deb` | download the new package |
+| Fedora, RHEL 10, openSUSE | `kastell-<version>-1.<arch>.rpm` | download the new package |
+
+Install the packages with the package manager, so that it adds the libraries
+Kastell needs:
+
+```sh
+sudo apt install ./kastell_*.deb                            # Debian, Ubuntu
+sudo dnf install ./kastell-*.rpm                            # Fedora, RHEL
+sudo zypper install --allow-unsigned-rpm ./kastell-*.rpm    # openSUSE
+```
+
+The RPM package is not signed with a GPG key yet, which zypper would otherwise
+ask about. All Linux files need glibc 2.39 or newer, so they do not run on
+RHEL 9 or openSUSE Leap 15.
 
 The installers are not code-signed yet, so Windows SmartScreen and macOS
 Gatekeeper warn on first start. On macOS, open Kastell with right-click, *Open*.

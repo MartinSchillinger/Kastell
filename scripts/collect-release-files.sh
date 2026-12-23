@@ -11,7 +11,7 @@ packages=$1 out=$2 platform=$3 target=$4
 mkdir -p "$out"
 
 shopt -s nullglob
-for file in "$packages"/*.deb "$packages"/*.AppImage "$packages"/*.dmg "$packages"/*-setup.exe; do
+for file in "$packages"/*.deb "$packages"/*.rpm "$packages"/*.AppImage "$packages"/*.dmg "$packages"/*-setup.exe; do
   cp "$file" "$out/"
   if [ -f "$file.sig" ]; then cp "$file.sig" "$out/"; fi
 done

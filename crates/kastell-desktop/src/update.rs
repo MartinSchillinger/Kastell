@@ -7,8 +7,8 @@
 //! key built into this program.
 //!
 //! Only installed copies update themselves: the Windows setup, the macOS app
-//! bundle and the Linux AppImage. Other copies (a .deb package, a plain
-//! archive, a developer build) only point to the download page.
+//! bundle and the Linux AppImage. Other copies (a .deb or .rpm package, a
+//! plain archive, a developer build) only point to the download page.
 
 use std::sync::Arc;
 use std::time::Duration;
