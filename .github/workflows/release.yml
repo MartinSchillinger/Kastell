@@ -134,6 +134,22 @@ jobs:
           # The output directory is relative to crates/kastell-desktop.
           cargo packager -p kastell-desktop --release --target ${{ matrix.target }} \
             --formats ${{ matrix.formats }} --out-dir ../../packages
+      # cargo-packager builds no RPM packages. This one gets a signature file
+      # like all the others.
+      - name: Build the RPM package
+        if: runner.os == 'Linux'
+        env:
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY }}
+          CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD: ${{ secrets.CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD }}
+        run: |
+          command -v rpmbuild || { sudo apt-get update -q; sudo apt-get install -y -q rpm; }
+          scripts/build-rpm.sh packages
+          if [ -n "$CARGO_PACKAGER_SIGN_PRIVATE_KEY" ]; then
+            cargo packager signer sign packages/*.rpm
+          fi
+      - name: Check that the RPM package installs
+        if: runner.os == 'Linux'
+        run: scripts/check-rpm.sh packages/*.rpm
       # The only part of the installer that cargo-packager downloads without
       # checking it.
       - name: Check the installer plugin

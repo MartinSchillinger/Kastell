@@ -13,6 +13,7 @@ fake() { # <dir> <file> [signed]
 for arch in x86_64 aarch64; do
   fake "$work/linux-$arch" "kastell_0.2.0_$arch.AppImage" signed
   fake "$work/linux-$arch" "kastell_0.2.0_$arch.deb"
+  fake "$work/linux-$arch" "kastell-0.2.0-1.$arch.rpm" signed
   fake "$work/macos-$arch" "Kastell.app.tar.gz" signed
   fake "$work/macos-$arch" "Kastell_0.2.0_$arch.dmg"
   fake "$work/windows-$arch" "Kastell_0.2.0_$arch-setup.exe" signed
@@ -27,6 +28,13 @@ done
 # Both macOS bundles survive under their own names.
 test -f "$work/dist/Kastell_x86_64-apple-darwin.app.tar.gz"
 test -f "$work/dist/Kastell_aarch64-apple-darwin.app.tar.gz.sig"
+
+# The Linux packages come along, although only the AppImage is an update.
+for arch in x86_64 aarch64; do
+  test -f "$work/dist/kastell_0.2.0_$arch.deb"
+  test -f "$work/dist/kastell-0.2.0-1.$arch.rpm"
+  test -f "$work/dist/kastell-0.2.0-1.$arch.rpm.sig"
+done
 
 python3 "$here/update-manifest.py" "$work/dist" 0.2.0 https://example.com/v0.2.0 > "$work/latest.json"
 python3 - "$work/latest.json" <<'PY'
