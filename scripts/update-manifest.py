@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Writes latest.json, the manifest installed copies of Kastell read to find updates.
 
-    scripts/update-manifest.py <dist dir> <version> <download base URL>
+    scripts/update-manifest.py <dist dir> <version> <download base URL> [<manifest>]
 
 Reads the update-<platform>.json files that collect-release-files.sh left in
 <dist dir>. The format is cargo-packager-updater's static manifest.
 
 Every platform in REQUIRED_PLATFORMS (comma-separated, default: all six)
 must have a signed update package, or the script fails.
+
+With <manifest>, the platforms are added to that latest.json of the same
+version. The macOS packages join a release that way.
 """
 
 import datetime
@@ -47,7 +50,14 @@ def manifest(dist: pathlib.Path, version: str, base_url: str) -> dict:
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 4:
+    if len(sys.argv) not in (4, 5):
         sys.exit(__doc__)
-    dist, version, base_url = sys.argv[1:]
-    print(json.dumps(manifest(pathlib.Path(dist), version, base_url), indent=2))
+    dist, version, base_url = sys.argv[1:4]
+    result = manifest(pathlib.Path(dist), version, base_url)
+    if len(sys.argv) == 5:
+        released = json.loads(pathlib.Path(sys.argv[4]).read_text())
+        if released["version"] != version:
+            sys.exit(f"{sys.argv[4]} is for version {released['version']}, not {version}")
+        released["platforms"].update(result["platforms"])
+        result = released
+    print(json.dumps(result, indent=2))

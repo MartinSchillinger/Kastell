@@ -227,8 +227,31 @@ The RPM package is not signed with a GPG key yet, which zypper would otherwise
 ask about. All Linux files need glibc 2.39 or newer, so they do not run on
 RHEL 9 or openSUSE Leap 15.
 
-The installers are not code-signed yet, so Windows SmartScreen and macOS
-Gatekeeper warn on first start. On macOS, open Kastell with right-click, *Open*.
+The installers are not code-signed yet, so Windows SmartScreen warns on first
+start, and macOS blocks it.
+
+### On a Mac
+
+Take the `.dmg` with `aarch64` in its name for Apple silicon (M1 and newer),
+`x64` for Intel. Kastell has no Apple developer certificate and is not
+notarized by Apple. That has two effects:
+
+- **The first start is blocked.** Drag Kastell from the disk image to
+  *Applications* and open it there. macOS says that it cannot check the app.
+  Close the message, open System Settings › Privacy & Security, scroll down to
+  Security, click *Open Anyway* and confirm. The button is there for about an
+  hour after the attempt. This is needed once, not after updates. On macOS 13
+  and 14, right-click, *Open* works too.
+- **After every update, macOS asks for the keychain.** For macOS each version
+  is a different program, so it asks whether Kastell may read the passwords
+  that the previous version stored. Enter your Mac login password and click
+  *Always Allow*. This comes once per stored password and version, and once
+  for `kastell-mcp`, if you use it.
+
+Kastell updates itself only once it is in *Applications* or another folder.
+Started from the disk image, it links to the download page instead.
+
+### Updates
 
 Kastell looks for a new version 10 seconds after start and then every six
 hours. It reads `latest.json` from the `updates` release. A bar at the top
@@ -255,7 +278,16 @@ The release workflow then builds the installers, signs the update packages and
 runs every check of the CI workflow on the same commit. Only if all of that
 worked, it publishes a pre-release and points the `updates` release at the new
 `latest.json`. Started without *publish*, it does the same but publishes
-nothing. The signing key lives only in the
+nothing.
+
+The macOS packages do not hold up the others. They join the release and
+`latest.json` once they are built and tested on a Mac. If GitHub has no Mac free
+and cancels them, the workflow `Retry macOS` starts them again, up to six
+attempts. After that, open the run and choose *Re-run failed jobs*.
+Until then Macs are offered no update, and the website needs a new build
+afterwards to link the `.dmg` files.
+
+The signing key lives only in the
 repository secrets `CARGO_PACKAGER_SIGN_PRIVATE_KEY` and
 `CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD`. Its public half is
 `crates/kastell-desktop/update-key.pub`. Installed copies accept no update
@@ -356,15 +388,13 @@ cargo test -p kastell-desktop --test ui
 scripts/stalwart-test-server.sh stop
 ```
 
-GitHub Actions runs formatting, Clippy and all tests on Linux and Windows for
-every push. Pushing a tag such as `v0.6.1` builds Kastell for the Linux and
-Windows targets and publishes them as a GitHub pre-release (see above).
+GitHub Actions runs formatting and Clippy on Linux and all tests on Linux,
+macOS and Windows for every push. Pushing a tag such as `v0.6.1` builds Kastell
+for all of them and publishes the packages as a GitHub pre-release (see above).
 
-macOS remains a supported platform, and code must keep building there. Only
-the macOS CI and release builds are paused for now, because GitHub's macOS
-runners often queue for a long time. Set the repository variable
-`MACOS_BUILDS` to `true` (Settings, Secrets and variables, Actions,
-Variables) to turn them on again for tests and releases.
+GitHub often has no Mac free and cancels the macOS jobs after about 15 minutes.
+The workflow `Retry macOS` then starts them again. Neither a merge nor a release
+waits for them: see "Publishing a release".
 
 ### Security checks
 

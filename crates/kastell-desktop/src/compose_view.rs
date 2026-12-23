@@ -679,7 +679,9 @@ impl ComposeView {
         let (account, key, revision) = (self.account.clone(), self.key.clone(), self.revision);
         let sending = draft.clone();
         cx.core_task(
-            move |core| async move { core.send_draft(&account, &key, revision, &sending, UNDO_SECS).await },
+            // Called here and not in the task: quitting has to know of it at
+            // once.
+            move |core| core.send_draft(&account, &key, revision, &sending, UNDO_SECS),
             move |this, result, cx| {
                 match result {
                     Ok(sent) => {
@@ -777,10 +779,10 @@ impl ComposeView {
     pub fn discard(&mut self, cx: &mut Context<Self>) {
         self.status = Status::Done;
         self.autosave = None;
-        let (account, key, saved_as) = (self.account.clone(), self.key.clone(), self.draft.saved_as.take());
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
-        let discarded = state.run(async move { core.discard_kept(&account, &key, saved_as).await });
+        let saved_as = self.draft.saved_as.take();
+        let state = cx.global::<AppState>();
+        // Called here and not in the task: quitting has to know of it at once.
+        let discarded = state.run(state.core.discard_kept(&self.account, &self.key, saved_as));
         cx.spawn(async move |_, cx| {
             if let Err(error) = discarded.await {
                 cx.update(|cx| toast::failed("draft-error-discard", &error, cx));
