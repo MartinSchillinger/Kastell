@@ -7,6 +7,7 @@ use reqwest::{Method, StatusCode};
 use roxmltree::{Document, Node};
 use url::Url;
 
+use crate::http::HttpClient;
 use crate::jmap::Credentials;
 use crate::jmap::require_secure;
 use crate::{Error, Result};
@@ -126,7 +127,7 @@ pub struct Changes {
 }
 
 pub struct DavClient {
-    http: reqwest::Client,
+    http: HttpClient,
     credentials: Credentials,
     /// Send `If-None-Match: *` when creating a resource.
     create_guard: bool,
@@ -232,8 +233,8 @@ fn escape(text: &str) -> String {
 }
 
 impl DavClient {
-    pub fn new(http: reqwest::Client, credentials: Credentials) -> Self {
-        Self { http, credentials, create_guard: true }
+    pub fn new(http: impl Into<HttpClient>, credentials: Credentials) -> Self {
+        Self { http: http.into(), credentials, create_guard: true }
     }
 
     /// For servers that refuse `If-None-Match` (Google). New resources get

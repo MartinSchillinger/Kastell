@@ -140,7 +140,7 @@ fn sidebar_shows_accounts_with_folders_and_favorites(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("navigation").role(), Some(Role::Navigation));
-        assert!(window.find(id(format!("account-settings-{}", account.id))).visible());
+        assert!(window.find("nav-settings").visible());
         assert!(window.try_find("account-switcher").is_none(), "the account switcher is gone");
         assert_eq!(
             window.find(id(format!("account-{}", account.id))).label(),
@@ -348,7 +348,7 @@ fn settings_menu_lists_the_pages_of_each_account(cx: &mut TestAppContext) {
     let (window, main) = open_main_window_with(cx, state);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        show_account_page(window, &account, "identities", cx);
         window.render_frame(cx);
         assert!(window.try_find("compose-button").is_none());
         assert!(window.try_find("message-list").is_none(), "no mail next to the settings");
@@ -472,7 +472,7 @@ fn new_mail_is_announced_and_opens_from_the_notification(cx: &mut TestAppContext
     // Kastell is in the settings; the click brings back the conversation.
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        window.click("nav-settings", cx);
     })
     .unwrap();
     cx.simulate_system_notification_response(gpui_kit::SystemNotificationResponse {
@@ -781,8 +781,8 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| window.press(&primary(","), cx)).unwrap();
     for page in kastell_desktop::account_settings::AccountPage::ALL {
         cx.update_window(window.into(), |_, window, cx| {
-            let settings = main.read(cx).settings_view().unwrap().clone();
-            settings.update(cx, |view, cx| view.set_page(page, window, cx));
+            let account = main.read(cx).current_account().unwrap().id;
+            main.update(cx, |main, cx| main.show_settings(SettingsPage::Account(account, page), window, cx));
         })
         .unwrap();
         wait_until(cx, |cx| cx.update(|cx| !main.read(cx).settings_view().unwrap().read(cx).is_busy()));
@@ -813,9 +813,7 @@ fn shows_the_storage_quota(cx: &mut TestAppContext) {
     let (window, main) = open_main_window_with(cx, state);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
-        window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-account", account.id)), cx);
+        show_account_page(window, &account, "account", cx);
     })
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).quotas().is_some()));

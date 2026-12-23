@@ -10,6 +10,8 @@ mod contact;
 mod files;
 mod filters;
 mod invitation;
+#[cfg(test)]
+mod limit_tests;
 mod push;
 mod security;
 mod session;

@@ -3,15 +3,17 @@
 use super::*;
 
 impl MainWindow {
-    /// Opens the settings of an account at its first page.
-    pub fn open_settings(&mut self, account_id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
-        let first = self
-            .accounts
-            .iter()
-            .find(|e| e.account.id == account_id)
-            .and_then(|e| AccountPage::of(&e.account).first().copied())
-            .unwrap_or(AccountPage::Identities);
-        self.show_settings(SettingsPage::Account(account_id, first), window, cx);
+    /// Opens the settings at their first page.
+    pub fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(SettingsPage::Appearance, window, cx);
+    }
+
+    /// Shows an account's pages in the settings menu, or folds them away.
+    pub fn toggle_account_settings(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        if !self.unfolded_accounts.remove(&id) {
+            self.unfolded_accounts.insert(id);
+        }
+        cx.notify();
     }
 
     /// Shows a settings page: the settings menu takes the place of the
@@ -42,6 +44,9 @@ impl MainWindow {
                         if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == account.id) {
                             entry.account = (**account).clone();
                         }
+                        if let Some(calendar) = &this.calendar {
+                            calendar.update(cx, |view, cx| view.set_account(account, cx));
+                        }
                         if switched {
                             this.protocol_switched((**account).clone(), cx);
                             return;
@@ -57,6 +62,8 @@ impl MainWindow {
                 });
                 self.settings = Some((view, subscription));
             }
+            // However the page was reached, the menu shows where it is.
+            self.unfolded_accounts.insert(account_id);
         }
         if page == SettingsPage::Themes && self.themes.is_none() {
             self.themes = Some(cx.new(|_| ThemesView::new()));
@@ -105,6 +112,7 @@ impl MainWindow {
         }
         tray::forget(id, cx);
         update_sidebar_settings(cx, |settings| settings.forget_account(id));
+        self.unfolded_accounts.remove(&id);
         if self.selected.as_ref().is_some_and(|(account, _)| *account == id) {
             self.selected = None;
             self.mail_view = None;
@@ -345,15 +353,15 @@ impl MainWindow {
         let mut accounts = Vec::new();
         for entry in &self.accounts {
             let id = entry.account.id;
-            let mut group = div().flex().flex_col().gap_1().child(
-                div()
-                    .px_3()
-                    .text_xs()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.muted_foreground)
-                    .truncate()
-                    .child(entry.account.display_name.clone()),
-            );
+            let unfolded = self.unfolded_accounts.contains(&id);
+            let shows_page = matches!(current, Some(SettingsPage::Account(shown, _)) if shown == id);
+            let toggle = cx.listener(move |this, _, _, cx| this.toggle_account_settings(id, cx));
+            let header = render_account_header(&entry.account, unfolded, shows_page, toggle, cx);
+            if !unfolded {
+                accounts.push(header);
+                continue;
+            }
+            let mut pages = div().flex().flex_col().gap_1().pl_4();
             for page in AccountPage::of(&entry.account) {
                 let (icon, key) = match page {
                     AccountPage::Identities => (IconName::Signature, "settings-identities"),
@@ -365,7 +373,7 @@ impl MainWindow {
                     AccountPage::Assistants => (IconName::Bot, "mcp-title"),
                     AccountPage::Account => (IconName::UserCog, "settings-account"),
                 };
-                group = group.child(item(
+                pages = pages.child(item(
                     SharedString::from(format!("settings-nav-{id}-{}", page.id())),
                     icon,
                     t(cx, key),
@@ -373,28 +381,34 @@ impl MainWindow {
                     cx,
                 ));
             }
-            accounts.push(group);
+            accounts.push(div().flex().flex_col().gap_1().child(header).child(pages).into_any_element());
         }
         let add_label = t(cx, "sidebar-add-account");
-        let add_account = div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(
-            div()
-                .id("add-account-button")
-                .pressable(cx)
-                .role(Role::Button)
-                .test_support()
-                .aria_label(add_label.clone())
-                .flex()
-                .items_center()
-                .gap_3()
-                .h(px(36.))
-                .px_3()
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .hover(|el| el.bg(theme.secondary))
-                .child(Icon::new(IconName::UserPlus).small().text_color(theme.muted_foreground))
-                .child(div().flex_1().min_w_0().truncate().child(add_label))
-                .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx))),
-        );
+        let accounts = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(section_label(t(cx, "sidebar-accounts"), cx))
+            .children(accounts)
+            .child(
+                div()
+                    .id("add-account-button")
+                    .pressable(cx)
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label(add_label.clone())
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(36.))
+                    .px_3()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .hover(|el| el.bg(theme.secondary))
+                    .child(Icon::new(IconName::UserPlus).small().text_color(theme.muted_foreground))
+                    .child(div().flex_1().min_w_0().truncate().child(add_label))
+                    .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx))),
+            );
         div()
             .id("settings-nav")
             .role(Role::TabList)
@@ -422,8 +436,7 @@ impl MainWindow {
                     .flex_col()
                     .gap_5()
                     .child(general)
-                    .children(accounts)
-                    .child(add_account),
+                    .child(accounts),
             )
     }
 
@@ -620,5 +633,64 @@ impl MainWindow {
             vec![card.into_any_element(), quick.into_any_element(), event_dialog.into_any_element()],
             cx,
         )
+    }
+}
+
+/// An account in the settings menu: what it connects with and its name. A
+/// click shows its pages or folds them away. Folded, it stands in for the
+/// page that is open.
+fn render_account_header(
+    account: &Account,
+    unfolded: bool,
+    shows_page: bool,
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    cx: &App,
+) -> AnyElement {
+    let theme = cx.theme();
+    let (icon, kind) = connection_icon(account);
+    let kind = t(cx, kind);
+    let active = shows_page && !unfolded;
+    let color = if active { theme.sidebar_accent_foreground } else { theme.muted_foreground };
+    let details = SharedString::from(format!("{kind} · {}", account_label(account, cx)));
+    div()
+        .id(SharedString::from(format!("settings-account-{}", account.id)))
+        .pressable(cx)
+        .role(Role::Button)
+        .test_support()
+        .aria_label(SharedString::from(format!("{}, {kind}", account.display_name)))
+        .aria_expanded(unfolded)
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(36.))
+        .px_2()
+        .rounded(theme.radius)
+        .cursor_pointer()
+        .font_weight(FontWeight::MEDIUM)
+        .when(active, |el| el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
+        .when(!active, |el| el.hover(|el| el.bg(theme.secondary)))
+        .child(
+            Icon::new(if unfolded { IconName::ChevronDown } else { IconName::ChevronRight }).small().text_color(color),
+        )
+        .child(icon.small().text_color(color))
+        .child(div().flex_1().min_w_0().truncate().child(account.display_name.clone()))
+        .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(window, cx))
+        .on_click(on_click)
+        .into_any_element()
+}
+
+/// The icon for how an account connects, and the key of its name.
+fn connection_icon(account: &Account) -> (Icon, &'static str) {
+    if account.is_shared() {
+        return (Icon::new(IconName::Users), "connection-kind-shared");
+    }
+    match &account.server {
+        Server::Jmap { .. } => (Icon::new(IconName::Zap), "connection-kind-jmap"),
+        Server::Imap(_) if kastell_core::google::is_google(account) => {
+            (Icon::default().path(crate::assets::GMAIL_ICON), "connection-kind-gmail")
+        }
+        Server::Imap(_) => (Icon::new(IconName::Inbox), "connection-kind-imap"),
+        Server::Graph { .. } => (Icon::new(IconName::LayoutGrid), "connection-kind-exchange"),
+        Server::Dav(_) => (Icon::new(IconName::CalendarDays), "connection-kind-dav"),
     }
 }

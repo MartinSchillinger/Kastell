@@ -39,11 +39,17 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   with what it brings, and lets you choose. With one protocol it goes
   straight on. It prefers OAuth (authorization code with PKCE, browser
   sign-in) when the server offers it; password and app password sign-in is
-  always available. Every server, port, security setting and user name can
+  always available. For providers that want something done first (allowing
+  IMAP in the web mail, a separate or an app password), it says what, before
+  signing in and after a refused sign-in, with a link to the provider's
+  own help page. Every server, port, security setting and user name can
   be typed in by hand, when adding the account and later on its
   "Connection" settings page, together with push and how often all folders
   are checked.
-- Several accounts side by side, mailboxes cached locally in SQLite.
+- Several accounts side by side, mailboxes cached locally in SQLite. Each
+  can have a name of its own, which only you see; without one it goes by
+  its email address. The settings list the accounts under "Accounts", with
+  an icon for how each connects, and fold their pages away.
 - Changes arrive by push: over a WebSocket (RFC 8887) when the server offers
   one, otherwise over the JMAP event source.
 - Contacts from the server's address books (JMAP for Contacts): search,

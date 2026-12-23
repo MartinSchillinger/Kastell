@@ -11,18 +11,15 @@ impl MainWindow {
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let in_settings = self.settings_page.is_some();
-        let settings = match self.current_entry() {
-            Some(entry) => {
-                let account_id = entry.account.id;
-                let label = t_args(cx, "sidebar-settings", &[("account", &entry.account.email.to_string())]);
-                let open = cx.listener(move |this, _, window, cx| this.open_settings(account_id, window, cx));
-                rail_item(format!("account-settings-{account_id}"), IconName::Settings, label, in_settings, open, cx)
-            }
-            None => {
-                let open = cx.listener(|this, _, window, cx| this.show_settings(SettingsPage::Appearance, window, cx));
-                rail_item("nav-settings".into(), IconName::Settings, t(cx, "settings-heading"), in_settings, open, cx)
-            }
-        };
+        let open_settings = cx.listener(|this, _, window, cx| this.open_settings(window, cx));
+        let settings = rail_item(
+            "nav-settings".into(),
+            IconName::Settings,
+            t(cx, "settings-heading"),
+            in_settings,
+            open_settings,
+            cx,
+        );
         let show_mail = cx.listener(|this, _, _, cx| this.show_mail(cx));
         let show_contacts = cx.listener(|this, _, window, cx| this.show_contacts(window, cx));
         let show_calendar = cx.listener(|this, _, _, cx| this.show_calendar(cx));
@@ -541,7 +538,7 @@ impl MainWindow {
         };
         cx.core_task(work, move |this, result, cx| {
             if let Err(error) = result {
-                tracing::warn!(%error, "could not mark the folder as read");
+                toast::core_error("mark folder as read", &error, cx);
             }
             this.request_sync(account.id, SyncPart::Mail, cx);
             if this.selected.as_ref().is_some_and(|(selected, _)| *selected == account.id) {
@@ -696,6 +693,13 @@ impl MainWindow {
         for entry in self.accounts.iter().filter(|e| e.account.has_mail()) {
             let id = entry.account.id;
             let email = account_label(&entry.account, cx).to_string();
+            // Screen readers hear the address too when the user gave the
+            // account a name; others see it when pointing at the account.
+            let label = if entry.account.display_name == entry.account.default_name() {
+                email.clone()
+            } else {
+                format!("{}, {email}", entry.account.display_name)
+            };
             let expanded = !settings.is_collapsed(id);
             // Folded away, the account shows the unread mail of its inbox.
             let unread = (!expanded)
@@ -710,7 +714,7 @@ impl MainWindow {
                 .pressable(cx)
                 .role(Role::Button)
                 .test_support()
-                .aria_label(SharedString::from(email.clone()))
+                .aria_label(SharedString::from(label))
                 .aria_expanded(expanded)
                 .flex()
                 .items_center()

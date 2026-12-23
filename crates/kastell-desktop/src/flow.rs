@@ -5,6 +5,7 @@ use kastell_core::account::{Account, DavServers, EmailAddress, Endpoint, ImapSer
 use kastell_core::discovery::{Discovery, Found, Hosting, Offer, Probe, ServiceReport, SignIn, parse_server_input};
 use kastell_core::mail_settings::{self, ImapSettings};
 use kastell_core::oauth::ServerMetadata;
+use kastell_core::provider::Provider;
 use url::Url;
 
 /// An error shown in the dialog. Each maps to a translation key.
@@ -352,6 +353,19 @@ impl AddAccountFlow {
         }
     }
 
+    /// The provider whose needs the dialog explains now: before signing in,
+    /// after it refused the sign-in, or when it has no server to find.
+    pub fn provider(&self) -> Option<Provider> {
+        match &self.step {
+            Step::Password { server: Found::Imap(settings), .. } => Provider::of_imap_host(settings.host()),
+            Step::Manual { email, error: Some(FlowError::ServerNotFound { .. }) }
+            | Step::ManualImap { email, error: Some(FlowError::ServerNotFound { .. }) } => {
+                Provider::without_server(email)
+            }
+            _ => None,
+        }
+    }
+
     /// The user wants to change the servers by hand: the form for the
     /// protocol on the way, which the dialog fills with
     /// [`Self::current_server`].
@@ -411,7 +425,7 @@ impl AddAccountFlow {
         let email = email.clone();
         self.step = match fields.server() {
             Some(server) => {
-                let settings = ImapSettings { server, username: email.to_string(), hint: None };
+                let settings = ImapSettings { server, username: email.to_string() };
                 Step::Password { email, server: Found::Imap(settings), error: None }
             }
             None => Step::ManualImap { email, error: Some(FlowError::InvalidServer) },
@@ -531,8 +545,7 @@ impl AddAccountFlow {
     pub fn finish(&mut self, display_name: &str, poll_minutes: u16) -> Option<Account> {
         let Step::Summary { account } = &self.step else { return None };
         let mut account = account.clone();
-        let name = display_name.trim();
-        account.display_name = if name.is_empty() { account.email.to_string() } else { name.to_owned() };
+        account.set_name(display_name);
         account.sync.poll_minutes = poll_minutes;
         self.step = Step::Done { account: account.clone() };
         Some(account)
@@ -841,6 +854,51 @@ mod tests {
         assert!(matches!(flow.step(), Step::ManualImap { error: None, .. }));
         flow.back();
         assert_eq!(flow.step(), &Step::Email { error: None });
+    }
+
+    #[test]
+    fn the_provider_is_known_before_and_after_a_refused_sign_in() {
+        let mut flow = AddAccountFlow::default();
+        let email = flow.submit_email("ada@gmx.de").unwrap();
+        assert_eq!(flow.provider(), None);
+        let settings = mail_settings::known_provider(&email).unwrap();
+        flow.survey_finished(ServiceReport { imap: Some(settings), ..ServiceReport::default() });
+        assert_eq!(flow.provider(), Some(Provider::Gmx));
+        flow.start_password_sign_in().unwrap();
+        flow.sign_in_finished(Err(kastell_core::Error::Unauthorized));
+        assert_eq!(flow.provider(), Some(Provider::Gmx));
+
+        // Another server typed in by hand: GMX has no say there.
+        flow.edit_servers();
+        assert_eq!(flow.provider(), None);
+        flow.submit_imap(&fields("imap.example.org", "smtp.example.org", ""));
+        assert!(matches!(flow.step(), Step::Password { .. }));
+        assert_eq!(flow.provider(), None);
+        flow.edit_servers();
+        flow.submit_imap(&fields("imap.fastmail.com", "smtp.fastmail.com", ""));
+        assert_eq!(flow.provider(), Some(Provider::Fastmail), "also for an own domain");
+    }
+
+    #[test]
+    fn providers_without_a_server_are_explained() {
+        for (kind, address, provider) in [
+            (AccountKind::Automatic, "ada@proton.me", Some(Provider::Proton)),
+            (AccountKind::Imap, "ada@tuta.com", Some(Provider::Tuta)),
+            (AccountKind::Automatic, "ada@example.org", None),
+        ] {
+            let mut flow = AddAccountFlow::default();
+            flow.choose_kind(kind);
+            flow.submit_email(address);
+            flow.survey_finished(ServiceReport::default());
+            assert!(matches!(flow.step(), Step::Manual { .. } | Step::ManualImap { .. }));
+            assert_eq!(flow.provider(), provider, "{address}");
+        }
+        // The hint makes way for what is wrong with the typed server.
+        let mut flow = AddAccountFlow::default();
+        flow.submit_email("ada@proton.me");
+        flow.survey_finished(ServiceReport::default());
+        flow.submit_server("https://");
+        assert_eq!(flow.provider(), None);
     }
 
     #[test]

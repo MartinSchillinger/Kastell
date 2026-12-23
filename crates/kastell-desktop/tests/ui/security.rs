@@ -20,9 +20,7 @@ fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
-        window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-encryption", account.id)), cx);
+        show_account_page(window, &account, "encryption", cx);
         window.render_frame(cx);
         assert_eq!(window.find("crypto-key").label(), Some("Dein Schlüssel"));
         assert!(window.try_find("crypto-fingerprint").is_none());
@@ -194,9 +192,7 @@ fn imports_an_smime_certificate_and_sends_encrypted_mail(cx: &mut TestAppContext
     };
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
-        window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-encryption", account.id)), cx);
+        show_account_page(window, &account, "encryption", cx);
         window.render_frame(cx);
         assert!(window.try_find("smime-subject").is_none());
         let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
@@ -309,9 +305,7 @@ fn encrypts_stored_mail_with_the_own_key(cx: &mut TestAppContext) {
     };
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
-        window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-encryption", account.id)), cx);
+        show_account_page(window, &account, "encryption", cx);
     })
     .unwrap();
     wait_until(cx, |cx| storage(cx) == Some(StorageEncryption::Disabled));
@@ -393,9 +387,7 @@ fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
     };
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
-        window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-security", account.id)), cx);
+        show_account_page(window, &account, "security", cx);
     })
     .unwrap();
     wait_until(cx, |cx| two_factor(cx) == Some(TwoFactor::Off));
@@ -482,9 +474,9 @@ fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
 fn save_encrypted_draft(state: &AppState, account: &kastell_core::account::Account, subject: &str) -> (String, String) {
     use kastell_core::compose::Draft;
     let (core, account) = (state.core.clone(), account.clone());
-    core.create_openpgp_key(&account).unwrap();
     let subject = subject.to_owned();
     futures_block_on(state.run(async move {
+        core.create_openpgp_key(&account).await.unwrap();
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("zahlen.csv");
         std::fs::write(&file, "a;b").unwrap();

@@ -325,9 +325,7 @@ fn chooses_the_calendar_of_an_event_from_a_dropdown(cx: &mut TestAppContext) {
     // Appearance: the dialog takes the colour of its calendar.
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
-        window.render_frame(cx);
-        window.click("settings-nav-appearance", cx);
+        window.click("nav-settings", cx);
         window.render_frame(cx);
         assert_eq!(window.find("event-dialog-tinted").checked(), Some(false));
         window.click("event-dialog-tinted", cx);

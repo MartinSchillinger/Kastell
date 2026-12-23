@@ -272,16 +272,7 @@ impl Kastell {
         let store = self.store();
         let mut identities = store.local_identities(account.id)?;
         if identities.is_empty() {
-            let default = Identity {
-                id: LOCAL_DEFAULT_IDENTITY.into(),
-                name: String::new(),
-                email: account.email.to_string(),
-                reply_to: None,
-                bcc: None,
-                text_signature: None,
-                html_signature: None,
-                may_delete: false,
-            };
+            let default = local_default_identity(account, "");
             store.save_local_identity(account.id, &default)?;
             identities.push(default);
         }
@@ -889,12 +880,26 @@ impl Kastell {
                 continue;
             }
             let mut account = Account::new(parent.email.clone(), parent.server.clone(), parent.auth.clone());
-            account.display_name = owner.clone();
             account.shared = Some(crate::account::SharedMail { parent: parent.id, account_id, owner });
+            account.set_name("");
             self.store().save_account(&account)?;
             changed = true;
         }
         Ok(changed)
+    }
+}
+
+/// The first sender identity of an account whose server keeps none.
+pub(super) fn local_default_identity(account: &Account, name: &str) -> Identity {
+    Identity {
+        id: LOCAL_DEFAULT_IDENTITY.into(),
+        name: name.to_owned(),
+        email: account.email.to_string(),
+        reply_to: None,
+        bcc: None,
+        text_signature: None,
+        html_signature: None,
+        may_delete: false,
     }
 }
 

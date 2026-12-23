@@ -3,7 +3,7 @@
 use crate::jmap::client::send_with_retry;
 use serde_json::{Value, json};
 
-use super::client::{MethodCall, check_set_errors, response_args};
+use super::client::{Change, MethodCall, check_set_errors, response_args};
 use super::{JmapClient, capability, keyword};
 use crate::compose::Draft;
 use crate::model::submission::*;
@@ -81,16 +81,18 @@ impl JmapClient {
     /// Uploads a blob into the given account, for example a Sieve script.
     pub async fn upload_to(&self, account: &str, data: Vec<u8>, media_type: &str) -> Result<UploadedBlob> {
         let url = self.upload_url(account)?;
-        let request = self.http().post(url.clone()).header("Content-Type", media_type).body(data);
-        let response = self.credentials().apply(request).send().await?;
-        let status = response.status();
+        let request = |http: &reqwest::Client| {
+            self.credentials().apply(http.post(url.clone()).header("Content-Type", media_type))
+        };
+        let answer = self.http().upload(data, request).await?;
+        let status = answer.status;
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Error::Unauthorized);
         }
         if !status.is_success() {
             return Err(Error::from_status(status.as_u16(), url.to_string()));
         }
-        Ok(response.json().await?)
+        Ok(serde_json::from_slice(&answer.body)?)
     }
 
     /// Saves a draft in the drafts mailbox and returns its new id. The
@@ -143,10 +145,8 @@ impl JmapClient {
 
     /// Deletes emails permanently, for example a discarded draft.
     pub async fn destroy_emails(&self, email_ids: &[String]) -> Result<()> {
-        let account = self.mail_account_id()?;
-        let args = json!({"accountId": account, "destroy": email_ids});
-        let responses = self.call(MAIL, &[MethodCall("Email/set".into(), args, "s".into())]).await?;
-        check_set_errors(response_args(&responses, "s")?, "notDestroyed")
+        let args = json!({"accountId": self.mail_account_id()?});
+        self.set_in_blocks(MAIL, "Email/set", &args, Change::Destroy(email_ids.to_vec())).await
     }
 
     /// Sends a message. The server holds it for `hold_secs` seconds so that

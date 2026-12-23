@@ -580,9 +580,7 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
-        window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-vacation", account.id)), cx);
+        show_account_page(window, &account, "vacation", cx);
     })
     .unwrap();
     let vacation_ready = |cx: &mut TestAppContext| {
@@ -1528,9 +1526,7 @@ fn shows_quick_actions_under_the_mouse(cx: &mut TestAppContext) {
     // Choose "Reply" in addition to the default star and bin.
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
-        window.render_frame(cx);
-        window.click("settings-nav-appearance", cx);
+        window.click("nav-settings", cx);
         window.render_frame(cx);
         assert!(window.try_find("quick-actions-settings").is_some());
         window.click("quick-action-option-reply", cx);

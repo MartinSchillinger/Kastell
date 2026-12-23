@@ -82,6 +82,10 @@ impl SseParser {
 /// Seconds between keep-alive pings requested from the server.
 const PING_SECS: u64 = 60;
 
+/// How long the server may take to open the connection. After that, only
+/// missing pings end it.
+const ANSWER: std::time::Duration = std::time::Duration::from_secs(60);
+
 impl JmapClient {
     /// Listens for state changes until the connection closes or fails.
     /// Uses a WebSocket if the server offers push over one, and the event
@@ -129,8 +133,9 @@ impl JmapClient {
 
     /// Opens the WebSocket and asks for push notifications of every type.
     async fn open_websocket(&self, url: &url::Url) -> Result<reqwest_websocket::WebSocket> {
-        let request = self.credentials().apply(self.http().get(url.clone()));
-        let response = request.upgrade().protocols(["jmap"]).send().await.map_err(websocket_error)?;
+        let request = self.credentials().apply(self.http().without_limits().get(url.clone()));
+        let answer = request.upgrade().protocols(["jmap"]).send();
+        let response = tokio::time::timeout(ANSWER, answer).await.map_err(|_| timed_out())?.map_err(websocket_error)?;
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Error::Unauthorized);
         }
@@ -148,8 +153,9 @@ impl JmapClient {
         let url =
             template.replace("{types}", "*").replace("{closeafter}", "no").replace("{ping}", &PING_SECS.to_string());
         let url = self.resolve(&url)?;
-        let request = self.http().get(url.clone()).header("Accept", "text/event-stream");
-        let mut response = self.credentials().apply(request).send().await?;
+        let request = self.http().without_limits().get(url.clone()).header("Accept", "text/event-stream");
+        let answer = self.credentials().apply(request).send();
+        let mut response = tokio::time::timeout(ANSWER, answer).await.map_err(|_| timed_out())??;
         let status = response.status();
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Error::Unauthorized);
@@ -256,5 +262,42 @@ mod tests {
         assert!(change.touches("c", &["Email"]));
         assert!(state_change(r#"{"@type":"Response","methodResponses":[]}"#).is_none());
         assert!(state_change("kein json").is_none());
+    }
+
+    /// Push stays open although pings are further apart than a server may
+    /// otherwise be silent.
+    #[tokio::test]
+    async fn the_event_source_outlasts_the_limit_of_other_requests() {
+        use crate::http::{HttpOptions, client_within};
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use wiremock::{Mock, MockServer, ResponseTemplate, matchers::path};
+
+        let silence = std::time::Duration::from_millis(200);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let events = format!("http://{}/events", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            assert!(stream.read(&mut [0; 4096]).await.unwrap() > 0);
+            stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n").await.unwrap();
+            for number in 1..=2 {
+                tokio::time::sleep(silence * 3).await;
+                let event = format!("event: state\ndata: {{\"changed\":{{\"c\":{{\"Email\":\"s{number}\"}}}}}}\n\n");
+                stream.write_all(event.as_bytes()).await.unwrap();
+            }
+        });
+        let server = MockServer::start().await;
+        let session = serde_json::json!({
+            "capabilities": {}, "accounts": {"c": {"name": "c"}}, "apiUrl": "/jmap/", "eventSourceUrl": events
+        });
+        Mock::given(path("/session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(session))
+            .mount(&server)
+            .await;
+        let http = client_within(&HttpOptions::default(), silence).unwrap();
+        let url = url::Url::parse(&format!("{}/session", server.uri())).unwrap();
+        let client = JmapClient::connect(http, &url, crate::jmap::Credentials::Bearer("t".into())).await.unwrap();
+        let mut states = Vec::new();
+        client.listen(|change| states.push(change.changed["c"]["Email"].clone())).await.unwrap();
+        assert_eq!(states, ["s1", "s2"]);
     }
 }

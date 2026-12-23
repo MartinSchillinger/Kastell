@@ -34,6 +34,7 @@ icon_assets!(
         Italic,
         KeyRound,
         Languages,
+        LayoutGrid,
         Link,
         List,
         ListOrdered,
@@ -68,14 +69,24 @@ icon_assets!(
         UserCog,
         UserPlus,
         Users,
+        Zap,
     ]
 );
+
+/// Kastell's own icons, drawn like Lucide's, for what the catalog lacks.
+const OWN_ICONS: [(&str, &[u8]); 1] = [(GMAIL_ICON, include_bytes!("../assets/icons/gmail.svg"))];
+
+/// Marks accounts at Google; for [`gpui_kit::component::Icon::path`].
+pub const GMAIL_ICON: &str = "icons/kastell/gmail.svg";
 
 /// The asset source of the app: Kastell's extra icons, then the defaults.
 pub struct KastellAssets;
 
 impl AssetSource for KastellAssets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        if let Some((_, bytes)) = OWN_ICONS.iter().find(|(own, _)| *own == path) {
+            return Ok(Some(Cow::Borrowed(*bytes)));
+        }
         if let Some(bytes) = ExtraIcons.load(path)? {
             return Ok(Some(bytes));
         }
@@ -85,6 +96,8 @@ impl AssetSource for KastellAssets {
     fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
         let mut paths = Assets.list(path)?;
         paths.extend(ExtraIcons.list(path)?);
+        paths
+            .extend(OWN_ICONS.iter().filter(|(own, _)| own.starts_with(path)).map(|(own, _)| SharedString::from(*own)));
         paths.sort();
         paths.dedup();
         Ok(paths)

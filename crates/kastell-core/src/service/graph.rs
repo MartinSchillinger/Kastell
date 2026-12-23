@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
+use super::mail::local_default_identity;
 use super::*;
 use crate::backend::graph::client::{GraphClient, Page, TokenSource, is_not_found};
 use crate::backend::graph::convert::id_path;
@@ -26,6 +27,10 @@ const DEFAULT_CONTACTS: &str = "contacts";
 const CALENDAR_PAST_DAYS: i64 = 365;
 const CALENDAR_FUTURE_DAYS: i64 = 730;
 
+/// How often a calendar starts over with a new range: a delta link keeps
+/// the range it began with, however long it is followed.
+const CALENDAR_RANGE_DAYS: i64 = 90;
+
 /// The delta link of a calendar. Version 2 since 0.9.2: occurrences of
 /// series synced before came without their title, so they sync again.
 /// Version 3 since 0.10.1: events synced before kept their HTML
@@ -37,6 +42,25 @@ fn calendar_state(id: &str) -> String {
 /// Delta links of earlier versions, dropped on the next complete sync.
 fn old_calendar_states(id: &str) -> [String; 2] {
     [format!("graph-calendar:{id}"), format!("graph-calendar-v2:{id}")]
+}
+
+/// When the range of a calendar's delta link was chosen, as a timestamp.
+fn range_state(id: &str) -> String {
+    format!("graph-calendar-range:{id}")
+}
+
+/// Whether a range chosen at `chosen` is due for a new one at `now`. Ranges
+/// from before Kastell 0.11.5 have no date, and one from the future comes
+/// from a clock that was wrong.
+fn range_is_old(chosen: Option<&str>, now: jiff::Timestamp) -> bool {
+    let age = chosen.and_then(|c| c.parse::<jiff::Timestamp>().ok()).map(|chosen| now.duration_since(chosen));
+    age.is_none_or(|age| age.is_negative() || age >= jiff::SignedDuration::from_hours(24 * CALENDAR_RANGE_DAYS))
+}
+
+/// Whether an event was over at `time`.
+fn is_over(event: &Event, time: jiff::Timestamp, zone: &jiff::tz::TimeZone) -> bool {
+    let end = event.local_start().and_then(|start| start.checked_add(event.duration()).ok());
+    end.and_then(|end| event.time_zone(zone).to_timestamp(end).ok()).is_some_and(|end| end <= time)
 }
 
 /// The series masters of a calendar (see [`pim::series_summary`]), as a
@@ -55,10 +79,9 @@ fn in_book(contact: &Contact, book: &str) -> bool {
 }
 
 /// The access token of a Microsoft account, refreshed shortly before it
-/// runs out, one refresh at a time.
+/// runs out.
 struct AccountTokens {
-    http: reqwest::Client,
-    secrets: Arc<dyn SecretStore>,
+    sign_ins: Arc<SignIns>,
     owner: AccountId,
     auth: AuthMethod,
     current: tokio::sync::Mutex<Option<(String, Option<SystemTime>)>>,
@@ -74,8 +97,7 @@ impl TokenSource for AccountTokens {
             {
                 return Ok(token.clone());
             }
-            let fresh =
-                fresh_token(&self.http, self.secrets.as_ref(), self.owner, &self.auth, SecretKind::OAuthTokens).await?;
+            let fresh = self.sign_ins.token(self.owner, &self.auth, SecretKind::OAuthTokens).await?;
             *current = Some(fresh.clone());
             Ok(fresh.0)
         })
@@ -100,8 +122,7 @@ impl Kastell {
             return Ok(backend.clone());
         }
         let tokens = AccountTokens {
-            http: self.http.clone(),
-            secrets: self.secrets.clone(),
+            sign_ins: self.sign_ins.clone(),
             owner: account.sign_in_account(),
             auth: account.auth.clone(),
             current: tokio::sync::Mutex::new(None),
@@ -158,19 +179,19 @@ impl Kastell {
         microsoft: &MicrosoftOAuth,
         tokens: Tokens,
     ) -> Result<Account> {
-        let mut account = Account::new(email, microsoft.server(), microsoft.auth());
+        let account = Account::new(email, microsoft.server(), microsoft.auth());
         self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
         let saved = async {
             let backend = self.graph(&account).await?;
-            if let (Some(name), _) = backend.me().await?
-                && !name.trim().is_empty()
-            {
-                account.display_name = name.trim().to_owned();
-            }
+            // The owner's name is what recipients see, not what the account
+            // is called.
+            let (owner, _) = backend.me().await?;
+            let identity = local_default_identity(&account, owner.as_deref().unwrap_or_default().trim());
             // Graph has no push: Kastell asks every half minute instead.
             let mailboxes = backend.mailboxes().await?;
             let store = self.store();
             store.save_account(&account)?;
+            store.save_local_identity(account.id, &identity)?;
             store.replace_mailboxes(account.id, &mailboxes)
         }
         .await;
@@ -253,7 +274,8 @@ impl Kastell {
         Ok(changed)
     }
 
-    /// One calendar's delta; starts over if Graph forgot the state.
+    /// One calendar's delta; starts over if Graph forgot the state or the
+    /// range is old. The cached events stay until the new ones are here.
     async fn sync_graph_calendar(
         &self,
         account: &Account,
@@ -262,7 +284,10 @@ impl Kastell {
         zone: &jiff::tz::TimeZone,
     ) -> Result<bool> {
         let key = calendar_state(calendar);
-        let stored = self.store().sync_state(account.id, &key)?;
+        let now = jiff::Timestamp::now();
+        let range_start = now - jiff::SignedDuration::from_hours(24 * CALENDAR_PAST_DAYS);
+        let chosen = self.store().sync_state(account.id, &range_state(calendar))?;
+        let stored = self.store().sync_state(account.id, &key)?.filter(|_| !range_is_old(chosen.as_deref(), now));
         let complete = stored.is_none();
         if complete {
             for old in old_calendar_states(calendar) {
@@ -276,9 +301,8 @@ impl Kastell {
         let mut link = match stored {
             Some(link) => link,
             None => {
-                let now = jiff::Timestamp::now();
                 let format = |t: jiff::Timestamp| t.strftime("%Y-%m-%dT%H:%M:%SZ").to_string();
-                let start = format(now - jiff::SignedDuration::from_hours(24 * CALENDAR_PAST_DAYS));
+                let start = format(range_start);
                 let end = format(now + jiff::SignedDuration::from_hours(24 * CALENDAR_FUTURE_DAYS));
                 format!("me/calendars/{}/calendarView/delta?startDateTime={start}&endDateTime={end}", id_path(calendar))
             }
@@ -356,13 +380,19 @@ impl Kastell {
         // Series Kastell created itself come back as their occurrences.
         removed.extend(cached.iter().filter(|e| e.data.contains_key(pim::SERIES_MASTER)).map(|e| e.id.clone()));
         if complete {
-            removed.extend(cached.iter().filter(|e| !events.iter().any(|n| n.id == e.id)).map(|e| e.id.clone()));
+            // Graph says nothing about events before the range: they stay as
+            // they were last seen.
+            let gone = cached.iter().filter(|e| !events.iter().any(|n| n.id == e.id) && !is_over(e, range_start, zone));
+            removed.extend(gone.map(|e| e.id.clone()));
         }
         let store = self.store();
         store.save_events(account.id, &events)?;
         store.delete_events(account.id, "", &removed)?;
         store.set_sync_state(account.id, &series_state(calendar), Some(&Value::Object(series).to_string()))?;
         store.set_sync_state(account.id, &key, Some(&delta))?;
+        if complete {
+            store.set_sync_state(account.id, &range_state(calendar), Some(&now.to_string()))?;
+        }
         Ok(!events.is_empty() || !removed.is_empty())
     }
 
@@ -698,7 +728,10 @@ mod tests {
         let (kastell, secrets) = kastell();
         let email = EmailAddress::parse("ada@outlook.com").unwrap();
         let account = kastell.finish_microsoft_account(email, &microsoft, tokens(None)).await.unwrap();
-        assert_eq!(account.display_name, "Ada Lovelace");
+        assert_eq!(account.display_name, "ada@outlook.com", "named after the address, like every account");
+        let identities = kastell.identities(&account).await.unwrap();
+        assert_eq!(identities.len(), 1);
+        assert_eq!((identities[0].name.as_str(), identities[0].email.as_str()), ("Ada Lovelace", "ada@outlook.com"));
         assert_eq!(account.graph_api(), Some(&microsoft.graph));
         assert_eq!(kastell.accounts().unwrap(), vec![account.clone()]);
         assert!(secrets.get(account.id, SecretKind::OAuthTokens).unwrap().is_some());
@@ -877,6 +910,100 @@ mod tests {
         let stored: Tokens =
             serde_json::from_str(&secrets.get(account.id, SecretKind::OAuthTokens).unwrap().unwrap()).unwrap();
         assert_eq!(stored.refresh_token.as_deref(), Some("rt-2"));
+    }
+
+    #[tokio::test]
+    async fn the_calendar_range_moves_along() {
+        use std::sync::Mutex;
+        let (server, microsoft) = microsoft().await;
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/calendars"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({"value": [{"id": "cal-1", "name": "K"}]})))
+            .mount(&server)
+            .await;
+        let days_ahead = |days: i64| jiff::Timestamp::now() + jiff::SignedDuration::from_hours(24 * days);
+        let event = |id: &str, days: i64| {
+            let time = |hours| {
+                let time = days_ahead(days) + jiff::SignedDuration::from_hours(hours);
+                json!({"dateTime": time.strftime("%Y-%m-%dT%H:%M:%S").to_string(), "timeZone": "UTC"})
+            };
+            json!({"id": id, "subject": id, "isAllDay": false, "type": "singleInstance", "start": time(0), "end": time(1)})
+        };
+        // What a new range finds; `None` fails. Delta links find nothing new.
+        let found = Arc::new(Mutex::new(Some(vec![event("old", -360), event("gone", 5), event("soon", 10)])));
+        // Up to when each new range reached.
+        let ends = Arc::new(Mutex::new(Vec::new()));
+        let (base, answer, seen) = (server.uri(), found.clone(), ends.clone());
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/calendars/cal-1/calendarView/delta"))
+            .respond_with(move |request: &Request| {
+                let end = request.url.query_pairs().find(|(k, _)| k == "endDateTime").map(|(_, v)| v.into_owned());
+                let value = match &end {
+                    Some(_) => answer.lock().unwrap().clone(),
+                    None => Some(vec![]),
+                };
+                seen.lock().unwrap().extend(end);
+                let link = format!("{base}/v1.0/me/calendars/cal-1/calendarView/delta?$deltatoken=1");
+                match value {
+                    Some(value) => {
+                        ResponseTemplate::new(200).set_body_json(json!({"value": value, "@odata.deltaLink": link}))
+                    }
+                    None => ResponseTemplate::new(500),
+                }
+            })
+            .mount(&server)
+            .await;
+        let (kastell, _) = kastell();
+        let email = EmailAddress::parse("ada@outlook.com").unwrap();
+        let account = kastell.finish_microsoft_account(email, &microsoft, tokens(None)).await.unwrap();
+        let ids = || {
+            let mut ids: Vec<_> = kastell.store().events(account.id).unwrap().into_iter().map(|e| e.id).collect();
+            ids.sort();
+            ids
+        };
+        let chosen = |days: Option<i64>| {
+            let time = days.map(|days| days_ahead(-days).to_string());
+            kastell.store().set_sync_state(account.id, &range_state("cal-1"), time.as_deref()).unwrap();
+        };
+        kastell.sync_calendars(&account).await.unwrap();
+        assert_eq!(ids(), ["gone", "old", "soon"]);
+        kastell.sync_calendars(&account).await.unwrap();
+        chosen(Some(89));
+        kastell.sync_calendars(&account).await.unwrap();
+        assert_eq!(ends.lock().unwrap().len(), 1, "the delta link is followed as long as the range is recent");
+
+        // Three months later, "old" is further back than a new range reaches.
+        let mut old = kastell.store().events(account.id).unwrap().into_iter().find(|e| e.id == "old").unwrap();
+        old.data.insert("start".into(), json!(days_ahead(-400).strftime("%Y-%m-%dT%H:%M:%S").to_string()));
+        kastell.store().save_events(account.id, &[old]).unwrap();
+        chosen(Some(91));
+        // The server fails at first: nothing is lost, and Kastell tries again.
+        *found.lock().unwrap() = None;
+        assert!(kastell.sync_calendars(&account).await.is_err());
+        assert_eq!(ids(), ["gone", "old", "soon"]);
+        *found.lock().unwrap() = Some(vec![event("soon", 10), event("far", 725)]);
+        assert!(kastell.sync_calendars(&account).await.unwrap());
+        assert_eq!(ids(), ["far", "old", "soon"], "deleted events go, those before the range stay");
+        kastell.sync_calendars(&account).await.unwrap();
+        assert_eq!(ends.lock().unwrap().len(), 3);
+
+        // A range from before Kastell wrote down its date.
+        chosen(None);
+        kastell.sync_calendars(&account).await.unwrap();
+        let ends = ends.lock().unwrap().clone();
+        assert_eq!(ends.len(), 4);
+        assert!(ends[3].parse::<jiff::Timestamp>().unwrap() > days_ahead(CALENDAR_FUTURE_DAYS - 1));
+    }
+
+    #[test]
+    fn ranges_get_old() {
+        let now: jiff::Timestamp = "2026-12-23T12:00:00Z".parse().unwrap();
+        assert!(!range_is_old(Some("2026-12-23T12:00:00Z"), now));
+        assert!(!range_is_old(Some("2026-09-25T12:00:00Z"), now));
+        assert!(range_is_old(Some("2026-09-24T12:00:00Z"), now));
+        for wrong in [None, Some(""), Some("2027-12-23T12:00:00Z")] {
+            assert!(range_is_old(wrong, now), "{wrong:?}");
+        }
     }
 
     #[tokio::test]

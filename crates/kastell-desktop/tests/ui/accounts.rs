@@ -148,6 +148,87 @@ fn microsoft_addresses_sign_in_with_microsoft(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// Enters an address in the dialog and waits until `field` is asked for.
+fn enter_address(cx: &mut TestAppContext, window: WindowHandle<Root>, address: &str, field: &'static str) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("add-first-account", cx);
+        window.click("email", cx);
+        window.input(address, cx);
+        window.click("continue", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(field).is_some()
+        })
+        .unwrap()
+    });
+}
+
+/// GMX keeps IMAP off until it is allowed in the web mail. The dialog says
+/// so before the sign-in and, instead of "check your password", after a
+/// refused one. The sign-in itself is played, because it needs GMX.
+#[gpui_kit::test]
+fn the_dialog_says_what_the_provider_needs(cx: &mut TestAppContext) {
+    use kastell_core::Error;
+    let (window, main) = open_main_window(cx);
+    enter_address(cx, window, "ada@gmx.de", "password");
+    cx.update_window(window.into(), |_, window, cx| {
+        let hint = window.find("provider-hint");
+        assert_eq!(hint.role(), Some(Role::Note));
+        assert!(hint.label().unwrap().starts_with("GMX lässt Mailprogramme erst zu"));
+        assert!(window.try_find("error").is_none());
+        assert_eq!(window.find("provider-help").label(), Some("Hilfeseite öffnen (GMX)"));
+        window.click("provider-help", cx);
+    })
+    .unwrap();
+    assert_eq!(cx.opened_url().as_deref(), Some("https://hilfe.gmx.net/pop-imap/einschalten.html"));
+
+    let view = cx.update(|cx| main.read(cx).add_account_view().unwrap().clone());
+    let answer = |cx: &mut TestAppContext, error: Error| {
+        view.update(cx, |view, cx| {
+            view.flow_mut().start_password_sign_in().unwrap();
+            view.flow_mut().sign_in_finished(Err(error));
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    answer(cx, Error::Unauthorized);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let hint = window.find("provider-hint");
+        assert_eq!(hint.role(), Some(Role::Alert));
+        let label = hint.label().unwrap();
+        assert!(label.starts_with("Anmeldung bei GMX abgelehnt.") && label.contains("POP3/IMAP"), "{label}");
+        assert!(window.try_find("error").is_none(), "said once");
+        assert!(window.find("provider-help").visible());
+        assert!(window.find("sign-in").visible(), "it can be tried again");
+    })
+    .unwrap();
+
+    // Being offline is not GMX's doing: the error stands on its own.
+    answer(cx, Error::Io(std::io::Error::other("offline")));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("provider-hint").role(), Some(Role::Note));
+        assert!(window.find("error").label().unwrap().contains("offline"));
+    })
+    .unwrap();
+}
+
+#[gpui_kit::test]
+fn the_dialog_explains_providers_without_a_server(cx: &mut TestAppContext) {
+    let (window, _) = open_main_window(cx);
+    enter_address(cx, window, "ada@tuta.com", "server");
+    cx.update_window(window.into(), |_, window, _| {
+        assert!(window.find("provider-hint").label().unwrap().starts_with("Tuta lässt"));
+        assert!(window.try_find("error").is_none(), "no second message that nothing was found");
+    })
+    .unwrap();
+}
+
 /// Adds an account through the dialog against a real Stalwart server.
 /// Runs only when `KASTELL_TEST_JMAP_URL` is set (see scripts/stalwart-test-server.sh).
 #[gpui_kit::test]
@@ -288,7 +369,7 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
     let (window, main) = open_main_window_with(cx, state.clone());
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        show_account_page(window, &account, "identities", cx);
     })
     .unwrap();
     let settings_ready =
@@ -386,14 +467,12 @@ fn connection_settings_override_the_found_servers(cx: &mut TestAppContext) {
     let (window, main) = open_main_window_sized(cx, state.clone(), size(px(1100.), px(1600.)));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        show_account_page(window, &account, "connection", cx);
         window.render_frame(cx);
         assert!(
             window.try_find(gpui_kit::SharedString::from(format!("settings-nav-{}-filters", account.id))).is_none(),
             "Gmail has no Sieve"
         );
-        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-connection", account.id)), cx);
-        window.render_frame(cx);
         assert_eq!(window.find("connection-imap").value(), Some("127.0.0.1"));
         assert_eq!(window.find("connection-imap-port").value(), Some("9"));
         assert_eq!(window.find("connection-imap-security-tls").selected(), Some(true));
@@ -516,13 +595,13 @@ fn calendar_and_contact_accounts_stay_out_of_mail(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find(gpui_kit::SharedString::from(format!("account-{}", dav.id))).is_none());
         assert_eq!(window.find("compose-button").disabled(), Some(true), "no account to send from");
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", dav.id)), cx);
+        show_account_page(window, &dav, "connection", cx);
         window.render_frame(cx);
         for page in ["identities", "security", "filters", "vacation", "encryption"] {
             let id = gpui_kit::SharedString::from(format!("settings-nav-{}-{page}", dav.id));
             assert!(window.try_find(id).is_none(), "no {page} page");
         }
-        assert!(window.find("connection-dav-calendars").visible(), "opens on the connection page");
+        assert!(window.find("connection-dav-calendars").visible(), "the connection page");
         assert_eq!(window.find("connection-dav-calendars").value(), Some("https://127.0.0.1:9/dav/"));
         assert!(window.try_find("connection-protocol").is_none(), "no protocol to switch to");
         assert!(window.try_find("connection-push").is_none(), "CalDAV has no push");
@@ -605,9 +684,7 @@ fn switches_an_account_from_jmap_to_imap(cx: &mut TestAppContext) {
         cx.update(|cx| main.read(cx).accounts()[0].mailboxes.iter().map(|m| m.id.clone()).collect());
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
-        window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-connection", account.id)), cx);
+        show_account_page(window, &account, "connection", cx);
         window.render_frame(cx);
         assert_eq!(window.find("connection-protocol-jmap").selected(), Some(true));
         window.click("connection-protocol-imap", cx);
@@ -657,6 +734,111 @@ fn switches_an_account_from_jmap_to_imap(cx: &mut TestAppContext) {
             window.try_find(gpui_kit::SharedString::from(format!("settings-nav-{}-filters", account.id))).is_some(),
             "filters over ManageSieve"
         );
+    })
+    .unwrap();
+}
+
+/// The settings menu lists the accounts under a heading of their own, all
+/// folded away until the user opens one.
+#[gpui_kit::test]
+fn the_settings_menu_folds_and_unfolds_accounts(cx: &mut TestAppContext) {
+    use kastell_desktop::account_settings::AccountPage;
+    use kastell_desktop::main_window::SettingsPage;
+    let accounts = [offline_gmail_account(), offline_imap_account()];
+    let state = AppState::in_memory_with_accounts(&accounts);
+    let (window, main) = open_main_window_with(cx, state);
+    let id = |text: String| gpui_kit::SharedString::from(text);
+    let header = |i: usize| id(format!("settings-account-{}", accounts[i].id));
+    let page = |i: usize| id(format!("settings-nav-{}-connection", accounts[i].id));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-settings", cx);
+        window.render_frame(cx);
+        assert!(window.find("appearance-page").visible(), "the settings open on a general page");
+        for (i, label) in ["kastell.test@gmail.com, Gmail", "ada@example.org, IMAP"].into_iter().enumerate() {
+            assert_eq!(window.find(header(i)).label(), Some(label), "says how it connects");
+            assert!(window.try_find(page(i)).is_none(), "folded away at first");
+        }
+
+        window.click(header(0), cx);
+        window.render_frame(cx);
+        assert!(window.find(page(0)).visible());
+        assert!(window.try_find(page(1)).is_none(), "each account folds on its own");
+        assert!(window.find("appearance-page").visible(), "unfolding opens no page");
+
+        window.click(page(0), cx);
+        window.render_frame(cx);
+        window.click(header(0), cx);
+        window.render_frame(cx);
+        assert!(window.try_find(page(0)).is_none());
+        assert!(window.find("connection-imap").visible(), "folding keeps the open page");
+
+        // A page reached from elsewhere, such as the storage bar.
+        main.update(cx, |main, cx| {
+            main.show_settings(SettingsPage::Account(accounts[1].id, AccountPage::Account), window, cx);
+        });
+        window.render_frame(cx);
+        assert!(window.find(page(1)).visible(), "the menu shows where the page is");
+    })
+    .unwrap();
+}
+
+/// Accounts get a name of their own, which the sidebar shows at once. A
+/// blank one goes back to the address.
+#[gpui_kit::test]
+fn accounts_can_be_renamed(cx: &mut TestAppContext) {
+    let account = offline_imap_account();
+    let state = AppState::in_memory_with_accounts(std::slice::from_ref(&account));
+    let core = state.core.clone();
+    let (window, main) = open_main_window_with(cx, state);
+    let row = gpui_kit::SharedString::from(format!("account-{}", account.id));
+    let saved_name = || core.accounts().unwrap()[0].display_name.clone();
+    let rename = |name: &str, window: &mut Window, cx: &mut gpui_kit::App| {
+        show_account_page(window, &account, "account", cx);
+        window.click("account-name", cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+        window.press("backspace", cx);
+        window.input(name, cx);
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find(row.clone()).label(), Some("ada@example.org"), "named after the address");
+        rename("  Arbeit ", window, cx);
+        assert_eq!(saved_name(), "ada@example.org", "not before the user saves");
+        window.click("account-name-save", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("account-name").value(), Some("Arbeit"));
+        assert_eq!(saved_name(), "Arbeit");
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("nav-mail", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find(row.clone()).label(), Some("Arbeit, ada@example.org"));
+
+        rename("", window, cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("account-name").value(), Some("ada@example.org"));
+        assert_eq!(saved_name(), "ada@example.org");
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        // The name cannot be saved: the user hears about it and keeps the text.
+        rename("Privat", window, cx);
+        core.remove_account(account.id).unwrap();
+        window.click("account-name-save", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("account-name").value(), Some("Privat"));
+        assert_eq!(main.read(cx).accounts()[0].account.display_name, "ada@example.org");
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        use gpui_kit::component::WindowExt;
+        assert!(!window.notifications(cx).is_empty(), "the failure is not only in the log");
     })
     .unwrap();
 }

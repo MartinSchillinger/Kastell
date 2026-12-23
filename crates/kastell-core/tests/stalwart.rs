@@ -55,7 +55,7 @@ fn imap_server() -> Option<kastell_core::account::ImapServers> {
 /// each share changes which accounts the other user's session lists.
 static SHARING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
-fn http_client() -> reqwest::Client {
+fn http_client() -> http::HttpClient {
     // The test server uses a self-signed certificate.
     http::client(&HttpOptions { accept_invalid_certs: true }).unwrap()
 }

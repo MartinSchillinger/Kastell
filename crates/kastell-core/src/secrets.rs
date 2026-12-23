@@ -22,7 +22,7 @@ pub enum SecretKind {
 }
 
 impl SecretKind {
-    fn key(self) -> &'static str {
+    pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Password => "password",
             Self::OAuthTokens => "oauth-tokens",
