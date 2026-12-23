@@ -141,8 +141,9 @@ pub fn label_key(label: Label) -> &'static str {
 
 impl ContactsView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let contacts = cx.global::<AppState>().core.cached_contacts(account.id).unwrap_or_default();
-        let books = cx.global::<AppState>().core.cached_address_books(account.id).unwrap_or_default();
+        let core = cx.global::<AppState>().core.clone();
+        let contacts = toast::stored(core.cached_contacts(account.id), cx).unwrap_or_default();
+        let books = toast::stored(core.cached_address_books(account.id), cx).unwrap_or_default();
         let filter =
             cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "contacts-search-placeholder", window, cx));
         let subscription = cx.subscribe(&filter, |_, _, event: &InputEvent, cx| {

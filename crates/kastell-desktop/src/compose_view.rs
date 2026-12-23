@@ -639,7 +639,8 @@ impl ComposeView {
     fn check_keys(&mut self, cx: &mut Context<Self>) {
         self.missing_keys = if self.draft.encrypt {
             let draft = self.current_draft(cx);
-            cx.global::<AppState>().core.missing_certificates(&draft).unwrap_or_default()
+            let missing = cx.global::<AppState>().core.missing_certificates(&draft);
+            toast::stored(missing, cx).unwrap_or_default()
         } else {
             Vec::new()
         };

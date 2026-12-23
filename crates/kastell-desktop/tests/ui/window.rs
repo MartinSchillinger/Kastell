@@ -904,6 +904,107 @@ fn toasts_show_errors_and_confirmations(cx: &mut TestAppContext) {
     });
 }
 
+/// A state over a database file, and a second connection to it to break
+/// something there.
+fn breakable_state(accounts: &[kastell_core::account::Account]) -> (tempfile::TempDir, AppState, rusqlite::Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kastell.db");
+    let store = kastell_core::store::Store::open(&path).unwrap();
+    for account in accounts {
+        store.save_account(account).unwrap();
+    }
+    let connection = rusqlite::Connection::open(&path).unwrap();
+    (dir, AppState::with_store(store), connection)
+}
+
+fn toast_count(cx: &mut TestAppContext, window: WindowHandle<Root>) -> usize {
+    use gpui_kit::component::WindowExt;
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| window.notifications(cx).len()).unwrap()
+}
+
+/// One broken account is reported, and the others work as usual.
+#[gpui_kit::test]
+fn a_broken_account_does_not_hide_the_others(cx: &mut TestAppContext) {
+    let (good, broken) = (offline_imap_account(), offline_gmail_account());
+    let (_dir, state, database) = breakable_state(&[good.clone(), broken.clone()]);
+    database.execute("UPDATE accounts SET data = '{}' WHERE id = ?1", [broken.id.to_string()]).unwrap();
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update(|cx| {
+        let shown: Vec<_> = main.read(cx).accounts().iter().map(|entry| entry.account.id).collect();
+        assert_eq!(shown, [good.id]);
+        cx.set_global(kastell_desktop::MainWindowHandle(Some((window.into(), main.downgrade()))));
+    });
+    // The other message says that the offline account cannot sign in.
+    wait_until(cx, |cx| toast_count(cx, window) == 2);
+    let left: i64 = database.query_row("SELECT count(*) FROM accounts", [], |row| row.get(0)).unwrap();
+    assert_eq!(left, 2, "it is not deleted");
+}
+
+/// If the database cannot be read, the user hears about it instead of
+/// seeing an empty list, and an account that could not be removed stays.
+#[gpui_kit::test]
+fn database_errors_are_shown(cx: &mut TestAppContext) {
+    let account = offline_imap_account();
+    let (_dir, state, database) = breakable_state(std::slice::from_ref(&account));
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx)).unwrap();
+    // The offline account cannot sign in.
+    wait_until(cx, |cx| toast_count(cx, window) == 1);
+
+    database.execute_batch("ALTER TABLE accounts RENAME TO elsewhere").unwrap();
+    cx.update(|cx| main.update(cx, |main, cx| main.remove_account(account.id, cx)));
+    assert_eq!(toast_count(cx, window), 2);
+    cx.update(|cx| {
+        assert_eq!(main.read(cx).accounts().len(), 1, "it was not removed, so it still shows");
+        assert!(cx.global::<AppState>().sync.running().contains(&account.id), "and is kept in sync");
+    });
+
+    database.execute_batch("ALTER TABLE elsewhere RENAME TO accounts; DROP TABLE contacts").unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.show_contacts(window, cx));
+    })
+    .unwrap();
+    assert!(toast_count(cx, window) > 2);
+}
+
+/// What Kastell refuses and what goes wrong at the server or on the disk
+/// comes in words the user can act on, without technical terms.
+#[gpui_kit::test]
+fn errors_say_what_to_do(cx: &mut TestAppContext) {
+    use kastell_core::{Error, NotAllowed};
+    open_main_window(cx);
+    let database = |code| Error::Database(rusqlite::Error::SqliteFailure(rusqlite::ffi::Error::new(code), None));
+    let jmap = |kind: &str, description: &str| Error::Jmap { kind: kind.into(), description: description.into() };
+    let status = |status| Error::HttpStatus { status, url: "https://mail.example.org/jmap".into() };
+    let cases = [
+        (Error::NotAllowed(NotAllowed::OwnAppPassword), "App-Passwort"),
+        (Error::NotAllowed(NotAllowed::SystemFolder), "Posteingang"),
+        (Error::NotAllowed(NotAllowed::HasSubfolders), "Unterordner"),
+        (Error::NotAllowed(NotAllowed::OwnAddress), "eigene Adresse"),
+        (Error::NotAllowed(NotAllowed::ForeignFolder), "jemand anderem"),
+        (Error::NotAllowed(NotAllowed::NoWritableCalendar), "keinen Kalender"),
+        (Error::NotAllowed(NotAllowed::NoWritableAddressBook), "kein Adressbuch"),
+        (Error::NotAllowed(NotAllowed::NotInvited), "Einladung"),
+        (jmap("forbidden", "read only"), "Der Server erlaubt das nicht. read only"),
+        (jmap("mailboxHasChild", ""), "Unterordner"),
+        (status(403), "Der Server erlaubt das nicht."),
+        (status(429), "zu viele Anfragen"),
+        (status(503), "(Fehler 503)"),
+        (Error::Io(std::io::ErrorKind::StorageFull.into()), "Speicherplatz"),
+        (database(rusqlite::ffi::SQLITE_FULL), "Speicherplatz"),
+        (database(rusqlite::ffi::SQLITE_BUSY), "anderes Programm"),
+        (database(rusqlite::ffi::SQLITE_CORRUPT), "beschädigt"),
+    ];
+    cx.update(|cx| {
+        for (error, expected) in cases {
+            let text = kastell_desktop::toast::error_text(&error, cx);
+            assert!(text.contains(expected), "{error:?}: {text}");
+            assert!(!text.contains("example.org") && !text.contains("not allowed"), "{text}");
+        }
+    });
+}
+
 /// The settings let the user turn on the detailed log and find the files.
 #[gpui_kit::test]
 fn log_settings_on_the_about_page(cx: &mut TestAppContext) {

@@ -46,7 +46,13 @@ pub fn stop(cx: &mut App) {
 impl Background {
     fn new(cx: &mut Context<Self>) -> Self {
         let state = cx.global::<AppState>().clone();
-        let accounts = state.core.accounts().unwrap_or_default();
+        let accounts = state.core.accounts().unwrap_or_else(|error| {
+            // There is no window to show it in: a notification says that no
+            // new mail will be announced.
+            tracing::error!(%error, "could not read the accounts");
+            notifications::background_failed(&error, cx);
+            Vec::new()
+        });
         // The sync engine keeps running without the window; make sure it
         // knows every account, and listen to what it finds.
         for account in &accounts {

@@ -106,9 +106,15 @@ impl MainWindow {
 
     /// Removes an account and everything Kastell stored for it.
     pub fn remove_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
-        cx.global::<AppState>().sync.stop(id);
-        if let Err(error) = cx.global::<AppState>().core.remove_account(id) {
-            tracing::error!(%error, "could not remove account");
+        let state = cx.global::<AppState>().clone();
+        state.sync.stop(id);
+        if let Err(error) = state.core.remove_account(id) {
+            toast::failed("account-error-remove", &error, cx);
+            // It is still there, so it goes on as before.
+            if let Some(entry) = self.accounts.iter().find(|entry| entry.account.id == id) {
+                state.sync.start(&entry.account);
+            }
+            return;
         }
         tray::forget(id, cx);
         update_sidebar_settings(cx, |settings| settings.forget_account(id));

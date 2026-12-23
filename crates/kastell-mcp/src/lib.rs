@@ -9,6 +9,7 @@
 //! vacation reply or filters always wait for the user to confirm the request
 //! in the Kastell window.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,11 +24,15 @@ use kastell_core::model::{
     default_calendar, file_path, format_addresses, sort_files,
 };
 use kastell_core::service::Kastell;
-use kastell_core::store::ListingEntry;
+use kastell_core::store::{DataKind, ListingEntry};
 use rmcp::handler::server::router::tool::ToolRouter;
+use rmcp::handler::server::tool::ToolCallContext;
 use rmcp::handler::server::wrapper::{Json, Parameters};
-use rmcp::model::{Implementation, ServerCapabilities, ServerConfig};
-use rmcp::{ServerHandler, tool, tool_handler, tool_router};
+use rmcp::model::{
+    CallToolRequestParams, CallToolResponse, ContentBlock, Implementation, ServerCapabilities, ServerConfig,
+};
+use rmcp::service::RequestContext;
+use rmcp::{ErrorData, RoleServer, ServerHandler, tool, tool_handler, tool_router};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -908,6 +913,46 @@ impl ServerHandler for KastellMcp {
                  Kastell window.",
             )
     }
+
+    /// Like the generated one, but says when a list may be incomplete.
+    async fn call_tool(
+        &self,
+        request: CallToolRequestParams,
+        context: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let mut response = self.tool_router.call(ToolCallContext::new(self, request, context)).await?;
+        let unreadable = self.core.unreadable().borrow().clone();
+        if !unreadable.is_empty()
+            && let CallToolResponse::Complete(result) = &mut response
+        {
+            result.content.push(ContentBlock::text(incomplete(&unreadable)));
+        }
+        Ok(response)
+    }
+}
+
+/// Tells the assistant that something is missing, so that it does not
+/// report as gone what is only unreadable.
+fn incomplete(kinds: &BTreeSet<DataKind>) -> String {
+    let names: Vec<&str> = kinds
+        .iter()
+        .map(|kind| match kind {
+            DataKind::Accounts => "accounts",
+            DataKind::Drafts => "drafts",
+            DataKind::Requests => "requests",
+            DataKind::Certificates => "certificates",
+            DataKind::Folders => "mailboxes",
+            DataKind::Messages => "messages",
+            DataKind::Contacts => "contacts and address books",
+            DataKind::Calendars => "calendars and events",
+            DataKind::Files => "files",
+        })
+        .collect();
+    format!(
+        "Note: Kastell cannot read some entries of its database, so results may be incomplete. Affected: {}. \
+         Do not tell the user that such an entry does not exist; opening Kastell shows more.",
+        names.join(", ")
+    )
 }
 
 impl KastellMcp {

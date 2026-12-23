@@ -189,9 +189,15 @@ impl MainWindow {
 
     pub fn refresh_mcp_requests(&mut self, cx: &mut Context<Self>) {
         let requests = match cx.global::<AppState>().core.pending_mcp_requests() {
-            Ok(requests) => requests,
+            Ok(requests) => {
+                self.mcp_requests_failed = false;
+                requests
+            }
             Err(error) => {
-                tracing::warn!(%error, "reading MCP requests failed");
+                // This runs every few seconds: say it once, until it works again.
+                if !std::mem::replace(&mut self.mcp_requests_failed, true) {
+                    toast::failed("error-stored", &error, cx);
+                }
                 return;
             }
         };

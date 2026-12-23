@@ -13,9 +13,12 @@ use crate::model::{AddressBook, Calendar, Contact, Email, EmailPage, Event, Mail
 mod drafts;
 mod migrate;
 mod outbox;
+mod unreadable;
 
 pub use drafts::LocalDraft;
 pub use outbox::{OutboxEntry, SendProblem, Undelivered};
+pub use unreadable::DataKind;
+pub(crate) use unreadable::Unreadable;
 
 /// Schema migrations. Index `i` upgrades the database to version `i + 1`.
 const MIGRATIONS: &[&str] = &[
@@ -247,6 +250,8 @@ pub struct Store {
     /// The database file, so that [`Store::reader`] can open a second
     /// connection to it. `None` in memory.
     path: Option<std::path::PathBuf>,
+    /// Entries that cannot be read.
+    unreadable: std::sync::Arc<Unreadable>,
 }
 
 /// What `emails.has_body` says: only the summary is cached …
@@ -293,7 +298,7 @@ impl Store {
         )?;
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
         conn.pragma_update(None, "query_only", true)?;
-        Ok(Some(Self { conn, path: None }))
+        Ok(Some(Self { conn, path: None, unreadable: self.unreadable.clone() }))
     }
 
     fn init(conn: Connection, path: Option<std::path::PathBuf>) -> Result<Self> {
@@ -301,7 +306,12 @@ impl Store {
         migrate::prepare(&conn, path.as_deref())?;
         // The desktop app and the MCP server share the database file.
         conn.busy_timeout(std::time::Duration::from_secs(5))?;
-        Ok(Self { conn, path })
+        Ok(Self { conn, path, unreadable: Default::default() })
+    }
+
+    /// The entries that could not be read since Kastell started.
+    pub(crate) fn unreadable(&self) -> std::sync::Arc<Unreadable> {
+        self.unreadable.clone()
     }
 
     pub fn schema_version(&self) -> Result<usize> {
@@ -311,13 +321,7 @@ impl Store {
 
     /// All accounts in sidebar order.
     pub fn accounts(&self) -> Result<Vec<Account>> {
-        let mut stmt = self.conn.prepare("SELECT data FROM accounts ORDER BY position, rowid")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        let mut accounts = Vec::new();
-        for data in rows {
-            accounts.push(serde_json::from_str(&data?)?);
-        }
-        Ok(accounts)
+        self.local_rows(DataKind::Accounts, "SELECT id, data FROM accounts ORDER BY position, rowid", [])
     }
 
     pub fn account(&self, id: AccountId) -> Result<Option<Account>> {
@@ -409,7 +413,11 @@ impl Store {
             "UPDATE outbox SET state = 'failed', raw = NULL WHERE account_id = ?1 AND state = 'waiting'",
             [&id],
         )?;
-        tx.execute("UPDATE local_drafts SET draft = json_set(draft, '$.saved_as', NULL) WHERE account_id = ?1", [&id])?;
+        tx.execute(
+            "UPDATE local_drafts SET draft = json_set(draft, '$.saved_as', NULL)
+             WHERE account_id = ?1 AND json_valid(draft)",
+            [&id],
+        )?;
         tx.commit()?;
         Ok(())
     }
@@ -439,12 +447,8 @@ impl Store {
 
     /// Cached mailboxes of an account, sorted for display.
     pub fn mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>> {
-        let mut stmt = self.conn.prepare("SELECT data FROM mailboxes WHERE account_id = ?1")?;
-        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
-        let mut list = Vec::new();
-        for data in rows {
-            list.push(serde_json::from_str(&data?)?);
-        }
+        let mut list =
+            self.cached_rows("mailboxes", account, "SELECT id, data FROM mailboxes WHERE account_id = ?1")?;
         sort_for_display(&mut list);
         Ok(list)
     }
@@ -477,16 +481,18 @@ impl Store {
             let mut email = email.clone();
             let mut level = level;
             if level == BODY_NONE {
-                let cached: Option<(String, i64)> = tx
+                let cached = tx
                     .query_row(
                         "SELECT data, has_body FROM emails WHERE account_id = ?1 AND id = ?2 AND has_body <> 0",
                         params![account.to_string(), email.id],
-                        |row| Ok((row.get(0)?, row.get(1)?)),
+                        |row| Ok((unreadable::data(row, 0), row.get::<_, i64>(1)?)),
                     )
                     .optional()?;
-                if let Some((cached, cached_level)) = cached {
+                // A body that cannot be read is fetched again when it is needed.
+                if let Some((cached, cached_level)) = cached
+                    && let Some(cached) = self.cached::<Email>("emails", &account.to_string(), &email.id, cached)
+                {
                     level = cached_level;
-                    let cached: Email = serde_json::from_str(&cached)?;
                     email.bcc = cached.bcc;
                     email.text_body = cached.text_body;
                     email.html_body = cached.html_body;
@@ -550,21 +556,20 @@ impl Store {
     /// The cached listing of a mailbox, newest first.
     pub fn listing(&self, account: AccountId, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
         let mut stmt = self.conn.prepare(
-            "SELECT e.data, l.thread_size FROM mailbox_listing l
+            "SELECT e.id, e.data, l.thread_size FROM mailbox_listing l
              JOIN emails e ON e.account_id = l.account_id AND e.id = l.email_id
              WHERE l.account_id = ?1 AND l.mailbox_id = ?2 ORDER BY l.position LIMIT ?3",
         )?;
-        let rows = stmt
-            .query_map(params![account.to_string(), mailbox_id, i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-            })?;
+        let account = account.to_string();
+        let rows = stmt.query_map(params![account, mailbox_id, i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+            Ok((row.get::<_, String>(0)?, unreadable::data(row, 1), row.get::<_, i64>(2)?))
+        })?;
         let mut entries = Vec::new();
         for row in rows {
-            let (data, size) = row?;
-            entries.push(ListingEntry {
-                email: serde_json::from_str(&data)?,
-                thread_size: usize::try_from(size).unwrap_or(1),
-            });
+            let (id, data, size) = row?;
+            if let Some(email) = self.cached("emails", &account, &id, data) {
+                entries.push(ListingEntry { email, thread_size: usize::try_from(size).unwrap_or(1) });
+            }
         }
         Ok(entries)
     }
@@ -618,14 +623,11 @@ impl Store {
 
     /// Requests waiting for the user's decision, oldest first.
     pub fn pending_mcp_requests(&self) -> Result<Vec<Request>> {
-        let mut stmt =
-            self.conn.prepare("SELECT data FROM mcp_requests WHERE status = 'pending' ORDER BY created_at")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
-        let mut list = Vec::new();
-        for data in rows {
-            list.push(serde_json::from_str(&data?)?);
-        }
-        Ok(list)
+        self.local_rows(
+            DataKind::Requests,
+            "SELECT id, data FROM mcp_requests WHERE status = 'pending' ORDER BY created_at",
+            [],
+        )
     }
 
     /// Records a decision unless the request was already decided.
@@ -712,20 +714,26 @@ impl Store {
     }
 
     /// The cached emails of a conversation with bodies, oldest first. Empty
-    /// if any message of it has not been opened yet.
+    /// if any message of it has not been opened yet, or cannot be read.
     pub fn thread(&self, account: AccountId, thread_id: &str) -> Result<Vec<Email>> {
         let mut stmt = self.conn.prepare(
-            "SELECT data, has_body FROM emails WHERE account_id = ?1 AND thread_id = ?2 ORDER BY received_at, id",
+            "SELECT id, data, has_body FROM emails WHERE account_id = ?1 AND thread_id = ?2 ORDER BY received_at, id",
         )?;
-        let rows =
-            stmt.query_map(params![account.to_string(), thread_id], |row| Ok((row.get::<_, String>(0)?, row.get(1)?)))?;
+        let account = account.to_string();
+        let rows = stmt.query_map(params![account, thread_id], |row| {
+            Ok((row.get::<_, String>(0)?, unreadable::data(row, 1), row.get::<_, i64>(2)?))
+        })?;
         let mut emails = Vec::new();
         for row in rows {
-            let (data, has_body): (String, i64) = row?;
+            let (id, data, has_body) = row?;
             if has_body != BODY_WHOLE {
                 return Ok(Vec::new());
             }
-            emails.push(serde_json::from_str(&data)?);
+            match self.cached("emails", &account, &id, data) {
+                Some(email) => emails.push(email),
+                // Not without this one: the server has the whole conversation.
+                None => return Ok(Vec::new()),
+            }
         }
         Ok(emails)
     }
@@ -734,16 +742,19 @@ impl Store {
     /// how many messages of its conversation are cached.
     pub fn pinned(&self, account: AccountId, mailbox_id: &str) -> Result<Vec<ListingEntry>> {
         let mut stmt = self.conn.prepare(
-            "SELECT e.data, (SELECT COUNT(*) FROM emails t WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id)
-             FROM emails e WHERE e.account_id = ?1 AND json_extract(e.data, '$.keywords.\"$pinned\"') = 1
+            "SELECT e.id, e.data, (SELECT COUNT(*) FROM emails t WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id)
+             FROM emails e WHERE e.account_id = ?1
+                 AND CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.keywords.\"$pinned\"') = 1 END
              ORDER BY e.received_at DESC, e.id DESC",
         )?;
-        let rows =
-            stmt.query_map(params![account.to_string()], |row| Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?)))?;
+        let account = account.to_string();
+        let rows = stmt.query_map([&account], |row| {
+            Ok((row.get::<_, String>(0)?, unreadable::data(row, 1), row.get::<_, i64>(2)?))
+        })?;
         let mut entries = Vec::new();
         for row in rows {
-            let (data, size) = row?;
-            let email: Email = serde_json::from_str(&data)?;
+            let (id, data, size) = row?;
+            let Some(email) = self.cached::<Email>("emails", &account, &id, data) else { continue };
             if email.is_in(mailbox_id) {
                 entries.push(ListingEntry { email, thread_size: usize::try_from(size).unwrap_or(1).max(1) });
             }
@@ -761,31 +772,32 @@ impl Store {
         Ok(usize::try_from(count).unwrap_or(0))
     }
 
-    /// A cached email, with or without its body.
+    /// A cached email, with or without its body. `None` if it is not there
+    /// or cannot be read: the server has it.
     pub fn email(&self, account: AccountId, email_id: &str) -> Result<Option<Email>> {
-        let data: Option<String> = self
+        let account = account.to_string();
+        let data = self
             .conn
-            .query_row(
-                "SELECT data FROM emails WHERE account_id = ?1 AND id = ?2",
-                params![account.to_string(), email_id],
-                |row| row.get(0),
-            )
+            .query_row("SELECT data FROM emails WHERE account_id = ?1 AND id = ?2", params![account, email_id], |row| {
+                Ok(unreadable::data(row, 0))
+            })
             .optional()?;
-        data.map(|data| Ok(serde_json::from_str(&data)?)).transpose()
+        Ok(data.and_then(|data| self.cached("emails", &account, email_id, data)))
     }
 
     /// Updates a cached email in place, for example after marking it read.
     pub fn update_email(&self, account: AccountId, email_id: &str, update: impl FnOnce(&mut Email)) -> Result<()> {
-        let data: Option<(String, i64)> = self
+        let data = self
             .conn
             .query_row(
                 "SELECT data, has_body FROM emails WHERE account_id = ?1 AND id = ?2",
                 params![account.to_string(), email_id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((unreadable::data(row, 0), row.get::<_, i64>(1)?)),
             )
             .optional()?;
-        if let Some((data, has_body)) = data {
-            let mut email: Email = serde_json::from_str(&data)?;
+        if let Some((data, has_body)) = data
+            && let Some(mut email) = self.cached::<Email>("emails", &account.to_string(), email_id, data)
+        {
             update(&mut email);
             self.save_emails_as(account, &[email], has_body)?;
         }
@@ -870,20 +882,22 @@ impl Store {
         }
         values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
         let sql = format!(
-            "SELECT e.account_id, e.data FROM email_search s JOIN emails e ON e.rowid = s.rowid
+            "SELECT e.account_id, e.id, e.data FROM email_search s JOIN emails e ON e.rowid = s.rowid
              WHERE {} ORDER BY e.received_at DESC, e.rowid DESC LIMIT ?{}",
             conditions.join(" AND "),
             values.len()
         );
         let mut stmt = self.conn.prepare(&sql)?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, unreadable::data(row, 2)))
         })?;
         let mut hits = Vec::new();
         for row in rows {
-            let (account, data) = row?;
+            let (account, id, data) = row?;
             let Ok(uuid) = account.parse() else { continue };
-            hits.push(SearchHit { account: AccountId(uuid), email: serde_json::from_str(&data)? });
+            if let Some(email) = self.cached("emails", &account, &id, data) {
+                hits.push(SearchHit { account: AccountId(uuid), email });
+            }
         }
         Ok(hits)
     }
@@ -938,13 +952,7 @@ impl Store {
 /// The file storage cache: names, folders and sizes, not the content.
 impl Store {
     pub fn files(&self, account: AccountId) -> Result<Vec<crate::model::FileNode>> {
-        let mut stmt = self.conn.prepare("SELECT data FROM files WHERE account_id = ?1")?;
-        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
-        let mut files = Vec::new();
-        for data in rows {
-            files.push(serde_json::from_str(&data?)?);
-        }
-        Ok(files)
+        self.cached_rows("files", account, "SELECT id, data FROM files WHERE account_id = ?1")
     }
 
     /// Replaces all cached nodes of an account.
@@ -1018,15 +1026,11 @@ impl Store {
     /// Cached address books, the user's own first, each owner's in the
     /// order the server gave them.
     pub fn address_books(&self, account: AccountId) -> Result<Vec<AddressBook>> {
-        let mut stmt = self
-            .conn
-            .prepare("SELECT data FROM address_books WHERE account_id = ?1 ORDER BY owner != '', owner, rowid")?;
-        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
-        let mut list = Vec::new();
-        for data in rows {
-            list.push(serde_json::from_str(&data?)?);
-        }
-        Ok(list)
+        self.cached_rows(
+            "address_books",
+            account,
+            "SELECT id, data FROM address_books WHERE account_id = ?1 ORDER BY owner != '', owner, rowid",
+        )
     }
 
     /// Replaces every cached contact of one owner.
@@ -1073,22 +1077,22 @@ impl Store {
 
     /// Cached contacts of an account, by surname and given name.
     pub fn contacts(&self, account: AccountId) -> Result<Vec<Contact>> {
-        let mut stmt = self.conn.prepare("SELECT data FROM contacts WHERE account_id = ?1 ORDER BY sort_key, id")?;
-        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
-        let mut list = Vec::new();
-        for data in rows {
-            list.push(serde_json::from_str(&data?)?);
-        }
-        Ok(list)
+        self.cached_rows(
+            "contacts",
+            account,
+            "SELECT id, data FROM contacts WHERE account_id = ?1 ORDER BY sort_key, id",
+        )
     }
 
     /// Cached contacts of every account.
     pub fn all_contacts(&self) -> Result<Vec<Contact>> {
-        let mut stmt = self.conn.prepare("SELECT data FROM contacts ORDER BY sort_key, id")?;
-        let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+        let mut stmt = self.conn.prepare("SELECT account_id, id, data FROM contacts ORDER BY sort_key, id")?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, unreadable::data(row, 2))))?;
         let mut list = Vec::new();
-        for data in rows {
-            list.push(serde_json::from_str(&data?)?);
+        for row in rows {
+            let (account, id, data) = row?;
+            list.extend(self.cached::<Contact>("contacts", &account, &id, data));
         }
         Ok(list)
     }
@@ -1139,14 +1143,11 @@ impl Store {
     /// Cached calendars of every owner, the user's own first, each in the
     /// order the server gave them.
     pub fn calendars(&self, account: AccountId) -> Result<Vec<Calendar>> {
-        let mut stmt =
-            self.conn.prepare("SELECT data FROM calendars WHERE account_id = ?1 ORDER BY owner != '', owner, rowid")?;
-        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
-        let mut list = Vec::new();
-        for data in rows {
-            list.push(serde_json::from_str(&data?)?);
-        }
-        Ok(list)
+        self.cached_rows(
+            "calendars",
+            account,
+            "SELECT id, data FROM calendars WHERE account_id = ?1 ORDER BY owner != '', owner, rowid",
+        )
     }
 
     pub fn replace_events(&self, account: AccountId, owner: &str, events: &[Event]) -> Result<()> {
@@ -1188,13 +1189,7 @@ impl Store {
     /// Every cached event of an account. Recurring events are stored once;
     /// [`Event::occurrences`] expands them.
     pub fn events(&self, account: AccountId) -> Result<Vec<Event>> {
-        let mut stmt = self.conn.prepare("SELECT data FROM events WHERE account_id = ?1 ORDER BY id")?;
-        let rows = stmt.query_map([account.to_string()], |row| row.get::<_, String>(0))?;
-        let mut list = Vec::new();
-        for data in rows {
-            list.push(serde_json::from_str(&data?)?);
-        }
-        Ok(list)
+        self.cached_rows("events", account, "SELECT id, data FROM events WHERE account_id = ?1 ORDER BY id")
     }
 }
 
@@ -1312,19 +1307,13 @@ impl Store {
             "SELECT fingerprint, armored, emails, source FROM openpgp_certificates {condition}
              ORDER BY updated DESC, rowid DESC"
         ))?;
-        let map = |row: &rusqlite::Row<'_>| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get(3)?))
-        };
+        let map = |row: &rusqlite::Row<'_>| Ok((row.get(0)?, row.get(1)?, unreadable::data(row, 2), row.get(3)?));
         let rows = if condition.is_empty() { stmt.query_map([], map)? } else { stmt.query_map([param], map)? };
         let mut certificates = Vec::new();
         for row in rows {
             let (fingerprint, armored, emails, source) = row?;
-            certificates.push(StoredCertificate {
-                fingerprint,
-                armored,
-                emails: serde_json::from_str(&emails)?,
-                source,
-            });
+            let Some(emails) = self.local(DataKind::Certificates, emails) else { continue };
+            certificates.push(StoredCertificate { fingerprint, armored, emails, source });
         }
         Ok(certificates)
     }
@@ -1430,19 +1419,13 @@ impl Store {
             "SELECT fingerprint, pem, emails, source, trusted FROM smime_certificates
              ORDER BY updated DESC, rowid DESC",
         )?;
-        let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get(1)?, row.get::<_, String>(2)?, row.get(3)?, row.get(4)?))
-        })?;
+        let rows = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?, unreadable::data(row, 2), row.get(3)?, row.get(4)?)))?;
         let mut certificates = Vec::new();
         for row in rows {
             let (fingerprint, pem, emails, source, trusted) = row?;
-            certificates.push(StoredSmimeCertificate {
-                fingerprint,
-                pem,
-                emails: serde_json::from_str(&emails)?,
-                source,
-                trusted,
-            });
+            let Some(emails) = self.local(DataKind::Certificates, emails) else { continue };
+            certificates.push(StoredSmimeCertificate { fingerprint, pem, emails, source, trusted });
         }
         Ok(certificates)
     }

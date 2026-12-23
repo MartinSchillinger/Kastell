@@ -51,7 +51,8 @@ impl EventEmitter<FilePickerEvent> for FilePickerView {}
 
 impl FilePickerView {
     pub fn new(account: Account, purpose: PickFor, cx: &mut Context<Self>) -> Self {
-        let files = cx.global::<AppState>().core.cached_files(account.id).unwrap_or_default();
+        let files = cx.global::<AppState>().core.cached_files(account.id);
+        let files = toast::stored(files, cx).unwrap_or_default();
         let mut this =
             Self { account, purpose, loading: files.is_empty(), files, folder: None, chosen: BTreeSet::new() };
         this.sync(cx);
@@ -87,7 +88,8 @@ impl FilePickerView {
                 this.loading = false;
                 match result {
                     Ok(_) => {
-                        this.files = cx.global::<AppState>().core.cached_files(this.account.id).unwrap_or_default();
+                        let files = cx.global::<AppState>().core.cached_files(this.account.id);
+                        this.files = toast::stored(files, cx).unwrap_or_default();
                         let files = &this.files;
                         this.chosen.retain(|id| files.iter().any(|f| &f.id == id));
                         if this.folder.as_deref().is_some_and(|id| !files.iter().any(|f| f.id == id)) {

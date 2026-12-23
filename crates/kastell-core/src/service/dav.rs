@@ -17,7 +17,7 @@ use crate::model::{
 };
 use crate::oauth::{self, LoopbackRedirect, Tokens};
 use crate::secrets::SecretKind;
-use crate::{Error, Result};
+use crate::{Error, NotAllowed, Result};
 
 /// How long to wait before looking for a DAV server again where none was found.
 const RETRY_DISCOVERY: Duration = Duration::from_secs(24 * 3600);
@@ -372,7 +372,7 @@ impl Kastell {
         } else if let Some(event) = existing {
             event.calendar_id()
         } else {
-            default_calendar(&calendars).ok_or_else(|| Error::Dav("no calendar that may be written".into()))?.id.clone()
+            default_calendar(&calendars).ok_or(Error::NotAllowed(NotAllowed::NoWritableCalendar))?.id.clone()
         };
         let mut data = existing.map(|e| e.data.clone()).unwrap_or_default();
         for (key, value) in draft.properties() {
@@ -446,10 +446,7 @@ impl Kastell {
             true => {
                 let calendars: Vec<Calendar> =
                     self.store().calendars(account.id)?.into_iter().filter(|c| c.owner.is_empty()).collect();
-                default_calendar(&calendars)
-                    .ok_or_else(|| Error::Dav("no calendar that may be written".into()))?
-                    .id
-                    .clone()
+                default_calendar(&calendars).ok_or(Error::NotAllowed(NotAllowed::NoWritableCalendar))?.id.clone()
             }
         };
         let mut data = draft.copy_of(original);
@@ -619,7 +616,7 @@ impl Kastell {
             None => {
                 let books = self.store().address_books(account.id)?;
                 let book = default_address_book(&books)
-                    .ok_or_else(|| Error::Dav("no address book that may be written".into()))?
+                    .ok_or(Error::NotAllowed(NotAllowed::NoWritableAddressBook))?
                     .id
                     .clone();
                 let name = uuid::Uuid::new_v4().to_string();

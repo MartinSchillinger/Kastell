@@ -164,13 +164,18 @@ impl MainWindow {
                 } else {
                     None
                 };
-                let files = core.has_files(&account).await.unwrap_or(false);
+                let files = core.has_files(&account).await;
                 (quotas, encryption, files)
             }
         });
         cx.spawn(async move |this, cx| {
             let (quotas, encryption, files) = task.await;
             this.update(cx, |this, cx| {
+                // While the server does not answer, what was known stays.
+                let files = files.unwrap_or_else(|error| {
+                    tracing::debug!(%error, "could not ask whether the account has files");
+                    this.file_accounts.contains(&account.id)
+                });
                 if files {
                     this.file_accounts.insert(account.id);
                 } else {

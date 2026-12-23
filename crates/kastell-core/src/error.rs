@@ -42,6 +42,10 @@ pub enum Error {
     #[error("JMAP error {kind}: {description}")]
     Jmap { kind: String, description: String },
 
+    /// Kastell itself refuses it, whatever the protocol of the account.
+    #[error("not allowed: {0}")]
+    NotAllowed(NotAllowed),
+
     #[error("server does not support {0}")]
     MissingCapability(String),
 
@@ -133,7 +137,51 @@ pub enum Error {
     Insecure(String),
 }
 
+/// Why Kastell does not do something, without asking the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum NotAllowed {
+    #[error("Kastell signs in with this app password")]
+    OwnAppPassword,
+    #[error("the inbox, trash and other system folders stay as they are")]
+    SystemFolder,
+    #[error("the folder has subfolders; delete them first")]
+    HasSubfolders,
+    #[error("the account's own address stays")]
+    OwnAddress,
+    #[error("the folder belongs to another user")]
+    ForeignFolder,
+    #[error("there is no calendar that may be written")]
+    NoWritableCalendar,
+    #[error("there is no address book that may be written")]
+    NoWritableAddressBook,
+    #[error("the invitation is not addressed to this account")]
+    NotInvited,
+}
+
+/// Troubles with the database the user can do something about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DatabaseProblem {
+    /// Another program holds it.
+    Busy,
+    DiskFull,
+    /// The file is no database any more.
+    Damaged,
+}
+
 impl Error {
+    /// What is wrong with the database, if this error is about one of the
+    /// known troubles.
+    pub fn database_problem(&self) -> Option<DatabaseProblem> {
+        use rusqlite::ErrorCode;
+        let Self::Database(error) = self else { return None };
+        match error.sqlite_error_code()? {
+            ErrorCode::DatabaseBusy | ErrorCode::DatabaseLocked => Some(DatabaseProblem::Busy),
+            ErrorCode::DiskFull => Some(DatabaseProblem::DiskFull),
+            ErrorCode::DatabaseCorrupt | ErrorCode::NotADatabase => Some(DatabaseProblem::Damaged),
+            _ => None,
+        }
+    }
+
     /// The error for an unexpected HTTP status of a request to `url`.
     pub fn from_status(status: u16, url: impl Into<String>) -> Self {
         let url = url.into();

@@ -159,10 +159,7 @@ impl Kastell {
                         self.store().replace_address_books(account.id, "", &books)?;
                     }
                 }
-                let book = default_address_book(&books).ok_or_else(|| Error::Jmap {
-                    kind: "forbidden".into(),
-                    description: "no address book that may be written".into(),
-                })?;
+                let book = default_address_book(&books).ok_or(Error::NotAllowed(NotAllowed::NoWritableAddressBook))?;
                 client.create_contact(&book.id, draft).await?
             }
         };

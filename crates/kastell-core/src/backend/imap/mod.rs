@@ -765,7 +765,7 @@ impl MailBackend for ImapBackend {
     fn capabilities(&self) -> Capabilities {
         // Push through IDLE on the inbox (polling where the server has no
         // IDLE). Undo send is held back in Kastell, not on the server.
-        // Sieve comes with a later step.
+        // Filters go over ManageSieve ([`sieve`]), not through the backend.
         Capabilities { push: true, ..Capabilities::default() }
     }
 

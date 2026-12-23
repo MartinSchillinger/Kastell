@@ -32,7 +32,7 @@ impl Kastell {
     /// Revokes an app password. The one Kastell signs in with stays.
     pub async fn delete_app_password(&self, account: &Account, id: &str) -> Result<()> {
         if account.app_password_id.as_deref() == Some(id) {
-            return Err(Error::Jmap { kind: "forbidden".into(), description: "Kastell signs in with it".into() });
+            return Err(Error::NotAllowed(NotAllowed::OwnAppPassword));
         }
         self.connect(account).await?.delete_app_password(id).await
     }

@@ -10,7 +10,7 @@ use super::calendar::set_error;
 use super::client::response_args;
 use super::{Event, JmapClient, MethodCall, capability};
 use crate::model::invitation::*;
-use crate::{Error, Result};
+use crate::{Error, NotAllowed, Result};
 
 const USING: &[&str] = &[capability::CORE, capability::CALENDARS];
 const USING_PARSE: &[&str] = &[capability::CORE, capability::CALENDARS, capability::CALENDARS_PARSE];
@@ -84,7 +84,7 @@ impl JmapClient {
         let account = self.calendars_account_id()?;
         let (args, key) = match &invitation.existing {
             Some(event) => {
-                let me = invitation.my_key(event).ok_or_else(not_invited)?;
+                let me = invitation.my_key(event).ok_or(Error::NotAllowed(NotAllowed::NotInvited))?;
                 let patch = json!({ format!("participants/{me}/participationStatus"): reply.as_str() });
                 (
                     json!({"accountId": account, "update": {event.id.clone(): patch}, "sendSchedulingMessages": true}),
@@ -93,7 +93,7 @@ impl JmapClient {
             }
             None => {
                 if !invitation.invites_me() {
-                    return Err(not_invited());
+                    return Err(Error::NotAllowed(NotAllowed::NotInvited));
                 }
                 let event = invitation.new_event(calendar_id, reply);
                 (json!({"accountId": account, "create": {"new": event}, "sendSchedulingMessages": true}), "new".into())
@@ -112,8 +112,4 @@ impl JmapClient {
                 .ok_or_else(|| Error::Jmap { kind: "serverFail".into(), description: "no id for new event".into() }),
         }
     }
-}
-
-fn not_invited() -> Error {
-    Error::Jmap { kind: "forbidden".into(), description: "the invitation is not addressed to this account".into() }
 }

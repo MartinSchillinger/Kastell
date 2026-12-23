@@ -2,8 +2,8 @@
 
 use rusqlite::{OptionalExtension, Row, params};
 
-use super::Store;
 use super::outbox::account_id;
+use super::{DataKind, Store, unreadable};
 use crate::Result;
 use crate::account::AccountId;
 use crate::compose::Draft;
@@ -74,12 +74,19 @@ impl Store {
             .transpose()
     }
 
-    /// Every draft kept on this device, the newest first.
+    /// Every draft kept on this device that can be read, the newest first.
     pub fn local_drafts(&self) -> Result<Vec<LocalDraft>> {
         let mut statement =
             self.conn.prepare("SELECT id, account_id, draft, revision FROM local_drafts ORDER BY updated_at DESC")?;
-        let rows = statement.query_map([], columns)?.collect::<rusqlite::Result<Vec<_>>>()?;
-        rows.into_iter().map(local_draft).collect()
+        let rows = statement
+            .query_map([], |row| Ok((row.get(0)?, row.get::<_, String>(1)?, unreadable::data(row, 2), row.get(3)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let mut drafts = Vec::new();
+        for (id, account, draft, revision) in rows {
+            let Some(draft) = self.local(DataKind::Drafts, draft) else { continue };
+            drafts.push(LocalDraft { id, account: account_id(&account)?, draft, revision });
+        }
+        Ok(drafts)
     }
 
     /// The server has `revision` of a draft now, as `saved_as`. If that is
