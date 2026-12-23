@@ -51,10 +51,10 @@ jobs:
     name: Checks
     uses: ./.github/workflows/ci.yml
 
-  # macOS builds are off for now: GitHub's macOS runners often queue for a
-  # long time or are cancelled for lack of capacity. Set the repository
-  # variable MACOS_BUILDS to "true" (Settings > Secrets and variables >
-  # Actions > Variables) to build and publish macOS packages again.
+  # A release waits for every target. When GitHub's macOS runners queue for a
+  # long time or are cancelled for lack of capacity, set the repository
+  # variable MACOS_BUILDS to "false" (Settings > Secrets and variables >
+  # Actions > Variables) to test and publish without macOS.
   targets:
     name: Pick targets
     runs-on: ubuntu-24.04
@@ -74,8 +74,8 @@ jobs:
             {"target": "x86_64-pc-windows-msvc", "os": "windows-latest", "platform": "windows-x86_64", "formats": "nsis"},
             {"target": "aarch64-pc-windows-msvc", "os": "windows-11-arm", "platform": "windows-aarch64", "formats": "nsis"}
           ]'
-          if [ "$MACOS_BUILDS" != "true" ]; then
-            echo "::notice::macOS builds are off (repository variable MACOS_BUILDS is not \"true\")"
+          if [ "$MACOS_BUILDS" = "false" ]; then
+            echo "::notice::macOS builds are off (repository variable MACOS_BUILDS is \"false\")"
             targets=$(jq 'map(select(.os | startswith("macos") | not))' <<< "$targets")
           fi
           echo "matrix=$(jq -c . <<< "$targets")" >> "$GITHUB_OUTPUT"

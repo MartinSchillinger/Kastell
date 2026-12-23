@@ -41,9 +41,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is off unless the repository variable MACOS_BUILDS is "true"
+        # The repository variable MACOS_BUILDS set to "false" leaves macOS out
         # (see release.yml).
-        os: ${{ fromJSON(vars.MACOS_BUILDS == 'true' && '["ubuntu-24.04", "macos-latest", "windows-latest"]' || '["ubuntu-24.04", "windows-latest"]') }}
+        os: ${{ fromJSON(vars.MACOS_BUILDS == 'false' && '["ubuntu-24.04", "windows-latest"]' || '["ubuntu-24.04", "macos-latest", "windows-latest"]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
