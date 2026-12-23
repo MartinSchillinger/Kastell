@@ -15,8 +15,8 @@ use kastell_core::account::{Account, POLL_CHOICES, Security};
 use kastell_core::backend::Capabilities;
 use kastell_core::discovery::{Discoverer, Found, NoSrv, Offer, Probe, ServiceReport, SystemResolver};
 use kastell_core::google::GoogleOAuth;
-use kastell_core::mail_settings::ProviderHint;
 use kastell_core::microsoft::MicrosoftOAuth;
+use kastell_core::provider::Provider;
 
 use crate::a11y::Pressable;
 use crate::flow::{AccountKind, AddAccountFlow, FlowError, ServerFields, Step};
@@ -106,6 +106,12 @@ impl AddAccountView {
 
     pub fn flow(&self) -> &AddAccountFlow {
         &self.flow
+    }
+
+    /// Lets tests play answers of providers they cannot reach.
+    #[doc(hidden)]
+    pub fn flow_mut(&mut self) -> &mut AddAccountFlow {
+        &mut self.flow
     }
 
     fn set_input(input: &Entity<InputState>, value: String, window: &mut Window, cx: &mut Context<Self>) {
@@ -439,15 +445,65 @@ impl AddAccountView {
         cx.notify();
     }
 
-    /// What the provider needs beyond the password, if anything.
-    fn hint(server: &Found, cx: &App) -> Option<SharedString> {
-        let Found::Imap(settings) = server else { return None };
-        let key = match settings.hint? {
-            ProviderHint::AppPassword => "add-account-hint-app-password",
-            ProviderHint::EnableImap => "add-account-hint-enable-imap",
-            ProviderHint::OAuthOnly => "add-account-hint-oauth-only",
+    /// What the provider needs before a mail program may sign in.
+    fn provider_key(provider: Provider) -> &'static str {
+        match provider {
+            Provider::Google => "provider-google",
+            Provider::Apple => "provider-apple",
+            Provider::Yahoo => "provider-yahoo",
+            Provider::Aol => "provider-aol",
+            Provider::Fastmail => "provider-fastmail",
+            Provider::Gmx | Provider::GmxCom => "provider-gmx",
+            Provider::WebDe => "provider-web-de",
+            Provider::Freenet => "provider-freenet",
+            Provider::Telekom => "provider-telekom",
+            Provider::Vodafone => "provider-vodafone",
+            Provider::MailboxOrg => "provider-mailbox-org",
+            Provider::Microsoft => "provider-microsoft",
+            Provider::Proton => "provider-proton",
+            Provider::Tuta => "provider-tuta",
+        }
+    }
+
+    /// The box that says what the provider needs, with a link to its own
+    /// help page. After a refused sign-in it takes the place of the error,
+    /// because the reason is often not a mistyped password.
+    fn provider_box(provider: Provider, refused: bool, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let advice = t(cx, Self::provider_key(provider));
+        let refusal = refused.then(|| t_args(cx, "provider-refused", &[("provider", provider.name())]));
+        let label = match &refusal {
+            Some(refusal) => SharedString::from(format!("{refusal} {advice}")),
+            None => advice.clone(),
         };
-        Some(t(cx, key))
+        div()
+            .id("provider-hint")
+            .role(if refused { Role::Alert } else { Role::Note })
+            .test_support()
+            .aria_label(label)
+            .flex()
+            .flex_col()
+            .items_start()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius)
+            .border_1()
+            .border_color(if refused { theme.danger } else { theme.border })
+            .bg(theme.secondary)
+            .text_sm()
+            .children(
+                refusal
+                    .map(|text| div().w_full().font_weight(FontWeight::SEMIBOLD).text_color(theme.danger).child(text)),
+            )
+            .child(div().w_full().child(advice))
+            .children(provider.help_url().map(|url| {
+                Button::new("provider-help")
+                    .outline()
+                    .small()
+                    .label(t_args(cx, "provider-help", &[("provider", provider.name())]))
+                    .on_click(move |_, _, cx| cx.open_url(url))
+            }))
+            .into_any_element()
     }
 
     fn field(label: SharedString, input: &Entity<InputState>, id: &'static str) -> impl IntoElement {
@@ -849,6 +905,7 @@ impl AddAccountView {
 
     fn render_step(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let body = div().flex().flex_col().gap_3();
+        let provider = self.flow.provider();
         match self.flow.step().clone() {
             Step::Email { error } => body
                 .child(self.render_kinds(cx))
@@ -889,9 +946,12 @@ impl AddAccountView {
                     .into_any_element()
             }
             Step::Manual { error, .. } => body
-                .child(div().text_sm().child(t(cx, "add-account-manual-hint")))
+                .child(match provider {
+                    Some(provider) => Self::provider_box(provider, false, cx),
+                    None => div().text_sm().child(t(cx, "add-account-manual-hint")).into_any_element(),
+                })
                 .child(Self::field(t(cx, "add-account-server-label"), &self.server, "server"))
-                .children(Self::error_banner(error.as_ref(), cx))
+                .children(Self::error_banner(error.as_ref().filter(|_| provider.is_none()), cx))
                 .child(
                     Button::new("check-server")
                         .primary()
@@ -910,10 +970,11 @@ impl AddAccountView {
                 let imap = self.server_row(label, self.imap.clone(), self.imap_port.clone(), "imap", "imap-port", cx);
                 let label = t(cx, "add-account-smtp-label");
                 let smtp = self.server_row(label, self.smtp.clone(), self.smtp_port.clone(), "smtp", "smtp-port", cx);
-                body.child(div().text_sm().child(t(cx, "add-account-imap-hint")))
+                body.children(provider.map(|provider| Self::provider_box(provider, false, cx)))
+                    .child(div().text_sm().child(t(cx, "add-account-imap-hint")))
                     .child(imap)
                     .child(smtp)
-                    .children(Self::error_banner(error.as_ref(), cx))
+                    .children(Self::error_banner(error.as_ref().filter(|_| provider.is_none()), cx))
                     .child(
                         Button::new("use-imap")
                             .primary()
@@ -954,11 +1015,12 @@ impl AddAccountView {
                         &[("host", discovery.session_url.host_str().unwrap_or_default())],
                     ),
                 };
+                let refused = error == Some(FlowError::Unauthorized);
                 body.child(Self::status(found, cx))
-                    .children(Self::hint(&server, cx).map(|hint| div().id("hint").text_sm().child(hint)))
+                    .children(provider.map(|provider| Self::provider_box(provider, refused, cx)))
                     .child(Self::field(t(cx, "add-account-username-label"), &self.username, "username"))
                     .child(Self::field(t(cx, "add-account-password-label"), &self.password, "password"))
-                    .children(Self::error_banner(error.as_ref(), cx))
+                    .children(Self::error_banner(error.as_ref().filter(|_| !(refused && provider.is_some())), cx))
                     .child(
                         div()
                             .flex()
