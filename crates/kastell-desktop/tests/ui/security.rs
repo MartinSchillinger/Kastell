@@ -124,6 +124,8 @@ fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
         window.input(&account.email.to_string(), cx);
     })
     .unwrap();
+    cx.executor().advance_clock(compose_view::KEY_CHECK_DELAY);
+    cx.run_until_parked();
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("compose-missing-keys").is_none());

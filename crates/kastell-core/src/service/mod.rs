@@ -85,8 +85,10 @@ const OAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 pub struct Kastell {
     http: HttpClient,
     store: Mutex<Store>,
-    /// A read-only connection to the same file, so that the mail list and
-    /// search stay quick while a large sync holds `store`.
+    /// Who waits for `store` right now, so that a sync lets them go first.
+    waiting: Counter,
+    /// A read-only connection to the same file, so that the
+    /// interface stays quick while a large sync holds `store`.
     reader: Option<Mutex<Store>>,
     /// Entries of the database that cannot be read.
     unreadable: Arc<Unreadable>,
@@ -185,6 +187,10 @@ const LOCAL_DEFAULT_IDENTITY: &str = "imap";
 /// whose server search is not used offline (IMAP).
 pub const SEARCH_INDEX_DAYS: i64 = 365;
 
+/// How long the whole of an older message stays in the cache after it was
+/// opened.
+pub const KEEP_OPENED_DAYS: i64 = 30;
+
 /// How long a fetched session is reused before it is fetched again.
 const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 
@@ -198,6 +204,8 @@ mod filters;
 mod graph;
 mod mail;
 mod mcp;
+#[cfg(test)]
+mod measure;
 mod message_action;
 mod outbox;
 mod security;
@@ -219,6 +227,7 @@ impl Kastell {
         Self {
             http,
             store: Mutex::new(store),
+            waiting: Counter::default(),
             reader,
             unreadable,
             secrets,
@@ -252,11 +261,13 @@ impl Kastell {
     }
 
     pub(crate) fn store(&self) -> MutexGuard<'_, Store> {
+        let _waiting = self.waiting.begin();
         self.store.lock().expect("store mutex poisoned")
     }
 
-    /// The connection for reads that the user waits for (the mail list,
-    /// a thread, search): it does not wait while a sync writes.
+    /// The connection for reads that the user waits for: it does not wait
+    /// while a sync writes. Everything the interface reads belongs here.
+    /// Never call [`Self::store`] while holding it: in memory it is the same.
     pub(crate) fn reads(&self) -> MutexGuard<'_, Store> {
         match &self.reader {
             Some(reader) => reader.lock().expect("reader mutex poisoned"),
@@ -271,6 +282,37 @@ impl Kastell {
         let multi_thread = tokio::runtime::Handle::try_current()
             .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
         if multi_thread { tokio::task::block_in_place(|| write(&self.store())) } else { write(&self.store()) }
+    }
+
+    /// Saves messages a few at a time. In between, whoever waits for the
+    /// database (to save a draft, say) goes first: a sync may bring hundreds
+    /// at once, and saving them all takes seconds on a slow computer.
+    pub(crate) async fn save_emails(&self, account: AccountId, emails: &[Email], with_body: bool) -> Result<()> {
+        const STEP: usize = 50;
+        for step in emails.chunks(STEP) {
+            self.let_others_go_first().await;
+            self.write_large(|store| store.save_emails(account, step, with_body))?;
+        }
+        Ok(())
+    }
+
+    /// Waits while somebody else waits for the database. The lock itself
+    /// does not care who came first.
+    async fn let_others_go_first(&self) {
+        while self.waiting.is_busy() {
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+        }
+    }
+
+    /// Saves a page of a list, like [`Self::save_emails`].
+    pub(crate) async fn save_page(
+        &self,
+        account: AccountId,
+        mailbox_id: &str,
+        page: &crate::model::EmailPage,
+    ) -> Result<()> {
+        self.save_emails(account, &page.emails, false).await?;
+        self.write_large(|store| store.save_listing(account, mailbox_id, page))
     }
 
     /// What could not be read from the database since Kastell started. Such

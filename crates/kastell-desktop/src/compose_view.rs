@@ -39,6 +39,9 @@ pub const UNDO_SECS: u32 = 10;
 /// How long after the last change a draft is saved.
 pub const AUTOSAVE_DELAY: Duration = Duration::from_secs(3);
 
+/// How long after the last change the recipients' keys are looked up.
+pub const KEY_CHECK_DELAY: Duration = Duration::from_millis(300);
+
 /// How long after a failed save Kastell tries again.
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 
@@ -141,6 +144,8 @@ pub struct ComposeView {
     files: bool,
     /// Recipients without a public key, while encryption is on.
     missing_keys: Vec<String>,
+    /// Looks for missing keys once nothing was typed for a moment.
+    key_check: Option<Task<()>>,
     /// Whether keys are being looked up on the web right now.
     finding_keys: bool,
     to: Entity<InputState>,
@@ -199,6 +204,7 @@ impl ComposeView {
             has_smime: false,
             files: false,
             missing_keys: Vec::new(),
+            key_check: None,
             finding_keys: false,
             to,
             cc,
@@ -499,7 +505,7 @@ impl ComposeView {
         if self.status != Status::Editing {
             return;
         }
-        self.check_keys(cx);
+        self.check_keys_later(cx);
         self.revision += 1;
         self.saved = false;
         self.save_after(AUTOSAVE_DELAY, cx);
@@ -582,6 +588,7 @@ impl ComposeView {
             self.draft.encrypt = false;
         }
         self.changed(cx);
+        self.check_keys(cx);
     }
 
     pub fn missing_keys(&self) -> &[String] {
@@ -602,6 +609,7 @@ impl ComposeView {
             self.draft.sign = true;
         }
         self.changed(cx);
+        self.check_keys(cx);
     }
 
     pub fn is_finding_keys(&self) -> bool {
@@ -635,8 +643,27 @@ impl ComposeView {
         cx.notify();
     }
 
+    /// [`Self::check_keys`] once the user stops typing: it reads and parses
+    /// the key of every recipient.
+    fn check_keys_later(&mut self, cx: &mut Context<Self>) {
+        self.key_check = self.draft.encrypt.then(|| {
+            let timer = cx.background_executor().timer(KEY_CHECK_DELAY);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                this.update(cx, |this, cx| {
+                    if this.status == Status::Editing {
+                        this.check_keys(cx);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+        });
+    }
+
     /// Looks up which recipients have no public key yet.
     fn check_keys(&mut self, cx: &mut Context<Self>) {
+        self.key_check = None;
         self.missing_keys = if self.draft.encrypt {
             let draft = self.current_draft(cx);
             let missing = cx.global::<AppState>().core.missing_certificates(&draft);

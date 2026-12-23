@@ -57,7 +57,7 @@ impl Kastell {
     pub async fn sync_listing(&self, account: &Account, mailbox_id: &str, limit: usize) -> Result<Vec<ListingEntry>> {
         let options = crate::list_view::ListOptions::default();
         let page = self.mail(account).await?.list(mailbox_id, &options, limit).await?;
-        self.write_large(|store| store.save_page(account.id, mailbox_id, &page))?;
+        self.save_page(account.id, mailbox_id, &page).await?;
         self.reads().listing(account.id, mailbox_id, limit)
     }
 
@@ -147,10 +147,10 @@ impl Kastell {
             return self.sync_listing(account, mailbox_id, limit).await;
         }
         let page = self.mail(account).await?.list(mailbox_id, &options, limit).await?;
-        self.write_large(|store| match options.cache_key(mailbox_id) {
-            Some(key) => store.save_page(account.id, &key, &page),
-            None => store.save_emails(account.id, &page.emails, false),
-        })?;
+        match options.cache_key(mailbox_id) {
+            Some(key) => self.save_page(account.id, &key, &page).await?,
+            None => self.save_emails(account.id, &page.emails, false).await?,
+        }
         Ok(page
             .emails
             .into_iter()
@@ -201,10 +201,10 @@ impl Kastell {
         limit: usize,
     ) -> Result<Vec<ListingEntry>> {
         let page = self.mail(account).await?.list_from(mailbox_id, &options, position, limit).await?;
-        self.write_large(|store| match options.cache_key(mailbox_id) {
-            Some(key) => store.save_page(account.id, &key, &page),
-            None => store.save_emails(account.id, &page.emails, false),
-        })?;
+        match options.cache_key(mailbox_id) {
+            Some(key) => self.save_page(account.id, &key, &page).await?,
+            None => self.save_emails(account.id, &page.emails, false).await?,
+        }
         Ok(page
             .emails
             .into_iter()
@@ -225,7 +225,7 @@ impl Kastell {
         };
         match fetched {
             Ok(emails) => {
-                self.write_large(|store| store.save_emails(account.id, &emails, true))?;
+                self.save_emails(account.id, &emails, true).await?;
                 self.learn_autocrypt(&emails);
                 Ok(emails)
             }
@@ -481,7 +481,7 @@ impl Kastell {
                 return Ok(local);
             }
         };
-        self.write_large(|store| store.save_emails(account.id, &page.emails, false))?;
+        self.save_emails(account.id, &page.emails, false).await?;
         for email in page.emails {
             let thread_size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
             entries.push(ListingEntry { email, thread_size });
@@ -502,10 +502,8 @@ impl Kastell {
                 present => present?,
             };
             let gone: Vec<String> = ids.into_iter().filter(|id| !present.iter().any(|e| &e.id == id)).collect();
-            self.write_large(|store| {
-                store.save_emails(account.id, &present, true)?;
-                store.delete_emails(account.id, &gone)
-            })?;
+            self.save_emails(account.id, &present, true).await?;
+            self.write_large(|store| store.delete_emails(account.id, &gone))?;
             entries.extend(local_only.into_iter().filter(|e| !gone.contains(&e.email.id)));
             break;
         }
@@ -535,7 +533,7 @@ impl Kastell {
             let mail = self.mail(account).await?;
             let mut done = 0;
             while done < max {
-                let ids = self.store().emails_without_body(account.id, &since, BATCH.min(max - done))?;
+                let ids = self.reads().emails_without_body(account.id, &since, BATCH.min(max - done))?;
                 if ids.is_empty() {
                     break;
                 }
@@ -560,6 +558,28 @@ impl Kastell {
         .await;
         self.indexing.lock().expect("indexing mutex poisoned").remove(&account.id);
         result
+    }
+
+    /// Makes room in the cache of an account: messages older than
+    /// [`SEARCH_INDEX_DAYS`] keep only their text, unless they were opened
+    /// in the last [`KEEP_OPENED_DAYS`]. The search still finds them, and
+    /// opening one fetches it again. At most `max` messages per call;
+    /// returns how many.
+    pub async fn trim_cache(&self, account: AccountId, max: usize) -> Result<usize> {
+        const STEP: usize = 25;
+        let now = jiff::Timestamp::now();
+        let before = |days: i64| now.checked_sub(jiff::SignedDuration::from_hours(24 * days)).unwrap_or(now);
+        let (received, opened) = (before(SEARCH_INDEX_DAYS).to_string(), before(KEEP_OPENED_DAYS).as_second());
+        let mut done = 0;
+        while done < max {
+            self.let_others_go_first().await;
+            let trimmed = self.write_large(|store| store.trim_bodies(account, &received, opened, STEP))?;
+            done += trimmed;
+            if trimmed < STEP {
+                break;
+            }
+        }
+        Ok(done)
     }
 
     /// How many conversations in the local index of the other accounts
@@ -703,8 +723,10 @@ impl Kastell {
                 self.store().set_sync_state(account.id, "Email", None)?;
                 return Box::pin(self.sync_changes_now(account)).await;
             };
+            // The state comes last: if something fails, the next sync asks for
+            // the same changes again.
+            self.save_emails(account.id, &changes.changed, false).await?;
             self.write_large(|store| {
-                store.save_emails(account.id, &changes.changed, false)?;
                 store.delete_emails(account.id, &changes.destroyed)?;
                 store.set_sync_state(account.id, "Email", Some(&changes.new_state))
             })?;
@@ -925,6 +947,121 @@ pub(super) mod tests {
 
     fn subjects(entries: &[ListingEntry]) -> Vec<&str> {
         entries.iter().filter_map(|e| e.email.subject.as_deref()).collect()
+    }
+
+    /// Everything the interface reads while it draws or while the user types.
+    /// None of it may wait for a sync that writes.
+    #[test]
+    fn the_interface_does_not_wait_for_a_sync() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(&dir.path().join("kastell.db")).unwrap();
+        let account = crate::service::outbox::tests::account("http://127.0.0.1:1");
+        store.save_account(&account).unwrap();
+        let kastell = Arc::new(Kastell::new(reqwest::Client::new(), store, Arc::new(MemoryStore::default())));
+        let (done, finished) = std::sync::mpsc::channel();
+        let writing = kastell.store();
+        let core = kastell.clone();
+        let reading = std::thread::spawn(move || {
+            let id = account.id;
+            let to = |smime| Draft {
+                to: vec![Address { name: None, email: "bea@example.org".into() }],
+                smime,
+                ..Draft::default()
+            };
+            let reads: [(&str, &dyn Fn() -> Result<()>); 22] = [
+                ("accounts", &|| core.accounts().map(drop)),
+                ("folders", &|| core.cached_mailboxes(id).map(drop)),
+                ("list", &|| core.cached_view(id, "in", Default::default(), 9).map(drop)),
+                ("pinned", &|| core.cached_pinned(id, "in", true).map(drop)),
+                ("conversation", &|| core.cached_thread(id, "t").map(drop)),
+                ("message", &|| core.cached_email(id, "e").map(drop)),
+                ("search", &|| core.search_local(id, "Rechnung", 9).map(drop)),
+                ("search elsewhere", &|| core.search_elsewhere(id, "Rechnung").map(drop)),
+                ("contacts", &|| core.cached_contacts(id).map(drop)),
+                ("address books", &|| core.cached_address_books(id).map(drop)),
+                ("suggestions", &|| core.suggest_recipients("be", 9).map(drop)),
+                ("events", &|| core.cached_events(id).map(drop)),
+                ("calendars", &|| core.cached_calendars(id).map(drop)),
+                ("files", &|| core.cached_files(id).map(drop)),
+                ("missing keys", &|| core.missing_certificates(&to(false)).map(drop)),
+                ("missing certificates", &|| core.missing_certificates(&to(true)).map(drop)),
+                ("own key", &|| core.openpgp_key(id).map(drop)),
+                ("own certificate", &|| core.smime_identity(id).map(drop)),
+                ("keys", &|| core.certificates_with_source().map(drop)),
+                ("certificates", &|| core.smime_certificates().map(drop)),
+                ("assistants", &|| core.mcp_access(id).and(core.pending_mcp_requests()).map(drop)),
+                ("kept drafts", &|| core.kept_drafts().and(core.storage_key(&account)).map(drop)),
+            ];
+            for (name, read) in reads {
+                read().unwrap();
+                done.send(name).unwrap();
+            }
+        });
+        let mut last = "nothing";
+        for _ in 0..22 {
+            match finished.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(name) => last = name,
+                Err(_) => panic!("what comes after \"{last}\" waits for the sync"),
+            }
+        }
+        drop(writing);
+        reading.join().unwrap();
+    }
+
+    /// A draft is saved between two steps of a sync, not after all of them.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_large_sync_lets_others_write_in_between() {
+        const COUNT: usize = 2_000;
+        let account = crate::service::outbox::tests::account("http://127.0.0.1:1");
+        let store = Store::open_in_memory().unwrap();
+        store.save_account(&account).unwrap();
+        let kastell = Arc::new(Kastell::new(reqwest::Client::new(), store, Arc::new(MemoryStore::default())));
+        let emails: Vec<Email> = (0..COUNT)
+            .map(|n| serde_json::from_value(serde_json::json!({"id": format!("e{n}"), "subject": "Rechnung"})).unwrap())
+            .collect();
+        let (core, id) = (kastell.clone(), account.id);
+        let writer = std::thread::spawn(move || {
+            loop {
+                let saved = core.store().email_ids(id).unwrap().len();
+                if saved > 0 {
+                    return saved;
+                }
+            }
+        });
+        kastell.save_emails(id, &emails, false).await.unwrap();
+        assert_eq!(kastell.store().email_ids(id).unwrap().len(), COUNT);
+        let saved = writer.join().unwrap();
+        assert!(saved < COUNT, "had to wait for all {saved} messages");
+    }
+
+    /// Kastell keeps the text of old messages, and the whole ones again once
+    /// they are opened.
+    #[tokio::test]
+    async fn old_messages_are_trimmed_and_come_back_when_opened() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        server.change("INBOX", |inbox| inbox.add("old bill", None, &[]));
+        let (kastell, account) = imap_kastell(&server).await;
+        let list = kastell.sync_listing(&account, "INBOX", 50).await.unwrap();
+        let thread = list[0].email.thread_id.clone();
+        kastell.open_thread(&account, &thread).await.unwrap();
+        // As if it was received and opened long ago, with much HTML.
+        let mut old = kastell.cached_thread(account.id, &thread).unwrap().remove(0);
+        old.received_at = "2020-01-01T00:00:00Z".into();
+        old.html_body = vec![serde_json::from_value(serde_json::json!({"partId": "h", "type": "text/html"})).unwrap()];
+        old.text_body.clear();
+        let html = format!("<p title=\"{}\">Wintermantel</p>", "x".repeat(20_000));
+        old.body_values = [("h".into(), serde_json::from_value(serde_json::json!({"value": html})).unwrap())].into();
+        kastell.store().save_indexed_emails(account.id, &[old.clone()]).unwrap();
+        kastell.store().save_emails(account.id, &[old], true).unwrap();
+        assert_eq!(kastell.trim_cache(account.id, 100).await.unwrap(), 0, "it was opened just now");
+        kastell.store().make_bodies_old();
+        assert_eq!(kastell.trim_cache(account.id, 100).await.unwrap(), 1);
+        assert!(kastell.cached_thread(account.id, &thread).unwrap().is_empty());
+        assert_eq!(kastell.search_local(account.id, "Wintermantel", 9).unwrap().len(), 1);
+        assert_eq!(kastell.fill_search_index(&account, 100).await.unwrap(), 0, "it is not fetched just for that");
+
+        assert_eq!(kastell.open_thread(&account, &thread).await.unwrap().len(), 1);
+        assert_eq!(kastell.cached_thread(account.id, &thread).unwrap().len(), 1);
     }
 
     /// The trash was emptied by deleting it, and has another message under

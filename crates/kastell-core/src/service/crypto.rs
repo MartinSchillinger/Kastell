@@ -48,9 +48,15 @@ impl Kastell {
         then(&Keyring::new(&store, self.secrets.as_ref()))
     }
 
+    /// The keys for looking something up, which does not wait for a sync.
+    fn known_keys<T>(&self, then: impl FnOnce(&Keyring<'_>) -> Result<T>) -> Result<T> {
+        let reads = self.reads();
+        then(&Keyring::new(&reads, self.secrets.as_ref()))
+    }
+
     /// The certificate of the account's OpenPGP key in use, if it has one.
     pub fn openpgp_key(&self, account: AccountId) -> Result<Option<Certificate>> {
-        self.keyring(|keyring| Ok(keyring.signing_key(account)?.map(|key| key.key.certificate())))
+        self.known_keys(|keyring| Ok(keyring.signing_key(account)?.map(|key| key.key.certificate())))
     }
 
     /// Creates a new OpenPGP key for the account's address. Others see the
@@ -96,12 +102,12 @@ impl Kastell {
 
     /// Every known public key, most recently updated first.
     pub fn certificates(&self) -> Result<Vec<Certificate>> {
-        self.keyring(|keyring| keyring.certificates())
+        self.known_keys(|keyring| keyring.certificates())
     }
 
     /// Every known public key with where it came from.
     pub fn certificates_with_source(&self) -> Result<Vec<(Certificate, KeySource)>> {
-        self.keyring(|keyring| keyring.certificates_with_source())
+        self.known_keys(|keyring| keyring.certificates_with_source())
     }
 
     pub fn remove_certificate(&self, fingerprint: &str) -> Result<()> {
@@ -113,14 +119,14 @@ impl Kastell {
     pub fn missing_certificates(&self, draft: &Draft) -> Result<Vec<String>> {
         let emails = draft.recipients().map(|a| a.email.as_str());
         if draft.smime {
-            return self.keyring(|keyring| keyring.missing_smime_certificates(emails));
+            return self.known_keys(|keyring| keyring.missing_smime_certificates(emails));
         }
-        self.keyring(|keyring| keyring.missing_certificates(emails))
+        self.known_keys(|keyring| keyring.missing_certificates(emails))
     }
 
     /// The certificate of the account's S/MIME identity in use, if it has one.
     pub fn smime_identity(&self, account: AccountId) -> Result<Option<SmimeCertificate>> {
-        self.keyring(|keyring| Ok(keyring.smime_identity_certificates(account)?.into_iter().next()))
+        self.known_keys(|keyring| Ok(keyring.smime_identity_certificates(account)?.into_iter().next()))
     }
 
     /// Imports the account's S/MIME certificate and key from a PKCS #12 file.
@@ -135,7 +141,7 @@ impl Kastell {
     /// Every known S/MIME certificate of others, with its source and
     /// whether it is a CA the user trusts.
     pub fn smime_certificates(&self) -> Result<Vec<(SmimeCertificate, KeySource, bool)>> {
-        self.keyring(|keyring| keyring.smime_certificates())
+        self.known_keys(|keyring| keyring.smime_certificates())
     }
 
     /// Imports certificates of correspondents, or CAs to trust.

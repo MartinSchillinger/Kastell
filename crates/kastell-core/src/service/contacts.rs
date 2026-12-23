@@ -5,11 +5,11 @@ use super::*;
 impl Kastell {
     /// The cached contacts of an account, sorted by name.
     pub fn cached_contacts(&self, account: AccountId) -> Result<Vec<Contact>> {
-        self.store().contacts(account)
+        self.reads().contacts(account)
     }
 
     pub fn cached_address_books(&self, account: AccountId) -> Result<Vec<AddressBook>> {
-        self.store().address_books(account)
+        self.reads().address_books(account)
     }
 
     /// Brings the contacts cache up to date. The first sync loads every
@@ -224,7 +224,7 @@ impl Kastell {
         let mut seen = std::collections::HashSet::new();
         let mut starts = Vec::new();
         let mut contains = Vec::new();
-        for contact in self.store().all_contacts()? {
+        for contact in self.reads().all_contacts()? {
             let name = contact.display_name();
             let name_lower = name.to_lowercase();
             for email in contact.emails() {

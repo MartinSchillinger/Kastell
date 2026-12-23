@@ -24,6 +24,9 @@ use crate::service::Kastell;
 /// accounts whose server search is not used (IMAP).
 const SEARCH_INDEX_BATCH: usize = 200;
 
+/// Of how many old messages one round removes the bodies from the cache.
+const TRIM_BATCH: usize = 500;
+
 /// How many events wait for a slow listener before it misses some.
 const EVENT_BUFFER: usize = 1024;
 
@@ -333,6 +336,7 @@ async fn round(
         if !features.server_search {
             tokio::spawn(fill_search_index(core.clone(), account.clone()));
         }
+        tokio::spawn(trim_cache(core.clone(), id));
         let shared_changed = if features.folder_sharing {
             core.sync_shared_accounts(account).await.unwrap_or_else(|error| {
                 tracing::warn!(%error, account = %id, "could not look for shared folders");
@@ -399,6 +403,16 @@ async fn fill_search_index(core: Arc<Kastell>, account: Account) {
         Ok(0) => {}
         Ok(count) => tracing::debug!(count, "search index filled"),
         Err(error) => tracing::warn!(%error, "filling the search index failed"),
+    }
+}
+
+/// Makes room in the cache, a little at a time like [`fill_search_index`].
+async fn trim_cache(core: Arc<Kastell>, account: AccountId) {
+    match core.trim_cache(account, TRIM_BATCH).await {
+        Ok(0) => {}
+        Ok(count) => tracing::debug!(count, "removed the bodies of old messages from the cache"),
+        // The cache stays larger than it has to be until the next round.
+        Err(error) => tracing::warn!(%error, "making room in the cache failed"),
     }
 }
 

@@ -90,6 +90,18 @@ impl Document {
     }
 }
 
+/// Whether [`Document::of`] is the same for both, without building it.
+pub(crate) fn is_same_text(a: &Email, b: &Email) -> bool {
+    a.subject == b.subject
+        && (&a.from, &a.reply_to) == (&b.from, &b.reply_to)
+        && (&a.to, &a.cc, &a.bcc) == (&b.to, &b.cc, &b.bcc)
+        && (&a.text_body, &a.html_body) == (&b.text_body, &b.html_body)
+        && a.attachments == b.attachments
+        && a.body_values == b.body_values
+        // Only counts without a text.
+        && (a.preview == b.preview || a.text().is_some() || a.html().is_some())
+}
+
 /// Spelling both the index and the query agree on: "ß" becomes "ss".
 /// Case and accents are left to the tokenizer.
 pub fn normalize(text: &str) -> String {
