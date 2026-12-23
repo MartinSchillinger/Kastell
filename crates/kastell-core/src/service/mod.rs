@@ -89,6 +89,8 @@ pub struct Kastell {
     /// search stay quick while a large sync holds `store`.
     reader: Option<Mutex<Store>>,
     secrets: Arc<dyn SecretStore>,
+    /// The OAuth sign-ins, renewed one caller at a time.
+    sign_ins: Arc<SignIns>,
     /// Connected clients, so that not every operation fetches the session.
     clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
     /// The IMAP backends of IMAP accounts, each with its connection.
@@ -196,20 +198,25 @@ mod message_action;
 mod outbox;
 mod security;
 mod sieve;
+mod sign_in;
 mod sources;
 
 pub use drafts::KeptDraft;
+use sign_in::SignIns;
 use sources::{calendar_source, contact_source, filter_source};
 
 impl Kastell {
     pub fn new(http: impl Into<HttpClient>, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
+        let http = http.into();
         // Without a second connection, reads share the writer.
         let reader = store.reader().ok().flatten().map(Mutex::new);
+        let sign_ins = Arc::new(SignIns::new(http.clone(), secrets.clone(), store.path()));
         Self {
-            http: http.into(),
+            http,
             store: Mutex::new(store),
             reader,
             secrets,
+            sign_ins,
             clients: Mutex::new(Default::default()),
             imap: Mutex::new(Default::default()),
             graph: Mutex::new(Default::default()),
@@ -378,7 +385,7 @@ impl Kastell {
         auth: &AuthMethod,
         kind: SecretKind,
     ) -> Result<(Credentials, Option<SystemTime>)> {
-        let (token, expires) = fresh_token(&self.http, self.secrets.as_ref(), owner, auth, kind).await?;
+        let (token, expires) = self.sign_ins.token(owner, auth, kind).await?;
         Ok((Credentials::Bearer(token), expires))
     }
 
@@ -658,37 +665,10 @@ impl Kastell {
         }
         self.forget_connections(id);
         self.store().delete_account(id)?;
-        self.secrets.delete_all(id)
+        self.secrets.delete_all(id)?;
+        self.sign_ins.forget(id);
+        Ok(())
     }
-}
-
-/// A bearer token from the keychain entry `kind`, refreshed and stored
-/// again shortly before it expires, with when it expires.
-pub(crate) async fn fresh_token(
-    http: &reqwest::Client,
-    secrets: &dyn SecretStore,
-    owner: AccountId,
-    auth: &AuthMethod,
-    kind: SecretKind,
-) -> Result<(String, Option<SystemTime>)> {
-    let AuthMethod::OAuth { client_id, token_endpoint, client_secret, .. } = auth else {
-        return Err(Error::Unauthorized);
-    };
-    let stored = secrets.get(owner, kind)?.ok_or(Error::Unauthorized)?;
-    let mut tokens: Tokens = serde_json::from_str(&stored)?;
-    if tokens.needs_refresh(SystemTime::now()) {
-        let refresh_token = tokens.refresh_token.as_deref().ok_or(Error::Unauthorized)?;
-        tokens = match oauth::refresh(http, token_endpoint, client_id, client_secret.as_deref(), refresh_token).await {
-            // A refresh token that was revoked or ran out: sign in again.
-            Err(Error::OAuth(message)) if message.starts_with("invalid_grant") => {
-                return Err(Error::Unauthorized);
-            }
-            other => other?,
-        };
-        secrets.set(owner, kind, &serde_json::to_string(&tokens)?)?;
-    }
-    let expires = tokens.expires_at.map(|secs| std::time::UNIX_EPOCH + std::time::Duration::from_secs(secs));
-    Ok((tokens.access_token, expires))
 }
 
 /// `Email/set` patches that move the emails that are in `from` to `to`.

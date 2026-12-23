@@ -55,10 +55,9 @@ fn in_book(contact: &Contact, book: &str) -> bool {
 }
 
 /// The access token of a Microsoft account, refreshed shortly before it
-/// runs out, one refresh at a time.
+/// runs out.
 struct AccountTokens {
-    http: HttpClient,
-    secrets: Arc<dyn SecretStore>,
+    sign_ins: Arc<SignIns>,
     owner: AccountId,
     auth: AuthMethod,
     current: tokio::sync::Mutex<Option<(String, Option<SystemTime>)>>,
@@ -74,8 +73,7 @@ impl TokenSource for AccountTokens {
             {
                 return Ok(token.clone());
             }
-            let fresh =
-                fresh_token(&self.http, self.secrets.as_ref(), self.owner, &self.auth, SecretKind::OAuthTokens).await?;
+            let fresh = self.sign_ins.token(self.owner, &self.auth, SecretKind::OAuthTokens).await?;
             *current = Some(fresh.clone());
             Ok(fresh.0)
         })
@@ -100,8 +98,7 @@ impl Kastell {
             return Ok(backend.clone());
         }
         let tokens = AccountTokens {
-            http: self.http.clone(),
-            secrets: self.secrets.clone(),
+            sign_ins: self.sign_ins.clone(),
             owner: account.sign_in_account(),
             auth: account.auth.clone(),
             current: tokio::sync::Mutex::new(None),
