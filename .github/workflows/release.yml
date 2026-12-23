@@ -13,8 +13,8 @@ name: Release
 #
 # The macOS packages do not hold up the others: GitHub often has no Mac free
 # and cancels the jobs after a while. They join the published release once they
-# are built and tested. If they were cancelled, "Re-run failed jobs" on the
-# same run builds and adds them later.
+# are built and tested. retry-macos.yml starts cancelled ones again, and so
+# does "Re-run failed jobs" on the same run.
 #
 # Update packages are signed with the key in the secrets
 # CARGO_PACKAGER_SIGN_PRIVATE_KEY and CARGO_PACKAGER_SIGN_PRIVATE_KEY_PASSWORD.

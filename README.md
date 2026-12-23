@@ -261,8 +261,9 @@ worked, it publishes a pre-release and points the `updates` release at the new
 nothing.
 
 The macOS packages do not hold up the others. They join the release and
-`latest.json` once they are built and tested on a Mac. If GitHub had no Mac free
-and cancelled them, open the run again later and choose *Re-run failed jobs*.
+`latest.json` once they are built and tested on a Mac. If GitHub has no Mac free
+and cancels them, the workflow `Retry macOS` starts them again, up to six
+attempts. After that, open the run and choose *Re-run failed jobs*.
 Until then Macs are offered no update, and the website needs a new build
 afterwards to link the `.dmg` files.
 
@@ -372,7 +373,8 @@ macOS and Windows for every push. Pushing a tag such as `v0.6.1` builds Kastell
 for all of them and publishes the packages as a GitHub pre-release (see above).
 
 GitHub often has no Mac free and cancels the macOS jobs after about 15 minutes.
-That blocks neither a merge nor a release: see "Publishing a release".
+The workflow `Retry macOS` then starts them again. Neither a merge nor a release
+waits for them: see "Publishing a release".
 
 ### Security checks
 
