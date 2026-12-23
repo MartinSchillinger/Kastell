@@ -12,6 +12,7 @@ use gpui_kit::{
 use kastell_core::Error;
 
 use crate::i18n::t;
+use crate::settings_file::SettingsFile;
 use crate::{APP_ID, language_settings, theme, themes, toast, update};
 
 pub struct StartupError {
@@ -72,14 +73,11 @@ impl Render for StartupError {
 }
 
 /// Opens the window; closing it ends Kastell.
-pub fn open(error: Error, cx: &mut App) {
+pub fn open(error: Error, settings: &SettingsFile, cx: &mut App) {
     gpui_kit::init(cx);
-    cx.set_global(theme::AppearanceSetting::load(theme::AppearanceSetting::default_path()));
-    cx.set_global(themes::ThemeLibrary::load(
-        themes::ThemeLibrary::default_dir(),
-        themes::ThemeLibrary::default_choice_path(),
-    ));
-    language_settings::init(language_settings::LanguageSettings::default_path(), cx);
+    cx.set_global(settings.load::<theme::AppearanceSetting>());
+    cx.set_global(themes::ThemeLibrary::load(themes::ThemeLibrary::default_dir(), settings));
+    language_settings::init(settings, cx);
     cx.set_quit_mode(QuitMode::LastWindowClosed);
     cx.activate(true);
     let bounds = Bounds::centered(None, size(px(520.), px(260.)), cx);

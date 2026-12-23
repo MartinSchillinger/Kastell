@@ -25,6 +25,8 @@ use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeSet, try_pa
 use gpui_kit::{App, Global, Hsla, SharedString};
 use serde_json::{Map, Value};
 
+use crate::settings_file::{SettingsFile, write_safely};
+
 /// The built-in themes: Kastell's own pair first, then the Stalwart pair in
 /// the colors of stalw.art, then the IDE classics.
 static BUILT_IN: &[(&str, &str)] = &[
@@ -318,8 +320,12 @@ pub struct ThemeLibrary {
     light: SharedString,
     dark: SharedString,
     dir: Option<PathBuf>,
-    choice: Option<PathBuf>,
+    /// Where the pick is saved.
+    settings: SettingsFile,
 }
+
+/// The pick's section in the settings file.
+const SECTION: &str = "themes";
 
 impl Global for ThemeLibrary {}
 
@@ -340,12 +346,18 @@ impl ThemeLibrary {
                 themes.push(ThemeEntry::new(id.into(), config, author, true));
             }
         }
-        Self { themes, light: DEFAULT_LIGHT.into(), dark: DEFAULT_DARK.into(), dir: None, choice: None }
+        Self {
+            themes,
+            light: DEFAULT_LIGHT.into(),
+            dark: DEFAULT_DARK.into(),
+            dir: None,
+            settings: SettingsFile::default(),
+        }
     }
 
     /// The built-in themes, the user's themes from `dir` and the saved pick.
     /// A file that does not parse is skipped and logged.
-    pub fn load(dir: PathBuf, choice: PathBuf) -> Self {
+    pub fn load(dir: PathBuf, settings: &SettingsFile) -> Self {
         let mut library = Self::built_in();
         let mut files: Vec<PathBuf> =
             std::fs::read_dir(&dir).map(|entries| entries.flatten().map(|e| e.path()).collect()).unwrap_or_default();
@@ -363,31 +375,22 @@ impl ThemeLibrary {
                 Err(error) => tracing::warn!(path = %path.display(), %error, "skipped a theme file"),
             }
         }
-        if let Ok(text) = std::fs::read_to_string(&choice) {
-            for line in text.lines() {
-                let Some((mode, id)) = line.split_once('=') else { continue };
-                let id = id.trim();
-                let fits = |dark: bool| library.get(id).is_some_and(|t| t.mode().is_dark() == dark);
-                match mode.trim() {
-                    "light" if fits(false) => library.light = id.to_owned().into(),
-                    "dark" if fits(true) => library.dark = id.to_owned().into(),
-                    _ => {}
-                }
-            }
-        }
+        let picks = settings.section(SECTION);
+        let picked = |key, dark: bool| {
+            let theme = library.get(picks.text(key)?)?;
+            (theme.mode().is_dark() == dark).then(|| theme.id.clone())
+        };
+        let (light, dark) = (picked("light", false), picked("dark", true));
+        library.light = light.unwrap_or(library.light);
+        library.dark = dark.unwrap_or(library.dark);
         library.dir = Some(dir);
-        library.choice = Some(choice);
+        library.settings = settings.clone();
         library
     }
 
     /// The folder of the user's themes, next to the database.
     pub fn default_dir() -> PathBuf {
         kastell_core::store::default_path().with_file_name("themes")
-    }
-
-    /// The file that keeps the pick for light and dark mode.
-    pub fn default_choice_path() -> PathBuf {
-        kastell_core::store::default_path().with_file_name("theme-choice")
     }
 
     pub fn themes(&self) -> &[ThemeEntry] {
@@ -430,8 +433,11 @@ impl ThemeLibrary {
     }
 
     fn save_choice(&self) -> Result<(), ThemeError> {
-        let Some(path) = &self.choice else { return Ok(()) };
-        std::fs::write(path, format!("light={}\ndark={}\n", self.light, self.dark)).map_err(io)
+        let save = self.settings.save(SECTION, |section| {
+            section.set("light", self.light.as_ref());
+            section.set("dark", self.dark.as_ref());
+        });
+        save.map_err(io)
     }
 
     fn unique_id(&self, name: &str) -> SharedString {
@@ -460,7 +466,7 @@ impl ThemeLibrary {
         if let Some(dir) = path.parent() {
             std::fs::create_dir_all(dir).map_err(io)?;
         }
-        std::fs::write(&path, theme.to_json()).map_err(io)
+        write_safely(&path, theme.to_json().as_bytes()).map_err(io)
     }
 
     fn add(&mut self, mut config: ThemeConfig, author: Option<SharedString>) -> Result<SharedString, ThemeError> {
@@ -772,8 +778,8 @@ mod tests {
     fn user_themes_and_picks_survive_a_restart() {
         let dir = tempfile::tempdir().unwrap();
         let themes = dir.path().join("themes");
-        let choice = dir.path().join("theme-choice");
-        let mut library = ThemeLibrary::load(themes.clone(), choice.clone());
+        let settings = || SettingsFile::open(dir.path().join("settings.json"));
+        let mut library = ThemeLibrary::load(themes.clone(), &settings());
         let id = library.duplicate("one-dark-pro", "Mein One Dark").unwrap();
         library.set_color(&id, "chart.1", "#123456").unwrap();
         library.select(&id).unwrap();
@@ -781,7 +787,7 @@ mod tests {
         // A broken file next to it is skipped, not fatal.
         std::fs::write(themes.join("kaputt.json"), "{").unwrap();
 
-        let library = ThemeLibrary::load(themes.clone(), choice.clone());
+        let library = ThemeLibrary::load(themes.clone(), &settings());
         assert_eq!(library.active(ThemeMode::Dark).id, id);
         assert_eq!(library.get(&id).unwrap().preview.avatars[0], try_parse_color("#123456").unwrap());
         assert!(library.get("kaputt").is_none());
@@ -796,7 +802,7 @@ mod tests {
 
         library.remove(&id).unwrap();
         assert!(!path.exists());
-        let library = ThemeLibrary::load(themes, choice);
+        let library = ThemeLibrary::load(themes, &settings());
         assert_eq!(library.active(ThemeMode::Dark).id, DEFAULT_DARK);
     }
 

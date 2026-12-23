@@ -41,6 +41,7 @@ pub mod reader;
 pub mod remote_images;
 pub mod rich_text;
 pub mod security_settings;
+pub mod settings_file;
 pub mod share_folder;
 pub mod sidebar_settings;
 pub mod startup_error;
@@ -61,34 +62,35 @@ use gpui_kit::{
 
 use compose_view::ComposeMode;
 use main_window::MainWindow;
+use settings_file::SettingsFile;
 use tray::TrayEvent;
 
 /// Window class on Linux, the name of the desktop file the packages install.
 pub const APP_ID: &str = "kastell";
 
-/// Registers globals and opens the main window. Shared by `main` and tests.
-pub fn init(cx: &mut App, state: state::AppState) {
+/// Registers globals, with what the user chose in `settings`.
+pub fn init(cx: &mut App, state: state::AppState, settings: &SettingsFile) {
     gpui_kit::init(cx);
-    cx.set_global(theme::AppearanceSetting::load(theme::AppearanceSetting::default_path()));
-    cx.set_global(themes::ThemeLibrary::load(
-        themes::ThemeLibrary::default_dir(),
-        themes::ThemeLibrary::default_choice_path(),
-    ));
-    cx.set_global(list_settings::ListSettings::load(list_settings::ListSettings::default_path()));
-    cx.set_global(layout::PaneWidths::load(layout::PaneWidths::default_path()));
-    cx.set_global(sidebar_settings::SidebarSettings::load(sidebar_settings::SidebarSettings::default_path()));
-    cx.set_global(calendar_settings::CalendarSettings::load(calendar_settings::CalendarSettings::default_path()));
-    cx.set_global(closing::WindowSettings::load(closing::WindowSettings::default_path()));
-    if !cx.has_global::<logging::LogSettings>() {
-        cx.set_global(logging::LogSettings::load(logging::LogSettings::default_path()));
+    if let Some(problem) = settings.settle() {
+        with_window_soon(cx, move |cx| settings_file::report(&problem, cx));
     }
-    language_settings::init(language_settings::LanguageSettings::default_path(), cx);
+    cx.set_global(settings.clone());
+    cx.set_global(settings.load::<theme::AppearanceSetting>());
+    cx.set_global(themes::ThemeLibrary::load(themes::ThemeLibrary::default_dir(), settings));
+    cx.set_global(settings.load::<list_settings::ListSettings>());
+    cx.set_global(settings.load::<layout::PaneWidths>());
+    cx.set_global(settings.load::<sidebar_settings::SidebarSettings>());
+    cx.set_global(settings.load::<calendar_settings::CalendarSettings>());
+    cx.set_global(settings.load::<closing::WindowSettings>());
+    cx.set_global(settings.load::<logging::LogSettings>());
+    language_settings::init(settings, cx);
     remote_images::install(&state, cx);
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");
     commands::bind_keys(cx);
     notifications::ask_service(cx);
     cx.on_app_quit(|cx| {
+        layout::save_now(cx);
         open_files::remove_all(cx);
         async {}
     })
@@ -171,10 +173,16 @@ pub fn announce_crashes(cx: &mut App) {
     if logging::new_crashes(&logging::default_dir()).is_empty() {
         return;
     }
+    with_window_soon(cx, |cx| toast::error(i18n::t(cx, "crash-last-time"), cx));
+}
+
+/// Does something a moment after the start, when there is a window for
+/// messages.
+fn with_window_soon(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     let timer = cx.background_executor().timer(std::time::Duration::from_secs(1));
     cx.spawn(async move |cx| {
         timer.await;
-        cx.update(|cx| toast::error(i18n::t(cx, "crash-last-time"), cx));
+        cx.update(then);
     })
     .detach();
 }

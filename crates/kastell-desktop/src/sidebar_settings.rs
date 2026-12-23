@@ -1,12 +1,13 @@
 //! The mail sidebar: which folders the user starred as favorites, which
-//! accounts they folded away, and which folders show their subfolders. Kept next to the database, like the message
-//! list settings.
+//! accounts they folded away, and which folders show their subfolders.
 
-use std::{collections::BTreeSet, path::PathBuf};
+use std::collections::BTreeSet;
 
 use gpui_kit::{App, Global};
 use kastell_core::account::AccountId;
 use uuid::Uuid;
+
+use crate::settings_file::{self, Section, Setting};
 
 /// A folder of one account, the way a favorite names it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -32,8 +33,7 @@ impl FolderRef {
     }
 }
 
-/// The user's sidebar choices, and where they are saved. Tests run without
-/// a file, so their choice lasts only as long as the app.
+/// The user's sidebar choices.
 #[derive(Debug, Clone, Default)]
 pub struct SidebarSettings {
     /// The favorite folders, in the order they were starred.
@@ -43,59 +43,36 @@ pub struct SidebarSettings {
     /// The folders whose subfolders are shown. Subfolders start folded away,
     /// so only the top folders show until the user opens one.
     pub expanded: BTreeSet<(Uuid, String)>,
-    pub path: Option<PathBuf>,
 }
 
 impl Global for SidebarSettings {}
 
-impl SidebarSettings {
-    /// Reads the saved choices; missing or unknown lines keep the defaults.
-    pub fn load(path: PathBuf) -> Self {
-        let mut settings = std::fs::read_to_string(&path).map(|text| Self::parse(&text)).unwrap_or_default();
-        settings.path = Some(path);
-        settings
-    }
+impl Setting for SidebarSettings {
+    const SECTION: &'static str = "sidebar";
 
-    /// The file next to the database that keeps the choices.
-    pub fn default_path() -> PathBuf {
-        kastell_core::store::default_path().with_file_name("sidebar")
-    }
-
-    pub fn parse(text: &str) -> Self {
+    fn read(section: &Section) -> Self {
+        let folders = |key| section.list(key).unwrap_or_default().into_iter().filter_map(FolderRef::parse);
         let mut settings = Self::default();
-        for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else { continue };
-            match key.trim() {
-                "favorite" => {
-                    if let Some(folder) = FolderRef::parse(value)
-                        && !settings.favorites.contains(&folder)
-                    {
-                        settings.favorites.push(folder);
-                    }
-                }
-                "collapsed" => {
-                    if let Ok(id) = Uuid::parse_str(value.trim()) {
-                        settings.collapsed.insert(id);
-                    }
-                }
-                "expanded" => {
-                    if let Some(folder) = FolderRef::parse(value) {
-                        settings.expanded.insert((folder.account.0, folder.mailbox));
-                    }
-                }
-                _ => {}
+        for folder in folders("favorite") {
+            if !settings.favorites.contains(&folder) {
+                settings.favorites.push(folder);
             }
         }
+        let collapsed = section.list("collapsed").unwrap_or_default();
+        settings.collapsed = collapsed.into_iter().filter_map(|id| Uuid::parse_str(id).ok()).collect();
+        settings.expanded = folders("expanded").map(|folder| (folder.account.0, folder.mailbox)).collect();
         settings
     }
 
-    pub fn to_text(&self) -> String {
-        let favorites = self.favorites.iter().map(|f| format!("favorite={}\n", f.to_text()));
-        let collapsed = self.collapsed.iter().map(|id| format!("collapsed={id}\n"));
-        let expanded = self.expanded.iter().map(|(id, mailbox)| format!("expanded={id}/{mailbox}\n"));
-        favorites.chain(collapsed).chain(expanded).collect()
+    fn write(&self, section: &mut Section) {
+        let expanded = self.expanded.iter().map(|(id, mailbox)| FolderRef::new(AccountId(*id), mailbox).to_text());
+        section.set("favorite", self.favorites.iter().map(FolderRef::to_text).collect::<Vec<_>>());
+        section.set("collapsed", self.collapsed.iter().map(Uuid::to_string).collect::<Vec<_>>());
+        section.set("expanded", expanded.collect::<Vec<_>>());
     }
+}
 
+impl SidebarSettings {
     pub fn is_favorite(&self, account: AccountId, mailbox: &str) -> bool {
         self.favorites.iter().any(|f| f.account == account && f.mailbox == mailbox)
     }
@@ -138,26 +115,16 @@ impl SidebarSettings {
         self.collapsed.remove(&account.0);
         self.expanded.retain(|(id, _)| *id != account.0);
     }
-
-    fn save(&self) {
-        let Some(path) = &self.path else { return };
-        if let Err(error) = std::fs::write(path, self.to_text()) {
-            tracing::warn!(%error, "could not save the sidebar settings");
-        }
-    }
 }
 
 /// The current sidebar choices.
 pub fn sidebar_settings(cx: &App) -> SidebarSettings {
-    cx.try_global::<SidebarSettings>().cloned().unwrap_or_default()
+    settings_file::get(cx)
 }
 
 /// Changes the sidebar choices and remembers them.
 pub fn update_sidebar_settings(cx: &mut App, change: impl FnOnce(&mut SidebarSettings)) {
-    let mut settings = sidebar_settings(cx);
-    change(&mut settings);
-    settings.save();
-    cx.set_global(settings);
+    settings_file::update(cx, change);
 }
 
 #[cfg(test)]
@@ -165,14 +132,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn settings_round_trip_through_the_file_format() {
+    fn settings_survive_a_restart() {
         let (a, b) = (AccountId::new(), AccountId::new());
         let mut settings = SidebarSettings::default();
         settings.toggle_favorite(a, "inbox");
         settings.toggle_favorite(b, "INBOX/Projekte/Kastell");
         settings.toggle_collapsed(b);
         settings.toggle_expanded(a, "INBOX/Projekte");
-        let read = SidebarSettings::parse(&settings.to_text());
+        let mut section = Section::default();
+        settings.write(&mut section);
+        let read = SidebarSettings::read(&section);
         assert_eq!(read.favorites, settings.favorites);
         assert!(read.is_expanded(a, "INBOX/Projekte") && !read.is_expanded(b, "INBOX/Projekte"));
         assert!(read.is_favorite(b, "INBOX/Projekte/Kastell"), "slashes in folder ids survive");
@@ -214,8 +183,9 @@ mod tests {
     }
 
     #[test]
-    fn broken_lines_are_skipped() {
-        let read = SidebarSettings::parse("favorite=not-a-uuid/inbox\nfavorite=\ncollapsed=x\nsomething=else\n");
+    fn broken_entries_are_skipped() {
+        let read =
+            SidebarSettings::read(&Section::from_lines("favorite=not-a-uuid/inbox,/\ncollapsed=x\nsomething=else\n"));
         assert!(read.favorites.is_empty() && read.collapsed.is_empty());
     }
 }

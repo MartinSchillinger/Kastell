@@ -3,7 +3,6 @@
 //! dialog and changed in the settings ("Fenster und Benachrichtigungen").
 //! Without a tray icon closing the window quits, as it always did.
 
-use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -21,6 +20,7 @@ use crate::i18n::{t, t_args};
 use crate::list_settings::{QuickAction, QuickActions};
 use crate::main_window::MainWindow;
 use crate::notifications::{self, Buttons, MAX_BUTTONS};
+use crate::settings_file::{self, Section, Setting};
 use crate::state::AppState;
 use crate::toast;
 
@@ -52,55 +52,37 @@ impl CloseBehavior {
     }
 }
 
-/// The user's choices on the settings page, and where they are saved. Tests
-/// run without a file.
+/// The user's choices on the settings page.
 #[derive(Debug, Clone)]
 pub struct WindowSettings {
     pub close: CloseBehavior,
     /// The buttons on notifications, at most [`MAX_BUTTONS`].
     pub notification_actions: QuickActions,
-    pub path: Option<PathBuf>,
 }
 
 impl Default for WindowSettings {
     fn default() -> Self {
-        Self { close: CloseBehavior::default(), notification_actions: notifications::default_actions(), path: None }
+        Self { close: CloseBehavior::default(), notification_actions: notifications::default_actions() }
     }
 }
 
 impl Global for WindowSettings {}
 
-impl WindowSettings {
-    /// Reads the saved choice; a missing file or unknown lines keep the defaults.
-    pub fn load(path: PathBuf) -> Self {
-        let mut settings = std::fs::read_to_string(&path).map(|text| Self::parse(&text)).unwrap_or_default();
-        settings.path = Some(path);
-        settings
-    }
+impl Setting for WindowSettings {
+    const SECTION: &'static str = "window";
 
-    /// The file next to the database that keeps the choice.
-    pub fn default_path() -> PathBuf {
-        kastell_core::store::default_path().with_file_name("window")
-    }
-
-    pub fn parse(text: &str) -> Self {
-        let mut settings = Self::default();
-        for line in text.lines() {
-            let Some((key, value)) = line.split_once('=') else { continue };
-            match key.trim() {
-                "close" => settings.close = CloseBehavior::parse(value).unwrap_or_default(),
-                "notification_actions" => {
-                    let chosen = QuickActions::parse(value);
-                    settings.notification_actions = QuickActions::new(chosen.iter().take(MAX_BUTTONS));
-                }
-                _ => {}
-            }
+    fn read(section: &Section) -> Self {
+        let mut settings =
+            Self { close: section.text("close").and_then(CloseBehavior::parse).unwrap_or_default(), ..Self::default() };
+        if let Some(chosen) = QuickActions::read(section, "notification_actions") {
+            settings.notification_actions = QuickActions::new(chosen.iter().take(MAX_BUTTONS));
         }
         settings
     }
 
-    pub fn to_text(&self) -> String {
-        format!("close={}\nnotification_actions={}\n", self.close.as_str(), self.notification_actions.to_text())
+    fn write(&self, section: &mut Section) {
+        section.set("close", self.close.as_str());
+        self.notification_actions.write(section, "notification_actions");
     }
 }
 
@@ -116,36 +98,25 @@ pub fn runs_in_tray(cx: &App) -> bool {
 
 /// What closing the window does now.
 pub fn close_behavior(cx: &App) -> CloseBehavior {
-    cx.try_global::<WindowSettings>().map(|s| s.close).unwrap_or_default()
+    settings_file::get::<WindowSettings>(cx).close
 }
 
 /// Changes what closing the window does, and remembers it.
 pub fn set_close_behavior(close: CloseBehavior, cx: &mut App) {
-    update_settings(cx, |settings| settings.close = close);
+    settings_file::update::<WindowSettings>(cx, |settings| settings.close = close);
 }
 
 /// The quick actions notifications have as buttons.
 pub fn notification_actions(cx: &App) -> QuickActions {
-    cx.try_global::<WindowSettings>().cloned().unwrap_or_default().notification_actions
+    settings_file::get::<WindowSettings>(cx).notification_actions
 }
 
 /// Adds a button to notifications, unless they are full, or takes it away.
 pub fn toggle_notification_action(action: QuickAction, cx: &mut App) {
     let actions = notification_actions(cx);
     if actions.contains(action) || actions.len() < MAX_BUTTONS {
-        update_settings(cx, |settings| settings.notification_actions.toggle(action));
+        settings_file::update::<WindowSettings>(cx, |settings| settings.notification_actions.toggle(action));
     }
-}
-
-fn update_settings(cx: &mut App, change: impl FnOnce(&mut WindowSettings)) {
-    let mut settings = cx.try_global::<WindowSettings>().cloned().unwrap_or_default();
-    change(&mut settings);
-    if let Some(path) = &settings.path
-        && let Err(error) = std::fs::write(path, settings.to_text())
-    {
-        toast::error(t_args(cx, "settings-not-saved", &[("details", &error.to_string())]), cx);
-    }
-    cx.set_global(settings);
 }
 
 /// The open question "close or keep running?".
@@ -449,30 +420,43 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
 mod tests {
     use super::*;
 
+    fn read(text: &str) -> WindowSettings {
+        WindowSettings::read(&Section::from_lines(text))
+    }
+
+    fn saved(settings: &WindowSettings) -> WindowSettings {
+        let mut section = Section::default();
+        settings.write(&mut section);
+        WindowSettings::read(&section)
+    }
+
     #[test]
-    fn the_choice_round_trips_through_the_file_format() {
+    fn the_choice_survives_a_restart() {
         for close in CloseBehavior::ALL {
             let settings = WindowSettings { close, ..Default::default() };
-            assert_eq!(WindowSettings::parse(&settings.to_text()).close, close);
+            assert_eq!(saved(&settings).close, close);
         }
     }
 
     #[test]
-    fn notification_buttons_round_trip_and_stay_few() {
-        let read = |text: &str| WindowSettings::parse(text).notification_actions.iter().collect::<Vec<_>>();
+    fn notification_buttons_survive_a_restart_and_stay_few() {
+        let buttons = |settings: WindowSettings| settings.notification_actions.iter().collect::<Vec<_>>();
         // Saved before there were buttons.
-        assert_eq!(read("close=tray\n"), [QuickAction::Read, QuickAction::Archive, QuickAction::Delete]);
-        assert_eq!(read("notification_actions=\n"), []);
-        assert_eq!(read("notification_actions=delete,unknown,reply\n"), [QuickAction::Reply, QuickAction::Delete]);
-        assert_eq!(read("notification_actions=reply,read,flag,pin,delete\n").len(), MAX_BUTTONS);
+        assert_eq!(buttons(read("close=tray\n")), [QuickAction::Read, QuickAction::Archive, QuickAction::Delete]);
+        assert_eq!(buttons(read("notification_actions=\n")), []);
+        assert_eq!(
+            buttons(read("notification_actions=delete,unknown,reply\n")),
+            [QuickAction::Reply, QuickAction::Delete]
+        );
+        assert_eq!(buttons(read("notification_actions=reply,read,flag,pin,delete\n")).len(), MAX_BUTTONS);
         let settings =
             WindowSettings { notification_actions: QuickActions::new([QuickAction::Junk]), ..Default::default() };
-        assert_eq!(read(&settings.to_text()), [QuickAction::Junk]);
+        assert_eq!(buttons(saved(&settings)), [QuickAction::Junk]);
     }
 
     #[test]
     fn asking_is_the_default() {
-        assert_eq!(WindowSettings::parse("").close, CloseBehavior::Ask);
-        assert_eq!(WindowSettings::parse("close=vielleicht\n").close, CloseBehavior::Ask);
+        assert_eq!(read("").close, CloseBehavior::Ask);
+        assert_eq!(read("close=vielleicht\n").close, CloseBehavior::Ask);
     }
 }

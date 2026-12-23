@@ -159,6 +159,8 @@ error-partly-done = Nur { $done } von { $total } wurden geändert. Der Rest ist 
 error-folder-recreated = Der Ordner wurde auf dem Server inzwischen neu angelegt. Es wurde nichts geändert, und Kastell hat ihn neu geladen. Bitte versuche es noch einmal.
 error-message-gone = Die Nachricht gibt es nicht mehr.
 settings-not-saved = Die Einstellung gilt nur bis zum Beenden, sie konnte nicht gespeichert werden: { $details }
+settings-damaged = Deine Einstellungen waren beschädigt, deshalb gelten jetzt wieder die Vorgaben. Konten und Nachrichten sind nicht betroffen. Die alte Datei liegt noch als { $file } im Datenordner.
+settings-unreadable = Deine Einstellungen konnten nicht gelesen werden, deshalb gelten vorerst die Vorgaben. Konten und Nachrichten sind nicht betroffen. { $details }
 
 list-loading = Lade Nachrichten …
 list-older = Ältere Nachrichten laden

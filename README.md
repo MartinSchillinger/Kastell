@@ -266,6 +266,11 @@ the database, named `kastell.db.before-update-v…`. Only the newest copy is
 kept. It is deleted after 30 days, or as soon as you remove an account. An
 older Kastell does not open a database that a newer version has changed.
 
+What you chose in the app (appearance, language, layout and so on) is in
+`settings.json` next to the database. Versions before 0.11.8 had a small file
+for each of these; Kastell takes them over once and deletes them after 30 days,
+or as soon as you remove an account.
+
 ### Publishing a release
 
 1. Raise `version` in the workspace `Cargo.toml` and merge that.

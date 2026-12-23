@@ -112,6 +112,9 @@ impl MainWindow {
         }
         tray::forget(id, cx);
         update_sidebar_settings(cx, |settings| settings.forget_account(id));
+        if let Some(file) = cx.try_global::<crate::settings_file::SettingsFile>() {
+            file.forget_earlier_files();
+        }
         self.unfolded_accounts.remove(&id);
         if self.selected.as_ref().is_some_and(|(account, _)| *account == id) {
             self.selected = None;
