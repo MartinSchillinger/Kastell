@@ -19,6 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use url::Url;
 
+use crate::http::HttpClient;
 use crate::{Error, Result};
 
 /// Requests Graph lets one app run at once against one mailbox.
@@ -104,7 +105,7 @@ enum Body {
 /// A connection to Microsoft Graph for one account. Cheap to clone.
 #[derive(Clone)]
 pub struct GraphClient {
-    http: reqwest::Client,
+    http: HttpClient,
     api: Url,
     tokens: Arc<dyn TokenSource>,
     slots: Arc<Semaphore>,
@@ -118,9 +119,9 @@ impl std::fmt::Debug for GraphClient {
 
 impl GraphClient {
     /// `api` is the API root, such as `https://graph.microsoft.com/v1.0/`.
-    pub fn new(http: reqwest::Client, api: Url, tokens: Arc<dyn TokenSource>) -> Self {
+    pub fn new(http: impl Into<HttpClient>, api: Url, tokens: Arc<dyn TokenSource>) -> Self {
         let api = if api.path().ends_with('/') { api } else { Url::parse(&format!("{api}/")).unwrap_or(api) };
-        Self { http, api, tokens, slots: Arc::new(Semaphore::new(CONCURRENT)) }
+        Self { http: http.into(), api, tokens, slots: Arc::new(Semaphore::new(CONCURRENT)) }
     }
 
     pub fn api(&self) -> &Url {
@@ -147,28 +148,36 @@ impl GraphClient {
         let mut attempt = 0;
         loop {
             let token = self.tokens.token().await?;
-            let response = {
+            let (status, headers, bytes) = {
                 let _slot = self.slots.acquire().await.expect("semaphore never closed");
                 let mut prefers = vec!["IdType=\"ImmutableId\""];
                 prefers.extend_from_slice(prefer);
-                let mut request = self
-                    .http
-                    .request(method.clone(), url.clone())
-                    .bearer_auth(token)
-                    .header("Prefer", prefers.join(", "))
-                    .header("Accept", "application/json");
-                request = match body {
-                    Body::None => request,
-                    Body::Json(value) => request.json(value),
-                    Body::Mime(raw) => request
-                        .header("Content-Type", "text/plain")
-                        .body(base64::engine::general_purpose::STANDARD.encode(raw)),
+                let request = |http: &reqwest::Client| {
+                    http.request(method.clone(), url.clone())
+                        .bearer_auth(token)
+                        .header("Prefer", prefers.join(", "))
+                        .header("Accept", "application/json")
                 };
-                request.send().await?
+                let (media_type, data) = match body {
+                    Body::None => ("", None),
+                    Body::Json(value) => ("application/json", Some(serde_json::to_vec(value)?)),
+                    Body::Mime(raw) => {
+                        ("text/plain", Some(base64::engine::general_purpose::STANDARD.encode(raw).into_bytes()))
+                    }
+                };
+                match data {
+                    None => {
+                        let response = request(&self.http).send().await?;
+                        (response.status(), response.headers().clone(), response.bytes().await?.to_vec())
+                    }
+                    Some(data) => {
+                        let request = |http: &reqwest::Client| request(http).header("Content-Type", media_type);
+                        let answer = self.http.upload(data, request).await?;
+                        (answer.status, answer.headers, answer.body)
+                    }
+                }
             };
-            let status = response.status();
-            let wait = retry_after(response.headers());
-            let bytes = response.bytes().await?.to_vec();
+            let wait = retry_after(&headers);
             let throttled = status == StatusCode::TOO_MANY_REQUESTS || status == StatusCode::SERVICE_UNAVAILABLE;
             if throttled && attempt < RETRIES {
                 attempt += 1;
@@ -253,25 +262,24 @@ impl GraphClient {
             let end = start + piece.len() - 1;
             let mut attempt = 0;
             loop {
-                let response = {
-                    let _slot = self.slots.acquire().await.expect("semaphore never closed");
-                    self.http
-                        .put(upload_url)
+                let request = |http: &reqwest::Client| {
+                    http.put(upload_url)
                         .header("Content-Range", format!("bytes {start}-{end}/{total}"))
                         .header("Content-Type", "application/octet-stream")
-                        .body(piece.to_vec())
-                        .send()
-                        .await?
                 };
-                let status = response.status();
-                let wait = retry_after(response.headers());
+                let answer = {
+                    let _slot = self.slots.acquire().await.expect("semaphore never closed");
+                    self.http.upload(piece.to_vec(), request).await?
+                };
+                let status = answer.status;
+                let wait = retry_after(&answer.headers);
                 if (status == StatusCode::TOO_MANY_REQUESTS || status.is_server_error()) && attempt < RETRIES {
                     attempt += 1;
                     tokio::time::sleep(wait.unwrap_or(Duration::from_secs(2u64.pow(attempt))).min(MAX_WAIT)).await;
                     continue;
                 }
                 if !status.is_success() {
-                    let value = response.json().await.unwrap_or(Value::Null);
+                    let value = serde_json::from_slice(&answer.body).unwrap_or(Value::Null);
                     return Err(graph_error(status.as_u16(), &value));
                 }
                 break;

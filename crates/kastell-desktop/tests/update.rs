@@ -1,5 +1,7 @@
 //! Update checks and signature verification against a local manifest server.
 
+use std::time::Duration;
+
 use kastell_desktop::update::{self, UpdateSource};
 use serde_json::json;
 use wiremock::matchers::{method, path};
@@ -11,8 +13,13 @@ const TEST_KEY: &str = include_str!("fixtures/update-test-key.pub");
 
 /// A manifest server for one release, with the package for every platform.
 async fn server(version: &str, package: &'static [u8]) -> MockServer {
+    server_at(version, package, None).await
+}
+
+/// Like [`server`], with the package at another address.
+async fn server_at(version: &str, package: &'static [u8], url: Option<String>) -> MockServer {
     let server = MockServer::start().await;
-    let url = format!("{}/download/kastell-package", server.uri());
+    let url = url.unwrap_or_else(|| format!("{}/download/kastell-package", server.uri()));
     let platforms: serde_json::Map<String, serde_json::Value> = [
         ("linux-x86_64", "appimage"),
         ("linux-aarch64", "appimage"),
@@ -50,6 +57,7 @@ fn source(server: &MockServer, current: &str, key: &str) -> UpdateSource {
         manifest: format!("{}/latest.json", server.uri()).parse().unwrap(),
         public_key: key.trim().to_owned(),
         current_version: current.parse().unwrap(),
+        check_limit: Duration::from_secs(1),
     }
 }
 
@@ -66,6 +74,34 @@ async fn finds_a_newer_version_and_verifies_its_package() {
     assert_eq!(found.version, "0.2.0");
     assert_eq!(found.notes.as_deref(), Some("Neue Funktionen"));
 
+    let package = blocking(move || update::download(&found)).await.unwrap();
+    assert_eq!(package, PACKAGE);
+}
+
+/// A server that hands out the package in pieces, `pause` apart.
+fn slow_package(pause: Duration) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/package", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", PACKAGE.len()).unwrap();
+        for piece in PACKAGE.chunks(PACKAGE.len().div_ceil(5)) {
+            std::thread::sleep(pause);
+            if stream.write_all(piece).is_err() {
+                return;
+            }
+        }
+    });
+    url
+}
+
+#[tokio::test]
+async fn a_slow_download_may_take_longer_than_the_check() {
+    let server = server_at("0.2.0", PACKAGE, Some(slow_package(Duration::from_millis(400)))).await;
+    let source = source(&server, "0.1.0", TEST_KEY);
+    let found = blocking(move || update::check(&source)).await.unwrap().expect("an update");
     let package = blocking(move || update::download(&found)).await.unwrap();
     assert_eq!(package, PACKAGE);
 }
