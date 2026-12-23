@@ -541,7 +541,7 @@ impl MainWindow {
         };
         cx.core_task(work, move |this, result, cx| {
             if let Err(error) = result {
-                tracing::warn!(%error, "could not mark the folder as read");
+                toast::core_error("mark folder as read", &error, cx);
             }
             this.request_sync(account.id, SyncPart::Mail, cx);
             if this.selected.as_ref().is_some_and(|(selected, _)| *selected == account.id) {

@@ -69,6 +69,11 @@ pub enum Error {
     #[error("the folder {0} was created again on the server meanwhile; nothing was changed, list it again")]
     FolderRecreated(String),
 
+    /// A change to many objects stopped halfway or was refused for some:
+    /// `done` of `total` are changed. `source` is the first error.
+    #[error("only {done} of {total} were changed: {source}")]
+    PartlyDone { done: usize, total: usize, source: Box<Error> },
+
     #[error("the account has no {0} mailbox")]
     MissingMailbox(String),
 

@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::{Value, json};
 use tokio::io::AsyncWriteExt;
 
-use super::client::{GetResponse, check_set_errors, response_args, send_with_retry};
+use super::client::{Change, GetResponse, check_set_errors, response_args, send_with_retry};
 use super::{JmapClient, MethodCall, capability};
 use crate::model::{FileNode, OnExists};
 use crate::{Error, Result};
@@ -47,14 +47,9 @@ impl JmapClient {
     /// Every node of the storage, and the state to ask for changes from.
     pub async fn all_files(&self) -> Result<(Vec<FileNode>, String)> {
         let account = self.files_account()?;
-        let call = MethodCall(
-            "FileNode/get".into(),
-            json!({"accountId": account, "ids": null, "properties": PROPERTIES}),
-            "g".into(),
-        );
-        let responses = self.call(USING, &[call]).await?;
-        let got: GetResponse<FileNode> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
-        Ok((got.list, got.state))
+        let args = json!({"accountId": account, "properties": PROPERTIES});
+        let (state, files) = self.get_everything(USING, "FileNode", &args).await?;
+        Ok((files, state))
     }
 
     /// What changed since `state`, at most `max` nodes at a time.
@@ -74,7 +69,7 @@ impl JmapClient {
         let calls = [
             MethodCall(
                 "FileNode/changes".into(),
-                json!({"accountId": account, "sinceState": state, "maxChanges": max}),
+                json!({"accountId": account, "sinceState": state, "maxChanges": self.max_changes(max)}),
                 "c".into(),
             ),
             get("/created", "n"),
@@ -94,18 +89,8 @@ impl JmapClient {
 
     /// Nodes by id. Missing ones are left out.
     pub async fn files(&self, ids: &[String]) -> Result<Vec<FileNode>> {
-        if ids.is_empty() {
-            return Ok(Vec::new());
-        }
-        let account = self.files_account()?;
-        let call = MethodCall(
-            "FileNode/get".into(),
-            json!({"accountId": account, "ids": ids, "properties": PROPERTIES}),
-            "g".into(),
-        );
-        let responses = self.call(USING, &[call]).await?;
-        let got: GetResponse<FileNode> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
-        Ok(got.list)
+        let args = json!({"accountId": self.files_account()?, "properties": PROPERTIES});
+        self.get_by_ids(USING, "FileNode/get", &args, ids).await
     }
 
     /// Creates a folder in `parent` (`None` at the top).
@@ -170,9 +155,8 @@ impl JmapClient {
     /// Deletes nodes, folders with everything in them.
     pub async fn delete_files(&self, ids: &[String]) -> Result<()> {
         let account = self.files_account()?;
-        let args = json!({"accountId": account, "destroy": ids, "onDestroyRemoveChildren": true});
-        let responses = self.call(USING, &[MethodCall("FileNode/set".into(), args, "s".into())]).await?;
-        check_set_errors(response_args(&responses, "s")?, "notDestroyed")
+        let args = json!({"accountId": account, "onDestroyRemoveChildren": true});
+        self.set_in_blocks(USING, "FileNode/set", &args, Change::Destroy(ids.to_vec())).await
     }
 
     /// The ids of nodes whose name or content contains `text`, as the

@@ -3,7 +3,7 @@
 use crate::jmap::client::send_with_retry;
 use serde_json::{Value, json};
 
-use super::client::{MethodCall, check_set_errors, response_args};
+use super::client::{Change, MethodCall, check_set_errors, response_args};
 use super::{JmapClient, capability, keyword};
 use crate::compose::Draft;
 use crate::model::submission::*;
@@ -143,10 +143,8 @@ impl JmapClient {
 
     /// Deletes emails permanently, for example a discarded draft.
     pub async fn destroy_emails(&self, email_ids: &[String]) -> Result<()> {
-        let account = self.mail_account_id()?;
-        let args = json!({"accountId": account, "destroy": email_ids});
-        let responses = self.call(MAIL, &[MethodCall("Email/set".into(), args, "s".into())]).await?;
-        check_set_errors(response_args(&responses, "s")?, "notDestroyed")
+        let args = json!({"accountId": self.mail_account_id()?});
+        self.set_in_blocks(MAIL, "Email/set", &args, Change::Destroy(email_ids.to_vec())).await
     }
 
     /// Sends a message. The server holds it for `hold_secs` seconds so that

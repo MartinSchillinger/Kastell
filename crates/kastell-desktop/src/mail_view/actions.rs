@@ -205,8 +205,9 @@ impl MailView {
                     }
                     Err(error) => {
                         toast::core_error("set keyword", &error, cx);
-                        // The messages have new ids now.
-                        if matches!(error, kastell_core::Error::FolderRecreated(_)) {
+                        // The messages have new ids now, or some did change.
+                        use kastell_core::Error::{FolderRecreated, PartlyDone};
+                        if matches!(error, FolderRecreated(_) | PartlyDone { .. }) {
                             this.refresh(cx);
                         }
                     }
