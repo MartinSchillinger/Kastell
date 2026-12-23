@@ -155,6 +155,8 @@ mod tests {
         ("type", "exe"),
         ("action", "Löschen"),
         ("provider", "GMX"),
+        ("done", "500"),
+        ("total", "620"),
     ];
 
     #[test]

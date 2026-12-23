@@ -34,21 +34,13 @@ impl JmapClient {
     /// Every contact card and the state to sync on from.
     pub async fn all_contacts(&self) -> Result<(String, Vec<Contact>)> {
         let account = self.contacts_account_id()?;
-        let calls = [MethodCall("ContactCard/get".into(), json!({"accountId": account, "ids": null}), "g".into())];
-        let responses = self.call(USING, &calls).await?;
-        let args = response_args(&responses, "g")?;
-        let state = args["state"].as_str().unwrap_or_default().to_owned();
-        let cards: GetResponse<Contact> = serde_json::from_value(args.clone())?;
-        Ok((state, cards.list))
+        self.get_everything(USING, "ContactCard", &json!({"accountId": account})).await
     }
 
     /// Cards some ids name, as far as they still exist.
     pub async fn contacts(&self, ids: &[String]) -> Result<Vec<Contact>> {
         let account = self.contacts_account_id()?;
-        let calls = [MethodCall("ContactCard/get".into(), json!({"accountId": account, "ids": ids}), "g".into())];
-        let responses = self.call(USING, &calls).await?;
-        let cards: GetResponse<Contact> = serde_json::from_value(response_args(&responses, "g")?.clone())?;
-        Ok(cards.list)
+        self.get_by_ids(USING, "ContactCard/get", &json!({"accountId": account}), ids).await
     }
 
     /// What changed since a state, with the created and updated cards.
@@ -67,7 +59,7 @@ impl JmapClient {
         let calls = [
             MethodCall(
                 "ContactCard/changes".into(),
-                json!({"accountId": account, "sinceState": since_state, "maxChanges": max_changes}),
+                json!({"accountId": account, "sinceState": since_state, "maxChanges": self.max_changes(max_changes)}),
                 "c".into(),
             ),
             get("/created", "n"),

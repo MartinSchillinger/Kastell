@@ -3,6 +3,8 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::capability;
+
 /// The JMAP session resource (RFC 8620, section 2).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -44,6 +46,22 @@ impl Session {
         self.capabilities.contains_key(capability)
     }
 
+    /// How many objects one `/get` call may ask for.
+    pub fn max_objects_in_get(&self) -> usize {
+        self.core_limit("maxObjectsInGet")
+    }
+
+    /// How many objects one `/set` call may create, change and delete.
+    pub fn max_objects_in_set(&self) -> usize {
+        self.core_limit("maxObjectsInSet")
+    }
+
+    fn core_limit(&self, name: &str) -> usize {
+        let limit = self.capabilities.get(capability::CORE).and_then(|core| core[name].as_u64());
+        // Every server has to name one; 500 is the least RFC 8620 suggests.
+        limit.and_then(|limit| usize::try_from(limit).ok()).unwrap_or(500).max(1)
+    }
+
     /// Accounts of other users that share data of a capability with this
     /// user (for example their calendars): id and name, by id.
     pub fn shared_accounts(&self, capability: &str) -> Vec<(String, String)> {
@@ -74,7 +92,6 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::jmap::capability;
 
     /// Trimmed copy of a real Stalwart 1.3 session response.
     pub(crate) const STALWART_SESSION: &str = r#"{
@@ -108,6 +125,15 @@ mod tests {
         assert_eq!(session.primary_account(capability::CONTACTS), None);
         assert_eq!(session.accounts["b"].name, "martin@example.org");
         assert_eq!(session.api_url, "https://mail.example.org/jmap/");
+    }
+
+    #[test]
+    fn reads_the_limits_of_the_server() {
+        let mut session: Session = serde_json::from_str(STALWART_SESSION).unwrap();
+        assert_eq!((session.max_objects_in_get(), session.max_objects_in_set()), (500, 500), "not named");
+        let core = serde_json::json!({"maxObjectsInGet": 1000, "maxObjectsInSet": 0});
+        session.capabilities.insert(capability::CORE.into(), core);
+        assert_eq!((session.max_objects_in_get(), session.max_objects_in_set()), (1000, 1));
     }
 
     #[test]

@@ -77,6 +77,11 @@ pub fn error_text(error: &kastell_core::Error, cx: &App) -> SharedString {
         Error::NotMoved { source, .. } => {
             t_args(cx, "calendar-error-move-delete", &[("details", &error_text(source, cx))])
         }
+        Error::PartlyDone { done, total, source } => t_args(
+            cx,
+            "error-partly-done",
+            &[("done", &done.to_string()), ("total", &total.to_string()), ("details", &error_text(source, cx))],
+        ),
         Error::NotInInbox => t(cx, "error-not-in-inbox"),
         Error::FolderRecreated(_) => t(cx, "error-folder-recreated"),
         other => t_args(cx, "error-generic", &[("details", &other.to_string())]),
