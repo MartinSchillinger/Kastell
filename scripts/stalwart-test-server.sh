@@ -93,6 +93,20 @@ jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
 for name, args, _ in json.load(sys.stdin)["methodResponses"]:
     if name == "error" or args.get("notUpdated"):
         sys.exit(f"Stalwart refused a test setting: {name} {args}")'
+
+# The same for SMTP: 5 connections a second for each address, and 25
+# messages an hour from one sender to one recipient.
+throttles=$(jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
+  "methodCalls":[["x:MtaInboundThrottle/get",{"ids":null},"t"]]}' |
+  python3 -c 'import json,sys
+limits = json.load(sys.stdin)["methodResponses"][0][1]["list"]
+print(json.dumps({limit["id"]: {"enable": False} for limit in limits}))')
+jmap "$admin" '{"using":["urn:ietf:params:jmap:core","urn:stalwart:jmap"],
+  "methodCalls":[["x:MtaInboundThrottle/set",{"update":'"$throttles"'},"t"]]}' |
+  python3 -c 'import json,sys
+name, args, _ = json.load(sys.stdin)["methodResponses"][0]
+if name == "error" or args.get("notUpdated"):
+    sys.exit(f"Stalwart refused a test setting: {name} {args}")'
 docker restart "$NAME" >/dev/null
 wait_for https://localhost/jmap/session
 

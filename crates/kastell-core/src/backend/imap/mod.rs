@@ -47,6 +47,10 @@ const PREVIEW_BYTES: u32 = 4 * 1024;
 /// of attachments, the beginning holds the text.
 const INDEX_BYTES: u32 = 256 * 1024;
 
+/// How long a search may get, in bytes: servers take lines of at least 8192
+/// (RFC 7162, section 4).
+const MAX_SEARCH: usize = 7500;
+
 /// The most summaries a connection keeps per folder.
 const MAX_SUMMARIES: usize = 20_000;
 
@@ -453,92 +457,169 @@ impl Connection {
         Ok(())
     }
 
-    /// The messages of a conversation in every folder.
-    async fn conversation(&mut self, root: &str, bodies: bool) -> Result<Vec<Email>> {
-        let id = quote(root);
-        let criteria = format!("OR HEADER Message-ID {id} HEADER References {id}");
-        let names = self.list().await?;
-        // Gmail: look only in the folders (labels) the conversation has,
-        // instead of in each of the many labels.
-        let folders = match self.gmail_folders(&names, root, &criteria).await {
-            Ok(folders) => folders,
-            Err(error) => {
-                tracing::debug!(%error, "Gmail labels not available, searching every folder");
-                None
+    /// The messages of some conversations, oldest first: those in every
+    /// folder, or only those in `within`. A message outside any
+    /// conversation has the thread id `<` and its own id.
+    ///
+    /// Asks once per folder for all conversations together, since an
+    /// account can have many folders and the user can choose many
+    /// conversations.
+    async fn conversations(&mut self, thread_ids: &[String], within: Option<&str>, bodies: bool) -> Result<Vec<Email>> {
+        let mut single = Vec::new();
+        let mut roots = Vec::new();
+        for id in thread_ids.iter().collect::<BTreeSet<_>>() {
+            match id.strip_prefix('<').filter(|message| MessageRef::parse(message).is_some()) {
+                Some(message) => single.push(message.to_owned()),
+                None => roots.push(id.as_str()),
             }
-        };
-        // Gmail's own search finds the message by its id more reliably.
-        let criteria = match &folders {
-            Some(_) => format!("OR X-GM-RAW {} {criteria}", quote(&format!("rfc822msgid:{root}"))),
-            None => criteria,
-        };
-        let criteria = format!("{criteria} {VISIBLE}");
+        }
         let mut found = Vec::new();
-        for name in names {
-            if !name.selectable || folders.as_ref().is_some_and(|f| !f.contains(&name.name)) {
-                continue;
-            }
-            let searched = self.search(&name.name, &criteria).await;
-            let Some(uids) = self.skip_gone(searched)? else { continue };
-            if !uids.is_empty() {
-                found.push((name.name, uids));
+        for messages in by_folder(&single) {
+            if within.is_none_or(|folder| folder == messages.mailbox) {
+                self.select_same(&messages).await?;
+                found.extend(self.fetch_emails(&messages.mailbox, &messages.uids, bodies).await?);
             }
         }
-        // Some servers (Stalwart among them) don't search these headers.
-        // A conversation someone opens has messages, so nothing found
-        // means looking through the headers here.
-        if found.is_empty() {
-            found = self.indexed_conversation(root, folders.as_ref()).await?;
+        if !roots.is_empty() {
+            found.extend(self.conversations_of(roots, within, bodies).await?);
         }
-        let mut emails = Vec::new();
-        for (mailbox, uids) in found {
-            emails.extend(self.fetch_emails(&mailbox, &uids, bodies).await?);
-        }
-        emails.sort_by(|a, b| a.sent_at.cmp(&b.sent_at).then_with(|| a.received_at.cmp(&b.received_at)));
-        Ok(emails)
+        found.sort_by(|a, b| a.sent_at.cmp(&b.sent_at).then_with(|| a.received_at.cmp(&b.received_at)));
+        Ok(found)
     }
 
-    /// The folders that hold messages of a conversation on Gmail, from the
-    /// labels of its messages in "All Mail": `None` if the server is not
-    /// Gmail or the conversation isn't found there.
-    async fn gmail_folders(
+    /// The messages of the conversations that begin with the message ids
+    /// `missing`, in every folder or only in `within`.
+    async fn conversations_of(
         &mut self,
-        names: &[connection::Name],
-        root: &str,
-        criteria: &str,
-    ) -> Result<Option<BTreeSet<String>>> {
-        if !self.has("X-GM-EXT-1") {
+        mut missing: Vec<&str>,
+        within: Option<&str>,
+        bodies: bool,
+    ) -> Result<Vec<Email>> {
+        let mut found = BTreeMap::new();
+        let folders = match within {
+            Some(folder) => {
+                // The one folder that counts must not be skipped silently.
+                self.select(folder).await?;
+                vec![folder.to_owned()]
+            }
+            None => {
+                let names = self.list().await?;
+                // Gmail: look first only in the folders (labels) the
+                // conversations have, instead of in each of the many labels.
+                match self.gmail_folders(&names, &missing).await {
+                    Ok(Some(folders)) => {
+                        let folders: Vec<String> = folders.into_iter().collect();
+                        self.search_conversations(&folders, &mut missing, bodies, &mut found).await?;
+                    }
+                    Ok(None) => {}
+                    Err(error) if self.is_broken() => return Err(error),
+                    Err(error) => tracing::debug!(%error, "Gmail labels not available, searching every folder"),
+                }
+                names.into_iter().filter(|name| name.selectable).map(|name| name.name).collect()
+            }
+        };
+        self.search_conversations(&folders, &mut missing, bodies, &mut found).await?;
+        // Some servers (Stalwart among them) don't search these headers.
+        // There, nothing found means looking through the headers here.
+        // Elsewhere the messages are gone, and reading the headers of whole
+        // folders would only take long.
+        if !missing.is_empty() && !self.finds_by_id(&folders).await? {
+            for (mailbox, uids) in self.indexed_conversations(&folders, &missing).await? {
+                let emails = self.fetch_emails(&mailbox, &uids, bodies).await?;
+                found.extend(emails.into_iter().map(|email| (email.id.clone(), email)));
+            }
+        }
+        Ok(found.into_values().collect())
+    }
+
+    /// Searches `folders` for the messages of the conversations `missing`,
+    /// adds them to `found` and takes the conversations that have some off
+    /// `missing`.
+    async fn search_conversations(
+        &mut self,
+        folders: &[String],
+        missing: &mut Vec<&str>,
+        bodies: bool,
+        found: &mut BTreeMap<String, Email>,
+    ) -> Result<()> {
+        if missing.is_empty() {
+            return Ok(());
+        }
+        let searches = conversation_searches(missing, self.is_gmail());
+        for folder in folders {
+            let mut uids = BTreeSet::new();
+            for criteria in &searches {
+                let searched = self.search(folder, criteria).await;
+                let Some(part) = self.skip_gone(searched)? else { break };
+                uids.extend(part);
+            }
+            let uids: Vec<u32> = uids.into_iter().collect();
+            let emails = self.fetch_emails(folder, &uids, bodies).await?;
+            found.extend(emails.into_iter().map(|email| (email.id.clone(), email)));
+        }
+        missing.retain(|root| !found.values().any(|email| names_message(email, root)));
+        Ok(())
+    }
+
+    /// Whether the server's SEARCH finds a message by its id. Tried once
+    /// per connection, with the newest message of the first of `folders`
+    /// that has one with an id.
+    async fn finds_by_id(&mut self, folders: &[String]) -> Result<bool> {
+        if let Some(known) = self.finds_by_id {
+            return Ok(known);
+        }
+        for folder in folders {
+            let selected = self.select(folder).await;
+            if self.skip_gone(selected)?.is_none() {
+                continue;
+            }
+            let newest = self.thread_headers("*").await;
+            let newest = self.skip_gone(newest)?.unwrap_or_default();
+            let Some((uid, id)) = newest.iter().find_map(|(uid, raw)| Some((*uid, convert::message_id_of(raw)?)))
+            else {
+                continue;
+            };
+            let searched = self.search(folder, &format!("UID {uid} HEADER Message-ID {}", quote(&id))).await;
+            let finds = self.skip_gone(searched)?.is_some_and(|uids| uids.contains(&uid));
+            self.finds_by_id = Some(finds);
+            return Ok(finds);
+        }
+        Ok(false)
+    }
+
+    fn is_gmail(&self) -> bool {
+        self.has("X-GM-EXT-1")
+    }
+
+    /// The folders that hold messages of the conversations on Gmail, from
+    /// the labels of their messages in "All Mail": `None` if the server is
+    /// not Gmail or none of the conversations is found there.
+    async fn gmail_folders(&mut self, names: &[connection::Name], roots: &[&str]) -> Result<Option<BTreeSet<String>>> {
+        if !self.is_gmail() {
             return Ok(None);
         }
         let Some(all) = names.iter().find(|n| n.role == Some(MailboxRole::All) && n.selectable) else {
             return Ok(None);
         };
-        let all = all.name.clone();
-        let raw = quote(&format!("rfc822msgid:{root}"));
-        let uids = self.search(&all, &format!("OR X-GM-RAW {raw} {criteria}")).await?;
+        let mut uids = BTreeSet::new();
+        for criteria in conversation_searches(roots, true) {
+            uids.extend(self.search(&all.name, &criteria).await?);
+        }
         if uids.is_empty() {
             return Ok(None);
         }
         let labels = self.gmail_labels(&uid_set(uids)).await?;
-        Ok(Some(gmail_label_folders(names, &all, &labels)))
+        Ok(Some(gmail_label_folders(names, &all.name, &labels)))
     }
 
-    /// The messages of a conversation per folder, from the thread index,
+    /// The messages of conversations in `folders`, from the thread index,
     /// which is first brought up to date with the messages added since.
-    /// Only `folders` are looked through, if given.
-    async fn indexed_conversation(
-        &mut self,
-        root: &str,
-        folders: Option<&BTreeSet<String>>,
-    ) -> Result<Vec<(String, Vec<u32>)>> {
+    async fn indexed_conversations(&mut self, folders: &[String], roots: &[&str]) -> Result<Vec<(String, Vec<u32>)>> {
         let mut found = Vec::new();
-        for name in self.list().await? {
-            if !name.selectable || folders.is_some_and(|f| !f.contains(&name.name)) {
-                continue;
-            }
-            let selected = self.select(&name.name).await;
+        for folder in folders {
+            let selected = self.select(folder).await;
             let Some(selected) = self.skip_gone(selected)? else { continue };
-            let index = self.threads.entry(name.name.clone()).or_default();
+            let index = self.threads.entry(folder.clone()).or_default();
             if index.uid_validity != selected.uid_validity {
                 *index =
                     connection::ThreadIndex { uid_validity: selected.uid_validity, next_uid: 1, ..Default::default() };
@@ -547,33 +628,21 @@ impl Connection {
             // "n:*" also answers with the last message when there is none
             // from n on, so older UIDs are left out.
             let headers = self.thread_headers(&format!("{next_uid}:*")).await?;
-            let index = self.threads.entry(name.name.clone()).or_default();
+            let index = self.threads.entry(folder.clone()).or_default();
             for (uid, raw) in headers.into_iter().filter(|(uid, _)| *uid >= next_uid) {
                 if let Some(thread) = convert::thread_root_of_headers(&raw) {
                     index.roots.insert(uid, thread);
                 }
                 index.next_uid = index.next_uid.max(uid + 1);
             }
-            let mut uids: Vec<u32> = index.roots.iter().filter(|(_, r)| r.as_str() == root).map(|(u, _)| *u).collect();
+            let wanted = index.roots.iter().filter(|(_, root)| roots.contains(&root.as_str()));
+            let mut uids: Vec<u32> = wanted.map(|(uid, _)| *uid).collect();
             uids.sort_unstable();
             if !uids.is_empty() {
-                found.push((name.name, uids));
+                found.push((folder.clone(), uids));
             }
         }
         Ok(found)
-    }
-
-    /// The messages of a conversation. A message outside any conversation
-    /// has the thread id `<` and its own id.
-    async fn thread(&mut self, thread_id: &str, bodies: bool) -> Result<Vec<Email>> {
-        match thread_id.strip_prefix('<').and_then(MessageRef::parse) {
-            Some(MessageRef { mailbox, uid_validity, uid }) => {
-                let messages = InFolder { mailbox, uid_validity, uids: vec![uid] };
-                self.select_same(&messages).await?;
-                self.fetch_emails(&messages.mailbox, &messages.uids, bodies).await
-            }
-            None => self.conversation(thread_id, bodies).await,
-        }
     }
 
     /// The newest messages of a folder that meet `criteria`, newest first,
@@ -705,6 +774,58 @@ fn group(emails: Vec<Email>, limit: usize, grouped: bool, total: u64) -> EmailPa
         thread_sizes.retain(|thread, _| listed.iter().any(|e| &e.thread_id == thread));
     }
     EmailPage { emails: listed, thread_sizes, position: 0, total: Some(total), query_state: String::new() }
+}
+
+/// Search criteria for the messages of conversations, by the message ids
+/// they begin with: one search for all of them, or several if it gets too
+/// long. `gmail` adds Gmail's own search, which finds a message by its id
+/// more reliably.
+fn conversation_searches(roots: &[&str], gmail: bool) -> Vec<String> {
+    let mut searches: Vec<Vec<String>> = Vec::new();
+    let mut length = usize::MAX;
+    for root in roots {
+        let id = quote(root);
+        // In-Reply-To counts for messages without References.
+        let mut keys: Vec<String> =
+            ["Message-ID", "References", "In-Reply-To"].map(|field| format!("HEADER {field} {id}")).into();
+        if gmail {
+            keys.push(format!("X-GM-RAW {}", quote(&format!("rfc822msgid:{root}"))));
+        }
+        let criteria = any_of(&keys);
+        // Two conditions are joined by "OR " and a space.
+        let added = criteria.len() + 4;
+        match searches.last_mut() {
+            Some(search) if length + added <= MAX_SEARCH => {
+                search.push(criteria);
+                length += added;
+            }
+            _ => {
+                searches.push(vec![criteria]);
+                length = added;
+            }
+        }
+    }
+    searches.iter().map(|search| format!("{} {VISIBLE}", any_of(search))).collect()
+}
+
+/// Search criteria that are met if one of `criteria` is. `OR` takes two;
+/// they are nested evenly, since servers limit how deep they can be.
+fn any_of(criteria: &[String]) -> String {
+    match criteria {
+        [] => String::new(),
+        [only] => only.clone(),
+        _ => {
+            let (first, second) = criteria.split_at(criteria.len() / 2);
+            format!("OR {} {}", any_of(first), any_of(second))
+        }
+    }
+}
+
+/// Whether a message is the one with the id `root` or answers it, so that a
+/// search for `root` finds it.
+fn names_message(email: &Email, root: &str) -> bool {
+    let ids = [&email.message_id, &email.references, &email.in_reply_to];
+    ids.into_iter().flatten().flatten().any(|id| id == root)
 }
 
 /// The folders of Gmail labels: "All Mail" and those of the labels, such
@@ -886,7 +1007,7 @@ impl MailBackend for ImapBackend {
     fn thread<'a>(&'a self, thread_id: &'a str) -> BoxFuture<'a, Result<Vec<Email>>> {
         on_connection!(self, c => async {
                 c.forget_selected();
-                c.thread(thread_id, true).await
+                c.conversations(&[thread_id.to_owned()], None, true).await
         })
     }
 
@@ -908,12 +1029,19 @@ impl MailBackend for ImapBackend {
 
     fn thread_members<'a>(&'a self, thread_ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Email>>> {
         on_connection!(self, c => async {
-                let mut emails = Vec::new();
                 c.forget_selected();
-                for thread in thread_ids {
-                    emails.extend(c.thread(thread, false).await?);
-                }
-                Ok(emails)
+                c.conversations(thread_ids, None, false).await
+        })
+    }
+
+    fn thread_members_in<'a>(
+        &'a self,
+        thread_ids: &'a [String],
+        mailbox: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Email>>> {
+        on_connection!(self, c => async {
+                c.forget_selected();
+                c.conversations(thread_ids, Some(mailbox), false).await
         })
     }
 
@@ -1323,6 +1451,181 @@ mod tests {
         server.change("Archive", |folder| folder.add("marked elsewhere", None, &["\\Deleted"]));
         backend(&server).delete_mailbox("Archive", "Trash").await.unwrap();
         assert_eq!(server.subjects("Trash"), ["marked elsewhere*"]);
+    }
+
+    /// The commands since the last call, without their arguments.
+    fn commands(server: &TestServer) -> BTreeMap<String, usize> {
+        let mut counts = BTreeMap::new();
+        for command in std::mem::take(&mut server.state().commands) {
+            *counts.entry(command.split(' ').next().unwrap_or_default().to_owned()).or_default() += 1;
+        }
+        counts
+    }
+
+    fn counted<const N: usize>(counts: [(&str, usize); N]) -> BTreeMap<String, usize> {
+        counts.map(|(command, count)| (command.to_owned(), count)).into()
+    }
+
+    /// 50 conversations of a message in the inbox and an answer in the sent
+    /// folder, in an account with 50 folders. Returns their thread ids.
+    fn many_conversations(server: &TestServer) -> Vec<String> {
+        for number in 0..44 {
+            server.state().folders.insert(format!("Project {number}"), Folder::new(1));
+        }
+        let ids: Vec<String> = (0..50).map(|n| format!("question-{n}@example.org")).collect();
+        for (number, id) in ids.iter().enumerate() {
+            server.change("INBOX", |inbox| inbox.add(&format!("Question {number}"), Some(id), &[]));
+            server.change("Sent", |sent| {
+                let references = format!("References: <{id}>");
+                sent.add_answer(&format!("Answer {number}"), &format!("answer-{number}@example.org"), &references);
+            });
+        }
+        ids
+    }
+
+    /// Was 5201 commands, one search per conversation and folder.
+    #[tokio::test]
+    async fn many_conversations_need_few_commands() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        let threads = many_conversations(&server);
+        let imap = backend(&server);
+        let inbox = listed(&imap, "INBOX").await;
+        commands(&server);
+
+        // Each folder is opened and searched once, and those with messages
+        // are read (the inbox is known, so only its flags).
+        let members = imap.thread_members(&threads).await.unwrap();
+        assert_eq!(members.len(), 100);
+        let everywhere = commands(&server);
+        assert_eq!(everywhere, counted([("LIST", 1), ("SELECT", 50), ("SEARCH", 50), ("FETCH", 2)]));
+
+        // For moving only the folder they are moved out of counts.
+        let members = imap.thread_members_in(&threads, "INBOX").await.unwrap();
+        assert_eq!(subjects(&members), subjects(&inbox));
+        assert_eq!(commands(&server), counted([("SELECT", 1), ("SEARCH", 1), ("FETCH", 1)]));
+    }
+
+    /// Stalwart finds nothing by message ids: Kastell reads the headers
+    /// itself, also once per folder.
+    #[tokio::test]
+    async fn conversations_are_found_without_header_search() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        let threads = many_conversations(&server);
+        server.state().ignores_headers = true;
+        let imap = backend(&server);
+        assert_eq!(imap.thread_members(&threads).await.unwrap().len(), 100);
+        let everywhere = commands(&server);
+        let total: usize = everywhere.values().sum();
+        assert!(total < 220, "{everywhere:?}");
+        let members = imap.thread_members_in(&threads, "Sent").await.unwrap();
+        assert_eq!(members.len(), 50);
+        assert!(members.iter().all(|e| e.is_in("Sent")));
+        assert_eq!(commands(&server), counted([("SELECT", 1), ("SEARCH", 1), ("FETCH", 2)]));
+    }
+
+    /// The headers of a whole folder are not read just because someone
+    /// moved the conversation on another device.
+    #[tokio::test]
+    async fn a_conversation_that_is_gone_costs_little() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        let threads = many_conversations(&server);
+        let imap = backend(&server);
+        for _ in 0..2 {
+            assert!(imap.thread_members_in(&["gone@example.org".to_owned()], "INBOX").await.unwrap().is_empty());
+            let fetches: Vec<String> =
+                server.state().commands.drain(..).filter(|c| c.starts_with("FETCH") && c.contains("1:*")).collect();
+            assert!(fetches.is_empty(), "{fetches:?}");
+        }
+        let some = [threads[0].clone(), "gone@example.org".to_owned()];
+        assert_eq!(imap.thread_members(&some).await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn conversations_have_every_answer() {
+        for ignores_headers in [false, true] {
+            let server = TestServer::start("UIDPLUS MOVE").await;
+            server.state().ignores_headers = ignores_headers;
+            server.change("INBOX", |inbox| {
+                inbox.add("a", Some("a@example.org"), &[]);
+                inbox.add("b", Some("b@example.org"), &[]);
+                inbox.add("alone", None, &[]);
+            });
+            server.change("Sent", |sent| {
+                sent.add_answer("Re: a", "a2@example.org", "References: <a@example.org> <x@example.org>");
+                // Some programs leave References out.
+                sent.add_answer("Re: b", "b2@example.org", "In-Reply-To: <b@example.org>");
+            });
+            let imap = backend(&server);
+            let alone = listed(&imap, "INBOX").await.into_iter().find(|e| e.subject.as_deref() == Some("alone"));
+            let threads = ["b@example.org".to_owned(), alone.unwrap().thread_id, "a@example.org".to_owned()];
+            let all = imap.thread_members(&threads).await.unwrap();
+            assert_eq!(subjects(&all), ["Re: a", "Re: b", "a", "alone", "b"]);
+            let sent = imap.thread_members_in(&threads, "Sent").await.unwrap();
+            assert_eq!(subjects(&sent), ["Re: a", "Re: b"], "the lone message is in another folder");
+            assert_eq!(subjects(&imap.thread("b@example.org").await.unwrap()), ["Re: b", "b"]);
+        }
+    }
+
+    /// A folder that was deleted elsewhere is left out where every folder
+    /// counts, but an action must not look successful without its folder.
+    #[tokio::test]
+    async fn a_missing_folder_is_only_an_error_where_it_counts() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        let threads = many_conversations(&server);
+        let imap = backend(&server);
+        listed(&imap, "INBOX").await;
+        assert_eq!(imap.thread_members(&threads).await.unwrap().len(), 100);
+        server.state().folders.remove("Sent");
+        assert_eq!(imap.thread_members(&threads).await.unwrap().len(), 50);
+        assert!(matches!(imap.thread_members_in(&threads, "Sent").await, Err(Error::Imap(_))));
+    }
+
+    /// "All Mail" on Gmail lacks what is in the trash.
+    #[tokio::test]
+    async fn gmail_conversations_are_searched_in_their_labels() {
+        let server = TestServer::start("UIDPLUS MOVE X-GM-EXT-1").await;
+        let threads = many_conversations(&server);
+        let mut all_mail = Folder::new(1);
+        for folder in ["INBOX", "Sent"] {
+            server.change(folder, |folder| {
+                folder.mails.iter().for_each(|m| all_mail.push(m.raw.clone(), m.flags.clone()))
+            });
+        }
+        server.state().folders.insert("All Mail".into(), all_mail);
+        server.change("Trash", |trash| {
+            trash.add("deleted", Some("deleted@example.org"), &[]);
+            trash.add_answer("Re: Question 7", "late@example.org", &format!("References: <{}>", threads[7]));
+        });
+        let imap = backend(&server);
+        assert_eq!(imap.thread_members(&threads).await.unwrap().len(), 200, "with the copies in All Mail");
+        let searched = commands(&server);
+        assert!(searched["SEARCH"] <= 8, "{searched:?}");
+
+        let both = [threads[7].clone(), "deleted@example.org".to_owned()];
+        assert!(subjects(&imap.thread_members(&both).await.unwrap()).contains(&"deleted"));
+        let trash = imap.thread_members_in(&both, "Trash").await.unwrap();
+        assert_eq!(subjects(&trash), ["Re: Question 7", "deleted"]);
+    }
+
+    #[test]
+    fn long_searches_are_split() {
+        let ids: Vec<String> = (0..60).map(|n| format!("{n}-{}@example.org", "x".repeat(60))).collect();
+        let roots: Vec<&str> = ids.iter().map(String::as_str).collect();
+        let searches = conversation_searches(&roots, true);
+        assert!(searches.len() > 1);
+        for search in &searches {
+            assert!(search.len() < 8000 && search.ends_with(" UNDELETED"), "{}", search.len());
+        }
+        for root in &roots {
+            assert_eq!(searches.iter().filter(|s| s.contains(&format!("Message-ID \"{root}\""))).count(), 1);
+        }
+        // An id that is too long by itself is still searched for.
+        let long = "y".repeat(9000);
+        assert_eq!(conversation_searches(&["a", &long, "b"], false).len(), 3);
+        assert_eq!(
+            conversation_searches(&["a"], false),
+            ["OR HEADER Message-ID \"a\" OR HEADER References \"a\" HEADER In-Reply-To \"a\" UNDELETED"]
+        );
     }
 
     fn name(name: &str, role: Option<MailboxRole>, important: bool) -> connection::Name {

@@ -603,7 +603,7 @@ impl Kastell {
     pub async fn move_threads(&self, account: &Account, thread_ids: &[String], from: &str, to: &str) -> Result<()> {
         let mail = self.mail(account).await?;
         let moved = async {
-            let members = mail.thread_members(thread_ids).await?;
+            let members = mail.thread_members_in(thread_ids, from).await?;
             mail.move_emails(&members, from, to).await
         };
         self.or_reload(account, moved.await).await?;
@@ -617,7 +617,7 @@ impl Kastell {
         let to = self.mailbox_with_role(account, if junk { MailboxRole::Junk } else { MailboxRole::Inbox }).await?;
         let mail = self.mail(account).await?;
         let marked = async {
-            let members = mail.thread_members(thread_ids).await?;
+            let members = mail.thread_members_in(thread_ids, from).await?;
             mail.mark_junk(&members, from, &to, junk).await
         };
         self.or_reload(account, marked.await).await?;
@@ -635,8 +635,8 @@ impl Kastell {
         }
         let mail = self.mail(account).await?;
         let destroyed = async {
-            let members = mail.thread_members(thread_ids).await?;
-            let ids: Vec<String> = members.into_iter().filter(|e| e.is_in(&trash)).map(|e| e.id).collect();
+            let members = mail.thread_members_in(thread_ids, &trash).await?;
+            let ids: Vec<String> = members.into_iter().map(|e| e.id).collect();
             mail.destroy_emails(&ids).await
         };
         self.or_reload(account, destroyed.await).await?;
@@ -654,9 +654,11 @@ impl Kastell {
     ) -> Result<Vec<String>> {
         let mail = self.mail(account).await?;
         let members = self.or_reload(account, mail.thread_members(thread_ids).await).await?;
-        // Unread applies to the newest message only, like other mail apps.
+        // Unread applies to the newest message of each conversation only,
+        // like other mail apps.
         let ids: Vec<String> = if keyword == keyword::SEEN && !value {
-            members.last().map(|e| e.id.clone()).into_iter().collect()
+            let newest = |id: &String| members.iter().rfind(|e| e.thread_id == *id).map(|e| e.id.clone());
+            thread_ids.iter().filter_map(newest).collect()
         } else {
             members.iter().filter(|e| e.has_keyword(keyword) != value).map(|e| e.id.clone()).collect()
         };
@@ -962,6 +964,53 @@ pub(super) mod tests {
         assert_eq!(server.state().changes, Vec::<String>::new());
         kastell.delete_threads(&account, &[now[0].email.thread_id.clone()], "Trash").await.unwrap();
         assert_eq!(server.subjects("Trash"), Vec::<String>::new());
+    }
+
+    /// Two conversations with an answer in the sent folder.
+    async fn two_conversations(server: &TestServer) -> [String; 2] {
+        let ids = ["a@example.org", "b@example.org"].map(str::to_owned);
+        for id in &ids {
+            server.change("INBOX", |inbox| {
+                inbox.add(id, Some(id), &["\\Seen"]);
+                inbox.add_answer(&format!("Re: {id}"), &format!("answer-{id}"), &format!("References: <{id}>"));
+            });
+            server.change("Sent", |sent| {
+                sent.add_answer(&format!("sent {id}"), &format!("sent-{id}"), &format!("References: <{id}>"));
+            });
+        }
+        ids
+    }
+
+    #[tokio::test]
+    async fn marking_several_conversations_unread_marks_each() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        let threads = two_conversations(&server).await;
+        server.state().folders.values_mut().flat_map(|f| &mut f.mails).for_each(|mail| {
+            mail.flags.insert("\\Seen".into());
+        });
+        let (kastell, account) = imap_kastell(&server).await;
+        let changed = kastell.set_threads_keyword(&account, &threads, keyword::SEEN, false).await.unwrap();
+        assert_eq!(changed.len(), 2, "the newest message of each: {changed:?}");
+        let unread: usize =
+            server.state().folders.values().flat_map(|f| &f.mails).filter(|m| m.flags.is_empty()).count();
+        assert_eq!(unread, 2);
+    }
+
+    #[tokio::test]
+    async fn actions_leave_the_other_folders_of_a_conversation_alone() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        let threads = two_conversations(&server).await;
+        let (kastell, account) = imap_kastell(&server).await;
+        let of_both = ["a@example.org", "Re: a@example.org", "b@example.org", "Re: b@example.org"];
+        kastell.move_threads(&account, &threads, "INBOX", "Archive").await.unwrap();
+        assert_eq!(server.subjects("Archive"), of_both);
+        kastell.mark_junk(&account, &threads, "Archive", true).await.unwrap();
+        assert_eq!(server.subjects("Junk"), of_both);
+        kastell.delete_threads(&account, &threads, "Junk").await.unwrap();
+        assert_eq!(server.subjects("Trash"), of_both);
+        kastell.delete_threads(&account, &threads, "Trash").await.unwrap();
+        assert!(server.subjects("Trash").is_empty());
+        assert_eq!(server.subjects("Sent"), ["sent a@example.org", "sent b@example.org"]);
     }
 
     /// Search still works when it finds cached messages of a folder that

@@ -75,8 +75,7 @@ impl Kastell {
         let mail = self.mail(account).await?;
         // Looked up through its conversation, so that an id the server gave
         // to another message meanwhile does not count.
-        let members = self.or_reload(account, mail.thread_members(&[thread_id.to_owned()]).await).await?;
-        let in_inbox: Vec<Email> = members.into_iter().filter(|e| e.is_in(&inbox)).collect();
+        let in_inbox = self.or_reload(account, mail.thread_members_in(&[thread_id.to_owned()], &inbox).await).await?;
         let Some(email) = in_inbox.iter().find(|e| e.id == email_id) else { return Err(Error::NotInInbox) };
         if let Some(keyword) = action.keyword() {
             if !email.has_keyword(keyword) {
