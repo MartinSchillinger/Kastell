@@ -75,6 +75,9 @@ display-language-selector = false
 
 [package.metadata.packager.macos]
 minimum-system-version = "13.0"
+# "-" signs without a certificate. Without any signature on the bundle, macOS
+# calls a downloaded app damaged and offers no way to open it.
+signing-identity = "-"
 
 [package.metadata.packager.deb]
 section = "mail"
