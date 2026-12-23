@@ -211,3 +211,29 @@ async fn checks_arguments_before_asking_the_server() {
     }
     assert!(core.pending_mcp_requests().unwrap().is_empty(), "nothing was asked");
 }
+
+#[tokio::test]
+async fn says_when_entries_cannot_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kastell.db");
+    let store = Store::open(&path).unwrap();
+    let good = account(&store, "good@example.com");
+    let broken = account(&store, "broken@example.com");
+    store.set_mcp_access(good.id, Access::Read).unwrap();
+    let core = Kastell::new(http::client(&HttpOptions::default()).unwrap(), store, Arc::new(MemoryStore::default()));
+    let session = Session::start(Arc::new(core), Duration::from_secs(1)).await;
+    let list = async || {
+        let params = rmcp::model::CallToolRequestParams::new("list_accounts");
+        serde_json::to_value(session.client.call_tool(params).await.unwrap()).unwrap()
+    };
+    assert_eq!(list().await["content"].as_array().unwrap().len(), 1, "nothing to say");
+
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute("UPDATE accounts SET data = '{}' WHERE id = ?1", [broken.id.to_string()])
+        .unwrap();
+    let answer = list().await;
+    assert_eq!(answer["structuredContent"]["accounts"].as_array().unwrap().len(), 1, "the other one still works");
+    let note = answer["content"][1]["text"].as_str().unwrap();
+    assert!(note.contains("may be incomplete. Affected: accounts."), "{note}");
+}

@@ -335,7 +335,8 @@ pub struct FiltersView {
 
 impl FiltersView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mailboxes = cx.global::<AppState>().core.cached_mailboxes(account.id).unwrap_or_default();
+        let mailboxes = cx.global::<AppState>().core.cached_mailboxes(account.id);
+        let mailboxes = toast::stored(mailboxes, cx).unwrap_or_default();
         let mut this = Self {
             account,
             status: Status::Loading,

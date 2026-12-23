@@ -53,6 +53,7 @@ pub mod title_bar;
 pub mod toast;
 pub mod tray;
 pub mod undelivered;
+pub mod unreadable;
 pub mod update;
 
 use gpui_kit::{

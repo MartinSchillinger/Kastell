@@ -63,7 +63,7 @@ fn push(note: Notification, cx: &mut App) {
 
 /// A core error in words the user can act on.
 pub fn error_text(error: &kastell_core::Error, cx: &App) -> SharedString {
-    use kastell_core::Error;
+    use kastell_core::{DatabaseProblem, Error};
     match error {
         Error::Unauthorized => t(cx, "error-unauthorized"),
         Error::DavUnauthorized => t(cx, "error-dav-unauthorized"),
@@ -71,6 +71,21 @@ pub fn error_text(error: &kastell_core::Error, cx: &App) -> SharedString {
         Error::Insecure(host) => t_args(cx, "error-insecure", &[("host", host)]),
         Error::Http(http) if http.is_connect() || http.is_timeout() => t(cx, "error-offline"),
         Error::Io(io) if unreachable_server(io) => t(cx, "error-offline"),
+        Error::Io(io) if io.kind() == std::io::ErrorKind::StorageFull => t(cx, "error-disk-full"),
+        Error::HttpStatus { status: 403, .. } => t(cx, "error-forbidden"),
+        Error::HttpStatus { status: 429, .. } => t(cx, "error-too-many-requests"),
+        Error::HttpStatus { status: status @ 500..=599, .. } => {
+            t_args(cx, "error-server-trouble", &[("number", &status.to_string())])
+        }
+        Error::Jmap { kind, description } if kind == "forbidden" => with_details(t(cx, "error-forbidden"), description),
+        Error::Jmap { kind, .. } if kind == "mailboxHasChild" => t(cx, "not-allowed-subfolders"),
+        Error::NotAllowed(reason) => t(cx, not_allowed_key(*reason)),
+        Error::Database(_) => match error.database_problem() {
+            Some(DatabaseProblem::Busy) => t(cx, "error-database-busy"),
+            Some(DatabaseProblem::DiskFull) => t(cx, "error-disk-full"),
+            Some(DatabaseProblem::Damaged) => t(cx, "error-database-damaged"),
+            None => t_args(cx, "error-generic", &[("details", &error.to_string())]),
+        },
         Error::DatabaseTooNew { .. } => t(cx, "error-database-too-new"),
         Error::ChangedElsewhere => t(cx, "error-changed-elsewhere"),
         Error::NotSent { source, .. } => t_args(cx, "error-send", &[("details", &error_text(source, cx))]),
@@ -85,6 +100,28 @@ pub fn error_text(error: &kastell_core::Error, cx: &App) -> SharedString {
         Error::NotInInbox => t(cx, "error-not-in-inbox"),
         Error::FolderRecreated(_) => t(cx, "error-folder-recreated"),
         other => t_args(cx, "error-generic", &[("details", &other.to_string())]),
+    }
+}
+
+/// Adds what the server said, if it said anything.
+fn with_details(text: SharedString, details: &str) -> SharedString {
+    match details.trim() {
+        "" => text,
+        details => format!("{text} {details}").into(),
+    }
+}
+
+fn not_allowed_key(reason: kastell_core::NotAllowed) -> &'static str {
+    use kastell_core::NotAllowed::*;
+    match reason {
+        OwnAppPassword => "not-allowed-own-app-password",
+        SystemFolder => "not-allowed-system-folder",
+        HasSubfolders => "not-allowed-subfolders",
+        OwnAddress => "not-allowed-own-address",
+        ForeignFolder => "not-allowed-foreign-folder",
+        NoWritableCalendar => "not-allowed-no-calendar",
+        NoWritableAddressBook => "not-allowed-no-address-book",
+        NotInvited => "not-allowed-not-invited",
     }
 }
 
@@ -105,6 +142,12 @@ pub fn failed(key: &str, error: &kastell_core::Error, cx: &mut App) {
     let details = error_text(error, cx);
     let text = t_args(cx, key, &[("details", &details)]);
     push(Notification::error(text.clone()).id1::<ToastKey>(text).autohide(false), cx);
+}
+
+/// Something from the local database. If it cannot be read, the user hears
+/// about it, since what is missing then looks as if it did not exist.
+pub fn stored<T>(result: kastell_core::Result<T>, cx: &mut App) -> Option<T> {
+    result.map_err(|error| failed("error-stored", &error, cx)).ok()
 }
 
 /// The text for a banner where something could not be loaded; logs the error.

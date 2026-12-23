@@ -85,7 +85,7 @@ impl Kastell {
     pub async fn delete_mailbox(&self, account: &Account, id: &str) -> Result<Vec<Mailbox>> {
         let mailboxes = self.check_user_mailbox(account, id)?;
         if mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(id)) {
-            return Err(Error::Jmap { kind: "mailboxHasChild".into(), description: String::new() });
+            return Err(Error::NotAllowed(NotAllowed::HasSubfolders));
         }
         let trash = self.mailbox_with_role(account, MailboxRole::Trash).await?;
         self.mail(account).await?.delete_mailbox(id, &trash).await?;
@@ -111,7 +111,7 @@ impl Kastell {
         let mailboxes = self.cached_mailboxes(account.id)?;
         match mailboxes.iter().find(|m| m.id == id) {
             Some(m) if m.role.is_none() => Ok(mailboxes),
-            Some(_) => Err(Error::Jmap { kind: "forbidden".into(), description: "system folder".into() }),
+            Some(_) => Err(Error::NotAllowed(NotAllowed::SystemFolder)),
             None => Err(Error::MissingMailbox(id.to_owned())),
         }
     }
@@ -301,7 +301,7 @@ impl Kastell {
             return self.mail(account).await?.delete_identity(identity_id).await;
         }
         if identity_id == LOCAL_DEFAULT_IDENTITY {
-            return Err(Error::Jmap { kind: "forbidden".into(), description: "the account's own address".into() });
+            return Err(Error::NotAllowed(NotAllowed::OwnAddress));
         }
         self.store().delete_local_identity(account.id, identity_id)
     }
@@ -741,7 +741,7 @@ impl Kastell {
         rights: Option<MailboxShare>,
     ) -> Result<Vec<Mailbox>> {
         if account.is_shared() {
-            return Err(Error::Jmap { kind: "forbidden".into(), description: "another user's folder".into() });
+            return Err(Error::NotAllowed(NotAllowed::ForeignFolder));
         }
         self.connect(account).await?.share_mailbox(id, principal, rights).await?;
         self.sync_mailboxes(account).await

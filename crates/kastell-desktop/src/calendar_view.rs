@@ -354,8 +354,8 @@ impl CalendarView {
         let sources: Vec<Source> = accounts
             .into_iter()
             .map(|account| Source {
-                events: core.cached_events(account.id).unwrap_or_default(),
-                calendars: core.cached_calendars(account.id).unwrap_or_default(),
+                events: toast::stored(core.cached_events(account.id), cx).unwrap_or_default(),
+                calendars: toast::stored(core.cached_calendars(account.id), cx).unwrap_or_default(),
                 account,
             })
             .collect();

@@ -3,15 +3,16 @@
 //! The [`Kastell`](crate::service::Kastell) service, and through it the
 //! desktop app and the MCP server, never call a protocol client directly
 //! for mail. They ask for the account's [`MailBackend`] and use what its
-//! [`Capabilities`] say it can do. JMAP ([`crate::jmap::JmapClient`]) is
-//! the first backend; IMAP + SMTP ([`imap`]) and Microsoft Graph
-//! ([`graph`]) follow.
+//! [`Capabilities`] say it can do. There are three: JMAP
+//! ([`crate::jmap::JmapClient`]), IMAP + SMTP ([`imap`]) and Microsoft
+//! Graph ([`graph`]).
 //!
 //! The data types are the ones the JMAP module defines ([`Email`],
 //! [`Mailbox`], …): JMAP was designed as a neutral model of mail, and other
 //! backends map onto it. Ids are opaque strings each backend chooses.
-//! Calendars, contacts and filter rules still go to the JMAP client
-//! directly; they get their own traits together with CalDAV and CardDAV.
+//! Calendars, contacts and filter rules are not part of it: the service has
+//! sources of its own for them, since they can come from another server
+//! than the mail.
 
 pub mod graph;
 pub mod imap;

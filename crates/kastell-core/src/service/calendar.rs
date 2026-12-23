@@ -218,13 +218,7 @@ impl Kastell {
     /// The default calendar of the client's owner that may be written.
     async fn writable_default(&self, account: &Account, client: &JmapClient) -> Result<String> {
         let calendars = self.own_calendars(account, client).await?;
-        Ok(default_calendar(&calendars)
-            .ok_or_else(|| Error::Jmap {
-                kind: "forbidden".into(),
-                description: "no calendar that may be written".into(),
-            })?
-            .id
-            .clone())
+        Ok(default_calendar(&calendars).ok_or(Error::NotAllowed(NotAllowed::NoWritableCalendar))?.id.clone())
     }
 
     /// Fetches an event the user just wrote and caches it.

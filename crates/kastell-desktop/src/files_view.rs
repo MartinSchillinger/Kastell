@@ -68,7 +68,8 @@ pub struct FilesView {
 
 impl FilesView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let files = cx.global::<AppState>().core.cached_files(account.id).unwrap_or_default();
+        let files = cx.global::<AppState>().core.cached_files(account.id);
+        let files = toast::stored(files, cx).unwrap_or_default();
         let search =
             cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "files-search-placeholder", window, cx));
         let subscription = cx.subscribe(&search, |this: &mut Self, input, event: &InputEvent, cx| match event {
@@ -155,7 +156,9 @@ impl FilesView {
 
     /// Reads the cache again after the core changed it.
     fn reload(&mut self, cx: &mut Context<Self>) {
-        self.files = cx.global::<AppState>().core.cached_files(self.account.id).unwrap_or_default();
+        let files = cx.global::<AppState>().core.cached_files(self.account.id);
+        let Some(files) = toast::stored(files, cx) else { return };
+        self.files = files;
         if self.folder.as_ref().is_some_and(|id| !self.files.iter().any(|f| &f.id == id)) {
             self.folder = None;
         }

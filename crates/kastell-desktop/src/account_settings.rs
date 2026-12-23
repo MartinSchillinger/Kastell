@@ -165,7 +165,8 @@ impl AccountSettingsView {
                 this.rename(window, cx);
             }
         });
-        let mcp_access = cx.global::<AppState>().core.mcp_access(account.id).unwrap_or_default();
+        let mcp_access = cx.global::<AppState>().core.mcp_access(account.id);
+        let mcp_access = toast::stored(mcp_access, cx).unwrap_or_default();
         let mut this = Self {
             account,
             name,

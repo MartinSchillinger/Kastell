@@ -169,6 +169,8 @@ pub struct MainWindow {
     calendar: Option<Entity<CalendarView>>,
     toast: Option<Toast>,
     mcp_requests: Vec<Request>,
+    /// Whether reading them failed last time.
+    mcp_requests_failed: bool,
     /// Where the message in the request of an assistant is scrolled to.
     mcp_scroll: ScrollHandle,
     _mcp_poll: Task<()>,
@@ -180,6 +182,7 @@ pub struct MainWindow {
     _manual_check: Option<Task<()>>,
     storage: std::collections::HashMap<AccountId, StorageCheck>,
     _sync_events: Task<()>,
+    _unreadable: Task<()>,
     _appearance: Subscription,
     /// The window this view fills, to tell whether it is in front.
     window: AnyWindowHandle,
@@ -296,6 +299,7 @@ impl MainWindow {
             file_accounts: Default::default(),
             toast: None,
             mcp_requests: Vec::new(),
+            mcp_requests_failed: false,
             mcp_scroll: ScrollHandle::new(),
             _mcp_poll: mcp_poll,
             update: None,
@@ -305,6 +309,7 @@ impl MainWindow {
             _manual_check: None,
             storage: Default::default(),
             _sync_events: sync_events,
+            _unreadable: crate::unreadable::watch(cx),
             _appearance: appearance,
         };
         this.load_cached(cx);
@@ -726,15 +731,13 @@ impl MainWindow {
 
     /// Shows what is in the local cache, instantly and offline.
     fn load_cached(&mut self, cx: &mut Context<Self>) {
-        let core = &cx.global::<AppState>().core;
-        let accounts = core.accounts().unwrap_or_else(|error| {
-            tracing::error!(%error, "could not read accounts");
-            Vec::new()
-        });
+        let core = cx.global::<AppState>().core.clone();
+        // What is on screen stays rather than looking as if it was gone.
+        let Some(accounts) = toast::stored(core.accounts(), cx) else { return };
         self.accounts = accounts
             .into_iter()
             .map(|account| {
-                let mailboxes = core.cached_mailboxes(account.id).unwrap_or_default();
+                let mailboxes = toast::stored(core.cached_mailboxes(account.id), cx).unwrap_or_default();
                 AccountEntry { account, mailboxes }
             })
             .collect();

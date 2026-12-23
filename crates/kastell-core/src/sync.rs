@@ -261,6 +261,7 @@ async fn run(
                 None => return,
             },
             Some(_) = pushes.recv() => (SyncReason::Remote, Parts::ALL),
+            () = core.found_unreadable(id) => (SyncReason::Request, Parts::ALL),
         };
         // Several triggers often arrive together: one round for all.
         while let Ok((next, more)) = triggers.try_recv() {
@@ -273,6 +274,10 @@ async fn run(
         }
         // Settings may have changed since the account was started.
         let Ok(Some(account)) = core.store().account(id) else { return };
+        if let Err(error) = core.refetch_unreadable(id) {
+            // The user knows that something is missing; the next start tries again.
+            tracing::warn!(%error, account = %id, "could not make room to fetch unreadable entries again");
+        }
         round(&core, &account, reason, parts, &events, &status).await;
     }
 }
@@ -433,5 +438,87 @@ mod tests {
         let status = engine.status(id);
         assert!(!status.running && status.last_synced.is_none() && status.error.is_none());
         assert!(engine.running().is_empty());
+    }
+
+    /// A broken entry of the cache comes back from the server, without the
+    /// user doing anything, and is asked for once.
+    #[tokio::test]
+    async fn fetches_unreadable_contacts_again() {
+        use crate::account::{AuthMethod, EmailAddress};
+        use crate::secrets::{MemoryStore, SecretKind, SecretStore};
+        use serde_json::{Value, json};
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        Mock::given(method("GET"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!({
+                "capabilities": {"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:contacts": {}},
+                "accounts": {"b": {"name": "ada", "isPersonal": true}},
+                "primaryAccounts": {"urn:ietf:params:jmap:contacts": "b"},
+                "username": "ada", "apiUrl": "/jmap/", "state": "1"
+            })))
+            .mount(&server)
+            .await;
+        // Only contacts work here; the rest of a round fails.
+        Mock::given(method("POST"))
+            .respond_with(|request: &Request| {
+                let body: Value = request.body_json().unwrap();
+                let answers: Vec<Value> = body["methodCalls"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|call| {
+                        let card = |id: &str| json!({"id": id, "addressBookIds": {"book": true}, "name": {"full": id}});
+                        let answer = match call[0].as_str().unwrap() {
+                            "AddressBook/get" => json!({"state": "1", "list": [{"id": "book", "name": "Book"}]}),
+                            "ContactCard/get" if call[1]["ids"].is_null() => {
+                                json!({"state": "1", "list": [card("c1"), card("c2")]})
+                            }
+                            "ContactCard/get" => json!({"state": "1", "list": []}),
+                            "ContactCard/changes" => json!({"oldState": "1", "newState": "1", "hasMoreChanges": false,
+                                                            "created": [], "updated": [], "destroyed": []}),
+                            _ => return json!(["error", {"type": "unknownMethod"}, call[2]]),
+                        };
+                        json!([call[0], answer, call[2]])
+                    })
+                    .collect();
+                ResponseTemplate::new(200).set_body_json(json!({"methodResponses": answers, "sessionState": "1"}))
+            })
+            .mount(&server)
+            .await;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kastell.db");
+        let account = Account::jmap(
+            EmailAddress::parse("ada@example.org").unwrap(),
+            format!("{}/jmap/session", server.uri()).parse().unwrap(),
+            AuthMethod::Password { username: "ada".into() },
+        );
+        let secrets = Arc::new(MemoryStore::default());
+        secrets.set(account.id, SecretKind::Password, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let store = crate::store::Store::open(&path).unwrap();
+        store.save_account(&account).unwrap();
+        let core = Arc::new(Kastell::new(reqwest::Client::new(), store, secrets));
+        let engine = SyncEngine::new(core.clone(), tokio::runtime::Handle::current());
+        let mut events = engine.subscribe();
+        let mut contacts_changed = async || {
+            let waited = tokio::time::timeout(std::time::Duration::from_secs(20), async {
+                while !matches!(events.recv().await.unwrap(), SyncEvent::Contacts { changed: true, .. }) {}
+            });
+            waited.await.expect("the contacts are fetched");
+        };
+        engine.start(&account);
+        contacts_changed().await;
+        assert_eq!(core.cached_contacts(account.id).unwrap().len(), 2);
+
+        let changed = rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute("UPDATE contacts SET data = '{' WHERE id = 'c1'", [])
+            .unwrap();
+        assert_eq!(changed, 1);
+        assert_eq!(core.cached_contacts(account.id).unwrap().len(), 1, "the other one still shows");
+        contacts_changed().await;
+        assert_eq!(core.cached_contacts(account.id).unwrap().len(), 2, "it is back");
     }
 }

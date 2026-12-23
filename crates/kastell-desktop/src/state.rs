@@ -60,6 +60,11 @@ impl AppState {
     pub fn in_memory_with_store(fill: impl FnOnce(&Store)) -> Self {
         let store = Store::open_in_memory().expect("in-memory database");
         fill(&store);
+        Self::with_store(store)
+    }
+
+    /// A state over any database, without secrets, for tests.
+    pub fn with_store(store: Store) -> Self {
         Self::with(store, Arc::new(MemoryStore::default()), &HttpOptions::default()).expect("state")
     }
 

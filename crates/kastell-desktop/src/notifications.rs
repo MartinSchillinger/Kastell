@@ -326,6 +326,14 @@ fn failed(tag: SharedString, email_id: &str, action: QuickAction, error: &Error,
     }
 }
 
+/// Without a window, nothing can be announced: says so, since otherwise it
+/// looks as if no mail came in.
+pub fn background_failed(error: &Error, cx: &mut App) {
+    let title = t(cx, "notify-background-failed");
+    let body = toast::error_text(error, cx);
+    show(SystemNotification { tag: "background".into(), title, body, actions: Vec::new() }, cx);
+}
+
 fn subject(email: &Email, cx: &App) -> SharedString {
     let subject = email.subject.clone().filter(|s| !s.trim().is_empty());
     subject.map_or_else(|| t(cx, "list-no-subject"), SharedString::from)

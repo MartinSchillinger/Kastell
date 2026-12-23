@@ -366,11 +366,15 @@ impl AddAccountView {
         let Some(mut account) = self.flow.finish(&name, self.poll_minutes) else { return };
         let core = cx.global::<AppState>().core.clone();
         // The Google sign-in saved the account with its calendars: keep that.
-        if let Ok(Some(saved)) = core.accounts().map(|all| all.into_iter().find(|a| a.id == account.id)) {
-            account.dav = saved.dav;
-        }
-        if let Err(error) = core.save_account_settings(&account) {
-            tracing::warn!(%error, "could not save the new account's settings");
+        // Without knowing them, saving would remove them.
+        let saved = core.accounts().and_then(|all| {
+            if let Some(saved) = all.into_iter().find(|a| a.id == account.id) {
+                account.dav = saved.dav;
+            }
+            core.save_account_settings(&account)
+        });
+        if let Err(error) = saved {
+            toast::failed("account-error-save", &error, cx);
         }
         cx.emit(AddAccountEvent::Added(account));
         cx.notify();

@@ -47,6 +47,7 @@ tray-icon = "0.28"
 
 [dev-dependencies]
 base64.workspace = true
+rusqlite.workspace = true
 wiremock.workspace = true
 fluent-syntax = "0.12"
 gpui-kit = { workspace = true, features = ["test-support"] }

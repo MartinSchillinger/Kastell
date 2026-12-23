@@ -25,6 +25,7 @@ use crate::account_settings::settings_card;
 use crate::i18n::{t, t_args};
 use crate::reader::format_fingerprint;
 use crate::state::{AppState, CoreTask};
+use crate::toast;
 
 /// What the page reports after an action.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -135,7 +136,8 @@ impl EncryptionView {
     /// Turns encryption at rest on again with the key Kastell used, after
     /// the server turned it off.
     pub fn restore_storage(&mut self, cx: &mut Context<Self>) {
-        let Ok(Some(key)) = cx.global::<AppState>().core.storage_key(&self.account) else { return };
+        let key = cx.global::<AppState>().core.storage_key(&self.account);
+        let Some(Some(key)) = toast::stored(key, cx) else { return };
         self.change_storage(Some(key), cx);
     }
 
@@ -157,7 +159,7 @@ impl EncryptionView {
                 let done = if key.is_some() { "storage-enabled" } else { "storage-disabled" };
                 if let Err(error) = &result {
                     this.storage_busy = false;
-                    this.notice = Some(Notice::Failed(t_args(cx, "error-generic", &[("details", &error.to_string())])));
+                    this.notice = Some(Notice::Failed(toast::error_text(error, cx)));
                 } else {
                     this.notice = Some(Notice::Done(t(cx, done)));
                     this.load_storage(cx);
@@ -171,18 +173,16 @@ impl EncryptionView {
     fn reload(&mut self, cx: &mut Context<Self>) {
         let had_key = self.key.is_some() || self.smime.is_some();
         let core = cx.global::<AppState>().core.clone();
-        self.key = core.openpgp_key(self.account.id).unwrap_or_default();
+        self.key = toast::stored(core.openpgp_key(self.account.id), cx).flatten();
         let own = self.key.as_ref().map(Certificate::fingerprint);
-        self.certificates = core
-            .certificates_with_source()
+        self.certificates = toast::stored(core.certificates_with_source(), cx)
             .unwrap_or_default()
             .into_iter()
             .filter(|(certificate, _)| Some(certificate.fingerprint()) != own)
             .collect();
-        self.smime = core.smime_identity(self.account.id).unwrap_or_default();
+        self.smime = toast::stored(core.smime_identity(self.account.id), cx).flatten();
         let own = self.smime.as_ref().map(SmimeCertificate::fingerprint);
-        self.smime_certificates = core
-            .smime_certificates()
+        self.smime_certificates = toast::stored(core.smime_certificates(), cx)
             .unwrap_or_default()
             .into_iter()
             .filter(|(certificate, source, _)| *source != Source::Own && Some(certificate.fingerprint()) != own)
@@ -275,7 +275,7 @@ impl EncryptionView {
         self.busy = false;
         self.notice = Some(match result {
             Ok(done) => Notice::Done(done),
-            Err(error) => Notice::Failed(t_args(cx, "error-generic", &[("details", &error.to_string())])),
+            Err(error) => Notice::Failed(toast::error_text(&error, cx)),
         });
         self.reload(cx);
     }

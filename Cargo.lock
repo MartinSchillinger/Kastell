@@ -5794,6 +5794,7 @@ dependencies = [
  "png",
  "rand 0.10.5",
  "regex",
+ "rusqlite",
  "serde_json",
  "sys-locale",
  "tempfile",

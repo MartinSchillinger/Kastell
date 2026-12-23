@@ -151,11 +151,9 @@ fn cached_listing(
     mailbox_id: &str,
     options: ListOptions,
     limit: usize,
+    cx: &mut App,
 ) -> Vec<ListingEntry> {
-    core.cached_view(account.id, mailbox_id, options, limit).unwrap_or_else(|error| {
-        tracing::warn!(%error, "could not read the cached list");
-        Vec::new()
-    })
+    toast::stored(core.cached_view(account.id, mailbox_id, options, limit), cx).unwrap_or_default()
 }
 
 /// Whether two loads of a conversation hold the same messages.
@@ -477,10 +475,11 @@ impl MailView {
     pub fn new(account: Account, mailbox_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let core = cx.global::<AppState>().core.clone();
         let settings = list_settings(cx);
-        let listing = cached_listing(&core, &account, &mailbox_id, settings.options, PAGE_SIZE);
-        let pinned = core.cached_pinned(account.id, &mailbox_id, settings.options.grouped).unwrap_or_default();
-        let mailboxes = core.cached_mailboxes(account.id).unwrap_or_default();
-        let contacts = core.cached_contacts(account.id).unwrap_or_default();
+        let listing = cached_listing(&core, &account, &mailbox_id, settings.options, PAGE_SIZE, cx);
+        let pinned = toast::stored(core.cached_pinned(account.id, &mailbox_id, settings.options.grouped), cx)
+            .unwrap_or_default();
+        let mailboxes = toast::stored(core.cached_mailboxes(account.id), cx).unwrap_or_default();
+        let contacts = toast::stored(core.cached_contacts(account.id), cx).unwrap_or_default();
         let search = cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "search-placeholder", window, cx));
         let subscription = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -603,14 +602,14 @@ impl MailView {
         self.loading = true;
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        self.listing = core.search_local(self.account.id, &text, PAGE_SIZE).unwrap_or_else(|error| {
-            tracing::warn!(%error, "local search failed");
-            Vec::new()
-        });
-        let names: Vec<(AccountId, String)> =
-            core.accounts().unwrap_or_default().into_iter().map(|a| (a.id, a.display_name)).collect();
-        self.elsewhere = core
-            .search_elsewhere(self.account.id, &text)
+        let found = core.search_local(self.account.id, &text, PAGE_SIZE);
+        self.listing = toast::stored(found, cx).unwrap_or_default();
+        let names: Vec<(AccountId, String)> = toast::stored(core.accounts(), cx)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|a| (a.id, a.display_name))
+            .collect();
+        self.elsewhere = toast::stored(core.search_elsewhere(self.account.id, &text), cx)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(id, count)| names.iter().find(|(n, _)| *n == id).map(|(_, name)| (id, name.clone(), count)))
@@ -664,8 +663,9 @@ impl MailView {
         self.elsewhere.clear();
         let core = cx.global::<AppState>().core.clone();
         self.limit = PAGE_SIZE;
-        self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options, self.limit);
-        self.pinned = core.cached_pinned(self.account.id, &self.mailbox_id, self.options.grouped).unwrap_or_default();
+        self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options, self.limit, cx);
+        self.pinned = toast::stored(core.cached_pinned(self.account.id, &self.mailbox_id, self.options.grouped), cx)
+            .unwrap_or_default();
         self.refresh(cx);
     }
 
@@ -698,8 +698,9 @@ impl MailView {
         if self.searching.is_none() {
             let core = cx.global::<AppState>().core.clone();
             self.limit = PAGE_SIZE;
-            self.listing = cached_listing(&core, &self.account, &self.mailbox_id, options, self.limit);
-            self.pinned = core.cached_pinned(self.account.id, &self.mailbox_id, options.grouped).unwrap_or_default();
+            self.listing = cached_listing(&core, &self.account, &self.mailbox_id, options, self.limit, cx);
+            self.pinned = toast::stored(core.cached_pinned(self.account.id, &self.mailbox_id, options.grouped), cx)
+                .unwrap_or_default();
             self.loading = true;
             self.refresh(cx);
         }
@@ -843,7 +844,10 @@ impl MailView {
 
     /// Fetches the newest conversations from the server.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.contacts = cx.global::<AppState>().core.cached_contacts(self.account.id).unwrap_or_default();
+        let contacts = cx.global::<AppState>().core.cached_contacts(self.account.id);
+        if let Some(contacts) = toast::stored(contacts, cx) {
+            self.contacts = contacts;
+        }
         if self.searching.is_some() {
             self.run_search(cx);
             return;
@@ -964,6 +968,8 @@ impl MailView {
         let reopening = self.thread.as_ref().is_some_and(|t| t.thread_id == thread_id);
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
+        // The server is asked for the conversation in any case, and an error
+        // of its own shows if that fails too.
         let cached =
             if reopening { Vec::new() } else { core.cached_thread(self.account.id, &thread_id).unwrap_or_default() };
         self.opening = (!reopening && cached.is_empty()).then(|| thread_id.clone());

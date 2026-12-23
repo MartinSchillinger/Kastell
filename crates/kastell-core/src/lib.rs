@@ -45,4 +45,4 @@ pub mod store;
 pub mod sync;
 pub mod totp;
 
-pub use error::{Error, Result};
+pub use error::{DatabaseProblem, Error, NotAllowed, Result};

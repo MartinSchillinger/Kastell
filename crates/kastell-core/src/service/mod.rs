@@ -25,8 +25,8 @@ use crate::model::{
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
-use crate::store::{ListingEntry, Store};
-use crate::{Error, Result};
+use crate::store::{DataKind, ListingEntry, Store, Unreadable};
+use crate::{Error, NotAllowed, Result};
 
 pub use message_action::MessageAction;
 
@@ -88,6 +88,8 @@ pub struct Kastell {
     /// A read-only connection to the same file, so that the mail list and
     /// search stay quick while a large sync holds `store`.
     reader: Option<Mutex<Store>>,
+    /// Entries of the database that cannot be read.
+    unreadable: Arc<Unreadable>,
     secrets: Arc<dyn SecretStore>,
     /// The OAuth sign-ins, renewed one caller at a time.
     sign_ins: Arc<SignIns>,
@@ -213,10 +215,12 @@ impl Kastell {
         // Without a second connection, reads share the writer.
         let reader = store.reader().ok().flatten().map(Mutex::new);
         let sign_ins = Arc::new(SignIns::new(http.clone(), secrets.clone(), store.path()));
+        let unreadable = store.unreadable();
         Self {
             http,
             store: Mutex::new(store),
             reader,
+            unreadable,
             secrets,
             sign_ins,
             clients: Mutex::new(Default::default()),
@@ -267,6 +271,29 @@ impl Kastell {
         let multi_thread = tokio::runtime::Handle::try_current()
             .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
         if multi_thread { tokio::task::block_in_place(|| write(&self.store())) } else { write(&self.store()) }
+    }
+
+    /// What could not be read from the database since Kastell started. Such
+    /// entries are left out of lists, so the user has to hear about them.
+    pub fn unreadable(&self) -> tokio::sync::watch::Receiver<std::collections::BTreeSet<DataKind>> {
+        self.unreadable.kinds()
+    }
+
+    /// Waits until the cache of an account turns out to have entries that
+    /// cannot be read, for [`Self::refetch_unreadable`].
+    pub(crate) async fn found_unreadable(&self, account: AccountId) {
+        self.unreadable.found(account).await;
+    }
+
+    /// Makes the next sync of an account fetch the entries of its cache
+    /// again that cannot be read. Each is tried once.
+    pub(crate) fn refetch_unreadable(&self, account: AccountId) -> Result<()> {
+        let rows = self.unreadable.take(account);
+        if rows.is_empty() {
+            return Ok(());
+        }
+        tracing::info!(count = rows.len(), "fetching entries again that cannot be read");
+        self.store().forget_cached(account, &rows)
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
@@ -737,15 +764,15 @@ pub fn media_type_for(name: &str) -> &'static str {
     }
 }
 
-/// Whether an error from another user's account means they share nothing
-/// of that kind (any more): the session lists a shared account with every
-/// capability, even when only, say, an address book is shared, and stays
-/// cached after sharing ends.
 /// The JMAP session URL of an account, or an error for other protocols.
 fn jmap_session(account: &Account) -> Result<&Url> {
     account.session_url().ok_or_else(|| Error::MissingCapability("JMAP".into()))
 }
 
+/// Whether an error from another user's account means they share nothing
+/// of that kind (any more): the session lists a shared account with every
+/// capability, even when only, say, an address book is shared, and stays
+/// cached after sharing ends.
 fn shares_nothing(error: &Error) -> bool {
     matches!(error, Error::Jmap { kind, .. }
         if matches!(kind.as_str(), "accountNotSupportedByMethod" | "accountNotFound" | "forbidden"))
@@ -758,6 +785,34 @@ mod tests {
     use serde_json::json;
     use wiremock::matchers::{header, method, path};
     use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    /// What Kastell refuses on its own is no answer of a server, so it needs
+    /// no connection either.
+    #[tokio::test]
+    async fn refuses_by_itself_what_is_not_allowed() {
+        let store = Store::open_in_memory().unwrap();
+        let mut account = Account::jmap(
+            EmailAddress::parse("a@example.org").unwrap(),
+            Url::parse("https://127.0.0.1:9/jmap/session").unwrap(),
+            AuthMethod::Password { username: "a".into() },
+        );
+        account.app_password_id = Some("p1".into());
+        store.save_account(&account).unwrap();
+        let folders = json!([
+            {"id": "in", "name": "Inbox", "role": "inbox"},
+            {"id": "work", "name": "Work"},
+            {"id": "sub", "name": "Sub", "parentId": "work"},
+        ]);
+        store.replace_mailboxes(account.id, &serde_json::from_value::<Vec<Mailbox>>(folders).unwrap()).unwrap();
+        let kastell = Kastell::new(reqwest::Client::new(), store, Arc::new(MemoryStore::default()));
+        let reason = |result: Result<()>| match result {
+            Err(Error::NotAllowed(reason)) => reason,
+            _ => panic!("not refused by Kastell itself"),
+        };
+        assert_eq!(reason(kastell.delete_app_password(&account, "p1").await), NotAllowed::OwnAppPassword);
+        assert_eq!(reason(kastell.delete_mailbox(&account, "in").await.map(drop)), NotAllowed::SystemFolder);
+        assert_eq!(reason(kastell.delete_mailbox(&account, "work").await.map(drop)), NotAllowed::HasSubfolders);
+    }
 
     #[tokio::test]
     async fn searches_the_local_index_offline_and_counts_other_accounts() {
