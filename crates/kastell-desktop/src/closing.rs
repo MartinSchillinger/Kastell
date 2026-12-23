@@ -224,6 +224,7 @@ fn finish(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
         toast::info(t(cx, "quit-finishing"), cx);
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
+        core.begin_quitting();
         let finished = state.run(async move {
             tokio::join!(core.finish_outbox(FINISH_SENDING), core.finish_drafts(FINISH_DRAFTS));
         });

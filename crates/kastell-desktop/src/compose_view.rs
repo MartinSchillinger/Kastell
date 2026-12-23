@@ -679,7 +679,9 @@ impl ComposeView {
         let (account, key, revision) = (self.account.clone(), self.key.clone(), self.revision);
         let sending = draft.clone();
         cx.core_task(
-            move |core| async move { core.send_draft(&account, &key, revision, &sending, UNDO_SECS).await },
+            // Called here and not in the task: quitting has to know of it at
+            // once.
+            move |core| core.send_draft(&account, &key, revision, &sending, UNDO_SECS),
             move |this, result, cx| {
                 match result {
                     Ok(sent) => {
