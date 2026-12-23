@@ -217,17 +217,27 @@ impl Kastell {
 
     /// Deletes a draft here and on the server. `saved_as` is its copy
     /// there, if the pane knows one.
-    pub async fn discard_kept(&self, account: &Account, key: &str, saved_as: Option<String>) -> Result<()> {
-        let _busy = self.saving_drafts.begin();
-        let slot = self.open_draft(key);
-        slot.state().gone = true;
-        self.store().delete_local_draft(key)?;
-        // A save under way makes one more copy, which goes too.
-        let _saving = slot.saving.lock().await;
-        let copy = slot.state().saved_as.clone().or(saved_as);
-        match copy {
-            Some(id) => self.discard_draft(account, &id).await,
-            None => Ok(()),
+    pub fn discard_kept(
+        self: &Arc<Self>,
+        account: &Account,
+        key: &str,
+        saved_as: Option<String>,
+    ) -> impl Future<Output = Result<()>> + Send + 'static {
+        // Counts from now on, so that quitting right away waits for it.
+        let busy = self.saving_drafts.begin();
+        let (core, account, key) = (self.clone(), account.clone(), key.to_owned());
+        async move {
+            let _busy = busy;
+            let slot = core.open_draft(&key);
+            slot.state().gone = true;
+            core.store().delete_local_draft(&key)?;
+            // A save under way makes one more copy, which goes too.
+            let _saving = slot.saving.lock().await;
+            let copy = slot.state().saved_as.clone().or(saved_as);
+            match copy {
+                Some(id) => core.discard_draft(&account, &id).await,
+                None => Ok(()),
+            }
         }
     }
 
@@ -474,6 +484,24 @@ mod tests {
         assert_eq!(saving.await.unwrap().unwrap(), None);
         assert!(messages.is_empty());
         assert!(kastell.kept_drafts().unwrap().is_empty());
+    }
+
+    /// Whoever quits right after discarding has to wait for it, or the draft
+    /// is back at the next start.
+    #[tokio::test]
+    async fn discarding_counts_before_its_work_begins() {
+        let messages = Messages::default();
+        let (_server, kastell, account) = setup(&messages).await;
+        kastell.keep_draft(&account, "a", 1, &text("Eins")).unwrap();
+        kastell.upload_draft(&account, "a").await.unwrap();
+        kastell.keep_draft(&account, "a", 2, &text("Zwei")).unwrap();
+        assert!(!kastell.drafts_busy());
+        let discarding = kastell.discard_kept(&account, "a", None);
+        assert!(kastell.drafts_busy(), "nothing has run yet, but quitting waits");
+        discarding.await.unwrap();
+        assert!(!kastell.drafts_busy());
+        assert!(messages.is_empty());
+        assert!(kastell.store().local_drafts().unwrap().is_empty());
     }
 
     /// The attachments of a draft that is opened again are parts of its copy
