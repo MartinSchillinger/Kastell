@@ -118,7 +118,7 @@ impl MailView {
         if self.thread.as_ref().is_some_and(|t| thread_ids.contains(&t.thread_id)) {
             self.thread = None;
         }
-        self.checked.retain(|id| !thread_ids.contains(id));
+        self.checked.retain(|id| !thread_ids.iter().any(|gone| gone == id));
         self.choosing_folder = false;
         cx.spawn(async move |this, cx| {
             let result = task.await;

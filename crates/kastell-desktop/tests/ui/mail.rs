@@ -1286,6 +1286,54 @@ fn chooses_conversations_with_checkboxes_and_acts_on_all(cx: &mut TestAppContext
         assert!(view.open_thread().is_none());
     });
 
+    // While conversations are chosen, a click on a row takes it out or adds
+    // it, on its text and beside its checkbox, and opens nothing.
+    let row = |id: &str| gpui_kit::SharedString::from(format!("thread-{id}"));
+    let edge = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(row(&b), cx);
+        window.render_frame(cx);
+        window.click_at(row(&a), edge, cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        assert_eq!(view.checked(), [c.clone(), a.clone()]);
+        assert!(view.open_thread().is_none());
+    });
+
+    // Taking out the last one ends the choice. The left end of a row starts
+    // a new one, and Shift on a checkbox chooses everything in between.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(row(&a), cx);
+        window.click(row(&c), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("selection-bar").is_none());
+        window.click_at(row(&c), edge, cx);
+        window.render_frame(cx);
+        window.click_with_modifiers(check(&a), gpui_kit::Modifiers::shift(), cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        assert_eq!(view.checked(), [c.clone(), b.clone(), a.clone()]);
+        assert!(view.open_thread().is_none());
+    });
+
+    // What was chosen does not stay chosen behind the results of a search.
+    cx.update_window(window.into(), |_, window, cx| {
+        let view = mail_view(&main, cx).clone();
+        view.update(cx, |view, cx| view.search_for(&tag, window, cx));
+        assert!(view.read(cx).checked().is_empty());
+        view.update(cx, |view, cx| view.select_all(cx));
+        view.update(cx, |view, cx| view.clear_search(window, cx));
+        assert!(view.read(cx).checked().is_empty());
+        view.update(cx, |view, cx| view.select_all(cx));
+    })
+    .unwrap();
+
     // Escape clears the choice, Ctrl+A chooses all again.
     let primary = |key: &str| if cfg!(target_os = "macos") { format!("cmd-{key}") } else { format!("ctrl-{key}") };
     cx.update_window(window.into(), |_, window, cx| {

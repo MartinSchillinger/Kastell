@@ -25,6 +25,7 @@ use kastell_core::model::{
 use crate::a11y::Pressable;
 use crate::calendar_view::{owned_key, split_key};
 use crate::i18n::{self, t, t_args};
+use crate::list_selection::{ListSelection, ROW_GAP, ROW_PADDING, Row, RowClick, check_area};
 use crate::main_window::avatar;
 use crate::state::{AppState, CoreTask};
 use crate::theme;
@@ -107,9 +108,7 @@ pub struct ContactsView {
     /// The key of the selected contact.
     selected: Option<String>,
     /// The keys of the contacts chosen for an action on all of them.
-    checked: Vec<String>,
-    /// Where a range chosen with Shift starts.
-    anchor: Option<String>,
+    checked: ListSelection,
     editor: Option<Editor>,
     loading: bool,
     busy: bool,
@@ -155,8 +154,7 @@ impl ContactsView {
             accounts: Vec::new(),
             loading: contacts.is_empty(),
             selected: contacts.first().map(contact_key),
-            checked: Vec::new(),
-            anchor: None,
+            checked: ListSelection::default(),
             contacts,
             books,
             sharing: None,
@@ -480,60 +478,29 @@ impl ContactsView {
 
     /// The keys of the contacts chosen for an action on all of them.
     pub fn checked(&self) -> &[String] {
-        &self.checked
+        self.checked.ids()
     }
 
-    /// A click on a row: Shift chooses a range, Cmd/Ctrl adds or takes
-    /// out one contact, a plain click opens the contact.
-    pub fn click_row(&mut self, id: String, modifiers: gpui_kit::Modifiers, cx: &mut Context<Self>) {
-        if modifiers.shift {
-            self.select_range(id, cx);
-        } else if modifiers.secondary(cx) {
-            self.toggle_checked(id, cx);
-        } else {
-            self.checked.clear();
-            self.anchor = Some(id.clone());
+    /// The rows of the list, as the search field lets them through.
+    fn listed_rows(&self, cx: &App) -> Vec<Row> {
+        self.visible(cx).into_iter().map(|contact| Row::of(contact_key(contact))).collect()
+    }
+
+    /// A click on a row: opens the contact, or chooses it, as
+    /// [`ListSelection::click`] says.
+    pub fn click_row(&mut self, id: String, click: RowClick, cx: &mut Context<Self>) {
+        let rows = self.listed_rows(cx);
+        if self.checked.click(&Row::of(id.clone()), click, &rows, self.selected.as_deref()) {
             self.select(&id, cx);
-        }
-    }
-
-    /// Adds a contact to the selection or takes it out. The open contact
-    /// joins the selection when it starts.
-    pub fn toggle_checked(&mut self, id: String, cx: &mut Context<Self>) {
-        if self.checked.is_empty()
-            && let Some(open) = self.selected.clone().or_else(|| self.anchor.clone())
-            && open != id
-            && self.visible(cx).iter().any(|c| contact_key(c) == open)
-        {
-            self.checked.push(open);
-        }
-        if let Some(position) = self.checked.iter().position(|key| *key == id) {
-            self.checked.remove(position);
         } else {
-            self.checked.push(id.clone());
+            self.confirm_delete = false;
+            cx.notify();
         }
-        self.anchor = Some(id);
-        self.confirm_delete = false;
-        cx.notify();
-    }
-
-    /// Chooses every listed contact from the last chosen one to this one.
-    pub fn select_range(&mut self, id: String, cx: &mut Context<Self>) {
-        let keys: Vec<String> = self.visible(cx).into_iter().map(contact_key).collect();
-        let start = self.anchor.clone().or_else(|| self.selected.clone());
-        let position = |key: &str| keys.iter().position(|k| k == key);
-        let (Some(from), Some(to)) = (start.as_deref().and_then(position), position(&id)) else {
-            return self.toggle_checked(id, cx);
-        };
-        let (low, high) = if from <= to { (from, to) } else { (to, from) };
-        self.checked = keys[low..=high].to_vec();
-        self.confirm_delete = false;
-        cx.notify();
     }
 
     /// Chooses every contact the search lists.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.checked = self.visible(cx).into_iter().map(contact_key).collect();
+        self.checked.select_all(&self.listed_rows(cx));
         self.confirm_delete = false;
         cx.notify();
     }
@@ -591,7 +558,7 @@ impl ContactsView {
                     match result {
                         Ok(()) => {
                             this.contacts.retain(|c| contact_key(c) != key);
-                            this.checked.retain(|k| *k != key);
+                            this.checked.retain(|k| k != key);
                             if this.selected.as_deref() == Some(key.as_str()) {
                                 this.selected = None;
                             }
@@ -925,8 +892,8 @@ impl ContactsView {
                     .aria_selected(selected)
                     .flex()
                     .items_center()
-                    .gap_3()
-                    .px_4()
+                    .gap(ROW_GAP)
+                    .px(ROW_PADDING)
                     .py_2p5()
                     .relative()
                     .border_b_1()
@@ -945,13 +912,23 @@ impl ContactsView {
                     })
                     .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
                     .child({
+                        // A click beside the checkbox counts as one on it.
+                        let row = id.clone();
+                        check_area(&format!("contact-{id}"), ROW_PADDING + px(16.) + ROW_GAP).on_click(cx.listener(
+                            move |this, event: &gpui_kit::ClickEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.click_row(row.clone(), RowClick::checkbox(event.modifiers(), cx), cx);
+                            },
+                        ))
+                    })
+                    .child({
                         let id = id.clone();
                         Checkbox::new(SharedString::from(format!("contact-check-{id}")))
                             .accessibility_label(t_args(cx, "contacts-choose", &[("name", &name)]))
                             .checked(is_checked)
-                            .on_click(cx.listener(move |this, _, _, cx| {
+                            .on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.toggle_checked(id.clone(), cx);
+                                this.click_row(id.clone(), RowClick::checkbox(window.modifiers(), cx), cx);
                             }))
                     })
                     .child(avatar(&name, &contact.id, theme::AVATAR_SIZE, cx))
@@ -964,7 +941,7 @@ impl ContactsView {
                             .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(detail)),
                     )
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
-                        this.click_row(id.clone(), event.modifiers(), cx)
+                        this.click_row(id.clone(), RowClick::row(event.modifiers(), cx), cx)
                     })),
             );
         }

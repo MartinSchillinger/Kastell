@@ -194,6 +194,29 @@ fn chooses_several_contacts_and_acts_on_all(cx: &mut TestAppContext) {
         window.click(gpui_kit::SharedString::from(format!("contact-check-{}", ids[1])), cx);
         window.render_frame(cx);
         assert_eq!(window.find("contacts-selection").label(), Some("2 Kontakte ausgewählt"));
+
+        // While contacts are chosen, a click on a row adds the contact or
+        // takes it out, on its text and beside its checkbox.
+        let row = |id: &str| gpui_kit::SharedString::from(format!("contact-{id}"));
+        let edge = gpui_kit::point(gpui_kit::px(4.), gpui_kit::px(4.));
+        window.click(row(&ids[2]), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("contacts-selection").label(), Some("3 Kontakte ausgewählt"));
+        window.click_at(row(&ids[2]), edge, cx);
+        window.click_at(row(&ids[1]), edge, cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("contacts-selection").label(), Some("1 Kontakt ausgewählt"));
+
+        // Shift on a checkbox chooses everything in between.
+        let check = |id: &str| gpui_kit::SharedString::from(format!("contact-check-{id}"));
+        window.press("escape", cx);
+        window.render_frame(cx);
+        window.click(check(&ids[0]), cx);
+        window.click_with_modifiers(check(&ids[2]), gpui_kit::Modifiers::shift(), cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("contacts-selection").label(), Some("3 Kontakte ausgewählt"));
+        window.click(row(&ids[1]), cx);
+        window.render_frame(cx);
         window.click("contacts-selection-all", cx);
         window.render_frame(cx);
         assert_eq!(window.find("contacts-selection").label(), Some("3 Kontakte ausgewählt"));
@@ -247,7 +270,7 @@ fn chooses_several_contacts_and_acts_on_all(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let view = contacts(&main, cx);
         let last = view.read(cx).visible(cx).last().map(|c| c.id.clone()).unwrap();
-        let shift = gpui_kit::Modifiers { shift: true, ..Default::default() };
+        let shift = kastell_desktop::list_selection::RowClick { shift: true, ..Default::default() };
         view.update(cx, |view, cx| view.click_row(last, shift, cx));
         assert_eq!(view.read(cx).checked().len(), 3);
     });

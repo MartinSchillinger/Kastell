@@ -27,6 +27,7 @@ pub mod incoming;
 pub mod instance;
 pub mod language_settings;
 pub mod layout;
+pub mod list_selection;
 pub mod list_settings;
 pub mod loading;
 pub mod logging;
