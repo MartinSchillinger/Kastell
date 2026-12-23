@@ -9,8 +9,8 @@ use url::Url;
 use crate::account::{Account, AccountId, AuthMethod, DavServers, EmailAddress, ImapServers, Server};
 use crate::backend::graph::GraphBackend;
 use crate::backend::imap::{ImapAuth, ImapBackend, ImapConfig};
-use crate::backend::{Capabilities, MailBackend, Uploads};
-use crate::compose::{Attachment, Draft};
+use crate::backend::{Capabilities, MailBackend};
+use crate::compose::{Attachment, Draft, OpenFiles};
 use crate::crypto::keys::{Keyring, Source as KeySource, UnlockedKey};
 use crate::crypto::openpgp::Certificate;
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Envelope, Opened, Protection};
@@ -110,8 +110,8 @@ pub struct Kastell {
     /// Tells [`Kastell::watch`] that an account's connection settings
     /// changed, so it starts over with them.
     restarts: tokio::sync::broadcast::Sender<AccountId>,
-    /// Attachments of drafts, for servers that cannot keep them.
-    uploads: Uploads,
+    /// The attachments of drafts that are in memory.
+    files: OpenFiles,
     /// The drafts being written, by the key their compose pane chose.
     drafts: Mutex<std::collections::HashMap<String, Arc<drafts::OpenDraft>>>,
     /// How many drafts are being saved and messages handed over right now,
@@ -230,7 +230,7 @@ impl Kastell {
             syncing: Mutex::new(Default::default()),
             accept_invalid_certs: false,
             restarts: tokio::sync::broadcast::channel(16).0,
-            uploads: Uploads::default(),
+            files: OpenFiles::default(),
             drafts: Mutex::new(Default::default()),
             saving_drafts: Counter::default(),
             sending: Counter::default(),
@@ -453,7 +453,7 @@ impl Kastell {
                 if let Some(backend) = self.imap.lock().expect("imap mutex").get(&account.id) {
                     return Ok(backend.clone());
                 }
-                let backend = Arc::new(ImapBackend::new(self.imap_config(account).await?, self.uploads.clone()));
+                let backend = Arc::new(ImapBackend::new(self.imap_config(account).await?));
                 self.imap.lock().expect("imap mutex").insert(account.id, backend.clone());
                 Ok(backend)
             }
@@ -522,7 +522,7 @@ impl Kastell {
         let saved = async {
             let config = self.imap_config(&account).await?;
             ImapBackend::check(&config).await?;
-            let mailboxes = ImapBackend::new(config, Uploads::default()).mailboxes().await?;
+            let mailboxes = ImapBackend::new(config).mailboxes().await?;
             let store = self.store();
             store.save_account(&account)?;
             store.replace_mailboxes(account.id, &mailboxes)

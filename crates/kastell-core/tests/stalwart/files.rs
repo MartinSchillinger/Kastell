@@ -136,12 +136,8 @@ async fn moves_attachments_between_mail_and_files() {
     assert_eq!(part.name.as_deref(), Some("bericht.txt"));
 
     // And back into the storage, as a new file.
-    let attachment = Attachment {
-        blob_id: part.blob_id.clone().unwrap(),
-        name: part.name.clone().unwrap(),
-        media_type: part.media_type.clone(),
-        size: part.size,
-    };
+    let (blob_id, name) = (part.blob_id.clone().unwrap(), part.name.clone().unwrap());
+    let attachment = Attachment::new(blob_id, name, &part.media_type, part.size);
     let saved = kastell.save_attachment_to_files(&account, &attachment, Some(&folder.id)).await.unwrap();
     assert_ne!(saved.id, file.id);
     assert_ne!(saved.name, "bericht.txt", "the name was taken, so it got another");

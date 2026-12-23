@@ -388,12 +388,8 @@ impl MailView {
         if opened.is_none() && part.blob_id.is_none() {
             return;
         }
-        let attachment = kastell_core::compose::Attachment {
-            blob_id: part.blob_id.clone().unwrap_or_default(),
-            name,
-            media_type: part.media_type.clone(),
-            size: part.size,
-        };
+        let blob_id = part.blob_id.clone().unwrap_or_default();
+        let attachment = kastell_core::compose::Attachment::new(blob_id, name, &part.media_type, part.size);
         let task = state.run(async move {
             match opened {
                 Some(bytes) => {
@@ -437,7 +433,7 @@ impl MailView {
                     .small()
                     .icon(Icon::new(IconName::SquarePen))
                     .label(t(cx, "reader-edit-draft"))
-                    .on_click(compose(ComposeMode::SavedDraft(boxed))),
+                    .on_click(compose(ComposeMode::SavedDraft(boxed, Vec::new()))),
             );
             return row.into_any_element();
         }
@@ -463,7 +459,7 @@ impl MailView {
                 .small()
                 .icon(Icon::new(IconName::Forward))
                 .label(t(cx, "reader-forward"))
-                .on_click(compose(ComposeMode::Forward(boxed))),
+                .on_click(compose(ComposeMode::Forward(boxed, Vec::new()))),
         )
         .into_any_element()
     }

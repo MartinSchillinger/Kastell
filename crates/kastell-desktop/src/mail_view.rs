@@ -17,6 +17,7 @@ use jiff::{Timestamp, tz::TimeZone};
 use std::collections::{HashMap, HashSet};
 
 use kastell_core::account::{Account, AccountId};
+use kastell_core::compose::Attachment;
 use kastell_core::crypto::pgp_mime::Opened;
 use kastell_core::html::{InlineImages, RemoteImages};
 use kastell_core::list_view::{ListOptions, QuickFilter};
@@ -758,14 +759,15 @@ impl MailView {
 
     /// Asks for the compose pane, with a message as the reader shows it.
     fn compose(&mut self, mut mode: ComposeMode, cx: &mut Context<Self>) {
-        let is_draft = matches!(mode, ComposeMode::SavedDraft(_));
-        if let ComposeMode::SavedDraft(email) | ComposeMode::Forward(email) = &mut mode {
+        let is_draft = matches!(mode, ComposeMode::SavedDraft(..));
+        if let ComposeMode::SavedDraft(email, files) | ComposeMode::Forward(email, files) = &mut mode {
             match self.thread.as_ref().and_then(|thread| thread.protected.get(&email.id)) {
                 // The files of an opened message are on no server.
                 Some(Protected::Opened(opened)) => {
-                    let core = cx.global::<AppState>().core.clone();
                     for (part, file) in email.attachments.iter_mut().zip(&opened.attachments) {
-                        part.blob_id = Some(core.keep_file(file.data.clone(), &file.media_type).blob_id);
+                        let file = Attachment::from_data(file.data.clone(), &file.name, &file.media_type);
+                        part.blob_id = Some(file.blob_id.clone());
+                        files.push(file);
                     }
                 }
                 // Saving it again would replace it with an empty message.
@@ -788,7 +790,7 @@ impl MailView {
 
     pub fn forward(&mut self, cx: &mut Context<Self>) {
         if let Some(email) = self.latest_message() {
-            self.compose(ComposeMode::Forward(Box::new(email)), cx);
+            self.compose(ComposeMode::Forward(Box::new(email), Vec::new()), cx);
         }
     }
 
@@ -1107,7 +1109,7 @@ impl MailView {
         let mode = match kind {
             ReplyKind::Reply => ComposeMode::Reply { original, all: false },
             ReplyKind::ReplyAll => ComposeMode::Reply { original, all: true },
-            ReplyKind::Forward => ComposeMode::Forward(original),
+            ReplyKind::Forward => ComposeMode::Forward(original, Vec::new()),
         };
         self.compose(mode, cx);
         true

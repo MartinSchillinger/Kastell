@@ -21,7 +21,9 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 use kastell_core::account::Account;
-use kastell_core::compose::{Draft, QuoteTexts, last_address_start, parse_addresses, parse_valid_addresses};
+use kastell_core::compose::{
+    Attachment, Draft, QuoteTexts, last_address_start, parse_addresses, parse_valid_addresses,
+};
 use kastell_core::mailto::MailtoLink;
 use kastell_core::model::{Address, Email, FileNode, Identity, SentMessage, format_addresses};
 use kastell_core::service::KeptDraft;
@@ -54,9 +56,11 @@ pub enum ComposeMode {
         original: Box<Email>,
         all: bool,
     },
-    Forward(Box<Email>),
-    /// Continue a draft saved on the server.
-    SavedDraft(Box<Email>),
+    /// The files are those of an opened (encrypted) message, which are on no
+    /// server.
+    Forward(Box<Email>, Vec<Attachment>),
+    /// Continue a draft saved on the server, with files like a forward.
+    SavedDraft(Box<Email>, Vec<Attachment>),
     /// Back from "Undo send": the message as it was sent.
     Restore(Box<Draft>),
     /// A draft that only this device has in its latest version.
@@ -286,12 +290,12 @@ impl ComposeView {
         self.has_smime = matches!(core.smime_identity(self.account.id), Ok(Some(_)));
         let answers_smime = matches!(
             &self.mode,
-            Some(ComposeMode::Reply { original, .. } | ComposeMode::Forward(original))
+            Some(ComposeMode::Reply { original, .. } | ComposeMode::Forward(original, _))
                 if original.has_keyword(crate::reader::SMIME)
         );
         let answers_encrypted = matches!(
             &self.mode,
-            Some(ComposeMode::Reply { original, .. } | ComposeMode::Forward(original))
+            Some(ComposeMode::Reply { original, .. } | ComposeMode::Forward(original, _))
                 if original.has_keyword(crate::reader::DECRYPTED)
         );
         let mut draft = match self.mode.take().unwrap_or(ComposeMode::New) {
@@ -307,9 +311,15 @@ impl ComposeView {
                 let date = format::long_date(&original.received_at, language, &TimeZone::system());
                 Draft::reply(&original, &identity, all, &texts, &date)
             }
-            ComposeMode::Forward(original) => Draft::forward(&original, &identity, &texts),
-            ComposeMode::SavedDraft(email) => {
-                Draft::from_saved(&email, &self.identities).unwrap_or_else(|| Draft::new(&identity))
+            ComposeMode::Forward(original, files) => {
+                let mut draft = Draft::forward(&original, &identity, &texts);
+                draft.take_files(files);
+                draft
+            }
+            ComposeMode::SavedDraft(email, files) => {
+                let mut draft = Draft::from_saved(&email, &self.identities).unwrap_or_else(|| Draft::new(&identity));
+                draft.take_files(files);
+                draft
             }
             ComposeMode::Restore(draft) => *draft,
             ComposeMode::Kept(kept) => {
@@ -326,6 +336,7 @@ impl ComposeView {
                 }
             }
         };
+        core.share_files(&self.account, &mut draft);
         let restored = draft.saved_as.is_some() || draft.sign || draft.encrypt;
         if !restored {
             // S/MIME when that is all the account has, or the original used it.
@@ -847,7 +858,7 @@ impl ComposeView {
                     match result {
                         Ok(attachment) => {
                             this.draft.attachments.push(attachment);
-                            this.changed(cx);
+                            this.attached(cx);
                         }
                         Err(error) => toast::failed("error-generic", &error, cx),
                     }
@@ -888,8 +899,14 @@ impl ComposeView {
                 Err(error) => toast::failed("files-error", &error, cx),
             }
         }
-        self.changed(cx);
+        self.attached(cx);
         cx.notify();
+    }
+
+    /// Attachments were added.
+    fn attached(&mut self, cx: &mut Context<Self>) {
+        cx.global::<AppState>().core.share_files(&self.account, &mut self.draft);
+        self.changed(cx);
     }
 
     pub fn remove_attachment(&mut self, index: usize, cx: &mut Context<Self>) {

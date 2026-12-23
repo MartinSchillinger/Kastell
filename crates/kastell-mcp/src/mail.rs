@@ -362,12 +362,7 @@ impl KastellMcp {
                 .await
                 .map_err(error)?,
             (None, Some(blob_id)) => {
-                let attachment = Attachment {
-                    blob_id,
-                    name: info.name.clone(),
-                    media_type: info.media_type.clone(),
-                    size: info.size,
-                };
+                let attachment = Attachment::new(blob_id, &info.name, &info.media_type, info.size);
                 self.core.save_attachment_to_files(&account, &attachment, folder.as_deref()).await.map_err(error)?
             }
             (None, None) => return Err("The attachment has no content.".into()),

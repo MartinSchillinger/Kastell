@@ -327,7 +327,7 @@ impl Kastell {
         let draft = self.with_files_on_server(account, draft).await?;
         let saved = self.mail(account).await?.save_draft(&draft, &drafts).await;
         if saved.is_err() {
-            self.uploads.forget_server_copies(account.id);
+            forget_server_copies(&draft);
         }
         saved
     }
@@ -342,12 +342,12 @@ impl Kastell {
         for attachment in &mut draft.attachments {
             // Also files the server had once: it may have deleted them since
             // the draft was saved encrypted.
-            let Some(data) = self.uploads.content(account.id, &attachment.blob_id) else { continue };
-            let on_server = match self.uploads.server_copy(account.id, &attachment.blob_id) {
+            let Some(data) = attachment.file.content() else { continue };
+            let on_server = match attachment.file.server_copy() {
                 Some(blob) => blob,
                 None => {
                     let blob = self.mail(account).await?.upload(data.to_vec(), &attachment.media_type).await?.blob_id;
-                    self.uploads.set_server_copy(account.id, &attachment.blob_id, blob.clone());
+                    attachment.file.set_server_copy(Some(blob.clone()));
                     blob
                 }
             };
@@ -363,28 +363,33 @@ impl Kastell {
     }
 
     /// Takes a file as an attachment without giving it to a server: for
-    /// messages that are to be encrypted. It goes there with the message.
+    /// messages that are to be encrypted, and for servers without a place
+    /// for it. It goes there with the message.
     pub async fn attach_file_here(&self, path: &std::path::Path) -> Result<Attachment> {
-        let data = tokio::fs::read(path).await?;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
-        let media_type = media_type_for(&name);
-        let blob = self.keep_file(data, media_type);
-        Ok(Attachment { blob_id: blob.blob_id, name, media_type: media_type.to_owned(), size: blob.size })
+        let (data, name, media_type) = read_file(path).await?;
+        Ok(Attachment::from_data(data, name, media_type))
     }
 
-    /// Keeps a file for this session, such as an attachment of a decrypted
-    /// message, and gives it an id that drafts can name.
-    pub fn keep_file(&self, data: Vec<u8>, media_type: &str) -> crate::model::UploadedBlob {
-        self.uploads.add(data, media_type)
-    }
-
-    /// Uploads a file from disk as an attachment.
+    /// Uploads a file from disk as an attachment, if the server can keep it.
     pub async fn attach_file(&self, account: &Account, path: &std::path::Path) -> Result<Attachment> {
-        let data = tokio::fs::read(path).await?;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
-        let media_type = media_type_for(&name);
+        if !account.is_jmap() {
+            return self.attach_file_here(path).await;
+        }
+        let (data, name, media_type) = read_file(path).await?;
         let blob = self.mail(account).await?.upload(data, media_type).await?;
-        Ok(Attachment { blob_id: blob.blob_id, name, media_type: media_type.to_owned(), size: blob.size })
+        Ok(Attachment::new(blob.blob_id, name, media_type, blob.size))
+    }
+
+    /// Lets a draft share the files that other copies of it have in memory,
+    /// for example one that is still being saved. Call it for a draft that
+    /// is opened and after adding attachments.
+    pub fn share_files(&self, account: &Account, draft: &mut Draft) {
+        self.files.share(account.id, draft);
+    }
+
+    /// How many bytes of attachments drafts have in memory.
+    pub fn attachments_in_memory(&self) -> u64 {
+        self.files.bytes()
     }
 
     /// Sends a message, held back for `undo_secs` seconds: by the server
@@ -419,7 +424,7 @@ impl Kastell {
             None => {
                 let sent = mail.send(draft, &drafts, &sent, undo_secs).await;
                 if sent.is_err() {
-                    self.uploads.forget_server_copies(account.id);
+                    forget_server_copies(draft);
                 }
                 sent
             }
@@ -890,6 +895,22 @@ impl Kastell {
 }
 
 /// The first sender identity of an account whose server keeps none.
+/// The content, name and media type of a file to attach.
+async fn read_file(path: &std::path::Path) -> Result<(Vec<u8>, String, &'static str)> {
+    let data = tokio::fs::read(path).await?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "attachment".into());
+    let media_type = media_type_for(&name);
+    Ok((data, name, media_type))
+}
+
+/// Servers delete blobs that no message uses after a while: after a
+/// failure, the files are uploaded again.
+fn forget_server_copies(draft: &Draft) {
+    for attachment in &draft.attachments {
+        attachment.file.set_server_copy(None);
+    }
+}
+
 pub(super) fn local_default_identity(account: &Account, name: &str) -> Identity {
     Identity {
         id: LOCAL_DEFAULT_IDENTITY.into(),

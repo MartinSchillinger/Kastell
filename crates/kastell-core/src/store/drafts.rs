@@ -6,7 +6,7 @@ use super::outbox::account_id;
 use super::{DataKind, Store, unreadable};
 use crate::Result;
 use crate::account::AccountId;
-use crate::compose::Draft;
+use crate::compose::{Attachment, Draft};
 
 /// A draft as this device has it, newer than what the server has.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,35 +29,30 @@ fn local_draft((id, account, draft, revision): Columns) -> Result<LocalDraft> {
 }
 
 impl Store {
-    /// Saves a draft on this device. `files` are attachments the server
-    /// does not have; those saved before stay.
-    pub fn save_local_draft(
-        &self,
-        id: &str,
-        account: AccountId,
-        draft: &Draft,
-        files: &[(String, std::sync::Arc<[u8]>)],
-    ) -> Result<()> {
+    /// Saves a draft on this device, with the attachments in `files` that
+    /// are in memory; those saved before stay.
+    pub fn save_local_draft(&self, id: &str, account: AccountId, draft: &Draft, files: &[&Attachment]) -> Result<()> {
         let tx = self.write()?;
         tx.execute(
             "INSERT INTO local_drafts (id, account_id, draft, updated_at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT (id) DO UPDATE SET draft = ?3, updated_at = ?4, revision = revision + 1",
             params![id, account.to_string(), serde_json::to_string(draft)?, jiff::Timestamp::now().as_millisecond()],
         )?;
-        for (blob_id, data) in files {
+        for file in files {
+            let Some(data) = file.file.content() else { continue };
             tx.execute(
                 "INSERT OR IGNORE INTO local_draft_files (draft_id, blob_id, data) VALUES (?1, ?2, ?3)",
-                params![id, blob_id, &data[..]],
+                params![id, file.blob_id, data],
             )?;
         }
         tx.commit()?;
         Ok(())
     }
 
-    /// The attachments saved with a draft, by blob id.
-    pub fn local_draft_files(&self, id: &str) -> Result<Vec<(String, Vec<u8>)>> {
-        let mut statement = self.conn.prepare("SELECT blob_id, data FROM local_draft_files WHERE draft_id = ?1")?;
-        Ok(statement.query_map([id], |row| Ok((row.get(0)?, row.get(1)?)))?.collect::<rusqlite::Result<_>>()?)
+    /// The content of an attachment saved with a draft.
+    pub fn local_draft_file(&self, id: &str, blob_id: &str) -> Result<Option<Vec<u8>>> {
+        let sql = "SELECT data FROM local_draft_files WHERE draft_id = ?1 AND blob_id = ?2";
+        Ok(self.conn.query_row(sql, [id, blob_id], |row| row.get(0)).optional()?)
     }
 
     /// The ids of the attachments saved with a draft.

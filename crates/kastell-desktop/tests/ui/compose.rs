@@ -317,6 +317,38 @@ fn a_kept_draft_opens_while_it_is_being_saved(cx: &mut TestAppContext) {
     });
 }
 
+/// An attachment stays in memory only while a pane needs it. Without a
+/// connection it waits in the database and comes back with its draft.
+#[gpui_kit::test]
+fn attachments_leave_memory_with_the_pane(cx: &mut TestAppContext) {
+    let (state, window, main) = write_offline(cx, "Angebot");
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("angebot.pdf");
+    std::fs::write(&path, [7; 1000]).unwrap();
+    let in_memory = || state.core.attachments_in_memory();
+    let compose = |cx: &mut TestAppContext| cx.update(|cx| main.read(cx).compose_view().unwrap().clone());
+    compose(cx).update(cx, |view, cx| view.attach(vec![path], cx));
+    wait_until(cx, |cx| compose(cx).read_with(cx, |view, _| view.draft().attachments.len() == 1));
+    assert_eq!(in_memory(), 1000);
+
+    cx.update(|cx| main.update(cx, |main, cx| main.leave_compose(cx)));
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).kept_drafts().len() == 1));
+    wait_until(cx, |_| in_memory() == 0);
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-kept-draft", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| is_editing(&main, cx));
+    compose(cx).read_with(cx, |view, _| {
+        assert_eq!(view.draft().attachments[0].file.content(), Some(&[7; 1000][..]));
+    });
+    // Messages in the corner may cover the button.
+    compose(cx).update(cx, |view, cx| view.discard(cx));
+    wait_until(cx, |_| in_memory() == 0);
+}
+
 /// Looking at an empty message and leaving it makes no draft.
 #[gpui_kit::test]
 fn an_untouched_message_is_not_kept(cx: &mut TestAppContext) {
