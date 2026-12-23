@@ -278,7 +278,7 @@ async fn reads_files_and_attaches_them_to_drafts() {
 async fn encrypted_drafts_are_left_to_the_user() {
     let Some((core, account)) = signed_in().await else { return };
     core.set_mcp_access(account.id, Access::Draft).unwrap();
-    core.create_openpgp_key(&account).unwrap();
+    core.create_openpgp_key(&account).await.unwrap();
     let identity = core.identities(&account).await.unwrap().remove(0);
     let draft = kastell_core::compose::Draft {
         to: vec![identity.address()],

@@ -70,7 +70,7 @@ impl Kastell {
             JmapClient::connect(self.http.clone(), jmap_session(&account)?, credentials).await?;
             self.secrets.set(account.id, SecretKind::Password, &created.secret)?;
             account.app_password_id = Some(created.password.id);
-            self.store().save_account(&account)?;
+            account = self.store().save_account_keeping_name(&account)?;
             self.forget_connections(account.id);
         }
         let url = secret.url(account.email.domain(), &account.email.to_string());

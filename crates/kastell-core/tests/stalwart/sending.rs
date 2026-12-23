@@ -208,7 +208,7 @@ async fn sends_and_reads_smime_mail() {
 async fn sends_and_reads_signed_and_encrypted_mail() {
     let Some(server) = server() else { return };
     let (kastell, account) = signed_in(&server).await;
-    let own = kastell.create_openpgp_key(&account).unwrap();
+    let own = kastell.create_openpgp_key(&account).await.unwrap();
     assert_eq!(kastell.openpgp_key(account.id).unwrap().unwrap().fingerprint(), own.fingerprint());
 
     // Signed only: the subject stays readable, the signature checks out.
@@ -497,7 +497,7 @@ async fn stores_mail_encrypted_and_shows_the_quota() {
 
     let key = match kastell.openpgp_key(account.id).unwrap() {
         Some(key) => key,
-        None => kastell.create_openpgp_key(&account).unwrap(),
+        None => kastell.create_openpgp_key(&account).await.unwrap(),
     };
     kastell.enable_storage_encryption(&account, StorageKey::OpenPgp).await.unwrap();
     // Enabling twice reuses the key the server already has.
@@ -568,7 +568,7 @@ async fn check_encrypted_drafts(kastell: &Kastell, account: &Account, server: &S
         let password = std::fs::read_to_string(testdata.join("martin.pw")).unwrap();
         kastell.import_smime_identity(account.id, &p12, password.trim()).unwrap();
     } else {
-        kastell.create_openpgp_key(account).unwrap();
+        kastell.create_openpgp_key(account).await.unwrap();
     }
     let subject = format!("Entwurf {}", tag());
     let dir = tempfile::tempdir().unwrap();

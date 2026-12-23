@@ -6,7 +6,7 @@
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
@@ -115,6 +115,8 @@ struct IdentityRow {
 
 pub struct AccountSettingsView {
     account: Account,
+    /// The account's name as typed.
+    name: Entity<InputState>,
     rows: Vec<IdentityRow>,
     loading: bool,
     error: Option<SharedString>,
@@ -136,6 +138,7 @@ pub struct AccountSettingsView {
     /// The sign-in to Google for calendars and contacts, while it runs or
     /// after it failed.
     google: GoogleSignIn,
+    _rename_on_enter: gpui_kit::Subscription,
 }
 
 /// Where the sign-in to Google for calendars and contacts stands.
@@ -154,9 +157,18 @@ impl AccountSettingsView {
     pub fn new(account: Account, page: AccountPage, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let placeholder = SharedString::from(account.email.to_string());
         let new_email = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
+        let default_name = SharedString::from(account.default_name());
+        let current_name = account.display_name.clone();
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(default_name).default_value(current_name));
+        let rename_on_enter = cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } = event {
+                this.rename(window, cx);
+            }
+        });
         let mcp_access = cx.global::<AppState>().core.mcp_access(account.id).unwrap_or_default();
         let mut this = Self {
             account,
+            name,
             rows: Vec::new(),
             loading: true,
             error: None,
@@ -173,6 +185,7 @@ impl AccountSettingsView {
             quotas: None,
             storage_encryption: None,
             google: GoogleSignIn::Idle,
+            _rename_on_enter: rename_on_enter,
         };
         this.load(window, cx);
         this.load_quotas(window, cx);
@@ -186,6 +199,23 @@ impl AccountSettingsView {
 
     pub fn page(&self) -> AccountPage {
         self.page
+    }
+
+    /// Saves the account's name as typed. If that fails, the user hears
+    /// about it and the text stays.
+    pub fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let typed = self.name.read(cx).value();
+        match cx.global::<AppState>().core.rename_account(self.account.id, &typed) {
+            Ok(account) => {
+                let name = account.display_name.clone();
+                self.name.update(cx, |input, cx| input.set_value(name, window, cx));
+                self.account = account.clone();
+                cx.emit(SettingsEvent::AccountChanged(Box::new(account)));
+                toast::success(t(cx, "toast-saved"), cx);
+            }
+            Err(error) => toast::failed("error-generic", &error, cx),
+        }
+        cx.notify();
     }
 
     pub fn set_page(&mut self, page: AccountPage, window: &mut Window, cx: &mut Context<Self>) {
@@ -1032,11 +1062,47 @@ impl AccountSettingsView {
             AuthMethod::Password { .. } => t(cx, "settings-auth-password"),
             _ => t(cx, "settings-auth-oauth"),
         };
+        let name_label = t(cx, "summary-name-label");
+        let name = div()
+            .flex()
+            .gap_4()
+            .pb_2()
+            .text_sm()
+            .child(div().w(px(140.)).flex_none().pt_2().text_color(theme.muted_foreground).child(name_label.clone()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(Input::new(&self.name).id("account-name").aria_label(name_label)),
+                            )
+                            .child(
+                                Button::new("account-name-save")
+                                    .label(t(cx, "settings-save"))
+                                    .on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(t_args(
+                        cx,
+                        "settings-account-name-hint",
+                        &[("name", &self.account.default_name())],
+                    ))),
+            );
         let details = div()
             .flex()
             .flex_col()
             .gap_2()
-            .child(row(t(cx, "settings-name"), self.account.display_name.clone()))
+            .child(name)
             .child(row(t(cx, "settings-address"), self.account.email.to_string()))
             .child(row(t(cx, "settings-server"), self.account.server.host().to_owned()))
             .child(row(t(cx, "settings-sign-in"), sign_in.to_string()));
@@ -1163,7 +1229,14 @@ impl Render for AccountSettingsView {
             AccountPage::Account => (t(cx, "settings-account"), self.render_account_details(cx)),
         };
         let cards = error.into_iter().chain(Some(card)).collect();
-        settings_page("account-settings", label, title, Some(self.account.email.to_string().into()), cards, cx)
+        // Named accounts show their name first, as in the menu.
+        let email = self.account.email.to_string();
+        let subtitle = if self.account.display_name == email {
+            email
+        } else {
+            format!("{} · {email}", self.account.display_name)
+        };
+        settings_page("account-settings", label, title, Some(subtitle.into()), cards, cx)
     }
 }
 

@@ -540,6 +540,12 @@ impl Kastell {
         let _ = self.restarts.send(id);
     }
 
+    /// Renames an account; a blank name brings back the default. Changes
+    /// nothing else, whatever the caller last knew about the account.
+    pub fn rename_account(&self, id: AccountId, name: &str) -> Result<Account> {
+        Ok(self.store().rename_account(id, name)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?)
+    }
+
     /// Saves settings that need no check with the server: the account's
     /// name and how it is kept up to date.
     pub fn save_account_settings(&self, account: &Account) -> Result<()> {
@@ -608,7 +614,7 @@ impl Kastell {
             // protocol: start over with an empty cache.
             self.store().clear_server_cache(account.id)?;
         }
-        self.store().save_account(&updated)?;
+        let updated = self.store().save_account_keeping_name(&updated)?;
         self.forget_connections(account.id);
         let _ = self.restarts.send(account.id);
         Ok(updated)
@@ -888,6 +894,22 @@ mod tests {
         account
     }
 
+    /// What the user calls an account ("Arbeit") is nobody else's business;
+    /// a key shows the sender name.
+    #[tokio::test]
+    async fn a_new_key_carries_the_sender_name_not_the_account_name() {
+        let (kastell, secrets) = service();
+        let account = imap_account(&kastell, &secrets);
+        let account = kastell.rename_account(account.id, "Arbeit").unwrap();
+        let mut identity = kastell.identities(&account).await.unwrap().remove(0);
+        assert_eq!(identity.name, "", "the account's name does not reach recipients");
+        identity.name = "Martin Schmidt".into();
+        kastell.save_identity(&account, &identity).await.unwrap();
+
+        let key = kastell.create_openpgp_key(&account).await.unwrap();
+        assert_eq!(key.user_ids(), [format!("Martin Schmidt <{}>", account.email)]);
+    }
+
     #[tokio::test]
     async fn connection_changes_keep_the_old_settings_when_the_check_fails() {
         let (kastell, secrets) = service();
@@ -908,7 +930,10 @@ mod tests {
         assert_eq!(secrets.get(account.id, SecretKind::SmtpPassword).unwrap(), None);
 
         // Saved without the check, as for a server that is down right now.
+        // The page still has the account from before the user renamed it.
+        kastell.rename_account(account.id, "Arbeit").unwrap();
         let saved = kastell.update_connection(&account, change, false).await.unwrap();
+        assert_eq!(saved.display_name, "Arbeit");
         assert_eq!(saved.auth, AuthMethod::Password { username: "neu".into() });
         assert_eq!(saved.extra, extra);
         assert_eq!(saved.sync.poll_minutes, 5);

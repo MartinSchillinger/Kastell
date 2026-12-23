@@ -481,7 +481,7 @@ async fn manages_files() {
 async fn decrypts_encrypted_mail_and_its_attachments() {
     let Some((core, account)) = signed_in().await else { return };
     core.set_mcp_access(account.id, Access::Draft).unwrap();
-    core.create_openpgp_key(&account).unwrap();
+    core.create_openpgp_key(&account).await.unwrap();
     let session = Session::start(core.clone(), Duration::from_secs(20)).await;
     let email = account.email.to_string();
     let subject = format!("MCP geheim {}", tag());

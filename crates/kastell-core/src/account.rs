@@ -228,7 +228,9 @@ pub struct Features {
 pub struct Account {
     pub id: AccountId,
     pub email: EmailAddress,
-    /// Name shown in the sidebar. Defaults to the email address.
+    /// What the user calls the account, shown wherever Kastell lists
+    /// accounts. Only for the user: it never goes into messages or keys.
+    /// Starts as [`Account::default_name`].
     pub display_name: String,
     /// The protocol and its servers.
     pub server: Server,
@@ -527,6 +529,19 @@ impl Account {
         matches!(self.server, Server::Jmap { .. } | Server::Graph { .. })
     }
 
+    /// The name of an account the user gave none: its email address, or for
+    /// folders another user shares (they have the user's own address) whose
+    /// they are.
+    pub fn default_name(&self) -> String {
+        self.shared.as_ref().map_or_else(|| self.email.to_string(), |shared| shared.owner.clone())
+    }
+
+    /// Calls the account `name`, or by its default name if that is blank.
+    pub fn set_name(&mut self, name: &str) {
+        let name = name.trim();
+        self.display_name = if name.is_empty() { self.default_name() } else { name.to_owned() };
+    }
+
     /// Whether these are folders another user shares (see [`SharedMail`]).
     pub fn is_shared(&self) -> bool {
         self.shared.is_some()
@@ -691,6 +706,24 @@ mod tests {
         assert_eq!(microsoft.server.protocol_name(), "Microsoft Graph");
         let back: Account = serde_json::from_str(&serde_json::to_string(&microsoft).unwrap()).unwrap();
         assert_eq!(back, microsoft);
+    }
+
+    #[test]
+    fn a_blank_name_goes_back_to_the_default() {
+        let mut account = Account::jmap(
+            EmailAddress::parse("martin@example.org").unwrap(),
+            Url::parse("https://mail.example.org/.well-known/jmap").unwrap(),
+            AuthMethod::Password { username: "martin".into() },
+        );
+        assert_eq!(account.display_name, "martin@example.org");
+        account.set_name("  Arbeit ");
+        assert_eq!(account.display_name, "Arbeit");
+        account.set_name("  ");
+        assert_eq!(account.display_name, "martin@example.org");
+
+        account.shared = Some(SharedMail { parent: AccountId::new(), account_id: "b".into(), owner: "bea".into() });
+        account.set_name("");
+        assert_eq!(account.display_name, "bea", "the address would be the user's own");
     }
 
     #[test]

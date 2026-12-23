@@ -129,12 +129,38 @@ fn offline_gmail_account() -> kastell_core::account::Account {
     )
 }
 
+/// An account at an ordinary IMAP provider, offline like
+/// [`offline_gmail_account`].
+fn offline_imap_account() -> kastell_core::account::Account {
+    use kastell_core::account::{Account, AuthMethod, EmailAddress};
+    let gmail = offline_gmail_account();
+    let auth = AuthMethod::Password { username: "ada@example.org".into() };
+    Account::new(EmailAddress::parse("ada@example.org").unwrap(), gmail.server, auth)
+}
+
+/// Goes to a page of an account the way a user does: the gear, the account,
+/// which is folded away at first, and the page.
+fn show_account_page(
+    window: &mut Window,
+    account: &kastell_core::account::Account,
+    page: &str,
+    cx: &mut gpui_kit::App,
+) {
+    window.click("nav-settings", cx);
+    window.render_frame(cx);
+    let page = gpui_kit::SharedString::from(format!("settings-nav-{}-{page}", account.id));
+    if window.try_find(page.clone()).is_none() {
+        window.click(gpui_kit::SharedString::from(format!("settings-account-{}", account.id)), cx);
+        window.render_frame(cx);
+    }
+    window.click(page, cx);
+    window.render_frame(cx);
+}
+
 fn open_account_page(window: WindowHandle<Root>, account: &kastell_core::account::Account, cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
-        window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-account", account.id)), cx);
+        show_account_page(window, account, "account", cx);
         window.render_frame(cx);
     })
     .unwrap();
