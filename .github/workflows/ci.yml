@@ -41,11 +41,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # macOS is off unless the repository variable MACOS_BUILDS is "true"
-        # (see release.yml).
-        os: ${{ fromJSON(vars.MACOS_BUILDS == 'true' && '["ubuntu-24.04", "macos-latest", "windows-latest"]' || '["ubuntu-24.04", "windows-latest"]') }}
+        os: ["ubuntu-24.04", "windows-latest"]
     runs-on: ${{ matrix.os }}
-    steps:
+    steps: &test-steps
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -54,6 +52,14 @@ jobs:
         run: scripts/install-linux-deps.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test --workspace --locked
+
+  # On its own, because GitHub cancels it when no Mac is free. It is not
+  # required for a merge, and release.yml tests on a Mac by itself.
+  test-macos:
+    name: Tests (macos-latest)
+    if: github.workflow == 'CI'
+    runs-on: macos-latest
+    steps: *test-steps
 
   stalwart:
     name: Integration tests against Stalwart

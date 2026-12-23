@@ -161,12 +161,44 @@ impl Kastell {
         mail.deliver(&entry.message, &sent).await
     }
 
+    /// Notes that a message is being sent, so that it is not forgotten if
+    /// Kastell ends meanwhile: then [`Self::note_interrupted`] finds it.
+    /// Returns the id of the note, for [`Self::sending_ended`].
+    pub(super) fn note_sending(&self, account: AccountId, subject: &str) -> Result<String> {
+        let id = format!("sending:{}", uuid::Uuid::new_v4());
+        self.delivering.lock().expect("delivering").insert(id.clone());
+        let noted = self.store().note_sending(&id, account, subject, now_ms());
+        if noted.is_err() {
+            self.delivering.lock().expect("delivering").remove(&id);
+        }
+        noted.map(|()| id)
+    }
+
+    /// Sending ended. `unseen` is the error the user has to hear about
+    /// later, because nothing shows it now.
+    pub(super) fn sending_ended(&self, note: &str, unseen: Option<&Error>) {
+        let ended = match unseen {
+            None => self.store().remove_from_outbox(note),
+            Some(error) => self.store().give_up_in_outbox(note, false, &error.to_string()),
+        };
+        if let Err(error) = ended {
+            // The note stays and is reported like an interrupted message.
+            tracing::error!(%error, "could not note what became of a message");
+        }
+        self.delivering.lock().expect("delivering").remove(note);
+    }
+
     /// Notes messages whose sending was cut off when Kastell ended. They
     /// are not sent again: that could send them twice. Returns whether
     /// there are any.
     pub fn note_interrupted(&self) -> Result<bool> {
+        self.note_interrupted_before(now_ms() - ms(INTERRUPTED_AFTER))
+    }
+
+    /// [`Self::note_interrupted`] for sending that began before `before`.
+    pub(super) fn note_interrupted_before(&self, before: i64) -> Result<bool> {
         let store = self.store();
-        let interrupted = store.interrupted_in_outbox(now_ms() - ms(INTERRUPTED_AFTER))?;
+        let interrupted = store.interrupted_in_outbox(before)?;
         let delivering = self.delivering.lock().expect("delivering");
         let mut found = false;
         for id in interrupted.iter().filter(|id| !delivering.contains(*id)) {
@@ -191,9 +223,17 @@ impl Kastell {
         self.store().take_undelivered()
     }
 
+    /// Kastell is about to quit, and its windows with it: what fails from now
+    /// on is noted for the next start. Call it before [`Self::finish_outbox`]
+    /// and not in a task, which may begin too late.
+    pub fn begin_quitting(&self) {
+        self.quitting.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+
     /// Kastell is about to quit: ends the undo time of every held message
-    /// and waits until they are sent, at most `limit`. What is left is sent
-    /// when Kastell runs again.
+    /// and waits until they and those on their way are sent, at most `limit`.
+    /// What is left of the held ones is sent when Kastell runs again, and
+    /// the user hears about the others then.
     pub async fn finish_outbox(&self, limit: Duration) {
         let finished = async {
             while self.outbox_busy() {
@@ -207,14 +247,18 @@ impl Kastell {
             }
         };
         if tokio::time::timeout(limit, finished).await.is_err() {
-            tracing::warn!("quitting before every message was sent; the rest follows at the next start");
+            tracing::warn!("quitting before every message was sent");
         }
     }
 
     /// Whether messages still have to be sent before Kastell quits. Those
     /// whose server cannot be reached wait for the next start.
     pub fn outbox_busy(&self) -> bool {
-        self.store().waits_for_undo_time().unwrap_or(false) || !self.delivering.lock().expect("delivering").is_empty()
+        // In this order: a message on its way may get into the outbox, and
+        // from there to those being delivered.
+        self.sending.is_busy()
+            || self.store().waits_for_undo_time().unwrap_or(false)
+            || !self.delivering.lock().expect("delivering").is_empty()
     }
 }
 

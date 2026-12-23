@@ -54,7 +54,7 @@ if python3 "$here/update-manifest.py" "$work/dist" 0.2.0 https://example.com 2> 
   echo "a manifest without windows-aarch64 must fail" >&2; exit 1
 fi
 
-# Without macOS builds, only the platforms that were built are required.
+# The first manifest of a release has no macOS yet.
 rm "$work/dist"/update-macos-*.json
 REQUIRED_PLATFORMS=linux-x86_64,linux-aarch64,windows-x86_64 \
   python3 "$here/update-manifest.py" "$work/dist" 0.2.0 https://example.com > "$work/latest.json"
@@ -62,6 +62,25 @@ python3 -c 'import json, sys; assert len(json.load(open(sys.argv[1]))["platforms
 if REQUIRED_PLATFORMS=linux-x86_64,windows-aarch64 \
   python3 "$here/update-manifest.py" "$work/dist" 0.2.0 https://example.com 2> /dev/null; then
   echo "a required platform without a package must fail" >&2; exit 1
+fi
+
+# The macOS packages join a release that is already out.
+"$here/collect-release-files.sh" "$work/macos-x86_64" "$work/mac" macos-x86_64 x86_64-apple-darwin > /dev/null
+"$here/collect-release-files.sh" "$work/macos-aarch64" "$work/mac" macos-aarch64 aarch64-apple-darwin > /dev/null
+REQUIRED_PLATFORMS=macos-x86_64,macos-aarch64 \
+  python3 "$here/update-manifest.py" "$work/mac" 0.2.0 https://example.com "$work/latest.json" > "$work/with-mac.json"
+python3 - "$work/latest.json" "$work/with-mac.json" <<'PY'
+import json, sys
+before, after = (json.load(open(path)) for path in sys.argv[1:])
+macs = {"macos-x86_64", "macos-aarch64"}
+assert set(after["platforms"]) == set(before["platforms"]) | macs, after
+for macos in macs:
+    del after["platforms"][macos]
+assert after == before, after
+PY
+if REQUIRED_PLATFORMS=macos-x86_64 \
+  python3 "$here/update-manifest.py" "$work/mac" 0.2.1 https://example.com "$work/latest.json" 2> /dev/null; then
+  echo "packages must not join the manifest of another version" >&2; exit 1
 fi
 
 # Every action is named by its commit: a tag can be moved to other code.

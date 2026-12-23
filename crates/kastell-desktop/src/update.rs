@@ -79,7 +79,12 @@ impl InstallKind {
             // The setup puts its uninstaller next to the program.
             exe.parent().is_some_and(|dir| dir.join("uninstall.exe").is_file())
         } else if cfg!(target_os = "macos") {
-            exe.to_string_lossy().contains(".app/Contents/MacOS/")
+            // Opened from the disk image, or from the read-only copy macOS makes
+            // of a download that was never moved: nothing to replace there.
+            let exe = exe.to_string_lossy();
+            exe.contains(".app/Contents/MacOS/")
+                && !exe.starts_with("/Volumes/Kastell")
+                && !exe.contains("/AppTranslocation/")
         } else {
             in_appimage
         };
@@ -110,7 +115,12 @@ pub fn check(source: &UpdateSource) -> Result<Option<Available>, String> {
         .map_err(|e| e.to_string())?
         .build()
         .map_err(|e| e.to_string())?;
-    let found = updater.check().map_err(|e| e.to_string())?;
+    let found = match updater.check() {
+        // There is a newer release, but nothing to install on this system yet:
+        // the macOS packages join a release later than the others.
+        Err(cargo_packager_updater::Error::TargetNotFound(_)) => None,
+        found => found.map_err(|e| e.to_string())?,
+    };
     Ok(found.map(|update| Available {
         version: update.version.clone(),
         notes: update.body.clone(),
@@ -160,6 +170,13 @@ mod tests {
         } else if cfg!(target_os = "macos") {
             let bundled = std::path::Path::new("/Applications/Kastell.app/Contents/MacOS/kastell");
             assert_eq!(InstallKind::for_executable(bundled, false), InstallKind::SelfUpdate);
+            for read_only in [
+                "/Volumes/Kastell/Kastell.app/Contents/MacOS/kastell",
+                "/private/var/folders/ab/cd/X/AppTranslocation/12AB/d/Kastell.app/Contents/MacOS/kastell",
+            ] {
+                let kind = InstallKind::for_executable(std::path::Path::new(read_only), false);
+                assert_eq!(kind, InstallKind::Manual, "{read_only}");
+            }
         } else {
             assert_eq!(InstallKind::for_executable(&loose, true), InstallKind::SelfUpdate);
         }
