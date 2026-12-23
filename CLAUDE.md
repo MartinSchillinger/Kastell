@@ -48,8 +48,7 @@ one, don't copy it: fix it if it is part of your task, otherwise report it.
 - User-visible text goes into both `locales/de` and `locales/en`.
 - Every control has an accessible name and works with the keyboard. Clickable
   elements Kastell draws itself need `.pressable(cx)`.
-- Code must keep building on Windows, macOS and Linux. CI currently does not
-  build macOS.
+- Code must keep building on Windows, macOS and Linux. CI tests all three.
 
 ## Tests
 
