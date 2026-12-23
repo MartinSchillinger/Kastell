@@ -53,10 +53,15 @@ impl Kastell {
         self.keyring(|keyring| Ok(keyring.signing_key(account)?.map(|key| key.key.certificate())))
     }
 
-    /// Creates a new OpenPGP key for the account's address.
-    pub fn create_openpgp_key(&self, account: &Account) -> Result<Certificate> {
-        let name = if account.display_name == account.email.to_string() { "" } else { &account.display_name };
-        self.keyring(|keyring| keyring.create_key(account.id, name, &account.email.to_string()))
+    /// Creates a new OpenPGP key for the account's address. Others see the
+    /// name in it, so it is the sender name, not what the user calls the
+    /// account.
+    pub async fn create_openpgp_key(&self, account: &Account) -> Result<Certificate> {
+        let email = account.email.to_string();
+        let identities = self.identities(account).await?;
+        let sender = identities.iter().find(|i| i.email.eq_ignore_ascii_case(&email));
+        let name = sender.map(|i| i.name.trim()).filter(|name| *name != email).unwrap_or_default();
+        self.keyring(|keyring| keyring.create_key(account.id, name, &email))
     }
 
     /// Imports a secret key backup that `passphrase` unlocks.

@@ -531,8 +531,7 @@ impl AddAccountFlow {
     pub fn finish(&mut self, display_name: &str, poll_minutes: u16) -> Option<Account> {
         let Step::Summary { account } = &self.step else { return None };
         let mut account = account.clone();
-        let name = display_name.trim();
-        account.display_name = if name.is_empty() { account.email.to_string() } else { name.to_owned() };
+        account.set_name(display_name);
         account.sync.poll_minutes = poll_minutes;
         self.step = Step::Done { account: account.clone() };
         Some(account)

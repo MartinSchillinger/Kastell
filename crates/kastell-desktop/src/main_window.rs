@@ -7,6 +7,7 @@ use gpui_kit::component::command::{Command, CommandState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use gpui_kit::component::Disableable;
@@ -15,7 +16,7 @@ use gpui_kit::{
     IntoElement, MouseButton, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, Stateful, Styled,
     Subscription, Task, TestSupportExt, Window, div, img, prelude::*, px,
 };
-use kastell_core::account::{Account, AccountId};
+use kastell_core::account::{Account, AccountId, Server};
 use kastell_core::compose::Draft;
 use kastell_core::mailto::MailtoLink;
 use kastell_core::mcp::{Action, Request};
@@ -152,6 +153,9 @@ pub struct MainWindow {
     kept_drafts: Vec<KeptDraft>,
     settings: Option<(Entity<AccountSettingsView>, Subscription)>,
     settings_page: Option<SettingsPage>,
+    /// The accounts whose pages the settings menu shows. All are folded
+    /// away at first.
+    unfolded_accounts: BTreeSet<AccountId>,
     /// The themes page, kept while the settings are open so the editor
     /// stays where the user left it.
     themes: Option<Entity<ThemesView>>,
@@ -281,6 +285,7 @@ impl MainWindow {
             kept_drafts: Vec::new(),
             settings: None,
             settings_page: None,
+            unfolded_accounts: BTreeSet::new(),
             themes: None,
             section: Section::Mail,
             contacts: None,

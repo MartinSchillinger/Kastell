@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use futures_util::future::BoxFuture;
 use serde_json::{Map, Value};
 
+use super::mail::local_default_identity;
 use super::*;
 use crate::backend::graph::client::{GraphClient, Page, TokenSource, is_not_found};
 use crate::backend::graph::convert::id_path;
@@ -158,19 +159,19 @@ impl Kastell {
         microsoft: &MicrosoftOAuth,
         tokens: Tokens,
     ) -> Result<Account> {
-        let mut account = Account::new(email, microsoft.server(), microsoft.auth());
+        let account = Account::new(email, microsoft.server(), microsoft.auth());
         self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
         let saved = async {
             let backend = self.graph(&account).await?;
-            if let (Some(name), _) = backend.me().await?
-                && !name.trim().is_empty()
-            {
-                account.display_name = name.trim().to_owned();
-            }
+            // The owner's name is what recipients see, not what the account
+            // is called.
+            let (owner, _) = backend.me().await?;
+            let identity = local_default_identity(&account, owner.as_deref().unwrap_or_default().trim());
             // Graph has no push: Kastell asks every half minute instead.
             let mailboxes = backend.mailboxes().await?;
             let store = self.store();
             store.save_account(&account)?;
+            store.save_local_identity(account.id, &identity)?;
             store.replace_mailboxes(account.id, &mailboxes)
         }
         .await;
@@ -698,7 +699,10 @@ mod tests {
         let (kastell, secrets) = kastell();
         let email = EmailAddress::parse("ada@outlook.com").unwrap();
         let account = kastell.finish_microsoft_account(email, &microsoft, tokens(None)).await.unwrap();
-        assert_eq!(account.display_name, "Ada Lovelace");
+        assert_eq!(account.display_name, "ada@outlook.com", "named after the address, like every account");
+        let identities = kastell.identities(&account).await.unwrap();
+        assert_eq!(identities.len(), 1);
+        assert_eq!((identities[0].name.as_str(), identities[0].email.as_str()), ("Ada Lovelace", "ada@outlook.com"));
         assert_eq!(account.graph_api(), Some(&microsoft.graph));
         assert_eq!(kastell.accounts().unwrap(), vec![account.clone()]);
         assert!(secrets.get(account.id, SecretKind::OAuthTokens).unwrap().is_some());

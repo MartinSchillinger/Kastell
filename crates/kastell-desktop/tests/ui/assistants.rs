@@ -11,14 +11,12 @@ fn sets_assistant_access_per_account(cx: &mut TestAppContext) {
     let (window, main) = open_main_window_with(cx, state.clone());
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("account-settings-{}", account.id)), cx);
+        show_account_page(window, &account, "assistants", cx);
     })
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| main.read(cx).settings_view().is_some_and(|v| !v.read(cx).is_busy())));
 
     cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-assistants", account.id)), cx);
         window.render_frame(cx);
         assert_eq!(window.find("mcp-settings").label(), Some("Zugriff für Assistenten"));
         let description = window.find("mcp-access-description");

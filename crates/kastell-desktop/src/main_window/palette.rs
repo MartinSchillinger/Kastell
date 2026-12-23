@@ -124,9 +124,7 @@ impl MainWindow {
             .on_action(cx.listener(|this, _: &ShowCalendar, _, cx| this.show_calendar(cx)))
             .on_action(cx.listener(|this, _: &ShowFiles, window, cx| this.show_files(window, cx)))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
-                if let Some(account) = this.current_account() {
-                    this.open_settings(account.id, window, cx);
-                }
+                this.open_settings(window, cx);
             }))
             .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
                 this.show_settings(SettingsPage::About, window, cx);

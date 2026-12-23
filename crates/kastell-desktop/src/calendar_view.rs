@@ -411,6 +411,14 @@ impl CalendarView {
         self.sources.iter_mut().find(|s| s.account.id == id)
     }
 
+    /// Takes over an account's new name and settings.
+    pub fn set_account(&mut self, account: &Account, cx: &mut Context<Self>) {
+        if let Some(source) = self.source_mut(account.id) {
+            source.account = account.clone();
+            cx.notify();
+        }
+    }
+
     /// The cached events of every account.
     pub fn events(&self) -> Vec<&Event> {
         self.sources.iter().flat_map(|s| &s.events).collect()

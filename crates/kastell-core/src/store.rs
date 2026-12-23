@@ -325,8 +325,40 @@ impl Store {
 
     /// Inserts a new account at the end, or updates an existing one in place.
     pub fn save_account(&self, account: &Account) -> Result<()> {
-        let data = serde_json::to_string(account)?;
         let tx = self.write()?;
+        Self::put_account(&tx, account)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Saves a changed account, but leaves it the name it has now: whoever
+    /// changed it may have read it before the user renamed it. Returns the
+    /// account as saved.
+    pub fn save_account_keeping_name(&self, account: &Account) -> Result<Account> {
+        let tx = self.write()?;
+        let mut account = account.clone();
+        if let Some(current) = self.account(account.id)? {
+            account.display_name = current.display_name;
+        }
+        Self::put_account(&tx, &account)?;
+        tx.commit()?;
+        Ok(account)
+    }
+
+    /// Renames an account and changes nothing else about it (see
+    /// [`Account::set_name`]). Returns the account as saved, or `None` if
+    /// it is gone.
+    pub fn rename_account(&self, id: AccountId, name: &str) -> Result<Option<Account>> {
+        let tx = self.write()?;
+        let Some(mut account) = self.account(id)? else { return Ok(None) };
+        account.set_name(name);
+        Self::put_account(&tx, &account)?;
+        tx.commit()?;
+        Ok(Some(account))
+    }
+
+    fn put_account(tx: &Transaction<'_>, account: &Account) -> Result<()> {
+        let data = serde_json::to_string(account)?;
         tx.execute(
             "INSERT INTO accounts (id, position, data)
              VALUES (?1, (SELECT COALESCE(MAX(position), -1) + 1 FROM accounts), ?2)
@@ -339,7 +371,6 @@ impl Store {
             "INSERT OR IGNORE INTO mcp_access (account_id, level) VALUES (?1, ?2)",
             params![account.id.to_string(), Access::default().as_str()],
         )?;
-        tx.commit()?;
         Ok(())
     }
 
@@ -1460,6 +1491,31 @@ mod tests {
         store.delete_account(a.id).unwrap();
         assert_eq!(store.accounts().unwrap().len(), 2);
         assert_eq!(store.account(a.id).unwrap(), None);
+    }
+
+    /// Views keep a copy of the account for a while. Neither side may undo
+    /// what the other saved in the meantime.
+    #[test]
+    fn renaming_and_other_changes_do_not_undo_each_other() {
+        let store = Store::open_in_memory().unwrap();
+        let old = account("martin@example.org");
+        store.save_account(&old).unwrap();
+
+        let renamed = store.rename_account(old.id, "Arbeit").unwrap().unwrap();
+        assert_eq!(renamed.display_name, "Arbeit");
+        let mut changed = old.clone();
+        changed.sync.poll_minutes = 5;
+        let saved = store.save_account_keeping_name(&changed).unwrap();
+        assert_eq!((saved.display_name.as_str(), saved.sync.poll_minutes), ("Arbeit", 5));
+        assert_eq!(store.account(old.id).unwrap(), Some(saved));
+
+        let renamed = store.rename_account(old.id, " ").unwrap().unwrap();
+        assert_eq!((renamed.display_name.as_str(), renamed.sync.poll_minutes), ("martin@example.org", 5));
+        assert_eq!(store.accounts().unwrap(), vec![renamed]);
+
+        store.delete_account(old.id).unwrap();
+        assert_eq!(store.rename_account(old.id, "Arbeit").unwrap(), None, "a removed account stays removed");
+        assert!(store.accounts().unwrap().is_empty());
     }
 
     #[test]

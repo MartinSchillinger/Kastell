@@ -537,7 +537,7 @@ mod tests {
         assert!(messages.only().contains("Streng geheim"));
 
         // Nobody has a key of the recipients: that matters for sending only.
-        kastell.create_openpgp_key(&account).unwrap();
+        kastell.create_openpgp_key(&account).await.unwrap();
         kastell.upload_draft(&account, "a").await.unwrap();
         let raw = messages.only();
         for hidden in ["geheim", "Vorhaben", "zahlen.csv", "Autocrypt"] {
@@ -559,7 +559,7 @@ mod tests {
     async fn attachments_survive_switching_encryption() {
         let messages = Messages::default();
         let (_server, kastell, account) = setup(&messages).await;
-        kastell.create_openpgp_key(&account).unwrap();
+        kastell.create_openpgp_key(&account).await.unwrap();
         let file = attachment(&kastell, &account).await;
         let mut draft = Draft { attachments: vec![file], ..text("Eins") };
         for (version, encrypt) in [false, true, false, true].into_iter().enumerate() {

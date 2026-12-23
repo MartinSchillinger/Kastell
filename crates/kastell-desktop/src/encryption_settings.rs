@@ -290,7 +290,7 @@ impl EncryptionView {
         self.notice = None;
         let account = self.account.clone();
         cx.core_task(
-            move |core| async move { core.create_openpgp_key(&account) },
+            move |core| async move { core.create_openpgp_key(&account).await },
             move |this, result, cx| {
                 let result = result.map(|_| t(cx, "crypto-key-created"));
                 this.finish(result, cx);
