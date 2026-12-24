@@ -289,11 +289,8 @@ impl ContactsView {
             .and_then(|contacts| Ok((contacts, core.cached_address_books(self.account.id)?)));
         match loaded {
             Ok((contacts, books)) => {
-                self.contacts = contacts;
+                self.set_contacts(contacts, cx);
                 self.books = books;
-                if self.selected().is_none() {
-                    self.selected = self.contacts.first().map(contact_key);
-                }
             }
             Err(error) => self.error = Some(toast::load_failed(&error, cx)),
         }
@@ -579,12 +576,17 @@ impl ContactsView {
             move |this, results, cx| {
                 this.busy = false;
                 let mut failure = None;
+                let mut deleted = Vec::new();
                 for (key, result) in results {
                     match result {
-                        Ok(()) => this.forget(&key),
+                        Ok(()) => deleted.push(key),
                         Err(error) => failure = Some(error),
                     }
                 }
+                this.checked.retain(|key| !deleted.iter().any(|gone| gone == key));
+                let mut left = this.contacts.clone();
+                left.retain(|contact| !deleted.contains(&contact_key(contact)));
+                this.set_contacts(left, cx);
                 if let Some(error) = failure {
                     this.take_current(&error, cx);
                     toast::failed("contacts-error-delete", &error, cx);
@@ -595,15 +597,21 @@ impl ContactsView {
         cx.notify();
     }
 
-    /// Takes a deleted contact out of the list. If it was open, its
-    /// neighbour opens.
-    fn forget(&mut self, key: &str) {
-        self.checked.retain(|k| k != key);
-        let Some(index) = self.contacts.iter().position(|c| contact_key(c) == key) else { return };
-        self.contacts.remove(index);
-        if self.selected.as_deref() == Some(key) {
-            self.selected = self.contacts.get(index.min(self.contacts.len().saturating_sub(1))).map(contact_key);
+    /// Replaces the contacts. If the open one is gone, the next one that the
+    /// list still shows opens, or else the one before it: never a contact
+    /// that the search leaves out.
+    fn set_contacts(&mut self, contacts: Vec<Contact>, cx: &App) {
+        let before: Vec<String> = self.visible(cx).into_iter().map(contact_key).collect();
+        self.contacts = contacts;
+        if self.selected().is_some() {
+            return;
         }
+        let shown: Vec<String> = self.visible(cx).into_iter().map(contact_key).collect();
+        let neighbour = before.iter().position(|key| self.selected.as_ref() == Some(key)).and_then(|index| {
+            let (above, below) = before.split_at(index);
+            below.iter().chain(above.iter().rev()).find(|key| shown.contains(key))
+        });
+        self.selected = neighbour.or(shown.first()).cloned();
     }
 
     pub fn ask_delete(&mut self, cx: &mut Context<Self>) {
