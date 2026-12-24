@@ -17,7 +17,7 @@ async fn graph() -> (MockServer, GraphBackend) {
     let server = MockServer::start().await;
     let api = url::Url::parse(&format!("{}/v1.0/", server.uri())).unwrap();
     let client = GraphClient::new(reqwest::Client::new(), api, Arc::new("token".to_owned()));
-    (server, GraphBackend::new(client, "ada@outlook.com"))
+    (server, GraphBackend::new(client))
 }
 
 /// Answers `$batch` requests one by one with `answer(method, url, body)`.
@@ -270,7 +270,7 @@ fn message_email(id: &str) -> Email {
 
 fn draft(body: &str) -> Draft {
     Draft {
-        identity_id: IDENTITY.into(),
+        identity_id: "imap".into(),
         from: Some(Address { name: Some("Ada".into()), email: "ada@outlook.com".into() }),
         to: vec![Address { name: None, email: "bea@example.org".into() }],
         cc: Vec::new(),

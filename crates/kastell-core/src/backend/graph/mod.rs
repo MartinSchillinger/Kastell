@@ -34,7 +34,7 @@ use crate::compose::{Draft, is_only_here};
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
 use crate::list_view::{ListOptions, QuickFilter};
-use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, RenamedMailboxes, SentMessage};
+use crate::model::{Address, Email, EmailPage, Mailbox, MailboxRole, RenamedMailboxes, SentMessage};
 use crate::{Error, Result};
 
 /// Folders whose changes [`MailBackend::mail_changes`] follows. Others
@@ -60,14 +60,9 @@ const INLINE_ATTACHMENT: usize = 3 * 1024 * 1024;
 /// The most pages one list asks for while collecting conversations.
 const MAX_LIST_PAGES: usize = 10;
 
-/// The id of the one sender identity of a Graph account.
-const IDENTITY: &str = "graph";
-
 /// A Microsoft account.
 pub struct GraphBackend {
     client: GraphClient,
-    /// The account's address, for its sender identity.
-    email: String,
     /// The roles of the well-known folders by folder id, once asked.
     roles: tokio::sync::Mutex<Option<BTreeMap<String, MailboxRole>>>,
 }
@@ -99,8 +94,8 @@ fn now() -> i64 {
 }
 
 impl GraphBackend {
-    pub fn new(client: GraphClient, email: impl Into<String>) -> Self {
-        Self { client, email: email.into(), roles: tokio::sync::Mutex::new(None) }
+    pub fn new(client: GraphClient) -> Self {
+        Self { client, roles: tokio::sync::Mutex::new(None) }
     }
 
     /// The Graph client, for calendars, contacts and settings.
@@ -217,6 +212,16 @@ impl GraphBackend {
         } else {
             Ok(Payload::Large { draft: Box::new(draft.clone()), attachments })
         }
+    }
+
+    /// Saves a message in drafts in place of the saved draft and returns its
+    /// id.
+    async fn save_copy(&self, payload: &Payload, draft: &Draft) -> Result<String> {
+        let id = save_draft_copy(&self.client, payload).await?;
+        if let Some(old) = &draft.saved_as {
+            delete_message(&self.client, old).await;
+        }
+        Ok(id)
     }
 
     /// Sends a message now, in place of the saved draft.
@@ -805,50 +810,13 @@ impl MailBackend for GraphBackend {
         .boxed()
     }
 
-    fn identities(&self) -> BoxFuture<'_, Result<Vec<Identity>>> {
-        let identity = Identity {
-            id: IDENTITY.into(),
-            name: String::new(),
-            email: self.email.clone(),
-            reply_to: None,
-            bcc: None,
-            text_signature: None,
-            html_signature: None,
-            may_delete: false,
-        };
-        async move { Ok(vec![identity]) }.boxed()
-    }
-
-    fn save_identity<'a>(&'a self, _identity: &'a Identity) -> BoxFuture<'a, Result<Identity>> {
-        async { Err(Error::MissingCapability("sender identities for Microsoft accounts".into())) }.boxed()
-    }
-
-    fn delete_identity<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Result<()>> {
-        async { Err(Error::MissingCapability("sender identities for Microsoft accounts".into())) }.boxed()
-    }
-
     /// Graph keeps new messages in drafts by itself.
     fn save_draft<'a>(&'a self, draft: &'a Draft, _drafts: &'a str) -> BoxFuture<'a, Result<String>> {
-        async move {
-            let payload = self.payload(draft).await?;
-            let id = save_draft_copy(&self.client, &payload).await?;
-            if let Some(old) = &draft.saved_as {
-                delete_message(&self.client, old).await;
-            }
-            Ok(id)
-        }
-        .boxed()
+        async move { self.save_copy(&self.payload(draft).await?, draft).await }.boxed()
     }
 
     fn save_raw_draft<'a>(&'a self, raw: Vec<u8>, draft: &'a Draft, _drafts: &'a str) -> BoxFuture<'a, Result<String>> {
-        async move {
-            let id = save_draft_copy(&self.client, &mime_payload(raw, draft)?).await?;
-            if let Some(old) = &draft.saved_as {
-                delete_message(&self.client, old).await;
-            }
-            Ok(id)
-        }
-        .boxed()
+        async move { self.save_copy(&mime_payload(raw, draft)?, draft).await }.boxed()
     }
 
     /// Graph keeps the copy in sent items by itself.
@@ -888,10 +856,7 @@ impl MailBackend for GraphBackend {
                 Some(raw) => mime_payload(raw, draft)?,
                 None => self.payload(draft).await?,
             };
-            let copy = save_draft_copy(&self.client, &payload).await?;
-            if let Some(old) = &draft.saved_as {
-                delete_message(&self.client, old).await;
-            }
+            let copy = self.save_copy(&payload, draft).await?;
             let raw = match payload {
                 Payload::Mime(raw) => Some(raw),
                 Payload::Large { .. } => None,

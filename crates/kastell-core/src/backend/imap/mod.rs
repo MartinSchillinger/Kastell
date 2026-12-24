@@ -35,7 +35,7 @@ use crate::compose::{Draft, is_only_here};
 use crate::crypto::pgp_mime::{self, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
 use crate::list_view::{ListOptions, QuickFilter};
-use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, Quota, RenamedMailboxes, SentMessage};
+use crate::model::{Email, EmailPage, Mailbox, MailboxRole, Quota, RenamedMailboxes, SentMessage};
 use crate::{Error, Result};
 
 /// How much of the text is fetched for list entries, besides the header
@@ -861,10 +861,6 @@ fn in_folder(emails: &[Email], from: &str) -> Vec<InFolder> {
     folders
 }
 
-fn not_yet(what: &str) -> Error {
-    Error::MissingCapability(format!("{what} for IMAP accounts"))
-}
-
 impl MailBackend for ImapBackend {
     fn capabilities(&self) -> Capabilities {
         // Push through IDLE on the inbox (polling where the server has no
@@ -1130,29 +1126,6 @@ impl MailBackend for ImapBackend {
         })
     }
 
-    fn identities(&self) -> BoxFuture<'_, Result<Vec<Identity>>> {
-        let address = Address { name: None, email: self.config.email.clone() };
-        let identity = Identity {
-            id: "imap".into(),
-            name: String::new(),
-            email: address.email,
-            reply_to: None,
-            bcc: None,
-            text_signature: None,
-            html_signature: None,
-            may_delete: false,
-        };
-        async move { Ok(vec![identity]) }.boxed()
-    }
-
-    fn save_identity<'a>(&'a self, _identity: &'a Identity) -> BoxFuture<'a, Result<Identity>> {
-        async { Err(not_yet("sender identities")) }.boxed()
-    }
-
-    fn delete_identity<'a>(&'a self, _id: &'a str) -> BoxFuture<'a, Result<()>> {
-        async { Err(not_yet("sender identities")) }.boxed()
-    }
-
     fn save_draft<'a>(&'a self, draft: &'a Draft, drafts: &'a str) -> BoxFuture<'a, Result<String>> {
         async move {
             let (_, raw) = self.build(draft).await?;
@@ -1264,7 +1237,6 @@ mod tests {
                 security,
                 username: "ada".into(),
                 auth: auth.clone(),
-                email: "ada@example.org".into(),
                 smtp: Endpoint { host: "127.0.0.1".into(), port, security: Security::Tls },
                 smtp_username: "ada".into(),
                 smtp_auth: auth,
@@ -1285,7 +1257,6 @@ mod tests {
             security: imap.security,
             username: "ada".into(),
             auth: auth.clone(),
-            email: "ada@example.org".into(),
             smtp,
             smtp_username: "ada".into(),
             smtp_auth: auth,

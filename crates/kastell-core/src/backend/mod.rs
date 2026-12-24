@@ -24,7 +24,7 @@ use crate::compose::Draft;
 use crate::crypto::pgp_mime;
 use crate::jmap::EmailChanges;
 use crate::list_view::ListOptions;
-use crate::model::{Email, EmailPage, Identity, Mailbox, Quota, RenamedMailboxes, SentMessage, UploadedBlob};
+use crate::model::{Email, EmailPage, Mailbox, Quota, RenamedMailboxes, SentMessage, UploadedBlob};
 use crate::{Error, Result};
 
 /// What a backend can do beyond reading and writing mail. The app hides
@@ -36,8 +36,6 @@ pub struct Capabilities {
     /// The server holds outgoing mail back, so sending can be undone even
     /// when Kastell is closed.
     pub server_undo_send: bool,
-    /// Sender identities live on the server and can be edited there.
-    pub identities: bool,
     /// Filter rules can be managed (Sieve).
     pub filters: bool,
     /// An automatic vacation reply can be set.
@@ -218,12 +216,6 @@ pub trait MailBackend: Send + Sync {
     fn quotas(&self) -> BoxFuture<'_, Result<Option<Vec<Quota>>>> {
         Box::pin(async { Ok(None) })
     }
-
-    fn identities(&self) -> BoxFuture<'_, Result<Vec<Identity>>>;
-
-    fn save_identity<'a>(&'a self, identity: &'a Identity) -> BoxFuture<'a, Result<Identity>>;
-
-    fn delete_identity<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<()>>;
 
     /// Saves a draft in the `drafts` folder and returns its id.
     fn save_draft<'a>(&'a self, draft: &'a Draft, drafts: &'a str) -> BoxFuture<'a, Result<String>>;

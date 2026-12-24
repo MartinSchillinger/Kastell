@@ -554,7 +554,6 @@ impl Kastell {
             security: imap.security,
             username,
             auth,
-            email: account.email.to_string(),
             smtp: smtp.clone(),
             smtp_username,
             smtp_auth,

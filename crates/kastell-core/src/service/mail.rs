@@ -398,7 +398,7 @@ impl Kastell {
             return Box::pin(self.identities(&parent)).await;
         }
         if account.features().server_identities {
-            return self.mail(account).await?.identities().await;
+            return self.connect(account).await?.identities().await;
         }
         if !account.has_mail() {
             return Ok(Vec::new());
@@ -416,7 +416,7 @@ impl Kastell {
     /// Creates (empty id) or updates a sender identity.
     pub async fn save_identity(&self, account: &Account, identity: &Identity) -> Result<Identity> {
         if account.features().server_identities {
-            return self.mail(account).await?.save_identity(identity).await;
+            return self.connect(account).await?.save_identity(identity).await;
         }
         let mut saved = identity.clone();
         if saved.id.is_empty() {
@@ -432,7 +432,7 @@ impl Kastell {
 
     pub async fn delete_identity(&self, account: &Account, identity_id: &str) -> Result<()> {
         if account.features().server_identities {
-            return self.mail(account).await?.delete_identity(identity_id).await;
+            return self.connect(account).await?.delete_identity(identity_id).await;
         }
         if identity_id == LOCAL_DEFAULT_IDENTITY {
             return Err(Error::NotAllowed(NotAllowed::OwnAddress));
@@ -1054,7 +1054,6 @@ impl Kastell {
     }
 }
 
-/// The first sender identity of an account whose server keeps none.
 /// The content, name and media type of a file to attach.
 async fn read_file(path: &std::path::Path) -> Result<(Vec<u8>, String, &'static str)> {
     let data = tokio::fs::read(path).await?;
@@ -1071,6 +1070,7 @@ fn forget_server_copies(draft: &Draft) {
     }
 }
 
+/// The first sender identity of an account whose server keeps none.
 pub(super) fn local_default_identity(account: &Account, name: &str) -> Identity {
     Identity {
         id: LOCAL_DEFAULT_IDENTITY.into(),
