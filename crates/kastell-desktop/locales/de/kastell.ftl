@@ -228,6 +228,8 @@ menu-copy = Kopieren
 menu-select-all = Alles auswählen
 menu-source = Quelltext anzeigen
 menu-browser = Im Browser öffnen
+code-copy = Sicherheitscode kopieren
+code-none = In der geöffneten E-Mail wurde kein Sicherheitscode gefunden.
 
 details-show = Details
 details-hide = Details ausblenden
@@ -815,6 +817,7 @@ log-export-failed = Der Fehlerbericht ließ sich nicht speichern: { $details }
 crash-last-time = Kastell wurde beim letzten Mal unerwartet beendet. Unter Einstellungen › Über Kastell kannst du einen Fehlerbericht exportieren.
 toast-sent = Nachricht gesendet.
 toast-saved = Gespeichert.
+toast-code-copied = Sicherheitscode kopiert.
 toast-attachment-saved = Anhang gespeichert: { $name }
 
 tray-open = Kastell öffnen

@@ -139,6 +139,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   search the server runs over names and contents. Attachments can be
   saved to files, and files attached to new messages, without a
   download.
+- One-time codes in German and English messages are recognised and marked
+  with a copy icon: a click copies the code, and so does Ctrl+Shift+C.
 - Meeting invitations show as a card in the message with Accept, Maybe and
   Decline. The answer goes into the calendar and to the organizer (the
   server sends it); cancelled meetings can be removed from the calendar.
