@@ -140,8 +140,24 @@ pub trait MailBackend: Send + Sync {
         Box::pin(async move { Ok(self.emails_with_bodies(ids).await?.into_iter().map(|e| (e, true)).collect()) })
     }
 
-    /// The messages of conversations, as summaries, oldest first.
+    /// The messages of conversations, as summaries. Those of the same
+    /// conversation come oldest first.
     fn thread_members<'a>(&'a self, thread_ids: &'a [String]) -> BoxFuture<'a, Result<Vec<Email>>>;
+
+    /// Like [`Self::thread_members`], but only the messages in `mailbox`,
+    /// for actions that leave the other folders alone. Backends that have to
+    /// look into each folder override this.
+    fn thread_members_in<'a>(
+        &'a self,
+        thread_ids: &'a [String],
+        mailbox: &'a str,
+    ) -> BoxFuture<'a, Result<Vec<Email>>> {
+        Box::pin(async move {
+            let mut members = self.thread_members(thread_ids).await?;
+            members.retain(|email| email.is_in(mailbox));
+            Ok(members)
+        })
+    }
 
     /// Sets or clears a keyword such as `$seen` or `$flagged`.
     fn set_keyword<'a>(&'a self, ids: &'a [String], keyword: &'a str, value: bool) -> BoxFuture<'a, Result<()>>;

@@ -8,7 +8,7 @@ use futures_util::TryStreamExt;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
 use rustls::{ClientConfig, DigitallySignedStruct, SignatureScheme};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader, BufWriter};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
@@ -71,7 +71,7 @@ pub struct ImapConfig {
     pub accept_invalid_certs: bool,
 }
 
-type Session = async_imap::Session<TlsStream<PatientStream<TcpStream>>>;
+type Session = async_imap::Session<BufWriter<TlsStream<PatientStream<TcpStream>>>>;
 
 /// A folder as LIST reports it.
 #[derive(Debug, Clone)]
@@ -174,6 +174,8 @@ pub struct Connection {
     /// Thread roots per folder, for servers whose SEARCH can't look into
     /// `Message-ID` and `References`.
     pub threads: HashMap<String, ThreadIndex>,
+    /// Whether SEARCH finds messages by their ids, once that is known.
+    pub finds_by_id: Option<bool>,
     /// Summaries of messages fetched before, per folder, so that a list
     /// refresh only asks for the flags of messages it knows.
     pub summaries: HashMap<String, Summaries>,
@@ -206,6 +208,8 @@ impl Connection {
         let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect((config.host.as_str(), config.port)))
             .await
             .map_err(|_| not_answering(config))??;
+        // Commands are short, and each one waits for its answer.
+        tcp.set_nodelay(true)?;
         let tcp = match config.security {
             Security::Tls => tcp,
             Security::StartTls => starttls(tcp).await?,
@@ -215,7 +219,11 @@ impl Connection {
         let patience = Patience::new(ANSWER_TIMEOUT);
         let tcp = PatientStream::new(tcp, patience.clone());
         let tls = TlsConnector::from(tls_config(config.accept_invalid_certs)?).connect(server_name, tcp).await?;
-        let mut client = async_imap::Client::new(tls);
+        // async-imap writes a command in four pieces (tag, space, command,
+        // line end) and then flushes. They go out together: one by one, the
+        // system held the last ones back until the server confirmed the
+        // first, about 40 ms for every command.
+        let mut client = async_imap::Client::new(BufWriter::new(tls));
         if config.security == Security::Tls {
             client.read_response().await?.ok_or_else(|| Error::Imap("no greeting".into()))?;
         }
@@ -238,6 +246,7 @@ impl Connection {
             selected: None,
             names: None,
             threads: HashMap::new(),
+            finds_by_id: None,
             summaries: HashMap::new(),
             broken: false,
             last_used: std::time::Instant::now(),
@@ -479,7 +488,9 @@ impl Connection {
         let result: std::result::Result<Vec<_>, _> =
             async { session.uid_fetch(uids, "(UID X-GM-LABELS)").await?.try_collect().await }.await;
         let fetches = result.map_err(|error| self.fail(error))?;
-        Ok(fetches.iter().filter_map(|f| f.gmail_labels()).flatten().map(|l| l.to_string()).collect())
+        // Quoted labels, such as "\\Inbox", come with their escapes.
+        let unescape = |label: &str| label.replace("\\\"", "\"").replace("\\\\", "\\");
+        Ok(fetches.iter().filter_map(|f| f.gmail_labels()).flatten().map(|label| unescape(label)).collect())
     }
 
     async fn fetch_query(&mut self, uids: &str, query: &str) -> Result<Vec<Fetched>> {

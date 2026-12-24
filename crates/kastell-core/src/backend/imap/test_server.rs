@@ -31,7 +31,7 @@ impl Folder {
         Self { uid_validity, next_uid: 1, mails: Vec::new() }
     }
 
-    fn push(&mut self, raw: String, flags: BTreeSet<String>) {
+    pub fn push(&mut self, raw: String, flags: BTreeSet<String>) {
         self.mails.push(Mail { uid: self.next_uid, flags, raw });
         self.next_uid += 1;
     }
@@ -42,6 +42,15 @@ impl Folder {
         let id = message_id.map(|id| format!("Message-ID: <{id}>\r\n")).unwrap_or_default();
         let raw = format!("From: ada@example.org\r\nSubject: {subject}\r\n{id}\r\nHello\r\n");
         self.push(raw, flags.iter().map(|f| (*f).to_owned()).collect());
+    }
+
+    /// Adds an answer with this line in its header, `References` or
+    /// `In-Reply-To`.
+    pub fn add_answer(&mut self, subject: &str, message_id: &str, answers: &str) {
+        let raw = format!(
+            "From: bea@example.org\r\nSubject: {subject}\r\nMessage-ID: <{message_id}>\r\n{answers}\r\n\r\nHi\r\n"
+        );
+        self.push(raw, BTreeSet::new());
     }
 
     /// The subjects of the messages in the folder; those marked as deleted
@@ -61,6 +70,10 @@ pub struct State {
     pub folders: BTreeMap<String, Folder>,
     /// The commands that change messages.
     pub changes: Vec<String>,
+    /// All commands since the test last emptied the list.
+    pub commands: Vec<String>,
+    /// SEARCH finds nothing by message ids, as on Stalwart.
+    pub ignores_headers: bool,
 }
 
 pub struct TestServer {
@@ -75,7 +88,7 @@ impl TestServer {
         let state = Arc::new(Mutex::new(State {
             capabilities: format!("IMAP4rev1 {extensions}"),
             folders: folders.map(|name| (name.to_owned(), Folder::new(1))).into(),
-            changes: Vec::new(),
+            ..State::default()
         }));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
@@ -175,6 +188,7 @@ impl State {
     fn answer(&mut self, command: &str, literal: &str, selected: &mut String) -> Option<String> {
         let command = command.strip_prefix("UID ").unwrap_or(command);
         let (name, arguments) = command.split_once(' ').unwrap_or((command, ""));
+        self.commands.push(command.to_owned());
         if matches!(name, "STORE" | "COPY" | "MOVE" | "EXPUNGE") {
             self.changes.push(command.to_owned());
         }
@@ -204,7 +218,8 @@ impl State {
                 Some(String::new())
             }
             "SEARCH" => {
-                let found = self.folders.get(selected)?.mails.iter().filter(|m| matches(m, arguments));
+                let headers = !self.ignores_headers;
+                let found = self.folders.get(selected)?.mails.iter().filter(|m| matches(m, arguments, headers));
                 let uids: String = found.map(|m| format!(" {}", m.uid)).collect();
                 Some(format!("* SEARCH{uids}\r\n"))
             }
@@ -213,11 +228,18 @@ impl State {
                 let mails = &self.folders.get(selected)?.mails;
                 let last = mails.last().map_or(0, |m| m.uid);
                 let uids = match uids.strip_suffix(":*") {
+                    None if uids == "*" => vec![last],
                     // "n:*" also names the last message if n is past it.
                     Some(from) => (from.parse::<u32>().unwrap().min(last)..=last).collect(),
                     None => parse_uid_set(uids),
                 };
                 let wanted = mails.iter().enumerate().filter(|(_, m)| uids.contains(&m.uid));
+                if query.contains("X-GM-LABELS") {
+                    let line = |(position, mail): (usize, &Mail)| {
+                        format!("* {} FETCH (UID {} X-GM-LABELS ({}))\r\n", position + 1, mail.uid, self.labels(mail))
+                    };
+                    return Some(wanted.map(line).collect());
+                }
                 Some(wanted.map(|(position, mail)| fetch_line(position + 1, mail, query)).collect())
             }
             "STORE" => {
@@ -255,25 +277,78 @@ impl State {
             _ => Some(String::new()),
         }
     }
+
+    /// Gmail's labels of a message in "All Mail": the other folders that
+    /// have it too.
+    fn labels(&self, mail: &Mail) -> String {
+        let folders = self.folders.iter().filter(|(_, folder)| folder.mails.iter().any(|m| m.raw == mail.raw));
+        let labels = folders.filter_map(|(name, _)| match name.as_str() {
+            "All Mail" => None,
+            "INBOX" => Some("\"\\\\Inbox\"".to_owned()),
+            "Sent" => Some("\"\\\\Sent\"".to_owned()),
+            other => Some(format!("\"{other}\"")),
+        });
+        labels.collect::<Vec<_>>().join(" ")
+    }
 }
 
 fn list_line(name: &str) -> String {
     let role = match name {
         "Archive" | "Drafts" | "Sent" | "Trash" | "Junk" => format!("\\{name}"),
+        "All Mail" => "\\All".to_owned(),
         _ => String::new(),
     };
     format!("* LIST ({role}) \"/\" \"{name}\"\r\n")
 }
 
-/// Whether a message meets search criteria. Of the headers, only the
-/// message id counts.
-fn matches(mail: &Mail, criteria: &str) -> bool {
+/// Whether a message meets all search criteria. `headers` tells whether
+/// the server looks into the header fields.
+fn matches(mail: &Mail, mut criteria: &str, headers: bool) -> bool {
+    let mut met = true;
+    while !criteria.is_empty() {
+        let (meets, rest) = meets_next(mail, criteria, headers);
+        met &= meets;
+        criteria = rest;
+    }
+    met
+}
+
+/// Whether a message meets the first of the criteria, and the others.
+fn meets_next<'a>(mail: &Mail, criteria: &'a str, headers: bool) -> (bool, &'a str) {
     let has = |flag: &str| mail.flags.contains(flag);
-    let id = message_id_of(mail.raw.as_bytes());
-    let searched = criteria.split_once("HEADER Message-ID ").map(|(_, rest)| word(rest).0);
-    (!criteria.contains("UNDELETED") || !has("\\Deleted"))
-        && (!criteria.contains("UNSEEN") || !has("\\Seen"))
-        && searched.is_none_or(|searched| id.as_deref() == Some(searched))
+    let (key, rest) = word(criteria);
+    // A bare word at the end comes back without a rest.
+    let rest = if key.len() == criteria.len() { "" } else { rest };
+    match key {
+        "ALL" => (true, rest),
+        "UNDELETED" => (!has("\\Deleted"), rest),
+        "UNSEEN" => (!has("\\Seen"), rest),
+        "UID" => {
+            let (uids, rest) = word(rest);
+            (parse_uid_set(uids).contains(&mail.uid), rest)
+        }
+        "OR" => {
+            let (first, rest) = meets_next(mail, rest, headers);
+            let (second, rest) = meets_next(mail, rest, headers);
+            (first || second, rest)
+        }
+        "HEADER" => {
+            let (field, rest) = word(rest);
+            let (value, rest) = word(rest);
+            let header = mail.raw.split_once("\r\n\r\n").unwrap().0;
+            let found = header
+                .lines()
+                .filter_map(|line| line.split_once(": "))
+                .any(|(name, content)| name.eq_ignore_ascii_case(field) && content.contains(value));
+            (headers && found, rest)
+        }
+        "X-GM-RAW" => {
+            let (query, rest) = word(rest);
+            let id = message_id_of(mail.raw.as_bytes());
+            (id.is_some() && query.strip_prefix("rfc822msgid:") == id.as_deref(), rest)
+        }
+        other => panic!("the test server does not know the search key {other}"),
+    }
 }
 
 fn fetch_line(position: usize, mail: &Mail, query: &str) -> String {
