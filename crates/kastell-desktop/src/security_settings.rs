@@ -11,7 +11,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon};
 use gpui_kit::{
     AnyElement, AppContext, ClipboardItem, Context, Entity, EventEmitter, FontWeight, Image, ImageFormat, IntoElement,
-    ParentElement, Render, Role, SharedString, Styled, TestSupportExt, Window, div, img, prelude::*, px,
+    ParentElement, Render, Role, SharedString, Styled, TestSupportExt, Window, div, img, prelude::*,
 };
 use kastell_core::account::{Account, AuthMethod};
 use kastell_core::jmap::AppPassword;
@@ -20,6 +20,7 @@ use kastell_core::totp::Secret;
 use crate::account_settings::settings_card;
 use crate::i18n::{self, t, t_args};
 use crate::state::{AppState, CoreTask};
+use crate::text_size::{SmallestText as _, sized};
 use crate::toast;
 
 /// The account changed (Kastell signs in with an app password now).
@@ -338,7 +339,7 @@ impl SecurityView {
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(div().w(px(160.)).flex_none().text_sm().child(label.clone()))
+                .child(div().w(sized(160.)).flex_none().text_sm().child(label.clone()))
                 .child(div().flex_1().child(Input::new(input).id(id).aria_label(label)))
         };
         let content = match &self.two_factor {
@@ -383,7 +384,7 @@ impl SecurityView {
                                     .bg(gpui_kit::white())
                                     .p_2()
                                     .rounded(theme.radius)
-                                    .child(img(qr).size(px(176.))),
+                                    .child(img(qr).size(sized(176.))),
                             )
                             .child(
                                 div()
@@ -514,7 +515,7 @@ impl SecurityView {
                             .flex_1()
                             .min_w_0()
                             .child(div().font_weight(FontWeight::MEDIUM).truncate().child(password.description.clone()))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(details)),
+                            .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(details)),
                     )
                     .children(delete),
             );

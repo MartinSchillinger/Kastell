@@ -13,7 +13,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
     AnyElement, AppContext, ClickEvent, Context, Entity, ExternalPaths, FontWeight, IntoElement, ParentElement,
-    PathPromptOptions, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
+    PathPromptOptions, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*,
 };
 use kastell_core::account::{Account, AccountId};
 use kastell_core::model::{FileKind, FileNode, OnExists, file_path, sort_files};
@@ -24,6 +24,7 @@ use crate::incoming;
 use crate::mail_view::{DragPreview, safe_file_name};
 use crate::open_files;
 use crate::state::{AppState, CoreTask};
+use crate::text_size::{SmallestText as _, sized};
 use crate::toast;
 
 /// How many hits a search shows.
@@ -516,7 +517,7 @@ impl FilesView {
             .border_color(theme.border)
             .child(div().flex_1().min_w_0().child(crumbs))
             .child(
-                div().w(px(240.)).child(
+                div().w(sized(240.)).child(
                     Input::new(&self.search)
                         .id("files-search")
                         .aria_label(t(cx, "files-search"))
@@ -571,7 +572,7 @@ impl FilesView {
             .role(Role::Tree)
             .test_support()
             .aria_label(t(cx, "files-folders"))
-            .w(px(220.))
+            .w(sized(220.))
             .flex_none()
             .h_full()
             .flex()
@@ -592,7 +593,7 @@ impl FilesView {
         let drop_bg = theme.drop_target;
         let (open_id, drop_id) = (id.clone(), id.clone());
         #[allow(clippy::cast_precision_loss)]
-        let indent = px(8. + 14. * depth.saturating_sub(1) as f32);
+        let indent = sized(8. + 14. * depth.saturating_sub(1) as f32);
         div()
             .id(SharedString::from(element_id))
             .pressable(cx)
@@ -603,7 +604,7 @@ impl FilesView {
             .flex()
             .items_center()
             .gap_2()
-            .h(px(28.))
+            .h(sized(28.))
             .pl(indent)
             .pr_2()
             .rounded(theme.radius)
@@ -660,7 +661,7 @@ impl FilesView {
                     .as_deref()
                     .map(|p| file_path(&self.files, p).iter().map(|n| n.name.clone()).collect())
                     .unwrap_or_default();
-                div().text_xs().text_color(theme.muted_foreground).truncate().child(if path.is_empty() {
+                div().text_smallest(cx).text_color(theme.muted_foreground).truncate().child(if path.is_empty() {
                     t(cx, "files-title").to_string()
                 } else {
                     path.join(" / ")
@@ -702,8 +703,8 @@ impl FilesView {
                             .child(div().text_sm().truncate().child(label))
                             .children(place),
                     )
-                    .child(div().w(px(90.)).text_sm().text_color(theme.muted_foreground).child(size))
-                    .child(div().w(px(90.)).text_sm().text_color(theme.muted_foreground).child(modified))
+                    .child(div().w(sized(90.)).text_sm().text_color(theme.muted_foreground).child(size))
+                    .child(div().w(sized(90.)).text_sm().text_color(theme.muted_foreground).child(modified))
                     .on_drag(dragged, |dragged, _, _, cx| {
                         let label = dragged.label.clone();
                         cx.new(|_| DragPreview(label))
@@ -914,7 +915,7 @@ impl FilesView {
                         .role(Role::Dialog)
                         .test_support()
                         .aria_label(title.clone())
-                        .w(px(380.))
+                        .w(sized(380.))
                         .flex()
                         .flex_col()
                         .gap_4()

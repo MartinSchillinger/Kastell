@@ -11,7 +11,7 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon};
 use gpui_kit::{
     AnyElement, App, AsyncApp, Context, FontWeight, Global, IntoElement, ParentElement, Role, SharedString, Styled,
-    TestSupportExt, Window, div, prelude::*, px,
+    TestSupportExt, Window, div, prelude::*,
 };
 
 use crate::a11y::Pressable;
@@ -22,6 +22,7 @@ use crate::main_window::{MainWindow, folder_moves};
 use crate::notifications::{self, Buttons, MAX_BUTTONS};
 use crate::settings_file::{self, Section, Setting};
 use crate::state::AppState;
+use crate::text_size::{SmallestText as _, sized};
 use crate::toast;
 
 /// What closing the window does.
@@ -299,7 +300,7 @@ pub fn render_prompt(main: &MainWindow, cx: &mut Context<MainWindow>) -> Option<
                     .role(Role::Dialog)
                     .test_support()
                     .aria_label(title.clone())
-                    .w(px(440.))
+                    .w(sized(440.))
                     .flex()
                     .flex_col()
                     .gap_4()
@@ -322,7 +323,9 @@ pub fn render_prompt(main: &MainWindow, cx: &mut Context<MainWindow>) -> Option<
                                 cx.notify();
                             })),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(t(cx, "close-remember-hint")))
+                    .child(
+                        div().text_smallest(cx).text_color(theme.muted_foreground).child(t(cx, "close-remember-hint")),
+                    )
                     .child(
                         div()
                             .flex()

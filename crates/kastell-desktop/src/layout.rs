@@ -5,15 +5,16 @@
 
 use std::time::Duration;
 
-use gpui_kit::component::InteractiveElementExt as _;
 use gpui_kit::component::resizable::{HandleEdge, resize_handle};
+use gpui_kit::component::{ActiveTheme, InteractiveElementExt as _};
 use gpui_kit::{
-    App, AppContext, Axis, Context, DragMoveEvent, Global, IntoElement, ParentElement, Pixels, Render, Role, Size,
-    Stateful, Styled, Task, Window, div, prelude::*, px, size,
+    App, AppContext, Axis, Bounds, Context, DragMoveEvent, Global, IntoElement, ParentElement, Pixels, Render, Role,
+    Size, Stateful, Styled, Task, Window, div, prelude::*, px, size,
 };
 
 use crate::i18n::t;
 use crate::settings_file::{self, Section, Setting};
+use crate::text_size::text_size;
 use crate::theme::RAIL_WIDTH;
 
 /// The smallest the window can be made.
@@ -32,7 +33,8 @@ const LIST_MAX: Pixels = px(640.);
 /// The reader keeps at least this much room; the columns give way first.
 const READER_MIN: Pixels = px(480.);
 
-/// The column widths the user chose.
+/// The column widths the user chose, as they are at the medium text size. All
+/// widths in this file are; only what is drawn is scaled.
 #[derive(Debug, Clone, PartialEq)]
 pub struct PaneWidths {
     pub sidebar: Pixels,
@@ -87,18 +89,26 @@ fn widths(cx: &App) -> PaneWidths {
     settings_file::get(cx)
 }
 
-fn available(window: &Window) -> Pixels {
-    window.viewport_size().width - RAIL_WIDTH
+fn drawn(window: &Window, cx: &App) -> (Pixels, Pixels) {
+    let scale = text_size(cx).scale();
+    let available = window.viewport_size().width - RAIL_WIDTH.to_pixels(cx.theme().font_size);
+    let (sidebar, list) = widths(cx).fitted(available / scale);
+    (sidebar * scale, list * scale)
 }
 
 /// How wide the sidebar is drawn in this window.
 pub fn sidebar_width(window: &Window, cx: &App) -> Pixels {
-    widths(cx).fitted(available(window)).0
+    drawn(window, cx).0
 }
 
 /// How wide the message list (or the contact list) is drawn in this window.
 pub fn list_width(window: &Window, cx: &App) -> Pixels {
-    widths(cx).fitted(available(window)).1
+    drawn(window, cx).1
+}
+
+/// The width to remember for a column whose edge was dragged to `right`.
+fn dragged(bounds: Bounds<Pixels>, right: Pixels, (min, max): (Pixels, Pixels), cx: &App) -> Pixels {
+    clamp((right - bounds.left()) / text_size(cx).scale(), min, max).round()
 }
 
 fn change(cx: &mut App, f: impl FnOnce(&mut PaneWidths)) {
@@ -181,7 +191,7 @@ pub fn resizable(column: Stateful<gpui_kit::Div>, pane: Pane, cx: &App) -> State
     match pane {
         Pane::Sidebar => column
             .on_drag_move(move |event: &DragMoveEvent<DragSidebar>, window, cx| {
-                let width = clamp(event.event.position.x - event.bounds.left(), SIDEBAR_MIN, SIDEBAR_MAX).round();
+                let width = dragged(event.bounds, event.event.position.x, (SIDEBAR_MIN, SIDEBAR_MAX), cx);
                 change(cx, |w| w.sidebar = width);
                 window.refresh();
             })
@@ -195,7 +205,7 @@ pub fn resizable(column: Stateful<gpui_kit::Div>, pane: Pane, cx: &App) -> State
             ),
         Pane::List => column
             .on_drag_move(move |event: &DragMoveEvent<DragList>, window, cx| {
-                let width = clamp(event.event.position.x - event.bounds.left(), LIST_MIN, LIST_MAX).round();
+                let width = dragged(event.bounds, event.event.position.x, (LIST_MIN, LIST_MAX), cx);
                 change(cx, |w| w.list = width);
                 window.refresh();
             })
@@ -218,6 +228,7 @@ pub fn min_window_size() -> Option<Size<Pixels>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::text_size::TextSize;
 
     #[test]
     fn widths_round_trip_and_stay_in_range() {
@@ -241,9 +252,22 @@ mod tests {
         assert_eq!(widths.fitted(px(500.)), (SIDEBAR_MIN, LIST_MIN));
     }
 
+    /// `available` as it is at `size`, in the widths of the medium size.
+    fn smallest_window(size: TextSize) -> Pixels {
+        let font_size = px(14.) * size.scale();
+        (MIN_WINDOW.width - RAIL_WIDTH.to_pixels(font_size)) / size.scale()
+    }
+
     #[test]
     fn the_smallest_window_still_fits_default_columns_and_reader() {
-        let available = MIN_WINDOW.width - RAIL_WIDTH;
-        assert_eq!(PaneWidths::default().fitted(available), (SIDEBAR_DEFAULT, LIST_DEFAULT));
+        for size in [TextSize::Small, TextSize::Medium] {
+            assert_eq!(PaneWidths::default().fitted(smallest_window(size)), (SIDEBAR_DEFAULT, LIST_DEFAULT));
+        }
+        // Large text takes a little from the list, which stays well above its minimum.
+        let available = smallest_window(TextSize::Large);
+        let (sidebar, list) = PaneWidths::default().fitted(available);
+        assert_eq!(sidebar, SIDEBAR_DEFAULT);
+        assert!(list > px(350.) && list <= LIST_DEFAULT, "{list:?}");
+        assert!(available - sidebar - list >= READER_MIN);
     }
 }

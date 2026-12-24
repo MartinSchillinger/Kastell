@@ -6,9 +6,11 @@
 use std::time::{Duration, SystemTime};
 
 use super::*;
+use crate::text_size::sized;
+use gpui_kit::Rems;
 
 /// The height of the bar on both sides.
-pub const BAR_HEIGHT: f32 = 52.;
+pub const BAR_HEIGHT: Rems = sized(52.);
 
 impl MailView {
     /// Whether the reader shows a conversation with its own toolbar.
@@ -34,7 +36,7 @@ impl MailView {
             .aria_label(t(cx, "mail-bar"))
             .flex()
             .items_center()
-            .h(px(BAR_HEIGHT))
+            .h(BAR_HEIGHT)
             .flex_none()
             .px_4()
             .border_b_1()

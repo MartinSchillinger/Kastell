@@ -5,19 +5,20 @@
 //! a plain click does not throw the choice away.
 
 use gpui_kit::component::theme::Theme;
-use gpui_kit::{App, Div, Modifiers, Pixels, SharedString, Stateful, Styled, div, prelude::*, px};
+use gpui_kit::{App, Div, Modifiers, Rems, SharedString, Stateful, Styled, div, prelude::*};
 
+use crate::text_size::sized;
 use crate::theme;
 
 /// The space at both ends of a row.
-pub const ROW_PADDING: Pixels = px(16.);
+pub const ROW_PADDING: Rems = sized(16.);
 /// The space between the checkbox or avatar of a row and its text.
-pub const ROW_GAP: Pixels = px(12.);
+pub const ROW_GAP: Rems = sized(12.);
 
 /// The left end of a row, for the mouse only: a click there should count as
 /// one on the row's checkbox, so that a near miss does not open the row. Add
 /// it before the checkbox, to a row that is `relative()`.
-pub fn check_area(row_id: &str, width: Pixels) -> Stateful<Div> {
+pub fn check_area(row_id: &str, width: Rems) -> Stateful<Div> {
     div().id(SharedString::from(format!("check-area-{row_id}"))).absolute().left_0().top_0().bottom_0().w(width)
 }
 

@@ -10,7 +10,7 @@ use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
     AnyElement, Context, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role, SharedString, Styled,
-    TestSupportExt, Window, div, prelude::*, px,
+    TestSupportExt, Window, div, prelude::*,
 };
 use kastell_core::account::Account;
 use kastell_core::model::{FileKind, FileNode, file_path, sort_files};
@@ -19,6 +19,7 @@ use crate::a11y::Pressable;
 use crate::files_view::file_icon;
 use crate::i18n::{I18n, t};
 use crate::state::{AppState, CoreTask};
+use crate::text_size::{SmallestText as _, sized};
 use crate::toast;
 
 /// What the picker is for.
@@ -232,12 +233,12 @@ impl FilePickerView {
                         theme.muted_foreground
                     }))
                     .child(div().flex_1().min_w_0().text_sm().truncate().child(label))
-                    .children(size.map(|size| div().text_xs().text_color(theme.muted_foreground).child(size)))
+                    .children(size.map(|size| div().text_smallest(cx).text_color(theme.muted_foreground).child(size)))
                     .children(chosen.then(|| Icon::new(IconName::Check).small().text_color(theme.primary)))
                     .on_click(cx.listener(move |this, _, _, cx| this.click(&id, cx))),
             );
         }
-        div().h(px(320.)).overflow_y_scrollbar().child(list).into_any_element()
+        div().h(sized(320.)).overflow_y_scrollbar().child(list).into_any_element()
     }
 }
 
@@ -254,7 +255,7 @@ impl Render for FilePickerView {
             .role(Role::Dialog)
             .test_support()
             .aria_label(title.clone())
-            .w(px(480.))
+            .w(sized(480.))
             .flex()
             .flex_col()
             .gap_3()

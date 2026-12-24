@@ -319,7 +319,7 @@ fn chooses_the_calendar_of_an_event_from_a_dropdown(cx: &mut TestAppContext) {
         let (core, account, name) = (core.clone(), account.clone(), name.clone());
         async move { core.create_calendar(&account, &name, Some("#0f9d8f"), false).await.unwrap() }
     }));
-    let (window, main) = open_main_window_sized(cx, state.clone(), gpui_kit::size(px(1100.), px(1000.)));
+    let (window, main) = open_main_window_sized(cx, state.clone(), gpui_kit::size(px(1100.), px(1200.)));
     let view = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).calendar_view().cloned().unwrap();
 
     // Appearance: the dialog takes the colour of its calendar.

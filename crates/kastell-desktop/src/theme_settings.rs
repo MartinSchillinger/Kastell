@@ -23,6 +23,7 @@ use gpui_kit::{
 use crate::a11y::Pressable;
 use crate::account_settings::{settings_card, settings_page};
 use crate::i18n::{t, t_args};
+use crate::text_size::{SmallestText as _, sized};
 use crate::theme;
 use crate::themes::{self, EDITABLE, Preview, ThemeEntry, ThemeError, ThemeLibrary};
 use crate::toast;
@@ -300,7 +301,7 @@ impl ThemesView {
                 .when(flag, |el| el.child(div().flex_none().size(px(5.)).rounded_full().bg(preview.flag)))
         };
         div()
-            .h(px(78.))
+            .h(sized(78.))
             .w_full()
             .flex()
             .overflow_hidden()
@@ -387,7 +388,7 @@ impl ThemesView {
         }
         let subtitle = if entry.built_in { t(cx, "theme-built-in") } else { t(cx, "theme-own") };
         div()
-            .w(px(204.))
+            .w(sized(204.))
             .flex()
             .flex_col()
             .gap_1()
@@ -425,7 +426,7 @@ impl ThemesView {
                     .flex()
                     .items_center()
                     .justify_between()
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(subtitle))
+                    .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(subtitle))
                     .child(actions),
             )
             .into_any_element()

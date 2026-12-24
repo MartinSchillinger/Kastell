@@ -13,8 +13,8 @@ use std::time::Duration;
 use gpui_kit::component::Disableable;
 use gpui_kit::{
     AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    IntoElement, MouseButton, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, Stateful, Styled,
-    Subscription, Task, TestSupportExt, Window, div, img, prelude::*, px,
+    IntoElement, MouseButton, ParentElement, Pixels, Rems, Render, Role, ScrollHandle, SharedString, Stateful, Styled,
+    Subscription, Task, TestSupportExt, Window, div, img, prelude::*,
 };
 use kastell_core::account::{Account, AccountId, Server};
 use kastell_core::compose::Draft;
@@ -43,6 +43,7 @@ use crate::notifications;
 use crate::share_folder::{ShareFolderEvent, ShareFolderView};
 use crate::sidebar_settings::{sidebar_settings, update_sidebar_settings};
 use crate::state::AppState;
+use crate::text_size::{SmallestText as _, sized, sized_px};
 use crate::theme;
 use crate::theme_settings::ThemesView;
 use crate::toast;
@@ -1040,7 +1041,7 @@ impl MainWindow {
                         .role(Role::Image)
                         .test_support()
                         .aria_label(t(cx, "app-title"))
-                        .child(img(theme::logo(cx.theme().mode)).size(px(160.))),
+                        .child(img(theme::logo(cx.theme().mode)).size(sized(160.))),
                 )
                 .child(div().text_2xl().font_weight(FontWeight::SEMIBOLD).child(t(cx, "empty-title")))
                 .child(div().text_color(theme.muted_foreground).child(t(cx, "empty-body")))
@@ -1323,7 +1324,7 @@ fn folder_menu(
             }
             let (icon, label) = (Icon::new(IconName::FolderInput), t(cx, "folder-move-into"));
             menu.submenu_with_icon(Some(icon), label, window, cx, move |menu, _, cx| {
-                let mut menu = menu.scrollable(true).max_h(px(360.));
+                let mut menu = menu.scrollable(true).max_h(sized_px(360., cx));
                 if let Some(place) = &places.top {
                     menu = menu.item(
                         PopupMenuItem::new(t(cx, "folder-move-top"))
@@ -1395,7 +1396,7 @@ fn rail_item(
         .test_support()
         .aria_label(label)
         .aria_selected(active)
-        .size(px(40.))
+        .size(sized(40.))
         .flex()
         .items_center()
         .justify_center()
@@ -1412,7 +1413,7 @@ fn rail_item(
 fn section_label(label: SharedString, cx: &App) -> impl IntoElement {
     div()
         .px_3()
-        .text_xs()
+        .text_smallest(cx)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(cx.theme().muted_foreground)
         .child(SharedString::from(label.to_uppercase()))
@@ -1420,7 +1421,7 @@ fn section_label(label: SharedString, cx: &App) -> impl IntoElement {
 
 /// A round avatar with the initials of a name. The avatar colors are light
 /// in the dark theme, so the initials take the primary foreground color.
-pub fn avatar(name: &str, key: &str, size: Pixels, cx: &App) -> Div {
+pub fn avatar(name: &str, key: &str, size: Rems, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .size(size)

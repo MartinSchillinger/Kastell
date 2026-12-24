@@ -33,6 +33,7 @@ use crate::calendar_period::{lay_out_side_by_side, month_weeks, week_number};
 use crate::calendar_settings::{calendar_settings, update_calendar_settings};
 use crate::i18n::{self, I18n, t, t_args};
 use crate::state::AppState;
+use crate::text_size::{SmallestButton as _, SmallestText as _, sized, sized_px};
 use crate::toast;
 
 mod editor;
@@ -733,7 +734,7 @@ impl CalendarView {
                 .px_2()
                 .rounded_md()
                 .bg(theme.secondary)
-                .text_xs()
+                .text_smallest(cx)
                 .text_color(theme.muted_foreground)
                 .child(label)
         });
@@ -746,7 +747,7 @@ impl CalendarView {
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
         });
         let jump = self.jump.as_ref().map(|(input, _)| {
-            div().w(px(124.)).child(Input::new(input).id("calendar-jump").small().aria_label(t(cx, "calendar-jump")))
+            div().w(sized(124.)).child(Input::new(input).id("calendar-jump").small().aria_label(t(cx, "calendar-jump")))
         });
         let nav = div()
             .flex()
@@ -844,7 +845,7 @@ impl CalendarView {
             .test_support()
             .aria_label(t(cx, "calendar-list"))
             .flex_none()
-            .w(px(260.))
+            .w(sized(260.))
             .h_full()
             .overflow_y_scroll()
             .border_r_1()
@@ -870,7 +871,7 @@ impl CalendarView {
                     .px_1()
                     .child(
                         div()
-                            .text_xs()
+                            .text_smallest(cx)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground)
                             .child(t(cx, "calendar-mine").to_uppercase()),
@@ -882,7 +883,7 @@ impl CalendarView {
                             .role(Role::Button)
                             .test_support()
                             .aria_label(t(cx, "calendar-show-all-hint"))
-                            .text_xs()
+                            .text_smallest(cx)
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(theme.primary)
                             .cursor_pointer()
@@ -924,9 +925,9 @@ impl CalendarView {
                             .py_0p5()
                             .rounded_md()
                             .cursor_pointer()
-                            .text_xs()
+                            .text_smallest(cx)
                             .hover(|el| el.bg(theme.list_hover))
-                            .child(div().flex_none().size(px(8.)).rounded_full().bg(dot))
+                            .child(div().flex_none().size(sized(8.)).rounded_full().bg(dot))
                             .when(name != email, |el| {
                                 el.child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
                             })
@@ -959,7 +960,7 @@ impl CalendarView {
                                 .child(
                                     Button::new("calendar-create-save")
                                         .primary()
-                                        .xsmall()
+                                        .smallest_button(cx)
                                         .label(t(cx, "calendar-create-save"))
                                         .disabled(self.busy)
                                         .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
@@ -967,7 +968,7 @@ impl CalendarView {
                                 .child(
                                     Button::new("calendar-create-cancel")
                                         .ghost()
-                                        .xsmall()
+                                        .smallest_button(cx)
                                         .label(t(cx, "add-account-cancel"))
                                         .on_click(cx.listener(|this, _, _, cx| this.cancel_create(cx))),
                                 ),
@@ -988,7 +989,7 @@ impl CalendarView {
                             .aria_label(label.clone())
                             .pt_1()
                             .px_1()
-                            .text_xs()
+                            .text_smallest(cx)
                             .text_color(theme.muted_foreground)
                             .truncate()
                             .child(label),
@@ -1031,11 +1032,11 @@ impl CalendarView {
                             .child(
                                 div()
                                     .flex_none()
-                                    .size(px(18.))
+                                    .size(sized(18.))
                                     .flex()
                                     .items_center()
                                     .justify_center()
-                                    .rounded(px(5.))
+                                    .rounded(sized(5.))
                                     .border_2()
                                     .border_color(color)
                                     .when(checked, |el| el.bg(color))
@@ -1049,7 +1050,7 @@ impl CalendarView {
                                 el.child(
                                     div()
                                         .flex_none()
-                                        .text_xs()
+                                        .text_smallest(cx)
                                         .text_color(theme.muted_foreground)
                                         .child(count.to_string()),
                                 )
@@ -1099,7 +1100,7 @@ impl Render for CalendarView {
         }
         if self.scroll_to_morning && matches!(self.mode, CalendarMode::Day | CalendarMode::Week) {
             self.scroll_to_morning = false;
-            self.hours.set_offset(point(px(0.), px(-FIRST_HOUR * HOUR_HEIGHT)));
+            self.hours.set_offset(point(px(0.), sized_px(-FIRST_HOUR * HOUR_HEIGHT, cx)));
         }
         let editor = self.editor.as_ref().map(|editor| self.render_editor(editor, cx));
         div()

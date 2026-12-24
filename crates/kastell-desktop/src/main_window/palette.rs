@@ -2,6 +2,8 @@
 //! assistants.
 
 use super::*;
+use crate::text_size::sized;
+use gpui_kit::px;
 
 /// How much of a message an assistant wants to send shows in the request.
 const REQUEST_TEXT: usize = 20_000;
@@ -164,7 +166,7 @@ impl MainWindow {
         Some(
             crate::modal::backdrop(cx)
                 .items_stretch()
-                .pt(px(96.))
+                .pt(sized(96.))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
                 .child(
                     div()
@@ -172,7 +174,7 @@ impl MainWindow {
                         .role(Role::Dialog)
                         .test_support()
                         .aria_label(t(cx, "cmd-palette"))
-                        .w(px(560.))
+                        .w(sized(560.))
                         .rounded_lg()
                         .shadow_lg()
                         .bg(theme.popover)
@@ -367,7 +369,7 @@ impl MainWindow {
                     .role(Role::Document)
                     .aria_label(shown.clone())
                     .pressable(cx)
-                    .max_h(px(160.))
+                    .max_h(sized(160.))
                     .overflow_y_scroll()
                     .track_scroll(&self.mcp_scroll)
                     .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, _| {

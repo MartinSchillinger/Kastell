@@ -13,6 +13,7 @@ use kastell_core::Error;
 
 use crate::i18n::t;
 use crate::settings_file::SettingsFile;
+use crate::text_size::{self, text_size};
 use crate::{APP_ID, language_settings, theme, themes, toast, update};
 
 pub struct StartupError {
@@ -76,11 +77,14 @@ impl Render for StartupError {
 pub fn open(error: Error, settings: &SettingsFile, cx: &mut App) {
     gpui_kit::init(cx);
     cx.set_global(settings.load::<theme::AppearanceSetting>());
+    cx.set_global(settings.load::<text_size::TextSizeSetting>());
     cx.set_global(themes::ThemeLibrary::load(themes::ThemeLibrary::default_dir(), settings));
     language_settings::init(settings, cx);
     cx.set_quit_mode(QuitMode::LastWindowClosed);
     cx.activate(true);
-    let bounds = Bounds::centered(None, size(px(520.), px(260.)), cx);
+    // The theme with its text size comes with the window, so scale by hand.
+    let scale = text_size(cx).scale();
+    let bounds = Bounds::centered(None, size(px(520. * scale), px(260. * scale)), cx);
     let options = WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
         app_id: Some(APP_ID.into()),

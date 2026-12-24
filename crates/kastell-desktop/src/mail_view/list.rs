@@ -3,9 +3,11 @@
 
 use super::*;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+use gpui_kit::px;
 
 use crate::format::DateGroup;
 use crate::list_selection::{ROW_GAP, ROW_PADDING, RowClick, RowMark};
+use crate::text_size::sized;
 
 /// The rows that share a heading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -47,7 +49,7 @@ fn render_heading(group: RowGroup, cx: &App) -> AnyElement {
         .pb_1p5()
         .border_b_1()
         .border_color(theme.border)
-        .text_xs()
+        .text_smallest(cx)
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(theme.muted_foreground)
         .child(title)
@@ -231,7 +233,7 @@ impl MailView {
                 .px_2()
                 .pt_1()
                 .pb_0p5()
-                .text_xs()
+                .text_smallest(cx)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.muted_foreground)
                 .child(t(cx, key))
@@ -247,7 +249,7 @@ impl MailView {
                 .flex()
                 .items_center()
                 .gap_2()
-                .h(px(30.))
+                .h(sized(30.))
                 .px_2()
                 .rounded(theme.radius)
                 .text_sm()
@@ -255,7 +257,7 @@ impl MailView {
                 .hover(|el| el.bg(theme.accent))
                 .child(
                     div()
-                        .size(px(16.))
+                        .size(sized(16.))
                         .flex_none()
                         .children(checked.then(|| Icon::new(IconName::Check).small().text_color(theme.primary))),
                 )
@@ -266,7 +268,7 @@ impl MailView {
             .role(Role::Menu)
             .test_support()
             .aria_label(t(cx, "list-view"))
-            .w(px(220.))
+            .w(sized(220.))
             .flex()
             .flex_col()
             .gap_0p5()
@@ -320,7 +322,7 @@ impl MailView {
                 .px_2()
                 .rounded_full()
                 .bg(theme.secondary)
-                .text_xs()
+                .text_smallest(cx)
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.muted_foreground)
                 .child(count)
@@ -336,7 +338,7 @@ impl MailView {
             .items_center()
             .justify_between()
             .gap_2()
-            .h(px(super::bar::BAR_HEIGHT))
+            .h(super::bar::BAR_HEIGHT)
             .flex_none()
             .px_4()
             .border_b_1()
@@ -438,7 +440,7 @@ impl MailView {
             let subject: SharedString = subject.map(Into::into).unwrap_or_else(|| t(cx, "list-no-subject"));
             let count = (entry.thread_size > 1).then(|| {
                 div()
-                    .text_xs()
+                    .text_smallest(cx)
                     .px_1p5()
                     .rounded_full()
                     .bg(theme.secondary)
@@ -489,7 +491,7 @@ impl MailView {
             // The checkbox shows while the mouse is over the row or while
             // anything is chosen, in place of the avatar.
             let check = (hovered || !self.checked.is_empty()).then(|| self.render_row_check(email, &row_id, cx));
-            let leading = if compact { px(16.) } else { theme::AVATAR_SIZE };
+            let leading = if compact { sized(16.) } else { theme::AVATAR_SIZE };
             let check_area = self.render_check_area(email, &row_id, ROW_PADDING + leading + ROW_GAP, cx);
             list = list.child(
                 div()
@@ -595,7 +597,7 @@ impl MailView {
                                                     .test_support()
                                                     .aria_label(date.clone())
                                                     .flex_none()
-                                                    .text_xs()
+                                                    .text_smallest(cx)
                                                     .text_color(date_color)
                                                     .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
                                                     .child(date);
@@ -796,7 +798,7 @@ impl MailView {
             .py_3()
             .border_t_1()
             .border_color(theme.border)
-            .child(div().text_xs().text_color(theme.muted_foreground).child(t(cx, "search-elsewhere")));
+            .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(t(cx, "search-elsewhere")));
         for (account, name, count) in &self.elsewhere {
             let label = t_args(cx, "search-elsewhere-account", &[("account", name), ("count", &count.to_string())]);
             let (account, text) = (*account, text.clone());

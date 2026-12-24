@@ -1,6 +1,7 @@
 //! Managing calendars: visibility, colors, order, sharing.
 
 use super::*;
+use crate::text_size::sized;
 
 impl CalendarView {
     /// Changes calendars of an account: on screen at once, then on the server.
@@ -370,7 +371,7 @@ impl CalendarView {
                     .role(Role::Button)
                     .test_support()
                     .aria_label(t(cx, key))
-                    .size(px(20.))
+                    .size(sized(20.))
                     .rounded_full()
                     .cursor_pointer()
                     .bg(fill)
@@ -378,14 +379,15 @@ impl CalendarView {
                     .on_click(cx.listener(move |this, _, _, cx| this.set_color(account, &id, color, cx))),
             );
         }
-        let small = |id: &'static str, key: &str, cx: &App| Button::new(id).outline().xsmall().label(t(cx, key));
+        let small =
+            |id: &'static str, key: &str, cx: &App| Button::new(id).outline().smallest_button(cx).label(t(cx, key));
         let delete = (own && calendar.may_delete()).then(|| {
             if managing.confirm_delete {
                 div()
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(div().text_xs().child(t(cx, "calendar-delete-calendar-text")))
+                    .child(div().text_smallest(cx).child(t(cx, "calendar-delete-calendar-text")))
                     .child(
                         div()
                             .flex()
@@ -393,7 +395,7 @@ impl CalendarView {
                             .child(
                                 Button::new("calendar-delete-calendar-confirm")
                                     .danger()
-                                    .xsmall()
+                                    .smallest_button(cx)
                                     .label(t(cx, "calendar-delete-calendar"))
                                     .disabled(self.busy)
                                     .on_click(cx.listener(|this, _, _, cx| this.delete_managed(cx))),
@@ -401,7 +403,7 @@ impl CalendarView {
                             .child(
                                 Button::new("calendar-delete-calendar-cancel")
                                     .ghost()
-                                    .xsmall()
+                                    .smallest_button(cx)
                                     .label(t(cx, "add-account-cancel"))
                                     .on_click(cx.listener(|this, _, _, cx| this.ask_delete_calendar(cx))),
                             ),
@@ -410,7 +412,7 @@ impl CalendarView {
             } else {
                 Button::new("calendar-delete-calendar")
                     .ghost()
-                    .xsmall()
+                    .smallest_button(cx)
                     .icon(Icon::new(IconName::Trash))
                     .label(t(cx, "calendar-delete-calendar"))
                     .on_click(cx.listener(|this, _, _, cx| this.ask_delete_calendar(cx)))
@@ -429,10 +431,10 @@ impl CalendarView {
             .flex()
             .flex_col()
             .gap_2()
-            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-color")))
+            .child(div().text_smallest(cx).font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-color")))
             .child(swatches)
             .when(own, |el| {
-                el.child(div().text_xs().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-name"))).child(
+                el.child(div().text_smallest(cx).font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-name"))).child(
                     div()
                         .flex()
                         .gap_1()
@@ -507,12 +509,12 @@ impl CalendarView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_1().min_w_0().text_xs().truncate().child(name.clone()))
+                    .child(div().flex_1().min_w_0().text_smallest(cx).truncate().child(name.clone()))
                     .child({
                         let principal = principal.clone();
                         Button::new(SharedString::from(format!("calendar-share-rights-{index}")))
                             .ghost()
-                            .xsmall()
+                            .smallest_button(cx)
                             .label(t(cx, rights_key))
                             .tooltip(t_args(cx, "calendar-share-change", &[("name", &name)]))
                             .disabled(self.busy)
@@ -536,7 +538,7 @@ impl CalendarView {
             .pt_1()
             .border_t_1()
             .border_color(theme.border)
-            .child(div().text_xs().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-share")))
+            .child(div().text_smallest(cx).font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-share")))
             .child(list)
             .child(Input::new(&managing.share).id("calendar-share-email").small().aria_label(t(cx, "calendar-share")))
             .child(
@@ -546,7 +548,7 @@ impl CalendarView {
                     .child(
                         Button::new("calendar-share-add-read")
                             .outline()
-                            .xsmall()
+                            .smallest_button(cx)
                             .label(t(cx, "calendar-share-add-read"))
                             .disabled(self.busy)
                             .on_click(
@@ -556,7 +558,7 @@ impl CalendarView {
                     .child(
                         Button::new("calendar-share-add-write")
                             .outline()
-                            .xsmall()
+                            .smallest_button(cx)
                             .label(t(cx, "calendar-share-add-write"))
                             .disabled(self.busy)
                             .on_click(

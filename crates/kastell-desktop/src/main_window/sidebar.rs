@@ -6,8 +6,9 @@ use super::folder_moves::{DraggedFolder, FolderCard, RowPart, WorkingGuard};
 use super::*;
 use crate::commands::NewMessage;
 use crate::state::CoreTask;
-use gpui_kit::DragMoveEvent;
+use crate::text_size::sized;
 use gpui_kit::component::button::DropdownButton;
+use gpui_kit::{DragMoveEvent, px};
 use kastell_core::service::ChangedMailboxes;
 
 impl MainWindow {
@@ -54,7 +55,7 @@ impl MainWindow {
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(div().pb_2().child(img(theme::logo_mark(theme.mode)).size(px(32.))))
+            .child(div().pb_2().child(img(theme::logo_mark(theme.mode)).size(sized(32.))))
             .child(rail_item(
                 "nav-mail".into(),
                 IconName::Mail,
@@ -130,7 +131,7 @@ impl MainWindow {
                 .id(SharedString::from(format!("folders-end-{account_id}")))
                 .test_support()
                 .relative()
-                .h(px(14.))
+                .h(sized(14.))
                 .children(self.drop_part(account_id, None, cx).map(|_| drop_line(RowPart::Above, 28., cx)))
                 .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedFolder>, _, cx| {
                     this.drag_folder_over_end(event, account_id, cx)
@@ -164,7 +165,7 @@ impl MainWindow {
                 .aria_label(t(cx, "sidebar-favorites-empty"))
                 .px_3()
                 .py_1()
-                .text_xs()
+                .text_smallest(cx)
                 .text_color(theme.muted_foreground)
                 .child(t(cx, "sidebar-favorites-empty"))
                 .into_any_element()
@@ -234,10 +235,10 @@ impl MainWindow {
             div()
                 .id(SharedString::from(format!("{prefix}-unread-{account_id}-{}", mailbox.id)))
                 .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
-                .min_w(px(22.))
+                .min_w(sized(22.))
                 .px_1p5()
                 .rounded_full()
-                .text_xs()
+                .text_smallest(cx)
                 .font_weight(FontWeight::SEMIBOLD)
                 .flex()
                 .justify_center()
@@ -260,7 +261,7 @@ impl MainWindow {
                 .test_support()
                 .aria_label(label.clone())
                 .flex_none()
-                .size(px(22.))
+                .size(sized(22.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -279,9 +280,9 @@ impl MainWindow {
         let account_name = (in_favorites && self.accounts.len() > 1).then(|| {
             div()
                 .flex_none()
-                .max_w(px(80.))
+                .max_w(sized(80.))
                 .truncate()
-                .text_xs()
+                .text_smallest(cx)
                 .text_color(side_color)
                 .child(entry.account.display_name.clone())
         });
@@ -294,7 +295,7 @@ impl MainWindow {
         // The arrow that opens or folds the subfolders; other folders of a
         // nested tree keep its room free.
         let arrow = tree.filter(|spot| spot.nested).map(|_| {
-            let slot = div().flex_none().size(px(16.)).flex().items_center().justify_center();
+            let slot = div().flex_none().size(sized(16.)).flex().items_center().justify_center();
             let Some(open) = fold else { return slot.into_any_element() };
             let key = if open { "sidebar-subfolders-hide" } else { "sidebar-subfolders-show" };
             let label = t_args(cx, key, &[("folder", &name)]);
@@ -344,9 +345,9 @@ impl MainWindow {
             .flex()
             .items_center()
             .gap_2()
-            .h(px(34.))
+            .h(sized(34.))
             // In the tree the folders sit under the account's name.
-            .pl(px(indent))
+            .pl(sized(indent))
             .pr_2()
             .rounded(theme.radius)
             .when(readable, |el| el.cursor_pointer())
@@ -649,7 +650,7 @@ impl MainWindow {
                         .role(Role::Dialog)
                         .test_support()
                         .aria_label(title.clone())
-                        .w(px(400.))
+                        .w(sized(400.))
                         .flex()
                         .flex_col()
                         .gap_4()
@@ -781,7 +782,7 @@ impl MainWindow {
                 .flatten()
                 .map(|m| m.unread_emails)
                 .filter(|n| *n > 0)
-                .map(|n| div().text_xs().child(n.to_string()));
+                .map(|n| div().text_smallest(cx).child(n.to_string()));
             let selected = current == Some(&CurrentPlace::Account(id));
             let muted = if selected { theme::current_place_text(&theme) } else { theme.muted_foreground };
             let chevron = if expanded { IconName::ChevronDown } else { IconName::ChevronRight };
@@ -795,7 +796,7 @@ impl MainWindow {
                 .flex()
                 .items_center()
                 .gap_2()
-                .h(px(30.))
+                .h(sized(30.))
                 .px_2()
                 .rounded(theme.radius)
                 .cursor_pointer()
@@ -804,7 +805,7 @@ impl MainWindow {
                 .when(selected, |el| el.aria_selected(true).bg(theme::current_place(&theme)).text_color(muted))
                 .when(!selected, |el| el.hover(|el| el.bg(theme.secondary)))
                 .child(Icon::new(chevron).small().text_color(muted))
-                .child(div().size(px(8.)).flex_none().rounded_full().bg(theme::avatar_color(&theme, &email)))
+                .child(div().size(sized(8.)).flex_none().rounded_full().bg(theme::avatar_color(&theme, &email)))
                 .child(div().flex_1().min_w_0().truncate().child(entry.account.display_name.clone()))
                 .children(unread.map(|unread| unread.text_color(muted)))
                 .tooltip({
@@ -844,13 +845,13 @@ impl MainWindow {
                 .flex_col()
                 .gap_1()
                 .px_2()
-                .pl(px(30.))
+                .pl(sized(30.))
                 .pb_1()
                 .cursor_pointer()
-                .child(div().text_xs().text_color(color).child(text))
+                .child(div().text_smallest(cx).text_color(color).child(text))
                 .child(
                     div()
-                        .h(px(4.))
+                        .h(sized(4.))
                         .w_full()
                         .rounded_full()
                         .bg(theme.muted)
@@ -986,7 +987,7 @@ fn drop_frame(cx: &App) -> impl IntoElement + use<> {
 fn drop_line(part: RowPart, indent: f32, cx: &App) -> impl IntoElement + use<> {
     div()
         .absolute()
-        .left(px(indent))
+        .left(sized(indent))
         .right_1()
         .h(px(2.))
         .when(part == RowPart::Above, |el| el.top(px(-2.)))

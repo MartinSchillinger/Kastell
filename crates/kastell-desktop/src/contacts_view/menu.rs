@@ -6,6 +6,7 @@ use kastell_core::model::format_addresses;
 
 use super::*;
 use crate::commands::ClearSelection;
+use crate::text_size::sized;
 
 /// The question whether to delete contacts, asked from the context menu.
 pub(super) struct DeleteQuestion {
@@ -205,7 +206,7 @@ impl ContactsView {
                         .role(Role::Dialog)
                         .test_support()
                         .aria_label(title.clone())
-                        .w(px(400.))
+                        .w(sized(400.))
                         .max_w_full()
                         .flex()
                         .flex_col()

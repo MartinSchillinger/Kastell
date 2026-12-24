@@ -9,7 +9,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, TestSupportExt, Window, div, prelude::*, px,
+    SharedString, Styled, TestSupportExt, Window, div, prelude::*,
 };
 use kastell_core::account::{Account, POLL_CHOICES, Security};
 use kastell_core::backend::Capabilities;
@@ -22,6 +22,7 @@ use crate::a11y::Pressable;
 use crate::flow::{AccountKind, AddAccountFlow, FlowError, ServerFields, Step};
 use crate::i18n::{t, t_args};
 use crate::state::{AppState, CoreTask};
+use crate::text_size::{SmallestText as _, sized};
 use crate::toast;
 
 /// Events for the window that shows the dialog.
@@ -418,7 +419,7 @@ impl AddAccountView {
                         .child(
                             div()
                                 .id("admin-consent-link")
-                                .text_xs()
+                                .text_smallest(cx)
                                 .text_color(cx.theme().foreground)
                                 .child(SharedString::from(url)),
                         )
@@ -576,7 +577,7 @@ impl AddAccountView {
                         .flex()
                         .flex_col()
                         .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).child(t(cx, title)))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(t(cx, hint))),
+                        .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(t(cx, hint))),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.flow.choose_kind(kind);
@@ -622,7 +623,7 @@ impl AddAccountView {
                 .flex()
                 .items_center()
                 .gap_1()
-                .text_xs()
+                .text_smallest(cx)
                 .text_color(if on { theme.foreground } else { theme.muted_foreground })
                 .child(Icon::new(if on { IconName::Check } else { IconName::Close }).size_3())
                 .child(t(cx, key))
@@ -662,7 +663,7 @@ impl AddAccountView {
                     host != domain && !host.ends_with(&format!(".{domain}"))
                 });
                 div()
-                    .text_xs()
+                    .text_smallest(cx)
                     .when(foreign, |el| el.font_weight(FontWeight::SEMIBOLD))
                     .text_color(if foreign { theme.foreground } else { theme.muted_foreground })
                     .child(t_args(cx, "offer-host", &[("host", host)]))
@@ -697,12 +698,12 @@ impl AddAccountView {
                                 .px_1p5()
                                 .rounded_sm()
                                 .bg(theme.primary)
-                                .text_xs()
+                                .text_smallest(cx)
                                 .text_color(theme.primary_foreground)
                                 .child(t(cx, "offer-recommended"))
                         })),
                 )
-                .child(div().text_xs().text_color(theme.muted_foreground).child(t(cx, hint)))
+                .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(t(cx, hint)))
                 .children(host)
                 .child(Self::render_ticks(&ticks, cx))
                 .on_click(cx.listener(move |this, _, _, cx| {
@@ -799,7 +800,7 @@ impl AddAccountView {
                     .gap_2()
                     .items_center()
                     .child(div().flex_1().min_w_0().child(Input::new(&host).id(id).aria_label(label)))
-                    .child(div().w(px(72.)).child(Input::new(&port).id(port_id).aria_label(port_label)))
+                    .child(div().w(sized(72.)).child(Input::new(&port).id(port_id).aria_label(port_label)))
                     .child(switch),
             )
             .into_any_element()
@@ -858,7 +859,9 @@ impl AddAccountView {
                         .items_center()
                         .justify_between()
                         .gap_3()
-                        .child(div().flex_1().min_w_0().text_xs().text_color(theme.muted_foreground).child(status))
+                        .child(
+                            div().flex_1().min_w_0().text_smallest(cx).text_color(theme.muted_foreground).child(status),
+                        )
                         .child(
                             Button::new("google-dav-connect")
                                 .outline()
@@ -895,7 +898,9 @@ impl AddAccountView {
                             .bg(theme.secondary)
                             .children(polls),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(t(cx, "sync-interval-hint"))),
+                    .child(
+                        div().text_smallest(cx).text_color(theme.muted_foreground).child(t(cx, "sync-interval-hint")),
+                    ),
             )
             .children(google)
             .child(
@@ -1066,7 +1071,12 @@ impl AddAccountView {
             }
             Step::Microsoft { error, .. } => body
                 .child(div().text_sm().child(t(cx, "microsoft-sign-in-hint")))
-                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(t(cx, "microsoft-admin-hint")))
+                .child(
+                    div()
+                        .text_smallest(cx)
+                        .text_color(cx.theme().muted_foreground)
+                        .child(t(cx, "microsoft-admin-hint")),
+                )
                 .children(Self::error_banner(error.as_ref(), cx))
                 .child(
                     Button::new("microsoft-sign-in")
@@ -1106,7 +1116,7 @@ impl Render for AddAccountView {
             .role(Role::Dialog)
             .test_support()
             .aria_label(t(cx, "add-account-title"))
-            .w(px(480.))
+            .w(sized(480.))
             .max_h(gpui_kit::relative(0.92))
             .overflow_y_scroll()
             .p_6()

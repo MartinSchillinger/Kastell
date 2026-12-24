@@ -17,7 +17,6 @@ use gpui_kit::component::{Disableable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
     PathPromptOptions, Render, Role, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*,
-    px,
 };
 use jiff::tz::TimeZone;
 use kastell_core::account::Account;
@@ -32,6 +31,7 @@ use crate::i18n::{I18n, t, t_args};
 use crate::recipient_field::{RecipientField, RecipientsChanged};
 use crate::rich_text::{RichTextEditor, RichTextEvent};
 use crate::state::{AppState, CoreTask};
+use crate::text_size::sized;
 use crate::{toast, undelivered};
 
 /// Seconds a sent message is held back, during which it can be undone.
@@ -771,7 +771,9 @@ impl ComposeView {
             .flex()
             .items_center()
             .gap_2()
-            .child(div().w(px(80.)).flex_none().text_sm().text_color(cx.theme().muted_foreground).child(label.clone()))
+            .child(
+                div().w(sized(80.)).flex_none().text_sm().text_color(cx.theme().muted_foreground).child(label.clone()),
+            )
             .child(div().flex_1().min_w_0().child(Input::new(input).id(id).aria_label(label)))
             .into_any_element()
     }
@@ -810,7 +812,7 @@ impl ComposeView {
                 .gap_2()
                 .child(
                     div()
-                        .w(px(80.))
+                        .w(sized(80.))
                         .flex_none()
                         .text_sm()
                         .text_color(theme.muted_foreground)
@@ -988,7 +990,7 @@ impl Render for ComposeView {
                     .test_support()
                     .role(Role::Group)
                     .flex_1()
-                    .min_h(px(160.))
+                    .min_h(sized(160.))
                     .border_t_1()
                     .border_color(border)
                     .pt_2()
