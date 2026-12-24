@@ -28,6 +28,8 @@ mod deleting;
 mod mail;
 #[path = "ui/notifications.rs"]
 mod notifications;
+#[path = "ui/recipients.rs"]
+mod recipients;
 #[path = "ui/rich_text.rs"]
 mod rich_text;
 #[path = "ui/security.rs"]

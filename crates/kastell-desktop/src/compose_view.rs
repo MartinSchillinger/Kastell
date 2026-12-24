@@ -21,9 +21,7 @@ use gpui_kit::{
 };
 use jiff::tz::TimeZone;
 use kastell_core::account::Account;
-use kastell_core::compose::{
-    Attachment, Draft, QuoteTexts, last_address_start, parse_addresses, parse_valid_addresses,
-};
+use kastell_core::compose::{Attachment, Draft, QuoteTexts};
 use kastell_core::mailto::MailtoLink;
 use kastell_core::model::{Address, Email, FileNode, Identity, SentMessage, format_addresses};
 use kastell_core::service::KeptDraft;
@@ -31,6 +29,7 @@ use kastell_core::service::KeptDraft;
 use crate::a11y::Pressable;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
+use crate::recipient_field::{RecipientField, RecipientsChanged};
 use crate::rich_text::{RichTextEditor, RichTextEvent};
 use crate::state::{AppState, CoreTask};
 use crate::{toast, undelivered};
@@ -83,31 +82,6 @@ pub enum ComposeEvent {
     PickFiles,
 }
 
-/// A recipient field.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Field {
-    To,
-    Cc,
-    Bcc,
-}
-
-/// How many contacts are suggested while typing a recipient.
-const SUGGESTIONS: usize = 6;
-
-/// The part of a recipient field after the last separator, which the user
-/// is typing now.
-pub fn current_token(text: &str) -> &str {
-    text[last_address_start(text)..].trim_start()
-}
-
-/// The field text with the token being typed replaced by an address.
-pub fn complete_token(text: &str, address: &Address) -> String {
-    let start = last_address_start(text);
-    let before = text[..start].trim_end();
-    let formatted = format_addresses(std::slice::from_ref(address));
-    if before.is_empty() { format!("{formatted}, ") } else { format!("{before} {formatted}, ") }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Loading,
@@ -128,8 +102,6 @@ pub struct ComposeView {
     status: Status,
     error: Option<SharedString>,
     show_cc: bool,
-    /// Contacts matching what is typed in a recipient field.
-    suggestions: Option<(Field, Vec<Address>)>,
     uploading: usize,
     saving: bool,
     saved: bool,
@@ -152,9 +124,9 @@ pub struct ComposeView {
     key_check: Option<Task<()>>,
     /// Whether keys are being looked up on the web right now.
     finding_keys: bool,
-    to: Entity<InputState>,
-    cc: Entity<InputState>,
-    bcc: Entity<InputState>,
+    to: Entity<RecipientField>,
+    cc: Entity<RecipientField>,
+    bcc: Entity<RecipientField>,
     subject: Entity<InputState>,
     body: Entity<RichTextEditor>,
     _subscriptions: Vec<Subscription>,
@@ -164,18 +136,14 @@ impl EventEmitter<ComposeEvent> for ComposeView {}
 
 impl ComposeView {
     pub fn new(account: Account, mode: ComposeMode, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let to = cx.new(|cx| InputState::new(window, cx));
-        let cc = cx.new(|cx| InputState::new(window, cx));
-        let bcc = cx.new(|cx| InputState::new(window, cx));
+        let to = cx.new(|cx| RecipientField::new("compose-to", "compose-to", window, cx));
+        let cc = cx.new(|cx| RecipientField::new("compose-cc", "compose-cc", window, cx));
+        let bcc = cx.new(|cx| RecipientField::new("compose-bcc", "compose-bcc", window, cx));
         let subject = cx.new(|cx| InputState::new(window, cx));
         let body = cx.new(|cx| RichTextEditor::new("compose-body-text", "compose-body", window, cx));
-        let mut subscriptions: Vec<Subscription> = [(&to, Field::To), (&cc, Field::Cc), (&bcc, Field::Bcc)]
+        let mut subscriptions: Vec<Subscription> = [&to, &cc, &bcc]
             .into_iter()
-            .map(|(input, field)| {
-                cx.subscribe_in(input, window, move |this, _, event: &InputEvent, window, cx| {
-                    this.on_recipient_input(field, event, window, cx)
-                })
-            })
+            .map(|field| cx.subscribe(field, |this, _, _: &RecipientsChanged, cx| this.changed(cx)))
             .collect();
         subscriptions.push(cx.subscribe(&subject, |this, _, event: &InputEvent, cx| this.on_input(event, cx)));
         subscriptions.push(cx.subscribe(&body, |this, _, _: &RichTextEvent, cx| this.changed(cx)));
@@ -196,7 +164,6 @@ impl ComposeView {
             status: Status::Loading,
             error: None,
             show_cc: false,
-            suggestions: None,
             uploading: 0,
             saving: false,
             saved: false,
@@ -244,15 +211,11 @@ impl ComposeView {
 
     /// The message as currently entered. Invalid addresses are left out.
     pub fn current_draft(&self, cx: &App) -> Draft {
-        let addresses = |input: &Entity<InputState>| -> Vec<Address> {
-            let text = input.read(cx).value();
-            parse_valid_addresses(&text)
-        };
         let body = self.body.read(cx);
         Draft {
-            to: addresses(&self.to),
-            cc: addresses(&self.cc),
-            bcc: addresses(&self.bcc),
+            to: self.to.read(cx).addresses(cx),
+            cc: self.cc.read(cx).addresses(cx),
+            bcc: self.bcc.read(cx).addresses(cx),
             subject: self.subject.read(cx).value().to_string(),
             body: body.text(),
             // Plain text goes as plain text; formatting makes it HTML mail.
@@ -354,15 +317,10 @@ impl ComposeView {
             draft.encrypt = true;
         }
         self.show_cc = !draft.cc.is_empty() || !draft.bcc.is_empty();
-        let fields = [
-            (&self.to, format_addresses(&draft.to)),
-            (&self.cc, format_addresses(&draft.cc)),
-            (&self.bcc, format_addresses(&draft.bcc)),
-            (&self.subject, draft.subject.clone()),
-        ];
-        for (input, value) in fields {
-            input.update(cx, |state, cx| state.set_value(value, window, cx));
+        for (field, addresses) in [(&self.to, &draft.to), (&self.cc, &draft.cc), (&self.bcc, &draft.bcc)] {
+            field.update(cx, |field, cx| field.fill(addresses, cx));
         }
+        self.subject.update(cx, |state, cx| state.set_value(draft.subject.clone(), window, cx));
         self.body.update(cx, |editor, cx| match &draft.html {
             Some(html) => editor.set_html(html, cx),
             None => editor.set_text(&draft.body, cx),
@@ -371,138 +329,6 @@ impl ComposeView {
         self.status = Status::Editing;
         let focus = if self.draft.to.is_empty() { self.to.focus_handle(cx) } else { self.body.focus_handle(cx) };
         window.focus(&focus, cx);
-    }
-
-    fn input(&self, field: Field) -> &Entity<InputState> {
-        match field {
-            Field::To => &self.to,
-            Field::Cc => &self.cc,
-            Field::Bcc => &self.bcc,
-        }
-    }
-
-    pub fn suggestions(&self) -> Option<&(Field, Vec<Address>)> {
-        self.suggestions.as_ref()
-    }
-
-    fn on_recipient_input(&mut self, field: Field, event: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
-        match event {
-            InputEvent::Change => {
-                self.update_suggestions(field, cx);
-                self.changed(cx);
-            }
-            InputEvent::PressEnter { .. } if self.suggestions.as_ref().is_some_and(|(f, _)| *f == field) => {
-                self.accept_suggestion(0, window, cx);
-            }
-            InputEvent::Blur => {
-                // Give a click on a suggestion time to land first.
-                let timer = cx.background_executor().timer(Duration::from_millis(200));
-                cx.spawn(async move |this, cx| {
-                    timer.await;
-                    this.update(cx, |this, cx| {
-                        if this.suggestions.as_ref().is_some_and(|(f, _)| *f == field) {
-                            this.suggestions = None;
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
-            }
-            _ => {}
-        }
-    }
-
-    /// Looks up contacts for the address being typed in a field.
-    pub fn update_suggestions(&mut self, field: Field, cx: &mut Context<Self>) {
-        let text = self.input(field).read(cx).value().to_string();
-        let token = current_token(&text);
-        let found = if token.chars().count() < 2 || token.contains('<') {
-            Vec::new()
-        } else {
-            let typed = text.to_lowercase();
-            let earlier = &typed[..typed.len() - current_token(&typed).len()];
-            cx.global::<AppState>()
-                .core
-                .suggest_recipients(token, SUGGESTIONS + 4)
-                .unwrap_or_default()
-                .into_iter()
-                // Leave out addresses that are in the field already.
-                .filter(|a| !earlier.contains(&a.email.to_lowercase()))
-                .take(SUGGESTIONS)
-                .collect()
-        };
-        let before = self.suggestions.take();
-        self.suggestions = (!found.is_empty()).then_some((field, found));
-        if before != self.suggestions {
-            cx.notify();
-        }
-    }
-
-    /// Puts a suggested address in place of what is being typed.
-    pub fn accept_suggestion(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((field, list)) = self.suggestions.take() else { return };
-        let Some(address) = list.get(index) else { return };
-        let input = self.input(field).clone();
-        let value = complete_token(&input.read(cx).value(), address);
-        input.update(cx, |state, cx| state.set_value(value, window, cx));
-        window.focus(&input.focus_handle(cx), cx);
-        self.changed(cx);
-    }
-
-    fn render_suggestions(&self, field: Field, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let (shown_for, list) = self.suggestions.as_ref()?;
-        if *shown_for != field {
-            return None;
-        }
-        let theme = cx.theme().clone();
-        let rows = list.iter().enumerate().map(|(index, address)| {
-            let name = address.name.clone().unwrap_or_default();
-            div()
-                .id(SharedString::from(format!("suggestion-{index}")))
-                .pressable(cx)
-                .role(Role::ListItem)
-                .test_support()
-                .aria_label(SharedString::from(format_addresses(std::slice::from_ref(address))))
-                .flex()
-                .items_center()
-                .gap_2()
-                .px_3()
-                .py_1p5()
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .hover(|el| el.bg(theme.list_hover))
-                .child(crate::main_window::avatar(
-                    if name.is_empty() { &address.email } else { &name },
-                    &address.email,
-                    px(24.),
-                    cx,
-                ))
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name))
-                .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(address.email.clone()))
-                .on_click(cx.listener(move |this, _, window, cx| this.accept_suggestion(index, window, cx)))
-        });
-        Some(
-            div()
-                .ml(px(88.))
-                .child(
-                    div()
-                        .id("suggestions")
-                        .role(Role::List)
-                        .test_support()
-                        .aria_label(t(cx, "compose-suggestions"))
-                        .flex()
-                        .flex_col()
-                        .p_1()
-                        .rounded(theme.radius_lg)
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.popover)
-                        .shadow_md()
-                        .children(rows),
-                )
-                .into_any_element(),
-        )
     }
 
     fn on_input(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
@@ -689,12 +515,8 @@ impl ComposeView {
         if self.status != Status::Editing || self.uploading > 0 {
             return;
         }
-        let mut invalid = Vec::new();
-        for input in [&self.to, &self.cc, &self.bcc] {
-            if let Err(bad) = parse_addresses(&input.read(cx).value()) {
-                invalid.extend(bad);
-            }
-        }
+        let invalid: Vec<String> =
+            [&self.to, &self.cc, &self.bcc].into_iter().flat_map(|field| field.read(cx).invalid(cx)).collect();
         if !invalid.is_empty() {
             self.error = Some(t_args(cx, "error-invalid-recipients", &[("addresses", &invalid.join(", "))]));
             cx.notify();
@@ -1069,17 +891,8 @@ impl Render for ComposeView {
                 .text_color(danger)
                 .child(text)
         });
-        let cc_fields = self.show_cc.then(|| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .child(self.field("compose-cc", "compose-cc", &self.cc, cx))
-                .children(self.render_suggestions(Field::Cc, cx))
-                .child(self.field("compose-bcc", "compose-bcc", &self.bcc, cx))
-                .children(self.render_suggestions(Field::Bcc, cx))
-        });
-        let to_suggestions = self.render_suggestions(Field::To, cx);
+        let cc_fields =
+            self.show_cc.then(|| div().flex().flex_col().gap_2().child(self.cc.clone()).child(self.bcc.clone()));
         let missing_keys = (!self.missing_keys.is_empty()).then(|| {
             let text = t_args(cx, "crypto-missing-keys", &[("addresses", &self.missing_keys.join(", "))]);
             div()
@@ -1162,12 +975,11 @@ impl Render for ComposeView {
             .child(
                 div()
                     .flex()
-                    .items_center()
+                    .items_start()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(self.field("compose-to", "compose-to", &self.to, cx)))
+                    .child(div().flex_1().min_w_0().child(self.to.clone()))
                     .children(cc_toggle),
             )
-            .children(to_suggestions)
             .children(cc_fields)
             .child(self.field("compose-subject", "compose-subject", &self.subject, cx))
             .child(
@@ -1262,29 +1074,5 @@ impl Render for ComposeView {
                         ),
                     ),
             )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn finds_the_token_being_typed() {
-        assert_eq!(current_token("eri"), "eri");
-        assert_eq!(current_token("a@b.de, Eri"), "Eri");
-        assert_eq!(current_token("a@b.de; "), "");
-        assert_eq!(current_token("\"Tews, Elena\" <e@b.de>, Eri"), "Eri");
-    }
-
-    #[test]
-    fn completes_the_token_with_the_address() {
-        let erika = Address { name: Some("Erika Muster".into()), email: "erika@example.com".into() };
-        assert_eq!(complete_token("eri", &erika), "Erika Muster <erika@example.com>, ");
-        assert_eq!(complete_token("a@b.de,  eri", &erika), "a@b.de, Erika Muster <erika@example.com>, ");
-        let plain = Address { name: None, email: "x@y.de".into() };
-        assert_eq!(complete_token("x", &plain), "x@y.de, ");
-        let tews = Address { name: Some("Tews, Elena".into()), email: "e@b.de".into() };
-        assert_eq!(complete_token("tew", &tews), "\"Tews, Elena\" <e@b.de>, ");
     }
 }

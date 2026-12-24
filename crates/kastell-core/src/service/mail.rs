@@ -993,7 +993,7 @@ pub(super) mod tests {
                 smime,
                 ..Draft::default()
             };
-            let reads: [(&str, &dyn Fn() -> Result<()>); 22] = [
+            let reads: [(&str, &dyn Fn() -> Result<()>); 23] = [
                 ("accounts", &|| core.accounts().map(drop)),
                 ("folders", &|| core.cached_mailboxes(id).map(drop)),
                 ("list", &|| core.cached_view(id, "in", Default::default(), 9).map(drop)),
@@ -1005,6 +1005,7 @@ pub(super) mod tests {
                 ("contacts", &|| core.cached_contacts(id).map(drop)),
                 ("address books", &|| core.cached_address_books(id).map(drop)),
                 ("suggestions", &|| core.suggest_recipients("be", 9).map(drop)),
+                ("known recipients", &|| core.addresses_in_contacts(&to(false).to).map(drop)),
                 ("events", &|| core.cached_events(id).map(drop)),
                 ("calendars", &|| core.cached_calendars(id).map(drop)),
                 ("files", &|| core.cached_files(id).map(drop)),

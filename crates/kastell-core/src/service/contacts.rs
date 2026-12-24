@@ -242,4 +242,16 @@ impl Kastell {
         starts.truncate(limit);
         Ok(starts)
     }
+
+    /// Which of these addresses are in the contacts of any account, in lower
+    /// case.
+    pub fn addresses_in_contacts(&self, addresses: &[Address]) -> Result<std::collections::HashSet<String>> {
+        let wanted: std::collections::HashSet<String> = addresses.iter().map(|a| a.email.to_lowercase()).collect();
+        if wanted.is_empty() {
+            return Ok(wanted);
+        }
+        let contacts = self.reads().all_contacts()?;
+        let known = contacts.iter().flat_map(|contact| contact.emails()).map(|email| email.address.to_lowercase());
+        Ok(known.filter(|address| wanted.contains(address)).collect())
+    }
 }
