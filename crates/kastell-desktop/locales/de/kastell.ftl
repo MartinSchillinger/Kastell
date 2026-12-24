@@ -753,6 +753,19 @@ notify-card = Benachrichtigungen
 notify-card-hint = Kastell meldet neue Mails im Posteingang, wenn das Fenster nicht im Vordergrund ist. Erscheint der Test nicht, sind Benachrichtigungen für Kastell im System ausgeschaltet (unter Windows: Einstellungen › System › Benachrichtigungen).
 notify-test = Testbenachrichtigung senden
 
+default-mail-title = Standardprogramm
+default-mail-card = Standardprogramm für E-Mails
+default-mail-hint = Klickst du im Browser oder in einem anderen Programm auf eine E-Mail-Adresse, öffnet das Standardprogramm eine neue Nachricht.
+default-mail-set = Kastell als Standardprogramm für E-Mails setzen
+default-mail-is-kastell = Kastell ist dein Standardprogramm für E-Mails.
+default-mail-is-other = Zurzeit ist ein anderes Programm das Standardprogramm für E-Mails.
+default-mail-windows-hint = Windows lässt das kein Programm selbst ändern. Kastell öffnet deshalb die Windows-Einstellungen, und du wählst dort für „MAILTO“ Kastell aus.
+default-mail-choose = Wähle in den Windows-Einstellungen für „MAILTO“ Kastell aus.
+default-mail-done = Kastell ist jetzt dein Standardprogramm für E-Mails.
+default-mail-unchanged = Dein System hat die Änderung nicht übernommen. Du kannst Kastell in den Systemeinstellungen als Standardprogramm für E-Mails auswählen.
+default-mail-not-installed = Kastell ist auf diesem Computer nicht vollständig installiert und kann deshalb kein Standardprogramm werden. Installiere es von der Download-Seite und versuche es noch einmal.
+default-mail-failed = Kastell konnte nicht als Standardprogramm gesetzt werden: { $reason }
+
 sender-open-contact = Klicken, um den Kontakt zu öffnen
 sender-create-contact = Nicht in deinen Kontakten. Klicken, um ihn anzulegen
 

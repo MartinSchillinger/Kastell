@@ -5790,6 +5790,8 @@ dependencies = [
  "kastell-core",
  "ksni",
  "notify-rust",
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "open",
  "png",
  "rand 0.10.5",
@@ -5806,6 +5808,7 @@ dependencies = [
  "unic-langid",
  "url",
  "uuid",
+ "windows-registry 0.101.0",
  "winresource",
  "wiremock",
 ]

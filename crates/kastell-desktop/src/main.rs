@@ -51,6 +51,7 @@ fn main() {
     open_files::clean_up();
     app.run(move |cx| {
         kastell_desktop::init(cx, state, &settings);
+        kastell_desktop::default_mail::init(cx);
         kastell_desktop::start_tray(cx);
         if let Some(requests) = requests {
             kastell_desktop::serve_launches(requests, cx);
