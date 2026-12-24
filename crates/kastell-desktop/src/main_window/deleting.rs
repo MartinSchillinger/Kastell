@@ -5,6 +5,7 @@
 //! the server, since the user may open another folder meanwhile, and says
 //! what became of it.
 
+use kastell_core::model::RenamedMailboxes;
 use kastell_core::service::{Deleted, LeavingFolder, Trashed};
 
 use super::*;
@@ -116,6 +117,12 @@ impl MainWindow {
     fn offer_undo(&mut self, undo: Vec<(Account, Trashed)>, cx: &mut Context<Self>) {
         let count = undo.iter().map(|(_, trashed)| trashed.count()).sum();
         self.show_deleted_notice(counted("deleted-notice", count, cx), undo, Some(UNDO_DELETE), cx);
+    }
+
+    /// "Undo" finds the folders of an account by their new ids.
+    pub(super) fn follow_deleted(&mut self, account: AccountId, ids: &RenamedMailboxes) {
+        let undo = self.deleted.iter_mut().flat_map(|notice| &mut notice.undo);
+        undo.filter(|(a, _)| a.id == account).for_each(|(_, trashed)| trashed.follow(ids));
     }
 
     fn show_deleted_notice(

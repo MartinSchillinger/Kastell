@@ -243,8 +243,11 @@ impl KastellMcp {
             return Err("The folder needs a name.".into());
         }
         let id = self.mailbox(&account, Some(&args.mailbox)).await?;
-        let mailboxes = self.core.rename_mailbox(&account, &id, name).await.map_err(error)?;
-        changed(&mailboxes, &id)
+        let renamed = self.core.rename_mailbox(&account, &id, name).await.map_err(error)?;
+        self.core.follow_in_filters(&account, &renamed.ids).await.map_err(|e| {
+            format!("The folder was renamed, but the filter rules that move mail to it were not changed: {}", error(e))
+        })?;
+        changed(&renamed.mailboxes, renamed.ids.get(&id).unwrap_or(&id))
     }
 
     #[tool(description = "Ask to delete a mail folder without subfolders; its messages go to the trash. \

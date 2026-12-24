@@ -1,10 +1,13 @@
 //! The left side of the window: the rail, accounts, folders and
 //! favorites, and the folder dialogs.
 
+use super::folder_moves::{DraggedFolder, FolderCard, RowPart, WorkingGuard};
 use super::*;
 use crate::commands::NewMessage;
 use crate::state::CoreTask;
+use gpui_kit::DragMoveEvent;
 use gpui_kit::component::button::DropdownButton;
+use kastell_core::service::ChangedMailboxes;
 
 impl MainWindow {
     /// The narrow bar on the far left: the app's sections and the settings.
@@ -83,6 +86,7 @@ impl MainWindow {
     /// The folders of one account as a tree, under the account's heading.
     pub(super) fn render_folders(&self, entry: &AccountEntry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let account_id = entry.account.id;
+        let entry = &AccountEntry { account: entry.account.clone(), mailboxes: self.shown_mailboxes(entry) };
         let mut list = div()
             .id(SharedString::from(format!("folders-{account_id}")))
             .role(Role::Tree)
@@ -90,7 +94,8 @@ impl MainWindow {
             .aria_label(t_args(cx, "sidebar-folders-of", &[("account", &entry.account.display_name)]))
             .flex()
             .flex_col()
-            .gap_0p5();
+            .gap_0p5()
+            .on_drop(cx.listener(|this, dragged: &DraggedFolder, _, cx| this.drop_folder(dragged, cx)));
         let settings = sidebar_settings(cx);
         let has_children = |id: &str| entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(id));
         // Leaves keep room for the arrow when any folder of the account has one,
@@ -98,18 +103,33 @@ impl MainWindow {
         let nested = entry.mailboxes.iter().any(|m| has_children(&m.id));
         // Subfolders show only while every folder above them is open.
         let mut folded_below: Option<usize> = None;
+        let mut last_depth = 0;
         for (mailbox, depth) in kastell_core::model::mailbox_tree(&entry.mailboxes) {
             if folded_below.is_some_and(|folded| depth > folded) {
                 continue;
             }
             folded_below = None;
+            last_depth = depth;
             let fold = has_children(&mailbox.id).then(|| settings.is_expanded(account_id, &mailbox.id));
             if fold == Some(false) {
                 folded_below = Some(depth);
             }
             list = list.child(self.render_folder_row(entry, mailbox, Some(TreeSpot { depth, fold, nested }), cx));
         }
-        list
+        // Below a subfolder at the end there is no row to drop a folder at
+        // the top level next to.
+        let end = (last_depth > 0 && self.is_folder_over(account_id, cx)).then(|| {
+            div()
+                .id(SharedString::from(format!("folders-end-{account_id}")))
+                .test_support()
+                .relative()
+                .h(px(14.))
+                .children(self.drop_part(account_id, None, cx).map(|_| drop_line(RowPart::Above, 28., cx)))
+                .on_drag_move(cx.listener(move |this, event: &DragMoveEvent<DraggedFolder>, _, cx| {
+                    this.drag_folder_over_end(event, account_id, cx)
+                }))
+        });
+        list.children(end)
     }
 
     /// The starred folders of all accounts, in the order they were starred.
@@ -289,6 +309,11 @@ impl MainWindow {
             Some(spot) => 28. + 16. * spot.depth as f32,
         };
         let drop_bg = theme.list_active;
+        let drop_part = tree.and_then(|_| self.drop_part(account_id, Some(&mailbox.id), cx));
+        // Below an open folder is the first place in it.
+        let line_indent = if fold == Some(true) && drop_part == Some(RowPart::Below) { indent + 16. } else { indent };
+        let dragged_folder =
+            DraggedFolder { account: account_id, id: mailbox.id.clone(), name: mailbox.name.clone().into() };
         let weak = cx.entity().downgrade();
         let hover_key = row_id.clone();
         div()
@@ -313,6 +338,11 @@ impl MainWindow {
                 el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground).font_weight(FontWeight::MEDIUM)
             })
             .when(!selected, |el| el.hover(|el| el.bg(theme.secondary)))
+            .relative()
+            .children(drop_part.map(|part| match part {
+                RowPart::Middle => drop_frame(cx).into_any_element(),
+                _ => drop_line(part, line_indent, cx).into_any_element(),
+            }))
             .children(arrow)
             .child(Icon::new(mailbox_icon(mailbox.role)).small().text_color(icon_color))
             .child(div().flex_1().min_w_0().truncate().child(mailbox.name.clone()))
@@ -328,12 +358,25 @@ impl MainWindow {
                 let mailbox_id = mailbox.id.clone();
                 move |this, dragged: &DraggedThreads, _, cx| this.drop_threads(dragged, mailbox_id.clone(), cx)
             }))
+            // Among the favorites the folders have no place in the tree.
+            .when(!in_favorites, |el| {
+                let row = mailbox.id.clone();
+                el.on_drag(dragged_folder, |dragged, grabbed, _, cx| {
+                    let name = dragged.name.clone();
+                    cx.new(|_| FolderCard { name, grabbed })
+                })
+                .on_drag_move(cx.listener(
+                    move |this, event: &DragMoveEvent<DraggedFolder>, _, cx| {
+                        this.drag_folder_over_row(event, account_id, &row, cx)
+                    },
+                ))
+            })
             .on_click(cx.listener(move |this, _, window, cx| {
                 if readable {
                     this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
                 }
             }))
-            .context_menu(move |menu, _, cx| folder_menu(menu, &weak, account_id, &menu_mailbox, cx))
+            .context_menu(move |menu, window, cx| folder_menu(menu, &weak, account_id, &menu_mailbox, window, cx))
             .into_any_element()
     }
 
@@ -474,23 +517,26 @@ impl MainWindow {
         dialog.busy = true;
         dialog.error = None;
         let action = dialog.action.clone();
+        let unchanged = |mailboxes| ChangedMailboxes { mailboxes, ids: Default::default() };
         let work = {
             let (account, action) = (account.clone(), action.clone());
             move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
                 match &action {
                     FolderAction::Create { parent } => {
-                        core.create_mailbox(&account, &name, parent.as_deref()).await.map(|(_, list)| list)
+                        core.create_mailbox(&account, &name, parent.as_deref()).await.map(|(_, list)| unchanged(list))
                     }
                     FolderAction::Rename { id, .. } => core.rename_mailbox(&account, id, &name).await,
-                    FolderAction::Delete { id, .. } => core.delete_mailbox(&account, id).await,
+                    FolderAction::Delete { id, .. } => core.delete_mailbox(&account, id).await.map(unchanged),
                 }
             }
         };
+        let working = WorkingGuard::new(cx);
         cx.core_task(work, move |this, result, cx| {
+            let _working = working;
             match result {
-                Ok(mailboxes) => {
+                Ok(changed) => {
                     this.folder_dialog = None;
-                    this.mailboxes_changed(account.id, mailboxes, cx);
+                    this.folders_changed(account.id, changed, cx);
                     if let FolderAction::Delete { id, .. } = &action
                         && this.selected.as_ref().is_some_and(|(a, m)| *a == account.id && m == id)
                     {
@@ -867,6 +913,10 @@ impl MainWindow {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.folder_moves.scroll)
+                    .on_drag_move(
+                        cx.listener(|this, event: &DragMoveEvent<DraggedFolder>, _, cx| this.drag_folder(event, cx)),
+                    )
                     .flex()
                     .flex_col()
                     .gap_5()
@@ -876,4 +926,29 @@ impl MainWindow {
             .child(div().pt_3().border_t_1().border_color(theme.sidebar_border).child(appearance));
         layout::resizable(sidebar, Pane::Sidebar, cx)
     }
+}
+
+/// The frame around the folder that the dragged one would go into.
+fn drop_frame(cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    div()
+        .absolute()
+        .inset_0()
+        .rounded(theme.radius)
+        .border_2()
+        .border_color(theme.primary)
+        .bg(theme.primary.opacity(0.08))
+}
+
+/// The line between two folders where the dragged one would go.
+fn drop_line(part: RowPart, indent: f32, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .absolute()
+        .left(px(indent))
+        .right_1()
+        .h(px(2.))
+        .when(part == RowPart::Above, |el| el.top(px(-2.)))
+        .when(part == RowPart::Below, |el| el.bottom(px(-2.)))
+        .rounded_full()
+        .bg(cx.theme().primary)
 }

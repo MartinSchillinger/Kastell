@@ -125,10 +125,26 @@ async fn manages_folders() {
     assert!(!client.emails_with_bodies(std::slice::from_ref(&message)).await.unwrap()[0].is_unread());
 
     let renamed = kastell.rename_mailbox(&account, &child, &format!("Kundin {tag}")).await.unwrap();
-    assert_eq!(renamed.iter().find(|m| m.id == child).unwrap().name, format!("Kundin {tag}"));
+    assert_eq!(renamed.mailboxes.iter().find(|m| m.id == child).unwrap().name, format!("Kundin {tag}"));
     assert!(kastell.delete_mailbox(&account, &parent).await.is_err(), "a folder with subfolders stays");
     let inbox = kastell.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap();
     assert!(kastell.rename_mailbox(&account, &inbox, "Anders").await.is_err(), "system folders keep their name");
+
+    // Order and nesting are on the server: another device sees them, too.
+    let last = |parent: Option<&str>| MailboxPlace { parent: parent.map(Into::into), spot: MailboxSpot::Last };
+    let first = MailboxPlace { parent: None, spot: MailboxSpot::Before(parent.clone()) };
+    let (sibling, _) = kastell.create_mailbox(&account, &format!("Anfang {tag}"), Some(&parent)).await.unwrap();
+    kastell.move_mailbox(&account, &sibling, &last(Some(&parent))).await.unwrap();
+    let ids = |list: &[Mailbox]| list.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+    let listed = ids(&client.mailboxes().await.unwrap());
+    let at = |list: &[String], id: &str| list.iter().position(|m| m == id).unwrap();
+    assert_eq!(at(&listed, &child) + 1, at(&listed, &sibling), "after the other one");
+    let out = kastell.move_mailbox(&account, &sibling, &first).await.unwrap().mailboxes;
+    assert_eq!(out.iter().find(|m| m.id == sibling).unwrap().parent_id, None);
+    let server_side = client.mailboxes().await.unwrap();
+    assert_eq!(ids(&server_side), ids(&out));
+    assert_eq!(at(&ids(&out), &sibling) + 1, at(&ids(&out), &parent));
+    kastell.delete_mailbox(&account, &sibling).await.unwrap();
 
     let left = kastell.delete_mailbox(&account, &child).await.unwrap();
     assert!(left.iter().all(|m| m.id != child));

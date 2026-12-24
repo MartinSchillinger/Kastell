@@ -233,6 +233,7 @@ pub fn mailboxes(folders: &[GraphFolder], roles: &BTreeMap<String, MailboxRole>)
                 .filter(|parent| folders.iter().any(|f| &f.id == parent && !f.is_hidden)),
             role: roles.get(&folder.id).copied(),
             sort_order: position as u32,
+            placed: None,
             total_emails: folder.total_item_count,
             unread_emails: folder.unread_item_count,
             total_threads: folder.total_item_count,

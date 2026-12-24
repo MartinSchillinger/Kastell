@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use gpui_kit::{App, Global};
 use kastell_core::account::AccountId;
+use kastell_core::model::RenamedMailboxes;
 use uuid::Uuid;
 
 use crate::settings_file::{self, Section, Setting};
@@ -109,6 +110,22 @@ impl SidebarSettings {
         }
     }
 
+    /// Keeps the choices for folders that have new ids.
+    pub fn rename_folders(&mut self, account: AccountId, ids: &RenamedMailboxes) {
+        for favorite in self.favorites.iter_mut().filter(|f| f.account == account) {
+            if let Some(new) = ids.get(&favorite.mailbox) {
+                favorite.mailbox.clone_from(new);
+            }
+        }
+        self.expanded = std::mem::take(&mut self.expanded)
+            .into_iter()
+            .map(|(id, mailbox)| match ids.get(&mailbox) {
+                Some(new) if id == account.0 => (id, new.clone()),
+                _ => (id, mailbox),
+            })
+            .collect();
+    }
+
     /// Forgets everything about an account that was removed.
     pub fn forget_account(&mut self, account: AccountId) {
         self.favorites.retain(|f| f.account != account);
@@ -169,6 +186,22 @@ mod tests {
         settings.forget_account(a);
         assert_eq!(settings.favorites, vec![FolderRef::new(b, "inbox")]);
         assert!(!settings.is_collapsed(a) && !settings.is_expanded(a, "inbox"));
+    }
+
+    #[test]
+    fn choices_follow_folders_to_their_new_ids() {
+        let (a, b) = (AccountId::new(), AccountId::new());
+        let mut settings = SidebarSettings::default();
+        for account in [a, b] {
+            settings.toggle_favorite(account, "Work");
+            settings.toggle_expanded(account, "Work");
+        }
+        settings.toggle_favorite(a, "Other");
+        settings.rename_folders(a, &[("Work".to_owned(), "Old/Work".to_owned())].into());
+        let favorites = [(a, "Old/Work"), (b, "Work"), (a, "Other")];
+        assert_eq!(settings.favorites, favorites.map(|(account, id)| FolderRef::new(account, id)), "in their order");
+        assert!(settings.is_expanded(a, "Old/Work") && !settings.is_expanded(a, "Work"));
+        assert!(settings.is_expanded(b, "Work"), "the other account has its own folders");
     }
 
     #[test]

@@ -24,7 +24,7 @@ use crate::compose::Draft;
 use crate::crypto::pgp_mime;
 use crate::jmap::EmailChanges;
 use crate::list_view::ListOptions;
-use crate::model::{Email, EmailPage, Identity, Mailbox, Quota, SentMessage, UploadedBlob};
+use crate::model::{Email, EmailPage, Identity, Mailbox, Quota, RenamedMailboxes, SentMessage, UploadedBlob};
 use crate::{Error, Result};
 
 /// What a backend can do beyond reading and writing mail. The app hides
@@ -48,6 +48,21 @@ pub struct Capabilities {
     pub contacts: bool,
     /// The server keeps files and folders for the account (JMAP FileNode).
     pub files: bool,
+    /// The server keeps the order the user gives the folders. Kastell keeps
+    /// it itself where it does not.
+    pub folder_order: bool,
+}
+
+/// What changes when the user moves a folder.
+#[derive(Debug, Clone, Copy)]
+pub struct MailboxMove<'a> {
+    pub id: &'a str,
+    /// The folder it is in and the one it goes into (`None`: the top), if
+    /// it does not stay in the same one.
+    pub parent: Option<(Option<&'a str>, Option<&'a str>)>,
+    /// The new places of folders by their ids, `None` for the usual one.
+    /// Empty without [`Capabilities::folder_order`].
+    pub order: &'a [(String, Option<u32>)],
 }
 
 /// The files of a draft's attachments, for a message Kastell builds itself.
@@ -90,7 +105,11 @@ pub trait MailBackend: Send + Sync {
     /// Creates a folder and returns its id.
     fn create_mailbox<'a>(&'a self, name: &'a str, parent_id: Option<&'a str>) -> BoxFuture<'a, Result<String>>;
 
-    fn rename_mailbox<'a>(&'a self, id: &'a str, name: &'a str) -> BoxFuture<'a, Result<()>>;
+    /// Renames a folder. Returns the ids that changed with it.
+    fn rename_mailbox<'a>(&'a self, id: &'a str, name: &'a str) -> BoxFuture<'a, Result<RenamedMailboxes>>;
+
+    /// Moves a folder with everything in it. Returns the ids that changed.
+    fn move_mailbox<'a>(&'a self, change: MailboxMove<'a>) -> BoxFuture<'a, Result<RenamedMailboxes>>;
 
     /// Moves the messages of a folder to `trash`, then removes the folder.
     fn delete_mailbox<'a>(&'a self, id: &'a str, trash: &'a str) -> BoxFuture<'a, Result<()>>;

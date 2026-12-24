@@ -375,3 +375,27 @@ Text\r\n--b\r\nContent-Type: text/csv\r\nContent-Disposition: attachment; filena
     let blob = email.attachments[0].blob_id.clone().unwrap();
     assert_eq!(graph.download(&blob, "text/csv", "a.csv").await.unwrap(), b"a;b");
 }
+
+#[tokio::test]
+async fn moves_folders_into_others_and_to_the_top() {
+    let (server, graph) = graph().await;
+    let targets = Arc::new(StdMutex::new(Vec::new()));
+    let seen = targets.clone();
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/mailFolders/work/move"))
+        .respond_with(move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let mut seen = seen.lock().unwrap();
+            seen.push(body["destinationId"].as_str().unwrap().to_owned());
+            // The id usually stays; Graph does not promise it.
+            let id = if seen.len() == 1 { "work" } else { "work-2" };
+            ResponseTemplate::new(200).set_body_json(json!({"id": id, "displayName": "Work"}))
+        })
+        .mount(&server)
+        .await;
+    let change = |from, to| MailboxMove { id: "work", parent: Some((from, to)), order: &[] };
+    assert!(graph.move_mailbox(change(None, Some("old"))).await.unwrap().is_empty());
+    let ids = graph.move_mailbox(change(Some("old"), None)).await.unwrap();
+    assert_eq!(ids, [("work".to_owned(), "work-2".to_owned())].into());
+    assert_eq!(*targets.lock().unwrap(), ["old", "msgfolderroot"]);
+}

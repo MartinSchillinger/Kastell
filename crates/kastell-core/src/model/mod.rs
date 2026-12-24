@@ -32,6 +32,9 @@ pub use filters::{
     script_with,
 };
 pub use invitation::{Invitation, Method, Reply, invitation_part};
-pub use mailbox::{Mailbox, MailboxRole, MailboxShare, sort_for_display, tree as mailbox_tree};
+pub use mailbox::{
+    Mailbox, MailboxPlace, MailboxRole, MailboxShare, MailboxSpot, RenamedMailboxes, check_place,
+    children as mailbox_children, place as place_mailbox, sort_for_display, tree as mailbox_tree,
+};
 pub use storage::{NEARLY_FULL, Quota};
 pub use submission::{Identity, SentMessage, UploadedBlob};

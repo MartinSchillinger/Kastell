@@ -1,10 +1,20 @@
 //! Mail: folders, lists, conversations, sending, search and push.
 
 use super::*;
+use crate::backend::MailboxMove;
 use crate::backend::imap::convert::MessageRef;
+use crate::model::{MailboxPlace, MailboxSpot, RenamedMailboxes, check_place, mailbox};
 
 /// How many conversations of a folder are loaded after it was created again.
 const RELOAD: usize = 50;
+
+/// The folders of an account after one was renamed or moved.
+#[derive(Debug, Clone)]
+pub struct ChangedMailboxes {
+    pub mailboxes: Vec<Mailbox>,
+    /// The ids that changed with it.
+    pub ids: RenamedMailboxes,
+}
 
 impl Kastell {
     pub fn cached_mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>> {
@@ -16,9 +26,27 @@ impl Kastell {
         if !account.has_mail() {
             return Ok(Vec::new());
         }
-        let mailboxes = self.mail(account).await?.mailboxes().await?;
-        self.store().replace_mailboxes(account.id, &mailboxes)?;
-        Ok(mailboxes)
+        /// So that a user who moves one folder after the other does not
+        /// keep a sync from ever ending.
+        const ATTEMPTS: usize = 3;
+        let mut attempt = 1;
+        loop {
+            let before = self.folder_changes(account.id);
+            let mailboxes = self.mail(account).await?.mailboxes().await?;
+            let store = self.store();
+            // The list may be from before a change that is done by now.
+            if self.folder_changes(account.id) == before || attempt == ATTEMPTS {
+                store.replace_mailboxes(account.id, &mailboxes)?;
+                return store.mailboxes(account.id);
+            }
+            drop(store);
+            attempt += 1;
+        }
+    }
+
+    /// Read and counted up while holding the store, like the list itself.
+    fn folder_changes(&self, account: AccountId) -> u64 {
+        self.folder_changes.lock().expect("folder changes").get(&account).copied().unwrap_or_default()
     }
 
     /// The cached conversations of a mailbox, for instant display.
@@ -74,10 +102,116 @@ impl Kastell {
     }
 
     /// Renames a folder. Folders with a role (inbox, trash, …) keep their name.
-    pub async fn rename_mailbox(&self, account: &Account, id: &str, name: &str) -> Result<Vec<Mailbox>> {
+    pub async fn rename_mailbox(&self, account: &Account, id: &str, name: &str) -> Result<ChangedMailboxes> {
         self.check_user_mailbox(account, id)?;
-        self.mail(account).await?.rename_mailbox(id, name.trim()).await?;
-        self.sync_mailboxes(account).await
+        let name = name.trim();
+        let ids = self.mail(account).await?.rename_mailbox(id, name).await?;
+        let new = ids.get(id).map_or(id, String::as_str).to_owned();
+        self.mailboxes_changed(account, ids, &[], |mailboxes| {
+            if let Some(mailbox) = mailboxes.iter_mut().find(|m| m.id == new) {
+                mailbox.name = name.to_owned();
+            }
+        })
+    }
+
+    /// Moves a folder with everything in it into another one or to the top,
+    /// or changes its place among the folders next to it. The order is kept
+    /// on the server if it can, and else on this device.
+    pub async fn move_mailbox(&self, account: &Account, id: &str, place: &MailboxPlace) -> Result<ChangedMailboxes> {
+        let before = self.cached_mailboxes(account.id)?;
+        check_place(&before, id, place)?;
+        let mut after = before.clone();
+        mailbox::place(&mut after, id, place);
+        let find = |list: &[Mailbox]| list.iter().find(|m| m.id == id).cloned();
+        let (Some(old), Some(new)) = (find(&before), find(&after)) else {
+            return Err(Error::MissingMailbox(id.to_owned()));
+        };
+        let moves = old.parent_id != new.parent_id;
+        let ids = |list: &[Mailbox]| list.iter().map(|m| m.id.clone()).collect::<Vec<_>>();
+        if !moves && ids(&before) == ids(&after) {
+            return Ok(ChangedMailboxes { mailboxes: before, ids: RenamedMailboxes::new() });
+        }
+        let places = |list: &[Mailbox]| list.iter().map(|m| (m.id.clone(), m.placed)).collect::<BTreeMap<_, _>>();
+        let old_places = places(&before);
+        let order: Vec<(String, Option<u32>)> =
+            places(&after).into_iter().filter(|(id, place)| old_places.get(id) != Some(place)).collect();
+
+        let mut ids = RenamedMailboxes::new();
+        let mut kept_here = order;
+        // Without a connection the order can still change where Kastell
+        // keeps it itself.
+        if moves || (account.is_jmap() && !account.is_shared()) {
+            let mail = self.mail(account).await?;
+            let on_server = if mail.capabilities().folder_order { std::mem::take(&mut kept_here) } else { Vec::new() };
+            let parent = moves.then_some((old.parent_id.as_deref(), new.parent_id.as_deref()));
+            ids = mail.move_mailbox(MailboxMove { id, parent, order: &on_server }).await?;
+        }
+        let new_id = |id: &String| ids.get(id).unwrap_or(id).clone();
+        let kept_here: Vec<_> = kept_here.iter().map(|(id, place)| (new_id(id), *place)).collect();
+        let place = MailboxPlace {
+            parent: place.parent.as_ref().map(new_id),
+            spot: match &place.spot {
+                MailboxSpot::Before(next) => MailboxSpot::Before(new_id(next)),
+                spot => spot.clone(),
+            },
+        };
+        let id = new_id(&id.to_owned());
+        self.mailboxes_changed(account, ids, &kept_here, |mailboxes| mailbox::place(mailboxes, &id, &place))
+    }
+
+    /// Brings the cache up to date after the server renamed or moved a
+    /// folder, without asking it for all of them again.
+    fn mailboxes_changed(
+        &self,
+        account: &Account,
+        ids: RenamedMailboxes,
+        order: &[(String, Option<u32>)],
+        change: impl FnOnce(&mut Vec<Mailbox>),
+    ) -> Result<ChangedMailboxes> {
+        // Messages have the name of their folder in their id where the
+        // folder has a new one. They are loaded again when they are needed.
+        let gone: Vec<String> = if ids.is_empty() {
+            Vec::new()
+        } else {
+            let known = self.reads().email_ids(account.id)?;
+            known.into_iter().filter(|id| MessageRef::parse(id).is_some_and(|m| ids.contains_key(&m.mailbox))).collect()
+        };
+        self.write_large(|store| {
+            *self.folder_changes.lock().expect("folder changes").entry(account.id).or_default() += 1;
+            store.change_mailboxes(account.id, &ids, order, change)?;
+            store.delete_emails(account.id, &gone)
+        })?;
+        Ok(ChangedMailboxes { mailboxes: self.reads().mailboxes(account.id)?, ids })
+    }
+
+    /// Points the filter rules at the new ids of folders, on servers where
+    /// rules name them by their path. Otherwise the mail for them would go
+    /// to the old place.
+    pub async fn follow_in_filters(&self, account: &Account, ids: &RenamedMailboxes) -> Result<()> {
+        if ids.is_empty() || !account.features().filters {
+            return Ok(());
+        }
+        let filters = match self.filters(account).await {
+            Ok(filters) => filters,
+            // The server has no rules.
+            Err(Error::MissingCapability(_)) => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mailboxes = self.cached_mailboxes(account.id)?;
+        let mut rules = filters.rules;
+        let mut changed = false;
+        for target in rules.iter_mut().filter_map(|rule| rule.move_to.as_mut()) {
+            if let Some(new) = ids.get(&target.id) {
+                target.id.clone_from(new);
+                if let Some(mailbox) = mailboxes.iter().find(|m| m.id == *new) {
+                    target.name.clone_from(&mailbox.name);
+                }
+                changed = true;
+            }
+        }
+        // Saving rules also turns them on, which is not wanted for those
+        // the user or another program turned off.
+        if changed && filters.active { self.save_filters(account, &rules).await } else { Ok(()) }
     }
 
     /// Deletes a folder without subfolders. Its messages go to the trash
@@ -1188,5 +1322,193 @@ pub(super) mod tests {
         server.change("Trash", |trash| *trash = Folder::new(2));
         let found = kastell.search(&account, "bill", 50).await.unwrap();
         assert_eq!(found.iter().map(|e| &e.email.id).collect::<Vec<_>>(), [&junk[0].email.id]);
+    }
+
+    fn names(mailboxes: &[Mailbox]) -> Vec<&str> {
+        mailboxes.iter().map(|m| m.id.as_str()).collect()
+    }
+
+    fn before(parent: Option<&str>, next: &str) -> MailboxPlace {
+        MailboxPlace { parent: parent.map(Into::into), spot: MailboxSpot::Before(next.into()) }
+    }
+
+    /// IMAP has no order of folders, so Kastell keeps it: over a sync, and
+    /// when a folder gets another path.
+    #[tokio::test]
+    async fn keeps_the_order_of_folders_the_server_does_not_know() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        for name in ["Work", "Work/Clients", "Hobby"] {
+            server.state().folders.insert(name.into(), Folder::new(7));
+        }
+        let (kastell, account) = imap_kastell(&server).await;
+        let usual = kastell.sync_mailboxes(&account).await.unwrap();
+        assert_eq!(names(&usual)[..2], ["INBOX", "Drafts"]);
+
+        server.state().commands.clear();
+        kastell.move_mailbox(&account, "Work", &before(None, "INBOX")).await.unwrap();
+        let sorted = kastell.move_mailbox(&account, "Hobby", &before(None, "INBOX")).await.unwrap();
+        assert!(sorted.ids.is_empty());
+        assert_eq!(names(&sorted.mailboxes)[..4], ["Work", "Work/Clients", "Hobby", "INBOX"]);
+        assert!(server.state().commands.is_empty(), "works without a connection");
+        let synced = kastell.sync_mailboxes(&account).await.unwrap();
+        assert_eq!(names(&synced), names(&sorted.mailboxes));
+
+        // The path changes, and the place in the new folder stays as well.
+        let moved = kastell.move_mailbox(&account, "Hobby", &before(Some("Work"), "Work/Clients")).await.unwrap();
+        assert_eq!(moved.ids, [("Hobby".to_owned(), "Work/Hobby".to_owned())].into());
+        assert_eq!(names(&moved.mailboxes)[..4], ["Work", "Work/Hobby", "Work/Clients", "INBOX"]);
+        let renamed = kastell.rename_mailbox(&account, "Work", "Job").await.unwrap();
+        assert_eq!(renamed.ids.len(), 3);
+        assert_eq!(names(&renamed.mailboxes)[..4], ["Job", "Job/Hobby", "Job/Clients", "INBOX"]);
+        assert_eq!(names(&kastell.sync_mailboxes(&account).await.unwrap()), names(&renamed.mailboxes));
+
+        // An account that moves to another protocol starts over.
+        kastell.store().clear_server_cache(account.id).unwrap();
+        let again = kastell.sync_mailboxes(&account).await.unwrap();
+        assert_eq!(names(&again)[..2], ["INBOX", "Drafts"]);
+    }
+
+    /// The messages of a moved folder have its path in their id. The old
+    /// ones must not turn up in a search any more.
+    #[tokio::test]
+    async fn forgets_the_old_ids_of_messages_in_a_moved_folder() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        for name in ["Work", "Old"] {
+            server.state().folders.insert(name.into(), Folder::new(7));
+        }
+        server.change("Work", |folder| folder.add("offer", None, &[]));
+        server.change("INBOX", |folder| folder.add("hello", None, &[]));
+        let (kastell, account) = imap_kastell(&server).await;
+        for folder in ["Work", "INBOX"] {
+            kastell.sync_listing(&account, folder, 10).await.unwrap();
+        }
+        kastell.move_mailbox(&account, "Work", &MailboxPlace::inside(Some("Old"))).await.unwrap();
+        assert_eq!(kastell.reads().email_ids(account.id).unwrap().len(), 1);
+        assert_eq!(subjects(&kastell.cached_listing(account.id, "INBOX", 10).unwrap()), ["hello"]);
+        assert_eq!(subjects(&kastell.sync_listing(&account, "Old/Work", 10).await.unwrap()), ["offer"]);
+    }
+
+    /// What the server refuses changes nothing here either.
+    #[tokio::test]
+    async fn a_refused_move_leaves_the_folders_alone() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        for name in ["Work", "Old"] {
+            server.state().folders.insert(name.into(), Folder::new(7));
+        }
+        let (kastell, account) = imap_kastell(&server).await;
+        // Made elsewhere since the last sync.
+        server.state().folders.insert("Old/Work".into(), Folder::new(8));
+        let known = kastell.cached_mailboxes(account.id).unwrap();
+        let error = kastell.move_mailbox(&account, "Work", &MailboxPlace::inside(Some("Old"))).await.unwrap_err();
+        assert!(matches!(error, Error::Imap(_)), "{error}");
+        assert_eq!(kastell.cached_mailboxes(account.id).unwrap(), known);
+        let error = kastell.move_mailbox(&account, "INBOX", &MailboxPlace::inside(Some("Old"))).await.unwrap_err();
+        assert!(matches!(error, Error::NotAllowed(NotAllowed::SystemFolder)), "{error}");
+        assert!(server.state().commands.iter().all(|c| !c.contains("RENAME \"INBOX\"")));
+    }
+
+    /// The server keeps the order of a JMAP account. Mail that arrives in
+    /// between is no conflict, a folder moved elsewhere is one.
+    #[tokio::test]
+    async fn jmap_folders_get_their_place_on_the_server() {
+        use serde_json::{Value, json};
+        use wiremock::matchers::{method, path};
+        use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+        let server = MockServer::start().await;
+        let session = json!({
+            "capabilities": {"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}},
+            "accounts": {"m": {"name": "a", "isPersonal": true, "isReadOnly": false, "accountCapabilities": {}}},
+            "primaryAccounts": {"urn:ietf:params:jmap:mail": "m"},
+            "username": "a", "apiUrl": format!("{}/api", server.uri()),
+            "downloadUrl": "", "uploadUrl": "", "eventSourceUrl": "", "state": "1"
+        });
+        Mock::given(method("GET"))
+            .and(path("/session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(session))
+            .mount(&server)
+            .await;
+        let folders = Arc::new(Mutex::new(vec![
+            json!({"id": "in", "name": "Inbox", "role": "inbox", "parentId": null, "sortOrder": 0}),
+            json!({"id": "a", "name": "Alpha", "parentId": null, "sortOrder": 0}),
+            json!({"id": "b", "name": "Beta", "parentId": null, "sortOrder": 0}),
+        ]));
+        let updates = Arc::new(Mutex::new(Vec::<Value>::new()));
+        let (list, sent) = (folders.clone(), updates.clone());
+        Mock::given(method("POST"))
+            .and(path("/api"))
+            .respond_with(move |request: &Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let call = &body["methodCalls"][0];
+                let mut sent = sent.lock().unwrap();
+                let answer = if call[0] == "Mailbox/get" {
+                    let state = sent.len().to_string();
+                    json!(["Mailbox/get", {"accountId": "m", "state": state, "list": *list.lock().unwrap()}, call[2]])
+                } else {
+                    assert_eq!(call[1]["ifInState"], sent.len().to_string());
+                    sent.push(call[1]["update"].clone());
+                    if sent.len() == 1 {
+                        json!(["error", {"type": "stateMismatch"}, call[2]])
+                    } else {
+                        for folder in list.lock().unwrap().iter_mut() {
+                            let patch = sent.last().unwrap()[folder["id"].as_str().unwrap()].clone();
+                            for (key, value) in patch.as_object().into_iter().flatten() {
+                                folder[key] = value.clone();
+                            }
+                        }
+                        json!(["Mailbox/set", {"accountId": "m"}, call[2]])
+                    }
+                };
+                ResponseTemplate::new(200).set_body_json(json!({"methodResponses": [answer], "sessionState": "1"}))
+            })
+            .mount(&server)
+            .await;
+        let account = Account::jmap(
+            EmailAddress::parse("a@example.org").unwrap(),
+            Url::parse(&format!("{}/session", server.uri())).unwrap(),
+            AuthMethod::Password { username: "a".into() },
+        );
+        let store = Store::open_in_memory().unwrap();
+        store.save_account(&account).unwrap();
+        let secrets = MemoryStore::default();
+        secrets.set(account.id, SecretKind::Password, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let kastell = Kastell::new(reqwest::Client::new(), store, Arc::new(secrets));
+        assert_eq!(names(&kastell.sync_mailboxes(&account).await.unwrap()), ["in", "a", "b"]);
+
+        let sorted = kastell.move_mailbox(&account, "b", &before(None, "a")).await.unwrap();
+        assert_eq!(names(&sorted.mailboxes), ["in", "b", "a"]);
+        let order = json!({"in": {"sortOrder": 1}, "b": {"sortOrder": 2}, "a": {"sortOrder": 3}});
+        assert_eq!(*updates.lock().unwrap(), [order.clone(), order]);
+        assert_eq!(names(&kastell.sync_mailboxes(&account).await.unwrap()), ["in", "b", "a"]);
+
+        // Into another folder, where it needs no place of its own.
+        let nested = kastell.move_mailbox(&account, "b", &MailboxPlace::inside(Some("a"))).await.unwrap();
+        assert_eq!(names(&nested.mailboxes), ["in", "a", "b"]);
+        assert_eq!(updates.lock().unwrap()[2], json!({"b": {"parentId": "a", "sortOrder": 0}}));
+
+        // Someone else took it out again: nothing is forced through.
+        folders.lock().unwrap()[2]["parentId"] = json!("in");
+        let error = kastell.move_mailbox(&account, "b", &MailboxPlace::inside(None)).await.unwrap_err();
+        assert!(matches!(error, Error::ChangedElsewhere), "{error}");
+        assert_eq!(updates.lock().unwrap().len(), 3);
+    }
+
+    /// A list of folders asked for before a move must not undo it here.
+    #[tokio::test]
+    async fn a_sync_that_began_before_a_move_does_not_undo_it() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        for name in ["Work", "Old"] {
+            server.state().folders.insert(name.into(), Folder::new(7));
+        }
+        let (kastell, account) = imap_kastell(&server).await;
+        let place = MailboxPlace::inside(Some("Old"));
+        for _ in 0..5 {
+            let (synced, moved) =
+                tokio::join!(kastell.sync_mailboxes(&account), kastell.move_mailbox(&account, "Work", &place));
+            synced.unwrap();
+            moved.unwrap();
+            assert!(names(&kastell.cached_mailboxes(account.id).unwrap()).contains(&"Old/Work"));
+            kastell.move_mailbox(&account, "Old/Work", &MailboxPlace::inside(None)).await.unwrap();
+        }
     }
 }

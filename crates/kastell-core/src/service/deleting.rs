@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::backend::imap::convert::MessageRef;
+use crate::model::RenamedMailboxes;
 
 /// What became of conversations that were deleted.
 #[derive(Debug, Clone)]
@@ -60,6 +61,16 @@ impl Trashed {
     /// How many messages were moved.
     pub fn count(&self) -> usize {
         self.messages.len()
+    }
+
+    /// The folders may have new ids, after they or one above them were moved
+    /// or renamed.
+    pub fn follow(&mut self, ids: &RenamedMailboxes) {
+        for folder in [&mut self.from, &mut self.trash] {
+            if let Some(new) = ids.get(folder) {
+                folder.clone_from(new);
+            }
+        }
     }
 
     /// The deleted messages among those in `folder`.
@@ -142,7 +153,7 @@ impl Kastell {
 mod tests {
     use super::super::mail::tests::imap_kastell;
     use super::*;
-    use crate::backend::imap::test_server::TestServer;
+    use crate::backend::imap::test_server::{Folder, TestServer};
 
     async fn delete(kastell: &Kastell, account: &Account, threads: &[&str]) -> Trashed {
         let threads: Vec<String> = threads.iter().map(|&t| t.to_owned()).collect();
@@ -194,6 +205,22 @@ mod tests {
         assert_eq!(server.subjects("INBOX"), ["b"]);
         assert_eq!(kastell.restore(&account, &trashed).await.unwrap(), 1, "it is back already");
         assert_eq!(server.subjects("INBOX"), ["b"]);
+    }
+
+    /// On IMAP a folder that was renamed or moved has a new id.
+    #[tokio::test]
+    async fn brings_messages_back_to_a_renamed_folder() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        server.state().folders.insert("Work".into(), Folder::new(7));
+        server.change("Work", |work| work.add("a", Some("a@example.org"), &[]));
+        let (kastell, account) = imap_kastell(&server).await;
+        let threads = ["a@example.org".to_owned()];
+        let deleted = kastell.delete_threads(&account, &threads, "Work").await.unwrap();
+        let Deleted::ToTrash(mut trashed) = deleted else { panic!("deleted for good") };
+        let renamed = kastell.rename_mailbox(&account, "Work", "Job").await.unwrap();
+        trashed.follow(&renamed.ids);
+        assert_eq!(kastell.restore(&account, &trashed).await.unwrap(), 1);
+        assert_eq!(server.subjects("Job"), ["a"]);
     }
 
     #[tokio::test]

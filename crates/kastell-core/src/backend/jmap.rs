@@ -4,11 +4,11 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use super::{Capabilities, MailBackend};
+use super::{Capabilities, MailBackend, MailboxMove};
 use crate::compose::Draft;
 use crate::jmap::{EmailChanges, JmapClient, capability};
 use crate::list_view::ListOptions;
-use crate::model::{Email, EmailPage, Identity, Mailbox, Quota, SentMessage, UploadedBlob, keyword};
+use crate::model::{Email, EmailPage, Identity, Mailbox, Quota, RenamedMailboxes, SentMessage, UploadedBlob, keyword};
 use crate::service::{junk_patches, move_patches};
 use crate::{Error, Result};
 
@@ -28,6 +28,7 @@ impl MailBackend for JmapClient {
             calendars: session.has_capability(capability::CALENDARS),
             contacts: session.has_capability(capability::CONTACTS),
             files: session.has_capability(capability::FILENODE),
+            folder_order: true,
         }
     }
 
@@ -48,8 +49,12 @@ impl MailBackend for JmapClient {
         JmapClient::create_mailbox(self, name, parent_id).boxed()
     }
 
-    fn rename_mailbox<'a>(&'a self, id: &'a str, name: &'a str) -> BoxFuture<'a, Result<()>> {
-        JmapClient::rename_mailbox(self, id, name).boxed()
+    fn rename_mailbox<'a>(&'a self, id: &'a str, name: &'a str) -> BoxFuture<'a, Result<RenamedMailboxes>> {
+        async move { JmapClient::rename_mailbox(self, id, name).await.map(|()| RenamedMailboxes::new()) }.boxed()
+    }
+
+    fn move_mailbox<'a>(&'a self, change: MailboxMove<'a>) -> BoxFuture<'a, Result<RenamedMailboxes>> {
+        async move { JmapClient::move_mailbox(self, change).await.map(|()| RenamedMailboxes::new()) }.boxed()
     }
 
     fn delete_mailbox<'a>(&'a self, id: &'a str, trash: &'a str) -> BoxFuture<'a, Result<()>> {
@@ -259,6 +264,7 @@ mod tests {
                 calendars: true,
                 contacts: false,
                 files: false,
+                folder_order: true,
             }
         );
     }

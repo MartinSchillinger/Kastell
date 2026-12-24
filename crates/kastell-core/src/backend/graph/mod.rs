@@ -29,12 +29,12 @@ use serde_json::{Value, json};
 use self::client::{BatchRequest, GraphClient, Page, is_not_found};
 use self::convert::{FOLDER, GraphFolder, GraphMessage, SUMMARY, WELL_KNOWN, id_path, odata_string};
 use super::imap::convert::{parse_blob_id, part_content};
-use super::{Capabilities, DeliveryError, HeldMessage, MailBackend};
+use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, MailboxMove};
 use crate::compose::{Draft, is_only_here};
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
 use crate::list_view::{ListOptions, QuickFilter};
-use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, SentMessage};
+use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, RenamedMailboxes, SentMessage};
 use crate::{Error, Result};
 
 /// Folders whose changes [`MailBackend::mail_changes`] follows. Others
@@ -498,10 +498,22 @@ impl MailBackend for GraphBackend {
         .boxed()
     }
 
-    fn rename_mailbox<'a>(&'a self, id: &'a str, name: &'a str) -> BoxFuture<'a, Result<()>> {
+    fn rename_mailbox<'a>(&'a self, id: &'a str, name: &'a str) -> BoxFuture<'a, Result<RenamedMailboxes>> {
         async move {
             self.client.patch(&format!("me/mailFolders/{}", id_path(id)), json!({"displayName": name})).await?;
-            Ok(())
+            Ok(RenamedMailboxes::new())
+        }
+        .boxed()
+    }
+
+    /// Graph has no place for the order of folders.
+    fn move_mailbox<'a>(&'a self, change: MailboxMove<'a>) -> BoxFuture<'a, Result<RenamedMailboxes>> {
+        async move {
+            let Some((_, to)) = change.parent else { return Ok(RenamedMailboxes::new()) };
+            let path = format!("me/mailFolders/{}/move", id_path(change.id));
+            let moved = self.client.post(&path, json!({"destinationId": to.unwrap_or("msgfolderroot")})).await?;
+            let new = moved["id"].as_str().filter(|id| *id != change.id);
+            Ok(new.map(|new| (change.id.to_owned(), new.to_owned())).into_iter().collect())
         }
         .boxed()
     }
