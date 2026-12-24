@@ -12,6 +12,7 @@ pub mod background;
 pub mod calendar_period;
 pub mod calendar_settings;
 pub mod calendar_view;
+pub mod clock;
 pub mod closing;
 pub mod commands;
 pub mod compose_view;

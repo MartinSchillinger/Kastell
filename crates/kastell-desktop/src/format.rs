@@ -1,19 +1,90 @@
 //! Display helpers for dates and addresses.
 
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use kastell_core::model::Address;
 
-/// A short date for the message list: the time for today, else the date.
-pub fn short_date(received_at: &str, language: &str, now: Timestamp, tz: &TimeZone) -> String {
+use crate::calendar_period::week_start;
+use crate::calendar_view::month_key;
+use crate::i18n::I18n;
+
+/// The weekdays of the message list, Monday first.
+const WEEKDAYS: [&str; 7] = ["list-mon", "list-tue", "list-wed", "list-thu", "list-fri", "list-sat", "list-sun"];
+
+/// A short date for the message list: the time for today, then "Yesterday",
+/// the weekday for the days before it, and the date for all others.
+pub fn short_date(received_at: &str, i18n: &I18n, now: Timestamp, tz: &TimeZone) -> String {
     let Ok(timestamp) = received_at.parse::<Timestamp>() else { return String::new() };
     let local = timestamp.to_zoned_datetime(tz.clone());
-    let today = now.to_zoned_datetime(tz.clone());
-    if local.date() == today.date() {
-        local.strftime("%H:%M").to_string()
-    } else if language == "de" {
-        local.strftime("%d.%m.%y").to_string()
-    } else {
-        local.strftime("%Y-%m-%d").to_string()
+    match days_ago(local.date(), now.to_zoned_datetime(tz.clone()).date()) {
+        0 => local.strftime("%H:%M").to_string(),
+        1 => i18n.t("list-yesterday"),
+        2..=6 => i18n.t(WEEKDAYS[local.weekday().to_monday_zero_offset() as usize]),
+        _ if i18n.language() == "de" => local.strftime("%d.%m.%y").to_string(),
+        _ => local.strftime("%Y-%m-%d").to_string(),
+    }
+}
+
+/// How many days before `today` a date is; negative for the future.
+fn days_ago(date: Date, today: Date) -> i32 {
+    today.duration_since(date).as_hours().div_euclid(24) as i32
+}
+
+/// The messages of a list that share a heading, the newest first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DateGroup {
+    /// After today: the clock of the server or of this device is wrong.
+    Future,
+    Today,
+    Yesterday,
+    /// Since Monday, but before yesterday.
+    ThisWeek,
+    LastWeek,
+    /// Since the first of the month, but before last week.
+    ThisMonth,
+    /// The rest of an older month.
+    Month {
+        year: i16,
+        month: i8,
+    },
+}
+
+impl DateGroup {
+    /// The group of a message; `None` if its date cannot be read.
+    pub fn of(received_at: &str, now: Timestamp, tz: &TimeZone) -> Option<Self> {
+        let date = received_at.parse::<Timestamp>().ok()?.to_zoned_datetime(tz.clone()).date();
+        let today = now.to_zoned_datetime(tz.clone()).date();
+        let monday = week_start(today);
+        Some(match days_ago(date, today) {
+            ..0 => Self::Future,
+            0 => Self::Today,
+            1 => Self::Yesterday,
+            _ if date >= monday => Self::ThisWeek,
+            _ if days_ago(date, monday) <= 7 => Self::LastWeek,
+            _ if date >= today.first_of_month() => Self::ThisMonth,
+            _ => Self::Month { year: date.year(), month: date.month() },
+        })
+    }
+
+    /// Tells the headings of a list apart.
+    pub fn key(self) -> String {
+        match self {
+            Self::Future => "future".into(),
+            Self::Today => "today".into(),
+            Self::Yesterday => "yesterday".into(),
+            Self::ThisWeek => "this-week".into(),
+            Self::LastWeek => "last-week".into(),
+            Self::ThisMonth => "this-month".into(),
+            Self::Month { year, month } => format!("{year}-{month:02}"),
+        }
+    }
+
+    /// What its heading says, such as "Last week" or "November 2026".
+    pub fn title(self, i18n: &I18n) -> String {
+        match self {
+            Self::Yesterday => i18n.t("list-yesterday"),
+            Self::Month { year, month } => format!("{} {year}", i18n.t(&month_key(month))),
+            _ => i18n.t(&format!("list-group-{}", self.key())),
+        }
     }
 }
 
@@ -89,13 +160,83 @@ mod tests {
     }
 
     #[test]
-    fn short_date_shows_time_for_today() {
+    fn short_dates_say_how_old_a_message_is() {
         let tz = TimeZone::get("Europe/Berlin").unwrap();
+        let (de, en) = (I18n::new("de"), I18n::new("en"));
+        // A Wednesday.
         let now: Timestamp = "2026-12-16T21:00:00Z".parse().unwrap();
-        assert_eq!(short_date("2026-12-16T08:30:00Z", "de", now, &tz), "09:30");
-        assert_eq!(short_date("2026-12-15T08:30:00Z", "de", now, &tz), "15.12.26");
-        assert_eq!(short_date("2026-12-15T08:30:00Z", "en", now, &tz), "2026-12-15");
-        assert_eq!(short_date("kaputt", "de", now, &tz), "");
+        let both = |at: &str| (short_date(at, &de, now, &tz), short_date(at, &en, now, &tz));
+        let texts = |de: &str, en: &str| (de.to_owned(), en.to_owned());
+        assert_eq!(both("2026-12-16T08:30:00Z"), texts("09:30", "09:30"));
+        assert_eq!(both("2026-12-15T23:30:00Z"), texts("00:30", "00:30"), "today here, yesterday in UTC");
+        assert_eq!(both("2026-12-15T22:30:00Z"), texts("Gestern", "Yesterday"));
+        assert_eq!(both("2026-12-14T08:30:00Z"), texts("Mo.", "Mon"));
+        assert_eq!(both("2026-12-10T08:30:00Z"), texts("Do.", "Thu"));
+        assert_eq!(both("2026-12-09T08:30:00Z"), texts("09.12.26", "2026-12-09"), "not the same weekday as today");
+        assert_eq!(both("2026-12-17T08:30:00Z"), texts("17.12.26", "2026-12-17"), "in the future");
+        assert_eq!(both("kaputt"), texts("", ""));
+    }
+
+    #[test]
+    fn groups_end_with_the_day_the_week_the_month_and_the_year() {
+        let tz = TimeZone::get("Europe/Berlin").unwrap();
+        let group = |now: &str, date: &str| {
+            let now = format!("{now}T12:00:00Z").parse().unwrap();
+            DateGroup::of(&format!("{date}T12:00:00Z"), now, &tz).unwrap()
+        };
+        let month = |year, month| DateGroup::Month { year, month };
+        // A Thursday.
+        for (date, expected) in [
+            ("2026-12-25", DateGroup::Future),
+            ("2026-12-24", DateGroup::Today),
+            ("2026-12-23", DateGroup::Yesterday),
+            ("2026-12-21", DateGroup::ThisWeek),
+            ("2026-12-20", DateGroup::LastWeek),
+            ("2026-12-14", DateGroup::LastWeek),
+            ("2026-12-13", DateGroup::ThisMonth),
+            ("2026-12-01", DateGroup::ThisMonth),
+            ("2026-11-30", month(2026, 11)),
+            ("2025-12-24", month(2025, 12)),
+        ] {
+            assert_eq!(group("2026-12-24", date), expected, "{date}");
+        }
+        // A Monday early in the year: this week has only today, and last
+        // week began in the old year.
+        for (date, expected) in [
+            ("2027-01-03", DateGroup::Yesterday),
+            ("2027-01-02", DateGroup::LastWeek),
+            ("2026-12-28", DateGroup::LastWeek),
+            ("2026-12-27", month(2026, 12)),
+        ] {
+            assert_eq!(group("2027-01-04", date), expected, "{date}");
+        }
+        assert_eq!(DateGroup::of("kaputt", Timestamp::UNIX_EPOCH, &tz), None);
+    }
+
+    #[test]
+    fn groups_follow_the_local_day() {
+        let berlin = TimeZone::get("Europe/Berlin").unwrap();
+        let group = |now: &str, at: &str, tz: &TimeZone| DateGroup::of(at, now.parse().unwrap(), tz);
+        let (before, after) = ("2026-12-16T22:59:59Z", "2026-12-16T23:00:00Z");
+        assert_eq!(group(before, "2026-12-16T12:00:00Z", &berlin), Some(DateGroup::Today));
+        assert_eq!(group(after, "2026-12-16T12:00:00Z", &berlin), Some(DateGroup::Yesterday));
+        assert_eq!(group(after, "2026-12-16T12:00:00Z", &TimeZone::UTC), Some(DateGroup::Today));
+        // The days on which the clocks change have 23 and 25 hours.
+        assert_eq!(group("2026-03-29T22:30:00Z", "2026-03-28T23:30:00Z", &berlin), Some(DateGroup::Yesterday));
+        assert_eq!(group("2026-10-25T22:30:00Z", "2026-10-24T22:30:00Z", &berlin), Some(DateGroup::Today));
+    }
+
+    #[test]
+    fn groups_have_titles_in_both_languages() {
+        let titles = |i18n: I18n| {
+            let month = DateGroup::Month { year: 2026, month: 3 };
+            [DateGroup::Today, DateGroup::Yesterday, DateGroup::LastWeek, month].map(|group| group.title(&i18n))
+        };
+        assert_eq!(titles(I18n::new("de")), ["Heute", "Gestern", "Letzte Woche", "März 2026"]);
+        assert_eq!(titles(I18n::new("en")), ["Today", "Yesterday", "Last week", "March 2026"]);
+        for group in [DateGroup::Future, DateGroup::ThisWeek, DateGroup::ThisMonth] {
+            assert!(!group.title(&I18n::new("de")).starts_with("list-"), "{group:?}");
+        }
     }
 
     #[test]
