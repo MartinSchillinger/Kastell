@@ -245,6 +245,26 @@ pub fn open_row_muted(theme: &Theme) -> Hsla {
     stand_out(text.blend(theme.muted_foreground.opacity(0.4)), open_row(theme), text, 4.)
 }
 
+/// The least contrast of the open folder with the sidebar: more than that of
+/// the open row, because folders under the mouse stand out more, too.
+const CURRENT_PLACE_CONTRAST: f32 = 1.5;
+
+/// The background of the one entry of the sidebar that says which folder is
+/// open. Like [`open_row`], it stands out in every theme.
+pub fn current_place(theme: &Theme) -> Hsla {
+    let accent = if contrast(theme.primary, theme.sidebar) >= CURRENT_PLACE_CONTRAST {
+        theme.primary
+    } else {
+        theme.sidebar_foreground
+    };
+    stand_out(theme.sidebar_accent, theme.sidebar, accent, CURRENT_PLACE_CONTRAST)
+}
+
+/// The text on [`current_place`].
+pub fn current_place_text(theme: &Theme) -> Hsla {
+    readable(theme.sidebar_accent_foreground, current_place(theme), theme)
+}
+
 /// `text`, darker in a light theme and lighter in a dark one if it takes
 /// that to read it on `behind`.
 fn readable(text: Hsla, behind: Hsla, theme: &Theme) -> Hsla {
@@ -375,6 +395,23 @@ mod tests {
             theme.list_active = theme.foreground.opacity(0.02);
             theme.list_active_border = theme.background;
             assert!(contrast(open_row(&theme), theme.background) >= OPEN_ROW_CONTRAST, "{}", entry.name());
+        }
+    }
+
+    #[test]
+    fn one_entry_of_the_sidebar_stands_out_in_every_theme() {
+        for entry in crate::themes::ThemeLibrary::built_in().themes() {
+            let name = entry.name();
+            let mut theme = crate::themes::resolve(&entry.config);
+            let (place, text) = (current_place(&theme), current_place_text(&theme));
+            let hover = contrast(theme.sidebar.blend(theme.secondary), theme.sidebar);
+            let strong = contrast(place, theme.sidebar);
+            assert!(strong >= hover * 1.1, "{name}: {strong} for the open folder, {hover} for a hovered one");
+            assert!(contrast(text, place) >= 4.5, "{name}: the open folder is hard to read");
+            assert!(contrast(theme.primary, theme.sidebar) >= 2., "{name}: the hint is hard to see");
+            // Imported themes may choose no color of their own.
+            theme.sidebar_accent = theme.sidebar;
+            assert!(contrast(current_place(&theme), theme.sidebar) >= CURRENT_PLACE_CONTRAST, "{name}");
         }
     }
 
