@@ -83,7 +83,7 @@ impl MailView {
             .items_center()
             .gap_1()
             .px_4()
-            .pb_3()
+            .py_3()
             .border_b_1()
             .border_color(theme.border)
             .child(
@@ -327,6 +327,8 @@ impl MailView {
         let view = cx.entity().downgrade();
         // Pinned rows are tinted, and a stronger line ends them.
         let pinned_tint = theme.primary.opacity(0.06);
+        let unread_tint = theme::unread_tint(&theme);
+        let read_text = theme::read_text(&theme);
         for (index, &(entry, pinned)) in rows.iter().enumerate() {
             let last_pinned = pinned && !rows.get(index + 1).is_some_and(|(_, next)| *next);
             let email = &entry.email;
@@ -378,16 +380,26 @@ impl MailView {
                     .id(SharedString::from(format!("count-{}", email.id)))
                     .aria_label(t_args(cx, "list-thread-count", &[("count", &entry.thread_size.to_string())]))
             });
+            // The dot sits in the padding in front of the avatar, so that the
+            // unread rows line up as a column.
             let unread_dot = unread.then(|| {
                 div()
                     .absolute()
                     .top_0()
-                    .right_0()
-                    .size(px(10.))
-                    .rounded_full()
-                    .border_2()
-                    .border_color(theme.background)
-                    .bg(theme.warning)
+                    .left(-(ROW_PADDING + theme::UNREAD_DOT) / 2.)
+                    .map(|el| if compact { el.bottom_0() } else { el.h(theme::AVATAR_SIZE) })
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("unread-{}", email.id)))
+                            .role(Role::Image)
+                            .test_support()
+                            .aria_label(t(cx, "list-unread"))
+                            .size(theme::UNREAD_DOT)
+                            .rounded_full()
+                            .bg(theme.primary),
+                    )
             });
             let attachment = email
                 .has_attachment
@@ -432,6 +444,7 @@ impl MailView {
                     .when(last_pinned, |el| el.border_b_2())
                     .border_color(theme.border)
                     .cursor_pointer()
+                    .when(unread && !selected, |el| el.bg(unread_tint))
                     .when(pinned && !selected, |el| el.bg(pinned_tint))
                     .when(selected, |el| {
                         el.bg(theme.list_active).child(
@@ -446,25 +459,28 @@ impl MailView {
                     })
                     .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
                     .child(check_area)
-                    .child(match (compact, check) {
-                        (true, check) => {
-                            div().flex_none().w(leading).flex().items_center().children(check).into_any_element()
-                        }
-                        (false, Some(check)) => div()
-                            .flex_none()
-                            .size(theme::AVATAR_SIZE)
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .child(check)
-                            .into_any_element(),
-                        (false, None) => div()
+                    .child(
+                        div()
                             .relative()
                             .flex_none()
-                            .child(avatar(&sender, &sender_key, theme::AVATAR_SIZE, cx))
-                            .children(unread_dot)
-                            .into_any_element(),
-                    })
+                            .w(leading)
+                            .child(match (compact, check) {
+                                (true, check) => {
+                                    div().h_full().flex().items_center().children(check).into_any_element()
+                                }
+                                (false, Some(check)) => div()
+                                    .size(theme::AVATAR_SIZE)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(check)
+                                    .into_any_element(),
+                                (false, None) => avatar(&sender, &sender_key, theme::AVATAR_SIZE, cx)
+                                    .when(!unread, |el| el.opacity(theme::READ_AVATAR_OPACITY))
+                                    .into_any_element(),
+                            })
+                            .children(unread_dot),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -484,7 +500,10 @@ impl MailView {
                                             .items_center()
                                             .gap_1()
                                             .min_w_0()
-                                            .font_weight(if unread { FontWeight::SEMIBOLD } else { FontWeight::MEDIUM })
+                                            // Regular against bold: Segoe UI on Windows has no
+                                            // medium weight and shows semibold for it.
+                                            .font_weight(if unread { FontWeight::BOLD } else { FontWeight::NORMAL })
+                                            .when(!unread, |el| el.text_color(read_text))
                                             .child({
                                                 let contact = contact_for(&self.contacts, &sender_key).cloned();
                                                 let (name, address) = (sender.clone(), sender_key.clone());
@@ -544,6 +563,7 @@ impl MailView {
                                             .text_sm()
                                             .truncate()
                                             .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                            .when(!unread, |el| el.text_color(read_text))
                                             .child(subject),
                                     )
                                     .when(compact, |el| el.children(attachment.clone()).children(flag.clone())),

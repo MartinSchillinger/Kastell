@@ -157,8 +157,26 @@ fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
         })
     });
     let thread_id = thread_id.into_inner();
+    let dot = cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        let entry = view.listing().iter().find(|e| e.email.thread_id == thread_id).unwrap();
+        gpui_kit::SharedString::from(format!("unread-{}", entry.email.id))
+    });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
+        assert_eq!(window.find(dot.clone()).label(), Some("Ungelesen"));
+        // The dot belongs to the left end of the row, which chooses it.
+        window.click(dot.clone(), cx);
+        assert_eq!(mail_view(&main, cx).read(cx).checked(), std::slice::from_ref(&thread_id));
+        window.render_frame(cx);
+        assert!(window.try_find(dot.clone()).is_some(), "the checkbox does not take the place of the dot");
+        window.click(dot.clone(), cx);
+        assert!(mail_view(&main, cx).read(cx).checked().is_empty());
+        for density in kastell_desktop::list_settings::Density::ALL {
+            mail_view(&main, cx).update(cx, |view, cx| view.set_density(density, cx));
+            window.render_frame(cx);
+            assert!(window.find(dot.clone()).visible(), "no dot in {density:?}");
+        }
         window.click(gpui_kit::SharedString::from(format!("thread-{thread_id}")), cx);
     })
     .unwrap();
@@ -179,6 +197,11 @@ fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
         let entry = view.listing().iter().find(|e| e.email.thread_id == thread_id).unwrap();
         assert!(!entry.email.is_unread(), "opening marks the message as read");
     });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(dot.clone()).is_none(), "a read message has no dot");
+    })
+    .unwrap();
 
     // Reply: the compose pane opens addressed to the sender, with the quote.
     cx.update_window(window.into(), |_, window, cx| {

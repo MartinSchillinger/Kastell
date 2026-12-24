@@ -749,6 +749,7 @@ list-filter-flagged = Flagged
 list-empty-unread = No unread messages.
 list-empty-flagged = No flagged messages.
 list-pinned = Pinned
+list-unread = Unread
 resize-sidebar = Resize sidebar
 resize-list = Resize list
 list-view = View
