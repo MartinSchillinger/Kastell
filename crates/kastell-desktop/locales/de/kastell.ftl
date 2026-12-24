@@ -768,6 +768,7 @@ list-filter-flagged = Markiert
 list-empty-unread = Keine ungelesenen Nachrichten.
 list-empty-flagged = Keine markierten Nachrichten.
 list-pinned = Angeheftet
+list-unread = Ungelesen
 resize-sidebar = Breite der Seitenleiste ändern
 resize-list = Breite der Liste ändern
 list-view = Ansicht
