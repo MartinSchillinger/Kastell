@@ -28,7 +28,7 @@ use gpui_kit::{
     ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
     Subscription, TestSupportExt, Window, actions, div, point, prelude::FluentBuilder, px, rems,
 };
-use kastell_core::richtext::{BlockKind, Document, Mark, Pos, Style};
+use kastell_core::richtext::{BlockKind, Document, Mark, Pos, Style, TouchedLinks};
 
 use crate::i18n::t;
 
@@ -555,10 +555,16 @@ impl RichTextEditor {
             let (start, end) = self.ordered();
             start..end
         });
-        let style = self.typing_style(range.start.min(range.end));
         self.checkpoint(kind);
+        let range = range.start.min(range.end)..range.start.max(range.end);
+        let touched = self.release_links(range.clone());
+        let mut style = self.typing_style(range.start);
+        if touched.is_some_and(|t| t.released) {
+            style.link = None;
+        }
         let start = self.doc.delete(range);
         let end = self.doc.insert(start, text, &style);
+        self.link_urls(start..end, touched);
         self.anchor = end;
         self.head = end;
         self.affinity = CaretAffinity::Downstream;
@@ -573,6 +579,30 @@ impl RichTextEditor {
         start..end
     }
 
+    /// Takes the links off web addresses that an edit of `range` touches,
+    /// for [`Self::link_urls`] to link what is there after it. `None` where
+    /// the text takes no links.
+    fn release_links(&mut self, range: Range<Pos>) -> Option<TouchedLinks> {
+        self.plain_only.is_none().then(|| self.doc.release_links(range))
+    }
+
+    fn link_urls(&mut self, range: Range<Pos>, touched: Option<TouchedLinks>) {
+        if let Some(touched) = touched {
+            self.doc.link_urls(range, touched);
+        }
+    }
+
+    /// Deletes the text between two places, in either order.
+    fn delete_range(&mut self, range: Range<Pos>, cx: &mut Context<Self>) {
+        self.checkpoint(Edit::Other);
+        let range = range.start.min(range.end)..range.start.max(range.end);
+        let touched = self.release_links(range.clone());
+        let at = self.doc.delete(range);
+        self.link_urls(at..at, touched);
+        self.select(at, false);
+        self.changed(cx);
+    }
+
     fn delete_to(&mut self, target: Pos, cx: &mut Context<Self>) {
         if self.disabled {
             return;
@@ -584,10 +614,7 @@ impl RichTextEditor {
         if target == self.head {
             return;
         }
-        self.checkpoint(Edit::Other);
-        let at = self.doc.delete(target..self.head);
-        self.select(at, false);
-        self.changed(cx);
+        self.delete_range(target..self.head, cx);
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
@@ -598,7 +625,10 @@ impl RichTextEditor {
             let block = &self.doc.blocks[self.head.block];
             if self.head.block > 0 || block.kind != BlockKind::Paragraph || block.quote > 0 {
                 self.checkpoint(Edit::Other);
+                let before = self.previous(self.head);
+                let touched = self.release_links(before..self.head);
                 let at = self.doc.join_backward(self.head.block);
+                self.link_urls(before..at, touched);
                 self.select(at, false);
                 self.changed(cx);
             }
@@ -615,10 +645,7 @@ impl RichTextEditor {
         }
         let target = self.next(self.head);
         if target != self.head && !self.disabled {
-            self.checkpoint(Edit::Other);
-            let at = self.doc.delete(self.head..target);
-            self.select(at, false);
-            self.changed(cx);
+            self.delete_range(self.head..target, cx);
         }
     }
 
@@ -634,10 +661,7 @@ impl RichTextEditor {
         }
         let target = self.word_right(self.head);
         if target != self.head {
-            self.checkpoint(Edit::Other);
-            let at = self.doc.delete(self.head..target);
-            self.select(at, false);
-            self.changed(cx);
+            self.delete_range(self.head..target, cx);
         }
     }
 
@@ -650,7 +674,9 @@ impl RichTextEditor {
         }
         self.checkpoint(Edit::Other);
         let pending = self.pending.take();
+        let touched = self.release_links(self.head..self.head);
         let at = self.doc.enter(self.head);
+        self.link_urls(self.head..at, touched);
         self.select(at, false);
         self.pending = pending;
         self.changed(cx);
