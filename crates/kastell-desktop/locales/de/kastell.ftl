@@ -764,7 +764,7 @@ default-mail-choose = Wähle in den Windows-Einstellungen für „MAILTO“ Kast
 default-mail-done = Kastell ist jetzt dein Standardprogramm für E-Mails.
 default-mail-unchanged = Dein System hat die Änderung nicht übernommen. Du kannst Kastell in den Systemeinstellungen als Standardprogramm für E-Mails auswählen.
 default-mail-not-installed = Kastell ist auf diesem Computer nicht vollständig installiert und kann deshalb kein Standardprogramm werden. Installiere es von der Download-Seite und versuche es noch einmal.
-default-mail-failed = Kastell konnte nicht als Standardprogramm gesetzt werden: { $reason }
+default-mail-failed = Kastell konnte nicht als Standardprogramm gesetzt werden: { $details }
 
 sender-open-contact = Klicken, um den Kontakt zu öffnen
 sender-create-contact = Nicht in deinen Kontakten. Klicken, um ihn anzulegen

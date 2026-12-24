@@ -152,7 +152,7 @@ pub fn make_default(cx: &mut App) {
                 Err(Problem::NotInstalled) => toast::error(t(cx, "default-mail-not-installed"), cx),
                 Err(Problem::Failed(reason)) => {
                     tracing::warn!(%reason, "Kastell did not become the default mail program");
-                    toast::error(t_args(cx, "default-mail-failed", &[("reason", &reason)]), cx);
+                    toast::error(t_args(cx, "default-mail-failed", &[("details", &reason)]), cx);
                 }
             }
         });
@@ -438,7 +438,7 @@ mod linux {
              TryExec={}\n\
              Icon=kastell-appimage\n\
              StartupWMClass={}\n\
-             Categories=Network;Office;Email;\n\
+             Categories=Network;Email;\n\
              MimeType={SCHEME};\n\
              Terminal=false\n",
             escape(&quote(&path)),
