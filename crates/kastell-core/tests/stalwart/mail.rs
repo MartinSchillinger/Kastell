@@ -1,6 +1,7 @@
 use super::*;
 use kastell_core::jmap::{Credentials, JmapClient, MethodCall};
 use kastell_core::model::keyword;
+use kastell_core::service::Deleted;
 use serde_json::json;
 
 async fn client(server: &Server) -> JmapClient {
@@ -283,9 +284,15 @@ async fn searches_moves_flags_and_deletes_conversations() {
     assert!(member.is_in(&inbox) && !member.is_in(&junk));
     assert!(member.keywords.contains_key(keyword::NOT_JUNK) && !member.keywords.contains_key(keyword::JUNK));
 
-    kastell.delete_threads(&account, &thread, &inbox).await.unwrap();
+    let deleted = kastell.delete_threads(&account, &thread, &inbox).await.unwrap();
     let members = client.thread_members(&thread).await.unwrap();
     assert!(members[0].is_in(&trash) && !members[0].is_in(&inbox));
+    let Deleted::ToTrash(trashed) = deleted else { panic!("{deleted:?}") };
+    assert!(trashed.can_be_restored());
+    assert_eq!(kastell.restore(&account, &trashed).await.unwrap(), 1);
+    let members = client.thread_members(&thread).await.unwrap();
+    assert!(members[0].is_in(&inbox) && !members[0].is_in(&trash), "undone");
+    kastell.delete_threads(&account, &thread, &inbox).await.unwrap();
     kastell.delete_threads(&account, &thread, &trash).await.unwrap();
     assert!(client.thread_members(&thread).await.unwrap().is_empty(), "destroyed in the trash");
     assert!(kastell.search_local(account.id, &word, 20).unwrap().len() <= 1);
@@ -550,6 +557,13 @@ async fn reads_mail_over_imap() {
             .await;
     let outcome = kastell.sync_changes(&account).await.unwrap();
     assert!(outcome.created.iter().any(|e| e.subject.as_deref() == Some(&format!("Neu {tag}"))), "{outcome:?}");
+
+    // Undone, although the messages have new ids in the trash.
+    let deleted = kastell.delete_threads(&account, &threads, &imap_folder).await.unwrap();
+    assert!(list(true).await.is_empty());
+    let Deleted::ToTrash(trashed) = deleted else { panic!("{deleted:?}") };
+    assert_eq!(kastell.restore(&account, &trashed).await.unwrap(), 2);
+    assert_eq!(list(false).await.len(), 2);
 
     kastell.move_threads(&account, &threads, &imap_folder, &trash).await.unwrap();
     let moved = client.emails_with_bodies(std::slice::from_ref(&first)).await;

@@ -452,6 +452,7 @@ impl MainWindow {
         {
             view.update(cx, |view, cx| view.follow_mailbox(ids, cx));
         }
+        self.follow_deleted(id, ids);
         let Some(account) = self.account(id) else { return };
         let ids = ids.clone();
         let working = WorkingGuard::new(cx);

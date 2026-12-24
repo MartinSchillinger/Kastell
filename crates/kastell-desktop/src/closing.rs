@@ -145,6 +145,10 @@ const FINISH_DRAFTS: Duration = Duration::from_secs(5);
 /// the messages may still be as they were.
 const FINISH_BUTTONS: Duration = Duration::from_secs(5);
 
+/// How long it waits for messages that are being moved or deleted. After
+/// that they may still be where they were.
+const FINISH_MOVING: Duration = Duration::from_secs(5);
+
 /// How long it waits for folders that are being moved. After that they may
 /// still be where they were.
 const FINISH_FOLDERS: Duration = Duration::from_secs(5);
@@ -160,13 +164,14 @@ impl Global for Finishing {}
 /// Whether something would be left undone if Kastell ended now.
 fn must_finish(cx: &App) -> bool {
     let core = &cx.global::<AppState>().core;
-    let busy = core.outbox_busy() || core.drafts_busy() || notifications::is_working(cx);
-    !cx.has_global::<Finishing>() && (busy || folder_moves::is_working(cx))
+    let busy = core.outbox_busy() || core.drafts_busy() || core.mail_changes_busy();
+    !cx.has_global::<Finishing>() && (busy || notifications::is_working(cx) || folder_moves::is_working(cx))
 }
 
 /// Quits Kastell, after sending the messages it holds back for "Undo send",
-/// saving the draft that is being written, moving the folders the user moved
-/// and carrying out the buttons pressed on notifications.
+/// saving the draft that is being written, moving and deleting what the user
+/// moved and deleted, folders included, and carrying out the buttons pressed
+/// on notifications.
 pub fn quit(cx: &mut App) {
     finish(cx, |cx| cx.quit());
 }
@@ -202,7 +207,11 @@ fn finish(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
         let core = state.core.clone();
         core.begin_quitting();
         let finished = state.run(async move {
-            tokio::join!(core.finish_outbox(FINISH_SENDING), core.finish_drafts(FINISH_DRAFTS));
+            tokio::join!(
+                core.finish_outbox(FINISH_SENDING),
+                core.finish_drafts(FINISH_DRAFTS),
+                core.finish_mail_changes(FINISH_MOVING)
+            );
         });
         cx.spawn(async move |cx| {
             finished.await;

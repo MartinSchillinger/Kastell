@@ -292,6 +292,25 @@ undo-sending = Sending message …
 undo-send = Undo
 undo-canceled = Sending cancelled. The message is back in your drafts.
 undo-too-late = Too late, the message has already been sent.
+deleted-notice = { $count ->
+    [one] Email deleted.
+   *[other] { $count } emails deleted.
+}
+deleted-for-good = { $count ->
+    [one] Email deleted for good.
+   *[other] { $count } emails deleted for good.
+}
+undo-delete = Undo
+restoring-deleted = Restoring …
+deleted-restored = { $count ->
+    [one] Email restored.
+   *[other] { $count } emails restored.
+}
+restore-failed = The deleted emails could not be restored: { $details }
+restore-missing = { $count ->
+    [one] One deleted email could not be restored because Kastell no longer finds it in the trash.
+   *[other] { $count } deleted emails could not be restored because Kastell no longer finds them in the trash.
+}
 unsent-title = Message not sent
 unsent-delayed = “{ $subject }” has not been sent yet because the server cannot be reached. Kastell will send the message as soon as it answers again.
 unsent-failed = “{ $subject }” was not sent and is in your drafts. { $details }
@@ -753,6 +772,7 @@ list-filter-flagged = Flagged
 list-empty-unread = No unread messages.
 list-empty-flagged = No flagged messages.
 list-pinned = Pinned
+list-unread = Unread
 resize-sidebar = Resize sidebar
 resize-list = Resize list
 list-view = View

@@ -15,6 +15,7 @@ use gpui_kit::{
 };
 use jiff::{Timestamp, tz::TimeZone};
 use std::collections::{HashMap, HashSet};
+use std::time::Instant;
 
 use kastell_core::account::{Account, AccountId};
 use kastell_core::compose::Attachment;
@@ -45,6 +46,7 @@ mod list;
 mod selection;
 mod source;
 mod thread;
+pub use actions::{ThreadAction, ThreadActionKind};
 pub use selection::BulkAction;
 pub use source::{SourceDialog, SourceState, SourceTab};
 
@@ -126,7 +128,9 @@ impl OpenThread {
 #[derive(Debug, Clone)]
 pub enum MailViewEvent {
     Compose(ComposeMode),
-    /// Messages were moved, deleted or marked; unread counts may differ.
+    /// Move, delete or report conversations. The list no longer shows them.
+    Act(ThreadAction),
+    /// Messages were marked; unread counts may differ.
     Changed,
     /// Show the contact of this address, or start one.
     ShowContact(Address),
@@ -154,7 +158,20 @@ fn cached_listing(
     limit: usize,
     cx: &mut App,
 ) -> Vec<ListingEntry> {
-    toast::stored(core.cached_view(account.id, mailbox_id, options, limit), cx).unwrap_or_default()
+    let list = toast::stored(core.cached_view(account.id, mailbox_id, options, limit), cx).unwrap_or_default();
+    core.without_leaving(account.id, Some(mailbox_id), Instant::now(), list)
+}
+
+/// The cached pinned conversations of a mailbox, like [`cached_listing`].
+fn cached_pinned(
+    core: &kastell_core::service::Kastell,
+    account: &Account,
+    mailbox_id: &str,
+    options: ListOptions,
+    cx: &mut App,
+) -> Vec<ListingEntry> {
+    let list = toast::stored(core.cached_pinned(account.id, mailbox_id, options.grouped), cx).unwrap_or_default();
+    core.without_leaving(account.id, Some(mailbox_id), Instant::now(), list)
 }
 
 /// Whether two loads of a conversation hold the same messages.
@@ -481,8 +498,7 @@ impl MailView {
         let core = cx.global::<AppState>().core.clone();
         let settings = list_settings(cx);
         let listing = cached_listing(&core, &account, &mailbox_id, settings.options, PAGE_SIZE, cx);
-        let pinned = toast::stored(core.cached_pinned(account.id, &mailbox_id, settings.options.grouped), cx)
-            .unwrap_or_default();
+        let pinned = cached_pinned(&core, &account, &mailbox_id, settings.options, cx);
         let mailboxes = toast::stored(core.cached_mailboxes(account.id), cx).unwrap_or_default();
         let contacts = toast::stored(core.cached_contacts(account.id), cx).unwrap_or_default();
         let search = cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "search-placeholder", window, cx));
@@ -608,7 +624,9 @@ impl MailView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let found = core.search_local(self.account.id, &text, PAGE_SIZE);
-        self.listing = toast::stored(found, cx).unwrap_or_default();
+        let asked = Instant::now();
+        let found = toast::stored(found, cx).unwrap_or_default();
+        self.listing = core.without_leaving(self.account.id, None, asked, found);
         let names: Vec<(AccountId, String)> = toast::stored(core.accounts(), cx)
             .unwrap_or_default()
             .into_iter()
@@ -632,7 +650,8 @@ impl MailView {
                 this.loading = false;
                 match result {
                     Ok(listing) => {
-                        this.listing = listing;
+                        let core = &cx.global::<AppState>().core;
+                        this.listing = core.without_leaving(this.account.id, None, asked, listing);
                         this.error = None;
                     }
                     Err(error) => this.error = Some(load_error("search", &error, cx)),
@@ -669,8 +688,7 @@ impl MailView {
         let core = cx.global::<AppState>().core.clone();
         self.limit = PAGE_SIZE;
         self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options, self.limit, cx);
-        self.pinned = toast::stored(core.cached_pinned(self.account.id, &self.mailbox_id, self.options.grouped), cx)
-            .unwrap_or_default();
+        self.pinned = cached_pinned(&core, &self.account, &self.mailbox_id, self.options, cx);
         self.refresh(cx);
     }
 
@@ -704,8 +722,7 @@ impl MailView {
             let core = cx.global::<AppState>().core.clone();
             self.limit = PAGE_SIZE;
             self.listing = cached_listing(&core, &self.account, &self.mailbox_id, options, self.limit, cx);
-            self.pinned = toast::stored(core.cached_pinned(self.account.id, &self.mailbox_id, options.grouped), cx)
-                .unwrap_or_default();
+            self.pinned = cached_pinned(&core, &self.account, &self.mailbox_id, options, cx);
             self.loading = true;
             self.refresh(cx);
         }
@@ -858,6 +875,17 @@ impl MailView {
         window.focus(&handle, cx);
     }
 
+    /// Shows the list as the cache has it, for conversations that did not
+    /// leave the folder after all, and loads it again.
+    pub fn bring_back(&mut self, cx: &mut Context<Self>) {
+        if self.searching.is_none() {
+            let core = cx.global::<AppState>().core.clone();
+            self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options, self.limit, cx);
+            self.pinned = cached_pinned(&core, &self.account, &self.mailbox_id, self.options, cx);
+        }
+        self.refresh(cx);
+    }
+
     /// Fetches the newest conversations from the server.
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
         let contacts = cx.global::<AppState>().core.cached_contacts(self.account.id);
@@ -873,9 +901,12 @@ impl MailView {
         let options = self.options;
         let limit = self.limit.min(MAX_REFRESH);
         let older_pages = self.older_pages;
+        let asked = Instant::now();
+        // One more than shown tells whether older ones follow. Those that are
+        // leaving the folder may still be among them.
+        let leaving = cx.global::<AppState>().core.leaving_count(account.id, &mailbox);
         cx.core_task(
-            // One more than shown tells whether older ones follow.
-            move |core| async move { core.list_mailbox(&account, &mailbox, options, limit + 1).await },
+            move |core| async move { core.list_mailbox(&account, &mailbox, options, limit + 1 + leaving).await },
             move |this, result, cx| {
                 // Ignore a listing for a search or for other options, or one
                 // older than the last page loaded at the end.
@@ -884,7 +915,12 @@ impl MailView {
                 }
                 this.loading = false;
                 match result {
-                    Ok(mut listing) => {
+                    Ok(listing) => {
+                        let core = &cx.global::<AppState>().core;
+                        if options.filter == QuickFilter::All {
+                            core.note_gone(this.account.id, &this.mailbox_id, asked, &listing);
+                        }
+                        let mut listing = core.without_leaving(this.account.id, Some(&this.mailbox_id), asked, listing);
                         let more = listing.len() > limit;
                         listing.truncate(limit);
                         // A page loading at the end goes on and is added
@@ -908,6 +944,7 @@ impl MailView {
     fn refresh_pinned(&mut self, cx: &mut Context<Self>) {
         let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
         let grouped = self.options.grouped;
+        let asked = Instant::now();
         cx.core_task(
             move |core| async move { core.list_pinned(&account, &mailbox, grouped).await },
             move |this, result, cx| {
@@ -915,7 +952,10 @@ impl MailView {
                     return;
                 }
                 match result {
-                    Ok(pinned) => this.pinned = pinned,
+                    Ok(pinned) => {
+                        let core = &cx.global::<AppState>().core;
+                        this.pinned = core.without_leaving(this.account.id, Some(&this.mailbox_id), asked, pinned);
+                    }
                     // The list itself reports what fails; the pinned ones
                     // stay as the cache had them.
                     Err(error) => tracing::debug!(%error, "could not list the pinned conversations"),
@@ -940,6 +980,7 @@ impl MailView {
         cx.notify();
         let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
         let (options, position) = (self.options, self.listing.len());
+        let asked = Instant::now();
         cx.core_task(
             move |core| async move { core.list_more(&account, &mailbox, options, position, PAGE_SIZE).await },
             move |this, result, cx| {
@@ -951,6 +992,8 @@ impl MailView {
                     Ok(page) => {
                         this.older = if page.len() >= PAGE_SIZE { Older::Maybe } else { Older::None };
                         let single = !options.grouped;
+                        let core = &cx.global::<AppState>().core;
+                        let page = core.without_leaving(this.account.id, Some(&this.mailbox_id), asked, page);
                         for entry in page {
                             let known = this.listing.iter().any(|e| {
                                 if single {

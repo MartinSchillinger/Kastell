@@ -760,13 +760,28 @@ impl Kastell {
     /// Moves the messages of conversations that are in `from` to `to`.
     /// Messages of the conversation in other mailboxes stay where they are.
     pub async fn move_threads(&self, account: &Account, thread_ids: &[String], from: &str, to: &str) -> Result<()> {
+        self.move_members(account, thread_ids, from, to).await.map(drop)
+    }
+
+    /// Like [`Self::move_threads`]; returns the messages as they were.
+    pub(super) async fn move_members(
+        &self,
+        account: &Account,
+        thread_ids: &[String],
+        from: &str,
+        to: &str,
+    ) -> Result<Vec<Email>> {
         let mail = self.mail(account).await?;
         let moved = async {
             let members = mail.thread_members_in(thread_ids, from).await?;
-            mail.move_emails(&members, from, to).await
+            self.found_leaving(account.id, from, thread_ids, &members);
+            mail.move_emails(&members, from, to).await?;
+            Ok(members)
         };
-        self.or_reload(account, moved.await).await?;
-        self.store().remove_from_listing(account.id, from, thread_ids)
+        let members = self.or_reload(account, moved.await).await?;
+        self.arrived(account.id, to, &members);
+        self.store().remove_from_listing(account.id, from, thread_ids)?;
+        Ok(members)
     }
 
     /// Reports conversations as spam (`junk`) or as not spam: marks their
@@ -777,29 +792,16 @@ impl Kastell {
         let mail = self.mail(account).await?;
         let marked = async {
             let members = mail.thread_members_in(thread_ids, from).await?;
-            mail.mark_junk(&members, from, &to, junk).await
+            self.found_leaving(account.id, from, thread_ids, &members);
+            mail.mark_junk(&members, from, &to, junk).await?;
+            Ok(members)
         };
-        self.or_reload(account, marked.await).await?;
+        let members = self.or_reload(account, marked.await).await?;
         if from != to {
+            self.arrived(account.id, &to, &members);
             self.store().remove_from_listing(account.id, from, thread_ids)?;
         }
         Ok(())
-    }
-
-    /// Moves conversations to the trash. In the trash they are deleted for good.
-    pub async fn delete_threads(&self, account: &Account, thread_ids: &[String], from: &str) -> Result<()> {
-        let trash = self.mailbox_with_role(account, MailboxRole::Trash).await?;
-        if from != trash {
-            return self.move_threads(account, thread_ids, from, &trash).await;
-        }
-        let mail = self.mail(account).await?;
-        let destroyed = async {
-            let members = mail.thread_members_in(thread_ids, &trash).await?;
-            let ids: Vec<String> = members.into_iter().map(|e| e.id).collect();
-            mail.destroy_emails(&ids).await
-        };
-        self.or_reload(account, destroyed.await).await?;
-        self.store().remove_from_listing(account.id, from, thread_ids)
     }
 
     /// Sets or clears a keyword on every message of conversations, for

@@ -28,6 +28,8 @@ use crate::secrets::{SecretKind, SecretStore};
 use crate::store::{DataKind, ListingEntry, Store, Unreadable};
 use crate::{Error, NotAllowed, Result};
 
+pub use deleting::{Deleted, Trashed};
+pub use leaving::LeavingFolder;
 pub use message_action::MessageAction;
 
 /// Pauses between reconnects of the push connection.
@@ -123,6 +125,10 @@ pub struct Kastell {
     /// so that quitting can wait for them.
     saving_drafts: Counter,
     sending: Counter,
+    /// Conversations on their way out of a folder.
+    leaving: Arc<Mutex<leaving::Leaving>>,
+    /// How many changes that move or delete messages are going on.
+    changing_mail: Counter,
     /// Kastell is about to quit, and its windows with it.
     quitting: std::sync::atomic::AtomicBool,
     /// Messages were added to the outbox, or are due earlier.
@@ -201,10 +207,12 @@ mod calendar;
 mod contacts;
 mod crypto;
 mod dav;
+mod deleting;
 mod drafts;
 mod files;
 mod filters;
 mod graph;
+mod leaving;
 mod mail;
 mod mcp;
 #[cfg(test)]
@@ -248,6 +256,8 @@ impl Kastell {
             drafts: Mutex::new(Default::default()),
             saving_drafts: Counter::default(),
             sending: Counter::default(),
+            leaving: Default::default(),
+            changing_mail: Counter::default(),
             quitting: Default::default(),
             outbox_changed: tokio::sync::Notify::new(),
             delivering: Mutex::new(Default::default()),
