@@ -229,6 +229,9 @@ impl MailView {
             .bg(theme.popover)
             .text_color(theme.popover_foreground)
             .shadow_lg()
+            // Clicks and the wheel stay in the menu; the rows below it must
+            // not get them.
+            .occlude()
             // A click anywhere else closes the menu.
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.view_menu_open = false;
