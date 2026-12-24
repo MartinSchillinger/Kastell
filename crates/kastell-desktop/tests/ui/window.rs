@@ -1351,12 +1351,12 @@ fn a_message_that_was_not_sent_is_announced(cx: &mut TestAppContext) {
     let (window, _) = open_main_window_with(cx, in_window.clone());
     wait_until(cx, |cx| {
         cx.run_until_parked();
-        !in_window.core.outbox_busy()
+        !in_window.core.outbox().is_busy()
             && cx.update_window(window.into(), |_, window, cx| !window.notifications(cx).is_empty()).unwrap()
     });
     wait_until(cx, |cx| {
         cx.run_until_parked();
-        in_window.core.take_undelivered().unwrap().is_empty()
+        in_window.core.outbox().take_undelivered().unwrap().is_empty()
     });
 
     // As when Kastell goes into the tray: an open window would show the
@@ -1389,10 +1389,10 @@ fn closing_waits_for_held_messages(cx: &mut TestAppContext) {
         store.add_to_outbox(&held_message(&account, 600)).unwrap();
     });
     let (window, _) = open_main_window_with(cx, state.clone());
-    assert!(state.core.outbox_busy());
+    assert!(state.core.outbox().is_busy());
     let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
     assert!(!visual.simulate_close(), "Kastell still has something to do");
-    wait_until(cx, |_| !state.core.outbox_busy());
+    wait_until(cx, |_| !state.core.outbox().is_busy());
     let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
     assert!(visual.simulate_close());
 }

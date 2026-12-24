@@ -61,7 +61,7 @@ pub fn failed_without_pane(account: AccountId, subject: &str, error: &Error, cx:
 
 fn take(cx: &mut App) -> Vec<Undelivered> {
     let core = cx.global::<AppState>().core.clone();
-    core.take_undelivered().unwrap_or_else(|error| {
+    core.outbox().take_undelivered().unwrap_or_else(|error| {
         toast::core_error("reading which messages were not sent", &error, cx);
         Vec::new()
     })

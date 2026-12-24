@@ -531,7 +531,7 @@ impl Kastell {
     /// [`SyncEngine`](crate::sync::SyncEngine) for that. Signed or encrypted
     /// drafts are built locally and sent as they are.
     pub async fn send(&self, account: &Account, draft: &Draft, undo_secs: u32) -> Result<SentMessage> {
-        let _busy = self.sending.begin();
+        let _busy = self.outbox.begin_sending();
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
         let sent = self.mailbox_with_role(account, MailboxRole::Sent).await?;
         let mut draft = draft.clone();
@@ -551,7 +551,7 @@ impl Kastell {
         };
         let mail = self.mail(account).await?;
         if undo_secs > 0 && !mail.capabilities().server_undo_send {
-            return self.hold(account, &*mail, raw, draft, undo_secs).await;
+            return self.outbox.hold(account.id, &*mail, raw, draft, &drafts, undo_secs).await;
         }
         match raw {
             Some(raw) => mail.send_raw(raw, draft, &drafts, &sent, undo_secs).await,
@@ -567,7 +567,7 @@ impl Kastell {
 
     /// Undoes sending while the message is still held back. It is back in drafts afterwards.
     pub async fn cancel_send(&self, account: &Account, sent: &SentMessage) -> Result<()> {
-        if let Some(taken_back) = self.take_back(sent) {
+        if let Some(taken_back) = self.outbox.take_back(sent) {
             return taken_back;
         }
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
@@ -711,7 +711,7 @@ impl Kastell {
         let (received, opened) = (before(SEARCH_INDEX_DAYS).to_string(), before(KEEP_OPENED_DAYS).as_second());
         let mut done = 0;
         while done < max {
-            self.let_others_go_first().await;
+            self.db.let_others_go_first().await;
             let trimmed = self.write_large(|store| store.trim_bodies(account, &received, opened, STEP))?;
             done += trimmed;
             if trimmed < STEP {
