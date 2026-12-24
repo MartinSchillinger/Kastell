@@ -86,12 +86,7 @@ const OAUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 /// The Kastell core service: one per app instance.
 pub struct Kastell {
     http: HttpClient,
-    store: Mutex<Store>,
-    /// Who waits for `store` right now, so that a sync lets them go first.
-    waiting: Counter,
-    /// A read-only connection to the same file, so that the
-    /// interface stays quick while a large sync holds `store`.
-    reader: Option<Mutex<Store>>,
+    db: Arc<Database>,
     /// Entries of the database that cannot be read.
     unreadable: Arc<Unreadable>,
     secrets: Arc<dyn SecretStore>,
@@ -121,20 +116,17 @@ pub struct Kastell {
     files: OpenFiles,
     /// The drafts being written, by the key their compose pane chose.
     drafts: Mutex<std::collections::HashMap<String, Arc<drafts::OpenDraft>>>,
-    /// How many drafts are being saved and messages handed over right now,
-    /// so that quitting can wait for them.
+    /// How many drafts are being saved right now, so that quitting can wait
+    /// for them.
     saving_drafts: Counter,
-    sending: Counter,
+    /// The messages on their way to a server.
+    outbox: Outbox,
     /// Conversations on their way out of a folder.
     leaving: Arc<Mutex<leaving::Leaving>>,
     /// How many changes that move or delete messages are going on.
     changing_mail: Counter,
     /// Kastell is about to quit, and its windows with it.
     quitting: std::sync::atomic::AtomicBool,
-    /// Messages were added to the outbox, or are due earlier.
-    outbox_changed: tokio::sync::Notify,
-    /// The messages in the outbox being sent right now, by their ids there.
-    delivering: Mutex<std::collections::HashSet<String>>,
 }
 
 struct CachedClient {
@@ -206,6 +198,7 @@ const SESSION_TTL: std::time::Duration = std::time::Duration::from_secs(3600);
 mod calendar;
 mod contacts;
 mod crypto;
+mod database;
 mod dav;
 mod deleting;
 mod drafts;
@@ -222,25 +215,24 @@ mod outbox;
 mod security;
 mod sieve;
 mod sign_in;
-mod sources;
 
 pub use drafts::KeptDraft;
 pub use mail::ChangedMailboxes;
+pub use outbox::Outbox;
+
+use database::Database;
 use sign_in::SignIns;
-use sources::{calendar_source, contact_source, filter_source};
 
 impl Kastell {
     pub fn new(http: impl Into<HttpClient>, store: Store, secrets: Arc<dyn SecretStore>) -> Self {
         let http = http.into();
-        // Without a second connection, reads share the writer.
-        let reader = store.reader().ok().flatten().map(Mutex::new);
         let sign_ins = Arc::new(SignIns::new(http.clone(), secrets.clone(), store.path()));
         let unreadable = store.unreadable();
+        let db = Arc::new(Database::new(store));
+        let outbox = Outbox::new(db.clone());
         Self {
             http,
-            store: Mutex::new(store),
-            waiting: Counter::default(),
-            reader,
+            db,
             unreadable,
             secrets,
             sign_ins,
@@ -255,12 +247,10 @@ impl Kastell {
             files: OpenFiles::default(),
             drafts: Mutex::new(Default::default()),
             saving_drafts: Counter::default(),
-            sending: Counter::default(),
+            outbox,
             leaving: Default::default(),
             changing_mail: Counter::default(),
             quitting: Default::default(),
-            outbox_changed: tokio::sync::Notify::new(),
-            delivering: Mutex::new(Default::default()),
         }
     }
 
@@ -276,27 +266,18 @@ impl Kastell {
     }
 
     pub(crate) fn store(&self) -> MutexGuard<'_, Store> {
-        let _waiting = self.waiting.begin();
-        self.store.lock().expect("store mutex poisoned")
+        self.db.store()
     }
 
-    /// The connection for reads that the user waits for: it does not wait
-    /// while a sync writes. Everything the interface reads belongs here.
-    /// Never call [`Self::store`] while holding it: in memory it is the same.
+    /// The connection for reads that the user waits for, see
+    /// [`Database::reads`].
     pub(crate) fn reads(&self) -> MutexGuard<'_, Store> {
-        match &self.reader {
-            Some(reader) => reader.lock().expect("reader mutex poisoned"),
-            None => self.store(),
-        }
+        self.db.reads()
     }
 
-    /// Runs a large write (a page of mail, a batch of bodies) so that
-    /// the runtime moves its other tasks to other threads while this one
-    /// waits for the database.
+    /// Runs a large write, see [`Database::write_large`].
     pub(crate) fn write_large<T>(&self, write: impl FnOnce(&Store) -> Result<T>) -> Result<T> {
-        let multi_thread = tokio::runtime::Handle::try_current()
-            .is_ok_and(|handle| handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread);
-        if multi_thread { tokio::task::block_in_place(|| write(&self.store())) } else { write(&self.store()) }
+        self.db.write_large(write)
     }
 
     /// Saves messages a few at a time. In between, whoever waits for the
@@ -305,18 +286,10 @@ impl Kastell {
     pub(crate) async fn save_emails(&self, account: AccountId, emails: &[Email], with_body: bool) -> Result<()> {
         const STEP: usize = 50;
         for step in emails.chunks(STEP) {
-            self.let_others_go_first().await;
+            self.db.let_others_go_first().await;
             self.write_large(|store| store.save_emails(account, step, with_body))?;
         }
         Ok(())
-    }
-
-    /// Waits while somebody else waits for the database. The lock itself
-    /// does not care who came first.
-    async fn let_others_go_first(&self) {
-        while self.waiting.is_busy() {
-            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-        }
     }
 
     /// Saves a page of a list, like [`Self::save_emails`].
@@ -447,33 +420,7 @@ impl Kastell {
     /// Current credentials of an account. Refreshes OAuth tokens when needed
     /// and stores the new ones.
     pub async fn credentials(&self, account: &Account) -> Result<Credentials> {
-        Ok(self.credentials_until(account).await?.0)
-    }
-
-    /// Credentials and, for OAuth, when they expire.
-    async fn credentials_until(&self, account: &Account) -> Result<(Credentials, Option<SystemTime>)> {
-        match &account.auth {
-            AuthMethod::Password { username } => {
-                let password =
-                    self.secrets.get(account.sign_in_account(), SecretKind::Password)?.ok_or(Error::Unauthorized)?;
-                Ok((Credentials::Basic { username: username.clone(), password }, None))
-            }
-            AuthMethod::OAuth { .. } => {
-                self.oauth_credentials(account.sign_in_account(), &account.auth, SecretKind::OAuthTokens).await
-            }
-        }
-    }
-
-    /// A bearer token from the keychain entry `kind`, refreshed and stored
-    /// again shortly before it expires.
-    pub(crate) async fn oauth_credentials(
-        &self,
-        owner: AccountId,
-        auth: &AuthMethod,
-        kind: SecretKind,
-    ) -> Result<(Credentials, Option<SystemTime>)> {
-        let (token, expires) = self.sign_ins.token(owner, auth, kind).await?;
-        Ok((Credentials::Bearer(token), expires))
+        Ok(self.sign_ins.credentials(account).await?.0)
     }
 
     /// A connected client for the account. Sessions are reused for an hour,
@@ -490,7 +437,7 @@ impl Kastell {
         {
             return Ok(cached.client.clone());
         }
-        let (credentials, expires) = self.credentials_until(account).await?;
+        let (credentials, expires) = self.sign_ins.credentials(account).await?;
         let client = JmapClient::connect(self.http.clone(), jmap_session(account)?, credentials).await?;
         let client = match &account.shared {
             Some(shared) => client.owned_by(&shared.account_id),
@@ -556,7 +503,6 @@ impl Kastell {
             security: imap.security,
             username,
             auth,
-            email: account.email.to_string(),
             smtp: smtp.clone(),
             smtp_username,
             smtp_auth,

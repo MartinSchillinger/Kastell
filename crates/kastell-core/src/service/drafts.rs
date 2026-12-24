@@ -175,7 +175,7 @@ impl Kastell {
         undo_secs: u32,
     ) -> impl Future<Output = Result<SentMessage>> + Send + use<> {
         // Counts from now on, so that quitting right away waits for it.
-        let busy = self.sending.begin();
+        let busy = self.outbox.begin_sending();
         let (core, account, key, draft) = (self.clone(), account.clone(), key.to_owned(), draft.clone());
         async move {
             let _busy = busy;
@@ -194,7 +194,7 @@ impl Kastell {
         self.keep_draft(account, key, version, &draft)?;
         // If Kastell ends before this does, the user hears of it at the next
         // start.
-        let note = self.note_sending(account.id, &draft.subject)?;
+        let note = self.outbox.note_sending(account.id, &draft.subject)?;
         let slot = self.open_draft(key);
         // A save that is under way replaces the copy the message replaces.
         let _saving = slot.saving.lock().await;
@@ -206,7 +206,7 @@ impl Kastell {
         match &result {
             Ok(_) => {
                 slot.state().gone = true;
-                self.sending_ended(&note, None);
+                self.outbox.sending_ended(&note, None);
                 self.store().delete_local_draft(key)?;
             }
             Err(error) => {
@@ -220,7 +220,7 @@ impl Kastell {
                 // Without a pane nobody sees the error, nor in one that goes
                 // with Kastell.
                 let unseen = !open || self.quitting.load(std::sync::atomic::Ordering::SeqCst);
-                self.sending_ended(&note, unseen.then_some(error));
+                self.outbox.sending_ended(&note, unseen.then_some(error));
             }
         }
         result
@@ -479,10 +479,10 @@ mod tests {
         kastell.begin_draft("a");
         assert!(kastell.send_draft(&account, "a", 1, &text("Wichtig"), 0).await.is_err());
         assert_eq!(kastell.store().local_drafts().unwrap()[0].draft.body, "Wichtig");
-        assert!(kastell.take_undelivered().unwrap().is_empty(), "the pane shows the error");
+        assert!(kastell.outbox().take_undelivered().unwrap().is_empty(), "the pane shows the error");
         kastell.leave_draft("a");
         assert!(kastell.send_draft(&account, "a", 1, &text("Wichtig"), 0).await.is_err());
-        assert_eq!(kastell.take_undelivered().unwrap().len(), 1, "no pane is there to show it");
+        assert_eq!(kastell.outbox().take_undelivered().unwrap().len(), 1, "no pane is there to show it");
     }
 
     #[tokio::test]
@@ -533,14 +533,14 @@ mod tests {
             let quitting = async {
                 // The server works on it by now.
                 tokio::time::sleep(Duration::from_millis(50)).await;
-                kastell.finish_outbox(Duration::from_secs(5)).await;
+                kastell.outbox().finish(Duration::from_secs(5)).await;
                 assert_eq!(sent(&server).await, 1, "undo time {undo_secs}");
             };
             let (result, ()) = tokio::join!(sending, quitting);
             result.unwrap();
-            assert!(!kastell.outbox_busy());
+            assert!(!kastell.outbox().is_busy());
             assert!(kastell.store().local_drafts().unwrap().is_empty());
-            assert!(kastell.take_undelivered().unwrap().is_empty(), "all went well");
+            assert!(kastell.outbox().take_undelivered().unwrap().is_empty(), "all went well");
         }
     }
 
@@ -550,9 +550,9 @@ mod tests {
         let (_server, kastell, account) = setup(&Messages::default()).await;
         let text = text("Wichtig");
         let sending = kastell.send_draft(&account, "a", 1, &text, 0);
-        assert!(kastell.outbox_busy(), "nothing has run yet, but quitting waits");
+        assert!(kastell.outbox().is_busy(), "nothing has run yet, but quitting waits");
         sending.await.unwrap();
-        assert!(!kastell.outbox_busy());
+        assert!(!kastell.outbox().is_busy());
     }
 
     /// The pane that would show the error goes with Kastell, so the user
@@ -571,10 +571,10 @@ mod tests {
             kastell.begin_draft(&key);
             let text = text("Wichtig");
             let sending = kastell.send_draft(&account, &key, 1, &text, 0);
-            let (result, ()) = tokio::join!(sending, kastell.finish_outbox(Duration::from_secs(5)));
+            let (result, ()) = tokio::join!(sending, kastell.outbox().finish(Duration::from_secs(5)));
             assert!(result.is_err());
-            assert!(!kastell.outbox_busy());
-            let undelivered = kastell.take_undelivered().unwrap();
+            assert!(!kastell.outbox().is_busy());
+            let undelivered = kastell.outbox().take_undelivered().unwrap();
             assert_eq!(undelivered.len(), 1);
             assert_eq!((undelivered[0].account, undelivered[0].problem), (account.id, SendProblem::Failed));
             assert!(!undelivered[0].details.is_empty());
@@ -602,7 +602,7 @@ mod tests {
                 () = async {
                     tokio::time::sleep(Duration::from_millis(50)).await;
                     let start = std::time::Instant::now();
-                    kastell.finish_outbox(Duration::from_millis(300)).await;
+                    kastell.outbox().finish(Duration::from_millis(300)).await;
                     assert!(start.elapsed() >= Duration::from_millis(300), "it waits");
                     assert!(start.elapsed() < Duration::from_secs(5), "but not for long");
                 } => {}
@@ -612,8 +612,8 @@ mod tests {
         let kastell = kastell(Store::open(&file).unwrap(), &account);
         assert_eq!(kastell.kept_drafts().unwrap()[0].draft.body, "Wichtig");
         let later = jiff::Timestamp::now().as_millisecond() + 600_000;
-        assert!(kastell.note_interrupted_before(later).unwrap());
-        assert_eq!(kastell.take_undelivered().unwrap()[0].problem, SendProblem::Unclear);
+        assert!(kastell.outbox().note_interrupted_before(later).unwrap());
+        assert_eq!(kastell.outbox().take_undelivered().unwrap()[0].problem, SendProblem::Unclear);
     }
 
     /// The attachments of a draft that is opened again are parts of its copy

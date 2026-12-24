@@ -165,7 +165,7 @@ impl Global for Finishing {}
 /// Whether something would be left undone if Kastell ended now.
 fn must_finish(cx: &App) -> bool {
     let core = &cx.global::<AppState>().core;
-    let busy = core.outbox_busy() || core.drafts_busy() || core.mail_changes_busy();
+    let busy = core.outbox().is_busy() || core.drafts_busy() || core.mail_changes_busy();
     !cx.has_global::<Finishing>() && (busy || notifications::is_working(cx) || folder_moves::is_working(cx))
 }
 
@@ -209,7 +209,7 @@ fn finish(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
         core.begin_quitting();
         let finished = state.run(async move {
             tokio::join!(
-                core.finish_outbox(FINISH_SENDING),
+                core.outbox().finish(FINISH_SENDING),
                 core.finish_drafts(FINISH_DRAFTS),
                 core.finish_mail_changes(FINISH_MOVING)
             );

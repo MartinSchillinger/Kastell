@@ -11,6 +11,7 @@ use super::{Kastell, OAUTH_TIMEOUT};
 use crate::account::{Account, DavAccess};
 use crate::dav::{self, Changes, Collection, DavClient, Expected, Kind};
 use crate::google::{self, GoogleOAuth};
+use crate::jmap::Credentials;
 use crate::model::{
     AddressBook, AddressBookRights, Calendar, CalendarRights, Contact, ContactDraft, Event, EventDraft,
     default_address_book, default_calendar,
@@ -89,12 +90,13 @@ impl Kastell {
     async fn dav_client(&self, account: &Account) -> Result<DavClient> {
         match &account.dav {
             Some(access) => {
-                let (credentials, _) = self
-                    .oauth_credentials(account.id, &access.auth, SecretKind::DavOAuthTokens)
+                let (token, _) = self
+                    .sign_ins
+                    .token(account.id, &access.auth, SecretKind::DavOAuthTokens)
                     .await
                     .map_err(|e| dav_error(account, e))?;
                 // Google takes no `If-None-Match` (only `If-Match`).
-                Ok(DavClient::new(self.http.clone(), credentials).without_create_guard())
+                Ok(DavClient::new(self.http.clone(), Credentials::Bearer(token)).without_create_guard())
             }
             None => Ok(DavClient::new(self.http.clone(), self.credentials(account).await?)),
         }

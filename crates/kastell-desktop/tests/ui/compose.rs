@@ -478,8 +478,8 @@ fn closing_right_after_send_waits_for_the_message(cx: &mut TestAppContext) {
     assert!(!closes(window, cx), "Kastell still has something to do");
     cx.run_until_parked();
     drop(held);
-    wait_until(cx, |_| !state.core.outbox_busy());
-    let unsent = state.core.take_undelivered().unwrap();
+    wait_until(cx, |_| !state.core.outbox().is_busy());
+    let unsent = state.core.outbox().take_undelivered().unwrap();
     assert_eq!(unsent.iter().map(|m| m.subject.as_str()).collect::<Vec<_>>(), ["Angebot"]);
 }
 
@@ -554,5 +554,5 @@ fn a_send_that_fails_without_a_window_is_announced(cx: &mut TestAppContext) {
     assert!(wait_for(cx, std::time::Duration::from_secs(10), told), "nobody says that it was not sent");
     let kept = state.core.kept_drafts().unwrap();
     assert_eq!(kept.iter().map(|kept| kept.draft.subject.as_str()).collect::<Vec<_>>(), ["Angebot"]);
-    assert!(state.core.take_undelivered().unwrap().is_empty(), "it is said once");
+    assert!(state.core.outbox().take_undelivered().unwrap().is_empty(), "it is said once");
 }

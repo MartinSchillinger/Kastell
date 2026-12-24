@@ -57,8 +57,6 @@ pub struct ImapConfig {
     pub security: Security,
     pub username: String,
     pub auth: ImapAuth,
-    /// The account's address, for the sender identity.
-    pub email: String,
     /// The SMTP submission server.
     pub smtp: Endpoint,
     /// The user name for SMTP, usually the IMAP one.

@@ -109,7 +109,7 @@ pub enum SyncEvent {
     /// The address books are up to date; `changed` if anything differs.
     Contacts { account: AccountId, changed: bool },
     /// Messages could not be sent as planned:
-    /// [`Kastell::take_undelivered`] says which.
+    /// [`Outbox::take_undelivered`](crate::service::Outbox::take_undelivered) says which.
     Undelivered { account: AccountId },
     /// A round ended. `errors` names the parts that failed.
     Finished { account: AccountId, reason: SyncReason, errors: Vec<(SyncPart, Arc<Error>)> },
@@ -289,14 +289,14 @@ async fn run(
 /// as the engine runs.
 async fn send_held(core: Arc<Kastell>, engine: Weak<SyncEngine>) {
     loop {
-        if core.note_interrupted().unwrap_or(false)
+        if core.outbox().note_interrupted().unwrap_or(false)
             && let Some(engine) = engine.upgrade()
         {
             for account in engine.running() {
                 let _ = engine.events.send(SyncEvent::Undelivered { account });
             }
         }
-        for message in core.wait_for_due().await {
+        for message in core.outbox().wait_for_due().await {
             let (core, engine, account) = (core.clone(), engine.clone(), message.account);
             // Side by side: one slow server does not hold up the others.
             tokio::spawn(async move {
@@ -330,7 +330,7 @@ async fn round(
             return Ok(());
         }
         let changes = core.sync_changes(account).await?;
-        core.retry_delayed(account.id);
+        core.outbox().retry_delayed(account.id);
         core.upload_kept_drafts(account).await;
         let mailboxes = core.sync_mailboxes(account).await?;
         if !features.server_search {

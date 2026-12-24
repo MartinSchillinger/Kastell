@@ -61,6 +61,22 @@ impl SignIns {
         Self { http, secrets, locks, slots: Mutex::default() }
     }
 
+    /// How an account signs in to its server now and, for OAuth, until when
+    /// that works.
+    pub(crate) async fn credentials(self: &Arc<Self>, account: &Account) -> Result<(Credentials, Option<SystemTime>)> {
+        let owner = account.sign_in_account();
+        match &account.auth {
+            AuthMethod::Password { username } => {
+                let password = self.secrets.get(owner, SecretKind::Password)?.ok_or(Error::Unauthorized)?;
+                Ok((Credentials::Basic { username: username.clone(), password }, None))
+            }
+            AuthMethod::OAuth { .. } => {
+                let (token, expires) = self.token(owner, &account.auth, SecretKind::OAuthTokens).await?;
+                Ok((Credentials::Bearer(token), expires))
+            }
+        }
+    }
+
     /// A bearer token from the keychain entry `kind`, renewed and stored
     /// again shortly before it expires.
     pub(crate) async fn token(
@@ -315,12 +331,12 @@ mod tests {
         Some(serde_json::from_str(&text).unwrap())
     }
 
-    fn kastell(secrets: Arc<dyn SecretStore>) -> Kastell {
-        Kastell::new(reqwest::Client::new(), Store::open_in_memory().unwrap(), secrets)
+    fn sign_ins(secrets: Arc<dyn SecretStore>) -> Arc<SignIns> {
+        Arc::new(SignIns::new(reqwest::Client::new().into(), secrets, None))
     }
 
-    async fn token(kastell: &Kastell, account: &Account) -> Result<String> {
-        match kastell.credentials(account).await? {
+    async fn token(sign_ins: &Arc<SignIns>, account: &Account) -> Result<String> {
+        match sign_ins.credentials(account).await?.0 {
             Credentials::Bearer(token) => Ok(token),
             Credentials::Basic { .. } => panic!("an OAuth account"),
         }
@@ -332,9 +348,9 @@ mod tests {
         let account = account_at(&server);
         let secrets = Arc::new(MemoryStore::default());
         put(&*secrets, &account, &tokens(1, EXPIRED));
-        let kastell = kastell(secrets.clone());
+        let sign_ins = sign_ins(secrets.clone());
         let (mail, calendar, contacts) =
-            tokio::join!(token(&kastell, &account), token(&kastell, &account), token(&kastell, &account));
+            tokio::join!(token(&sign_ins, &account), token(&sign_ins, &account), token(&sign_ins, &account));
         assert_eq!([mail.unwrap(), calendar.unwrap(), contacts.unwrap()], ["at-2", "at-2", "at-2"]);
         assert_eq!(state.generation.load(Ordering::SeqCst), 2, "renewed once");
         assert_eq!(stored(&*secrets, &account).unwrap().refresh_token.as_deref(), Some("rt-2"));
@@ -353,7 +369,7 @@ mod tests {
         };
         let (app, mcp) = (program(), program());
         app.store().save_account(&account).unwrap();
-        let (one, two) = tokio::join!(token(&app, &account), token(&mcp, &account));
+        let (one, two) = tokio::join!(token(&app.sign_ins, &account), token(&mcp.sign_ins, &account));
         assert_eq!([one.unwrap(), two.unwrap()], ["at-2", "at-2"]);
         assert_eq!(state.generation.load(Ordering::SeqCst), 2, "renewed once");
 
@@ -368,12 +384,12 @@ mod tests {
         let server = token_server(move |_: &Request| refused()).await;
         let account = account_at(&server);
         put(&*secrets, &account, &tokens(1, EXPIRED));
-        let kastell = kastell(secrets.clone());
+        let sign_ins = sign_ins(secrets.clone());
         let other = async {
             tokio::time::sleep(Duration::from_millis(500)).await;
             put(&*secrets, &account, &tokens(2, FAR_AHEAD));
         };
-        let (got, ()) = tokio::join!(token(&kastell, &account), other);
+        let (got, ()) = tokio::join!(token(&sign_ins, &account), other);
         assert_eq!(got.unwrap(), "at-2");
     }
 
@@ -383,7 +399,7 @@ mod tests {
         let account = account_at(&server);
         let secrets = Arc::new(MemoryStore::default());
         put(&*secrets, &account, &tokens(1, EXPIRED));
-        assert!(matches!(token(&kastell(secrets), &account).await, Err(Error::Unauthorized)));
+        assert!(matches!(token(&sign_ins(secrets), &account).await, Err(Error::Unauthorized)));
     }
 
     #[tokio::test]
@@ -392,7 +408,7 @@ mod tests {
         let account = account_at(&server);
         let secrets = Arc::new(MemoryStore::default());
         put(&*secrets, &account, &tokens(1, EXPIRED));
-        assert!(matches!(token(&kastell(secrets.clone()), &account).await, Err(Error::OAuth(_))));
+        assert!(matches!(token(&sign_ins(secrets.clone()), &account).await, Err(Error::OAuth(_))));
         assert_eq!(stored(&*secrets, &account), Some(tokens(1, EXPIRED)));
     }
 
@@ -402,10 +418,10 @@ mod tests {
         let account = account_at(&server);
         let secrets = Arc::new(MemoryStore::default());
         put(&*secrets, &account, &tokens(1, EXPIRED));
-        let kastell = kastell(secrets.clone());
-        let given_up = tokio::time::timeout(Duration::from_millis(100), token(&kastell, &account)).await;
+        let sign_ins = sign_ins(secrets.clone());
+        let given_up = tokio::time::timeout(Duration::from_millis(100), token(&sign_ins, &account)).await;
         assert!(given_up.is_err());
-        assert_eq!(token(&kastell, &account).await.unwrap(), "at-2");
+        assert_eq!(token(&sign_ins, &account).await.unwrap(), "at-2");
     }
 
     #[tokio::test]
@@ -415,15 +431,18 @@ mod tests {
             let account = account_at(&server);
             let secrets = Arc::new(MemoryStore::default());
             put(&*secrets, &account, &tokens(1, EXPIRED));
-            let kastell = kastell(secrets.clone());
+            let sign_ins = sign_ins(secrets.clone());
             let meanwhile = async {
                 tokio::time::sleep(Duration::from_millis(100)).await;
                 match signed_in_again {
                     true => put(&*secrets, &account, &tokens(9, FAR_AHEAD)),
-                    false => kastell.remove_account(account.id).unwrap(),
+                    false => {
+                        secrets.delete_all(account.id).unwrap();
+                        sign_ins.forget(account.id);
+                    }
                 }
             };
-            let (got, ()) = tokio::join!(token(&kastell, &account), meanwhile);
+            let (got, ()) = tokio::join!(token(&sign_ins, &account), meanwhile);
             if signed_in_again {
                 assert_eq!(got.unwrap(), "at-9");
                 assert_eq!(stored(&*secrets, &account), Some(tokens(9, FAR_AHEAD)));
@@ -463,11 +482,32 @@ mod tests {
         let secrets = Arc::new(Stubborn::default());
         put(&*secrets, &account, &tokens(1, EXPIRED));
         secrets.locked.store(true, Ordering::SeqCst);
-        let kastell = kastell(secrets.clone());
-        assert!(matches!(token(&kastell, &account).await, Err(Error::Secrets(_))), "the user hears about it");
+        let sign_ins = sign_ins(secrets.clone());
+        assert!(matches!(token(&sign_ins, &account).await, Err(Error::Secrets(_))), "the user hears about it");
         secrets.locked.store(false, Ordering::SeqCst);
-        assert_eq!(token(&kastell, &account).await.unwrap(), "at-2");
+        assert_eq!(token(&sign_ins, &account).await.unwrap(), "at-2");
         assert_eq!(state.generation.load(Ordering::SeqCst), 2, "the server was not asked again");
         assert_eq!(stored(&*secrets, &account).unwrap().refresh_token.as_deref(), Some("rt-2"));
+    }
+
+    #[tokio::test]
+    async fn shared_folders_use_the_sign_in_of_the_account() {
+        let secrets = Arc::new(MemoryStore::default());
+        let account = Account::jmap(
+            EmailAddress::parse("martin@example.org").unwrap(),
+            Url::parse("https://example.org/session").unwrap(),
+            AuthMethod::Password { username: "martin".into() },
+        );
+        let mut shared = Account::new(account.email.clone(), account.server.clone(), account.auth.clone());
+        shared.shared =
+            Some(crate::account::SharedMail { parent: account.id, account_id: "b".into(), owner: "Bea".into() });
+        let sign_ins = sign_ins(secrets.clone());
+        assert!(matches!(sign_ins.credentials(&shared).await, Err(Error::Unauthorized)), "no password yet");
+        secrets.set(account.id, SecretKind::Password, "geheim").unwrap();
+        for account in [&account, &shared] {
+            let (credentials, expires) = sign_ins.credentials(account).await.unwrap();
+            let Credentials::Basic { username, password } = credentials else { panic!("a password account") };
+            assert_eq!((username.as_str(), password.as_str(), expires), ("martin", "geheim", None));
+        }
     }
 }

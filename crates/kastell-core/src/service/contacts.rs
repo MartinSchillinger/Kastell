@@ -1,4 +1,8 @@
 //! Contacts and address books, and recipient suggestions from them.
+//!
+//! A JMAP account keeps them on its JMAP server, a Microsoft account behind
+//! Graph, and all others on a CardDAV server. Only JMAP has address books of
+//! other owners; elsewhere `owner` is always `""`.
 
 use super::*;
 
@@ -21,7 +25,13 @@ impl Kastell {
             // contacts come through the parent account, if shared.
             return Ok(false);
         }
-        contact_source(account).sync(self, account).await
+        match &account.server {
+            Server::Jmap { .. } => self.sync_jmap_contacts(account).await,
+            Server::Imap(_) | Server::Dav(_) => {
+                self.sync_dav_contacts(account).await.map_err(|error| dav::dav_error(account, error))
+            }
+            Server::Graph { .. } => self.sync_graph_contacts(account).await,
+        }
     }
 
     /// [`Self::sync_contacts`] over JMAP.
@@ -133,7 +143,11 @@ impl Kastell {
         id: Option<&str>,
         draft: &ContactDraft,
     ) -> Result<Contact> {
-        contact_source(account).save_contact(self, account, owner, id, draft).await
+        match &account.server {
+            Server::Jmap { .. } => self.save_jmap_contact(account, owner, id, draft).await,
+            Server::Imap(_) | Server::Dav(_) => self.save_dav_contact(account, id, draft).await,
+            Server::Graph { .. } => self.save_graph_contact(account, id, draft).await,
+        }
     }
 
     /// [`Self::save_contact_in`] over JMAP.
@@ -180,7 +194,11 @@ impl Kastell {
 
     /// Like [`Self::delete_contact`], in the address books of `owner`.
     pub async fn delete_contact_in(&self, account: &Account, owner: &str, id: &str) -> Result<()> {
-        contact_source(account).delete_contact(self, account, owner, id).await
+        match &account.server {
+            Server::Jmap { .. } => self.delete_jmap_contact(account, owner, id).await,
+            Server::Imap(_) | Server::Dav(_) => self.delete_dav_contact(account, id).await,
+            Server::Graph { .. } => self.delete_graph_contact(account, id).await,
+        }
     }
 
     /// [`Self::delete_contact_in`] over JMAP.

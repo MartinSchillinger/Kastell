@@ -8,7 +8,7 @@ use super::{Capabilities, MailBackend, MailboxMove};
 use crate::compose::Draft;
 use crate::jmap::{EmailChanges, JmapClient, capability};
 use crate::list_view::ListOptions;
-use crate::model::{Email, EmailPage, Identity, Mailbox, Quota, RenamedMailboxes, SentMessage, UploadedBlob, keyword};
+use crate::model::{Email, EmailPage, Mailbox, Quota, RenamedMailboxes, SentMessage, UploadedBlob, keyword};
 use crate::service::{junk_patches, move_patches};
 use crate::{Error, Result};
 
@@ -22,7 +22,6 @@ impl MailBackend for JmapClient {
         Capabilities {
             push: true,
             server_undo_send: session.has_capability(capability::SUBMISSION),
-            identities: session.has_capability(capability::SUBMISSION),
             filters: session.has_capability(capability::SIEVE),
             vacation: session.has_capability(capability::VACATION),
             calendars: session.has_capability(capability::CALENDARS),
@@ -162,18 +161,6 @@ impl MailBackend for JmapClient {
         JmapClient::download(self, blob_id, media_type, name).boxed()
     }
 
-    fn identities(&self) -> BoxFuture<'_, Result<Vec<Identity>>> {
-        JmapClient::identities(self).boxed()
-    }
-
-    fn save_identity<'a>(&'a self, identity: &'a Identity) -> BoxFuture<'a, Result<Identity>> {
-        JmapClient::save_identity(self, identity).boxed()
-    }
-
-    fn delete_identity<'a>(&'a self, id: &'a str) -> BoxFuture<'a, Result<()>> {
-        JmapClient::delete_identity(self, id).boxed()
-    }
-
     fn save_draft<'a>(&'a self, draft: &'a Draft, drafts: &'a str) -> BoxFuture<'a, Result<String>> {
         JmapClient::save_draft(self, draft, drafts).boxed()
     }
@@ -258,7 +245,6 @@ mod tests {
             Capabilities {
                 push: true,
                 server_undo_send: true,
-                identities: true,
                 filters: true,
                 vacation: false,
                 calendars: true,
