@@ -48,13 +48,11 @@ use crate::toast;
 use crate::tray;
 use crate::update::{self, Available, InstallKind};
 
-mod folder_moves;
+pub mod folder_moves;
 mod palette;
 mod settings;
 mod sidebar;
 mod sync;
-
-pub use folder_moves::OPEN_AFTER;
 
 /// How often the window looks for requests from AI assistants.
 pub const MCP_POLL: Duration = Duration::from_secs(2);

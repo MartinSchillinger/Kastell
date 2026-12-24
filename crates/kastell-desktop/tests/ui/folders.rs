@@ -4,7 +4,7 @@
 use gpui_kit::{App, InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, point};
 use kastell_core::account::{Account, AccountId};
 use kastell_core::model::Mailbox;
-use kastell_desktop::main_window::OPEN_AFTER;
+use kastell_desktop::main_window::folder_moves::{self, OPEN_AFTER};
 use kastell_desktop::sidebar_settings::{sidebar_settings, update_sidebar_settings};
 
 use super::*;
@@ -288,4 +288,31 @@ fn folders_go_into_others_and_out_again(cx: &mut TestAppContext) {
         let (core, account) = (state.core.clone(), account.clone());
         futures_block_on(state.run(async move { core.delete_mailbox(&account, &folder).await.unwrap() }));
     }
+}
+
+/// The sidebar shows a move as done at once, so quitting waits for it.
+#[gpui_kit::test]
+fn quitting_finishes_moves(cx: &mut TestAppContext) {
+    let (state, account) = offline_folders();
+    let id = account.id;
+    let core = state.core.clone();
+    let (window, _) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        for folder in ["Zeta", "Alpha"] {
+            take(window, id, folder, cx);
+            let target = on(window, id, "INBOX", 0.1);
+            let_go(window, target, cx);
+        }
+        assert!(folder_moves::is_working(cx));
+        kastell_desktop::closing::quit(cx);
+    })
+    .unwrap();
+    // The second one waits for the first, and quitting for both.
+    let finished = cx.update(|cx| cx.spawn(async move |cx| folder_moves::finished(cx).await));
+    wait_until(cx, |cx| !cx.update(|cx| folder_moves::is_working(cx)));
+    cx.run_until_parked();
+    assert!(finished.is_ready());
+    let folders = core.cached_mailboxes(id).unwrap();
+    let top: Vec<_> = folders.iter().filter(|m| m.parent_id.is_none()).map(|m| m.id.as_str()).collect();
+    assert_eq!(top, ["Zeta", "Alpha", "INBOX", "Trash"]);
 }

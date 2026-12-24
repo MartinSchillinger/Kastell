@@ -75,6 +75,43 @@ pub(super) struct FolderMove {
     place: MailboxPlace,
 }
 
+/// How many changes to folders are being carried out.
+#[derive(Default)]
+struct Working(tokio::sync::watch::Sender<usize>);
+
+impl gpui_kit::Global for Working {}
+
+/// Quitting waits until this is dropped.
+pub(super) struct WorkingGuard(tokio::sync::watch::Sender<usize>);
+
+impl WorkingGuard {
+    pub(super) fn new(cx: &mut App) -> Self {
+        let working = cx.default_global::<Working>().0.clone();
+        working.send_modify(|working| *working += 1);
+        Self(working)
+    }
+}
+
+impl Drop for WorkingGuard {
+    fn drop(&mut self) {
+        self.0.send_modify(|working| *working -= 1);
+    }
+}
+
+/// Whether folders are still being moved or renamed.
+pub fn is_working(cx: &App) -> bool {
+    cx.try_global::<Working>().is_some_and(|working| *working.0.borrow() > 0)
+}
+
+/// Waits until every folder is moved.
+pub fn finished(cx: &gpui_kit::AsyncApp) -> impl Future<Output = ()> + use<> {
+    let mut working = cx.update(|cx| cx.default_global::<Working>().0.subscribe());
+    async move {
+        // An error means that Kastell is ending anyway.
+        let _ = working.wait_for(|working| *working == 0).await;
+    }
+}
+
 /// What is going on with folders that are dragged or on their way.
 #[derive(Default)]
 pub(super) struct FolderMoves {
@@ -356,9 +393,12 @@ impl MainWindow {
             self.folder_moves.pending.retain(|m| m.account != id);
             return;
         };
+        let working = WorkingGuard::new(cx);
         cx.core_task(
             move |core| async move { core.move_mailbox(&account, &next.id, &next.place).await },
             move |this, result, cx| {
+                // Until the next move and the filter rules have theirs.
+                let _working = working;
                 if let Some(done) = this.folder_moves.pending.iter().position(|m| m.account == id) {
                     this.folder_moves.pending.remove(done);
                 }
@@ -414,10 +454,11 @@ impl MainWindow {
         }
         let Some(account) = self.account(id) else { return };
         let ids = ids.clone();
+        let working = WorkingGuard::new(cx);
         cx.core_try(
             move |core| async move { core.follow_in_filters(&account, &ids).await },
             "folder-rules-failed",
-            |_, (), _| {},
+            move |_, (), _| drop(working),
         );
     }
 }

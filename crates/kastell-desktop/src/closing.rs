@@ -18,7 +18,7 @@ use crate::a11y::Pressable;
 use crate::account_settings::{settings_card, settings_page};
 use crate::i18n::{t, t_args};
 use crate::list_settings::{QuickAction, QuickActions};
-use crate::main_window::MainWindow;
+use crate::main_window::{MainWindow, folder_moves};
 use crate::notifications::{self, Buttons, MAX_BUTTONS};
 use crate::settings_file::{self, Section, Setting};
 use crate::state::AppState;
@@ -145,6 +145,10 @@ const FINISH_DRAFTS: Duration = Duration::from_secs(5);
 /// the messages may still be as they were.
 const FINISH_BUTTONS: Duration = Duration::from_secs(5);
 
+/// How long it waits for folders that are being moved. After that they may
+/// still be where they were.
+const FINISH_FOLDERS: Duration = Duration::from_secs(5);
+
 /// How long the system gets to take back notifications.
 const FINISH_WITHDRAWING: Duration = Duration::from_secs(1);
 
@@ -156,12 +160,13 @@ impl Global for Finishing {}
 /// Whether something would be left undone if Kastell ended now.
 fn must_finish(cx: &App) -> bool {
     let core = &cx.global::<AppState>().core;
-    !cx.has_global::<Finishing>() && (core.outbox_busy() || core.drafts_busy() || notifications::is_working(cx))
+    let busy = core.outbox_busy() || core.drafts_busy() || notifications::is_working(cx);
+    !cx.has_global::<Finishing>() && (busy || folder_moves::is_working(cx))
 }
 
 /// Quits Kastell, after sending the messages it holds back for "Undo send",
-/// saving the draft that is being written and carrying out the buttons
-/// pressed on notifications.
+/// saving the draft that is being written, moving the folders the user moved
+/// and carrying out the buttons pressed on notifications.
 pub fn quit(cx: &mut App) {
     finish(cx, |cx| cx.quit());
 }
@@ -202,6 +207,7 @@ fn finish(cx: &mut App, end: impl FnOnce(&mut App) + 'static) {
         cx.spawn(async move |cx| {
             finished.await;
             within(FINISH_BUTTONS, notifications::finished(cx), cx).await;
+            within(FINISH_FOLDERS, folder_moves::finished(cx), cx).await;
             cx.update(end);
         })
         .detach();

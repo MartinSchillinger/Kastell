@@ -1,7 +1,7 @@
 //! The left side of the window: the rail, accounts, folders and
 //! favorites, and the folder dialogs.
 
-use super::folder_moves::{DraggedFolder, FolderCard, RowPart};
+use super::folder_moves::{DraggedFolder, FolderCard, RowPart, WorkingGuard};
 use super::*;
 use crate::commands::NewMessage;
 use crate::state::CoreTask;
@@ -530,7 +530,9 @@ impl MainWindow {
                 }
             }
         };
+        let working = WorkingGuard::new(cx);
         cx.core_task(work, move |this, result, cx| {
+            let _working = working;
             match result {
                 Ok(changed) => {
                     this.folder_dialog = None;
