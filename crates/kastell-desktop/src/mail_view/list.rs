@@ -5,7 +5,7 @@ use super::*;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
 use crate::format::DateGroup;
-use crate::list_selection::{ROW_GAP, ROW_PADDING, RowClick};
+use crate::list_selection::{ROW_GAP, ROW_PADDING, RowClick, RowMark};
 
 /// The rows that share a heading.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -379,6 +379,7 @@ impl MailView {
         let pinned_tint = theme.primary.opacity(0.06);
         let unread_tint = theme::unread_tint(&theme);
         let read_text = theme::read_text(&theme);
+        let (open_text, open_muted) = (theme::open_row_text(&theme), theme::open_row_muted(&theme));
         let headings = row_groups(&rows, now, &tz);
         for (&(entry, pinned), heading) in rows.iter().zip(headings) {
             list = list.children(heading.map(|group| render_heading(group, cx)));
@@ -387,17 +388,19 @@ impl MailView {
             let menu_thread = thread_id.clone();
             let email_id = email.id.clone();
             // A conversation being loaded is marked at once.
-            let thread_open = match &self.opening {
+            let open = match &self.opening {
                 Some(opening) => *opening == email.thread_id,
                 None => self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id),
             };
-            let selected = if self.checked.is_empty() {
-                match (single, &self.selected_email) {
-                    (true, Some(chosen)) => thread_open && *chosen == email.id,
-                    _ => thread_open,
-                }
-            } else {
-                self.checked.contains(&email.thread_id)
+            let open = match (single, &self.selected_email) {
+                (true, Some(chosen)) => open && *chosen == email.id,
+                _ => open,
+            };
+            let mark = RowMark::of(open, &email.thread_id, &self.checked);
+            let selected = mark != RowMark::Plain;
+            let (read_text, muted) = match mark {
+                RowMark::Open => (open_text, open_muted),
+                _ => (read_text, theme.muted_foreground),
             };
             // Dragging a chosen row takes the whole selection along.
             let dragged = if self.checked.contains(&email.thread_id) {
@@ -454,11 +457,9 @@ impl MailView {
                             .bg(theme.primary),
                     )
             });
-            let attachment = email
-                .has_attachment
-                .then(|| Icon::new(IconName::Paperclip).xsmall().text_color(theme.muted_foreground));
+            let attachment = email.has_attachment.then(|| Icon::new(IconName::Paperclip).xsmall().text_color(muted));
             let flag = email.is_flagged().then(|| Icon::new(IconName::StarFill).small().text_color(theme.warning));
-            let date_color = if unread { theme.primary } else { theme.muted_foreground };
+            let date_color = if unread { theme.primary } else { muted };
             let hovered = self.hovered_row.as_deref() == Some(row_id.as_str());
             let quick = if hovered { self.render_quick_actions(email, cx) } else { None };
             // The pin shows before the time; under the mouse the quick
@@ -505,18 +506,8 @@ impl MailView {
                     .cursor_pointer()
                     .when(unread && !selected, |el| el.bg(unread_tint))
                     .when(pinned && !selected, |el| el.bg(pinned_tint))
-                    .when(selected, |el| {
-                        el.bg(theme.list_active).child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(theme::SELECTED_STRIPE)
-                                .bg(theme.list_active_border),
-                        )
-                    })
-                    .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
+                    .when(mark == RowMark::Open, |el| el.text_color(open_text))
+                    .map(|el| mark.show(el, open, &theme))
                     .child(check_area)
                     .child(
                         div()
@@ -640,7 +631,7 @@ impl MailView {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_sm()
-                                                .text_color(theme.muted_foreground)
+                                                .text_color(muted)
                                                 .when(density == Density::Medium, |el| el.truncate())
                                                 .when(density == Density::Informative, |el| el.line_clamp(2))
                                                 .child(one_line(&email.preview)),

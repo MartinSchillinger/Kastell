@@ -19,8 +19,8 @@ use crate::settings_file::{self, Section, Setting};
 pub const RAIL_WIDTH: Pixels = px(56.);
 /// Diameter of the sender avatars in the message list and reader.
 pub const AVATAR_SIZE: Pixels = px(36.);
-/// Width of the accent stripe that marks the selected conversation.
-pub const SELECTED_STRIPE: Pixels = px(3.);
+/// Width of the accent stripe in front of the open row of a list.
+pub const OPEN_STRIPE: Pixels = px(3.);
 /// Diameter of the dot in front of an unread conversation.
 pub const UNREAD_DOT: Pixels = px(8.);
 /// Opacity of the sender avatar of a conversation that was read.
@@ -218,6 +218,59 @@ pub fn unread_tint(theme: &Theme) -> Hsla {
     theme.primary.opacity(0.04)
 }
 
+/// The least contrast of the row whose content is shown with the list behind
+/// it. A row under the mouse stays below 1.15 in every built-in theme.
+const OPEN_ROW_CONTRAST: f32 = 1.35;
+
+/// The background of the row whose content is shown next to the list. Themes
+/// choose their color for it, but many choose one that hardly differs from
+/// the list. It then moves toward the color of the stripe in front of the
+/// row until it stands out.
+pub fn open_row(theme: &Theme) -> Hsla {
+    // An imported theme may leave the stripe invisible.
+    let stripe = theme.background.blend(theme.list_active_border);
+    let accent = if contrast(stripe, theme.background) >= OPEN_ROW_CONTRAST { stripe } else { theme.foreground };
+    stand_out(theme.list_active, theme.background, accent, OPEN_ROW_CONTRAST)
+}
+
+/// The sender and subject on [`open_row`].
+pub fn open_row_text(theme: &Theme) -> Hsla {
+    readable(theme.foreground, open_row(theme), theme)
+}
+
+/// The preview and date on [`open_row`]: they step back behind the sender,
+/// but [`Theme::muted_foreground`] would be hard to read there.
+pub fn open_row_muted(theme: &Theme) -> Hsla {
+    let text = open_row_text(theme);
+    stand_out(text.blend(theme.muted_foreground.opacity(0.4)), open_row(theme), text, 4.)
+}
+
+/// `text`, darker in a light theme and lighter in a dark one if it takes
+/// that to read it on `behind`.
+fn readable(text: Hsla, behind: Hsla, theme: &Theme) -> Hsla {
+    let extreme = if theme.mode.is_dark() { gpui_kit::white() } else { gpui_kit::black() };
+    stand_out(text, behind, extreme, 4.5)
+}
+
+/// `color`, with as much of `accent` as it takes to reach the contrast
+/// `least` with `behind`.
+fn stand_out(color: Hsla, behind: Hsla, accent: Hsla, least: f32) -> Hsla {
+    let color = behind.blend(color);
+    let mixed = |step: u8| color.blend(accent.opacity(f32::from(step) / 100.));
+    (0..=100).map(mixed).find(|color| contrast(*color, behind) >= least).unwrap_or_else(|| mixed(100))
+}
+
+/// The contrast between two opaque colors, as WCAG 2 defines it.
+fn contrast(a: Hsla, b: Hsla) -> f32 {
+    let luminance = |color: Hsla| {
+        let color = gpui_kit::Rgba::from(color);
+        let linear = |c: f32| if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+        0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
 /// Up to two initials for an avatar: "Ada Lovelace" → "AL", "news@shop" → "N".
 pub fn initials(name: &str) -> String {
     let name = name.split('@').next().unwrap_or_default();
@@ -275,17 +328,6 @@ mod tests {
         assert_eq!(avatar_color(&theme, "ada@example.org"), avatar_color(&theme, "ADA@example.org"));
     }
 
-    /// The contrast between two opaque colors, as WCAG 2 defines it.
-    fn contrast(a: Hsla, b: Hsla) -> f32 {
-        let luminance = |color: Hsla| {
-            let color = gpui_kit::Rgba::from(color);
-            let linear = |c: f32| if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
-            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
-        };
-        let (a, b) = (luminance(a), luminance(b));
-        (a.max(b) + 0.05) / (a.min(b) + 0.05)
-    }
-
     #[test]
     fn read_and_unread_conversations_differ_and_stay_readable_in_every_theme() {
         for entry in crate::themes::ThemeLibrary::built_in().themes() {
@@ -297,6 +339,42 @@ mod tests {
             assert!(read >= 3.5, "{name}: a read row has a contrast of {read}");
             assert!(unread >= read * 1.2, "{name}: {unread} for unread rows, {read} for read ones");
             assert!(contrast(theme.primary, unread_background) >= 3., "{name}: the dot is hard to see");
+        }
+    }
+
+    #[test]
+    fn the_open_row_stands_out_and_stays_readable_in_every_theme() {
+        for entry in crate::themes::ThemeLibrary::built_in().themes() {
+            let (theme, name) = (crate::themes::resolve(&entry.config), entry.name());
+            let open = open_row(&theme);
+            let others = [
+                ("a plain", theme.background),
+                ("a hovered", theme.background.blend(theme.list_hover)),
+                ("an unread", theme.background.blend(unread_tint(&theme))),
+            ];
+            for (what, other) in others {
+                let contrast = contrast(open, other);
+                assert!(contrast >= 1.15, "{name}: a contrast of {contrast} with {what} row");
+            }
+            let (text, muted) = (contrast(open_row_text(&theme), open), contrast(open_row_muted(&theme), open));
+            assert!(muted >= 3.9, "{name}: the preview has a contrast of {muted}");
+            assert!(text >= muted * 1.1, "{name}: {text} for the text, {muted} for the preview");
+            assert!(contrast(theme.list_active_border, open) >= 2., "{name}: the stripe is hard to see");
+            assert!(contrast(theme.primary, open) >= 2., "{name}: the unread dot is hard to see");
+        }
+    }
+
+    /// Imported themes may leave out the colors of the open row, or use
+    /// the background itself.
+    #[test]
+    fn the_open_row_stands_out_whatever_a_theme_says() {
+        for entry in crate::themes::ThemeLibrary::built_in().themes() {
+            let mut theme = crate::themes::resolve(&entry.config);
+            theme.list_active = theme.background;
+            assert!(contrast(open_row(&theme), theme.background) >= OPEN_ROW_CONTRAST, "{}", entry.name());
+            theme.list_active = theme.foreground.opacity(0.02);
+            theme.list_active_border = theme.background;
+            assert!(contrast(open_row(&theme), theme.background) >= OPEN_ROW_CONTRAST, "{}", entry.name());
         }
     }
 

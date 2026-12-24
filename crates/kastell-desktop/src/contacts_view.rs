@@ -27,7 +27,7 @@ use kastell_core::model::{
 use crate::a11y::Pressable;
 use crate::calendar_view::{owned_key, split_key};
 use crate::i18n::{self, t, t_args};
-use crate::list_selection::{ListSelection, ROW_GAP, ROW_PADDING, Row, RowClick, check_area};
+use crate::list_selection::{ListSelection, ROW_GAP, ROW_PADDING, Row, RowClick, RowMark, check_area};
 use crate::main_window::avatar;
 use crate::state::{AppState, CoreTask};
 use crate::theme;
@@ -869,8 +869,12 @@ impl ContactsView {
             let id = contact_key(&contact);
             let (view, menu_id) = (cx.entity().downgrade(), id.clone());
             let is_checked = self.checked.contains(&id);
-            let selected =
-                if self.checked.is_empty() { self.selected.as_deref() == Some(id.as_str()) } else { is_checked };
+            let open = self.selected.as_deref() == Some(id.as_str());
+            let mark = RowMark::of(open, &id, &self.checked);
+            let (text, muted) = match mark {
+                RowMark::Open => (theme::open_row_text(&theme), theme::open_row_muted(&theme)),
+                _ => (theme.foreground, theme.muted_foreground),
+            };
             let name = contact.display_name();
             let name = if name.is_empty() { t(cx, "contacts-no-name").to_string() } else { name };
             let detail = contact
@@ -887,7 +891,7 @@ impl ContactsView {
                     .role(Role::ListItem)
                     .test_support()
                     .aria_label(SharedString::from(name.clone()))
-                    .aria_selected(selected)
+                    .aria_selected(mark != RowMark::Plain)
                     .flex()
                     .items_center()
                     .gap(ROW_GAP)
@@ -897,18 +901,8 @@ impl ContactsView {
                     .border_b_1()
                     .border_color(theme.border)
                     .cursor_pointer()
-                    .when(selected, |el| {
-                        el.bg(theme.list_active).child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(theme::SELECTED_STRIPE)
-                                .bg(theme.list_active_border),
-                        )
-                    })
-                    .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
+                    .text_color(text)
+                    .map(|el| mark.show(el, open, &theme))
                     .child({
                         // A click beside the checkbox counts as one on it.
                         let row = id.clone();
@@ -936,7 +930,7 @@ impl ContactsView {
                             .flex_col()
                             .min_w_0()
                             .child(div().font_weight(FontWeight::MEDIUM).truncate().child(name))
-                            .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(detail)),
+                            .child(div().text_sm().text_color(muted).truncate().child(detail)),
                     )
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
                         this.click_row(id.clone(), RowClick::row(event.modifiers(), cx), cx)
