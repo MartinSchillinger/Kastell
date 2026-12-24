@@ -97,7 +97,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Web addresses (`https://…`, `www.…`) typed or pasted into messages, event
   descriptions and signatures become links. "Remove link" in the link bar
   takes one off for good. Event descriptions over CalDAV stay plain text.
-- Kastell can be the system's mail program: `mailto:` links open a new
+- Kastell can be the system's mail program. Settings › Default program sets
+  it on Linux and macOS (which asks first), and opens the right page of the
+  settings on Windows, where only the user may choose. Mail links open a new
   message, also when Kastell is already running.
 - Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on
   macOS) that lists every command with its shortcut.
