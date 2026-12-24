@@ -238,7 +238,14 @@ fn copies_have_pills_too(cx: &mut TestAppContext) {
     assert_eq!(pills("compose-bcc", window, cx), [EVE]);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(accessibility_problems(window, "recipients"), Vec::<String>::new());
+        // On Windows the window's own buttons, which are gpui-component's,
+        // are elements as well.
+        let pane = "Name(\"compose\")";
+        let pill = window.find("compose-cc-pill-0");
+        assert!(format!("{:?}", pill.path()).contains(pane));
+        let mut problems = accessibility_problems(window, "recipients");
+        problems.retain(|problem| problem.contains(pane));
+        assert_eq!(problems, Vec::<String>::new());
     })
     .unwrap();
     cx.update(|cx| {
