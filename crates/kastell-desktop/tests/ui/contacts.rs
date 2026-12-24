@@ -352,3 +352,332 @@ fn shares_an_address_book_from_the_contacts(cx: &mut TestAppContext) {
     wait_until(cx, |cx| settled(cx, 0));
     cx.update(|cx| assert_eq!(view(&main, cx).read(cx).error(), None));
 }
+
+/// An account without a connection (see [`offline_imap_account`]), with
+/// contacts in the cache: Ada with two addresses and a number, Bea with one address, Cleo
+/// with none, and Dora in an address book shared only for reading.
+fn offline_contacts() -> (AppState, kastell_core::account::Account) {
+    let account = offline_imap_account();
+    let contact = |id: &str, name: &str, card: serde_json::Value| -> kastell_core::model::Contact {
+        let mut json = serde_json::json!({
+            "id": id,
+            "addressBookIds": {"b": true},
+            "name": {"components": [{"kind": "given", "value": name}, {"kind": "surname", "value": "Menü"}]}
+        });
+        json.as_object_mut().unwrap().extend(card.as_object().unwrap().clone());
+        serde_json::from_value(json).unwrap()
+    };
+    let own = [
+        contact(
+            "ada",
+            "Ada",
+            serde_json::json!({
+                "emails": {
+                    "1": {"address": "ada@example.org", "contexts": {"private": true}},
+                    "2": {"address": "ada@work.example", "contexts": {"work": true}}
+                },
+                "phones": {"1": {"number": "+49 30 1234", "contexts": {"work": true}}}
+            }),
+        ),
+        contact("bea", "Bea", serde_json::json!({"emails": {"1": {"address": "bea@example.org"}}})),
+        contact("cleo", "Cleo", serde_json::json!({})),
+    ];
+    let shared = contact("dora", "Dora", serde_json::json!({"kastellOwner": "x"}));
+    let book: kastell_core::model::AddressBook = serde_json::from_value(serde_json::json!({
+        "id": "b", "name": "Team", "kastellOwner": "x", "kastellOwnerName": "team@example.org",
+        "myRights": {"mayRead": true, "mayWrite": false, "mayShare": false, "mayDelete": false}
+    }))
+    .unwrap();
+    let state = AppState::in_memory_with_store(|store| {
+        store.save_account(&account).unwrap();
+        store.replace_contacts(account.id, "", &own).unwrap();
+        store.replace_address_books(account.id, "x", &[book]).unwrap();
+        store.replace_contacts(account.id, "x", &[shared]).unwrap();
+    });
+    (state, account)
+}
+
+/// Opens the context menu of a contact in the list.
+fn open_contact_menu(cx: &mut TestAppContext, window: WindowHandle<Root>, key: &str) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click(gpui_kit::SharedString::from(format!("contact-{key}")), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+/// Presses an item of the open context menu.
+fn press_menu_item(cx: &mut TestAppContext, window: WindowHandle<Root>, label: &str) {
+    cx.update_window(window.into(), |_, window, cx| {
+        let item = window.within("popup-menu").find_by_label(label);
+        window.click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| window.render_frame(cx)).unwrap();
+}
+
+/// Whether an item of the open context menu can be pressed; `None` if it is
+/// not there.
+fn menu_item_enabled(cx: &mut TestAppContext, window: WindowHandle<Root>, label: &str) -> Option<bool> {
+    cx.update_window(window.into(), |_, window, _| {
+        window.within("popup-menu").try_find_by_label(label).map(|item| item.disabled() != Some(true))
+    })
+    .unwrap()
+}
+
+/// The context menu of a contact offers what its card allows, and of a
+/// chosen one what works on all of them.
+#[gpui_kit::test]
+fn context_menu_of_contacts(cx: &mut TestAppContext) {
+    let (state, _account) = offline_contacts();
+    let (window, main) = open_main_window_with(cx, state);
+    let contacts = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).contacts_view().cloned().unwrap();
+    let press = |cx: &mut TestAppContext, keys: &[&str]| {
+        for key in keys {
+            cx.update_window(window.into(), |_, window, cx| {
+                window.press(key, cx);
+                window.render_frame(cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    };
+    let clipboard = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+    let show = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            main.update(cx, |main, cx| main.show_contacts(window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    show(cx);
+
+    // One address, no number: nothing to choose, nothing to copy a number of.
+    open_contact_menu(cx, window, "bea");
+    cx.update_window(window.into(), |_, window, _| {
+        assert_eq!(window.find("popup-menu").label(), Some("Aktionen für den Kontakt"));
+    })
+    .unwrap();
+    assert_eq!(menu_item_enabled(cx, window, "E-Mail schreiben"), Some(true));
+    assert_eq!(menu_item_enabled(cx, window, "Telefonnummer kopieren"), None);
+    press_menu_item(cx, window, "E-Mail-Adresse kopieren");
+    assert_eq!(clipboard(cx), "bea@example.org");
+
+    // Several addresses: a submenu asks which one.
+    open_contact_menu(cx, window, "ada");
+    press_menu_item(cx, window, "Telefonnummer kopieren");
+    assert_eq!(clipboard(cx), "+49 30 1234");
+    open_contact_menu(cx, window, "ada");
+    press(cx, &["down", "down", "right", "down", "enter"]);
+    assert_eq!(clipboard(cx), "ada@work.example");
+
+    // Without an address there is nobody to write to, and a contact shared
+    // only for reading stays as it is.
+    open_contact_menu(cx, window, "cleo");
+    assert_eq!(menu_item_enabled(cx, window, "E-Mail schreiben"), Some(false));
+    assert_eq!(menu_item_enabled(cx, window, "Bearbeiten"), Some(true));
+    press(cx, &["escape"]);
+    let dora = cx.update(|cx| {
+        let view = contacts(&main, cx);
+        view.read(cx)
+            .contacts()
+            .iter()
+            .find(|c| c.id == "dora")
+            .map(kastell_desktop::contacts_view::contact_key)
+            .unwrap()
+    });
+    open_contact_menu(cx, window, &dora);
+    assert_eq!(menu_item_enabled(cx, window, "Bearbeiten"), Some(false));
+    assert_eq!(menu_item_enabled(cx, window, "Kontakt löschen"), Some(false));
+    press(cx, &["escape"]);
+
+    // "Edit" opens the form of that contact, not of the one shown.
+    open_contact_menu(cx, window, "cleo");
+    press_menu_item(cx, window, "Bearbeiten");
+    cx.update_window(window.into(), |_, window, cx| {
+        assert_eq!(window.find("contact-editor").label(), Some("Kontakt bearbeiten"));
+        assert_eq!(window.find("contact-given").value(), Some("Cleo"));
+        window.click("contact-cancel", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+
+    // The menu of a chosen contact works on all of them; that of another
+    // one leaves the choice alone.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("contact-check-ada", cx);
+        window.render_frame(cx);
+        window.click("contact-check-bea", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    open_contact_menu(cx, window, "bea");
+    cx.update_window(window.into(), |_, window, _| {
+        assert_eq!(window.find("popup-menu").label(), Some("Aktionen für die ausgewählten Kontakte"));
+    })
+    .unwrap();
+    assert_eq!(menu_item_enabled(cx, window, "Bearbeiten"), None);
+    press_menu_item(cx, window, "E-Mail-Adressen kopieren");
+    assert_eq!(clipboard(cx), "Ada Menü <ada@example.org>, Bea Menü <bea@example.org>");
+    // What the window reports without the question is not about it: on
+    // Windows, the system's buttons in the title bar are out of Tab's reach.
+    let before = cx.update_window(window.into(), |_, window, _| accessibility_problems(window, "contacts")).unwrap();
+    open_contact_menu(cx, window, "cleo");
+    press_menu_item(cx, window, "Kontakt löschen");
+    cx.update_window(window.into(), |_, window, cx| {
+        let dialog = window.find("contact-delete-dialog");
+        assert_eq!((dialog.role(), dialog.label()), (Some(Role::Dialog), Some("Kontakt löschen")));
+        assert_eq!(accessibility_problems(window, "contacts"), before);
+        // Escape closes the question only, and the shortcuts still work.
+        window.press("escape", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("contact-delete-dialog").is_none());
+        assert_eq!(window.find("contacts-selection").label(), Some("2 Kontakte ausgewählt"));
+    })
+    .unwrap();
+
+    // Writing to one of the addresses, or to all who are chosen.
+    let written_to = |cx: &mut TestAppContext| -> Vec<String> {
+        wait_until(cx, |cx| {
+            cx.update(|cx| {
+                main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+            })
+        });
+        let to = cx.update(|cx| main.read(cx).compose_view().unwrap().read(cx).current_draft(cx).to);
+        to.into_iter().map(|a| a.email).collect()
+    };
+    open_contact_menu(cx, window, "ada");
+    press_menu_item(cx, window, "E-Mail an alle schreiben");
+    assert_eq!(written_to(cx), ["ada@example.org", "bea@example.org"]);
+    show(cx);
+    press(cx, &["escape"]);
+    open_contact_menu(cx, window, "ada");
+    press(cx, &["down", "right", "down", "enter"]);
+    assert_eq!(written_to(cx), ["ada@work.example"]);
+}
+
+/// Deleting from the context menu asks first, starting at the answer that
+/// deletes nothing. Offline, it says so and the contact stays.
+#[gpui_kit::test]
+fn deleting_from_the_context_menu_asks_and_reports_failures(cx: &mut TestAppContext) {
+    use gpui_kit::component::WindowExt;
+    let (state, account) = offline_contacts();
+    let core = state.core.clone();
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| main.update(cx, |main, cx| main.show_contacts(window, cx)))
+        .unwrap();
+    let busy = |cx: &mut TestAppContext| cx.update(|cx| main.read(cx).contacts_view().unwrap().read(cx).is_busy());
+
+    // With the keyboard: the key that chose "Delete" does not answer the
+    // question, and Enter then means "Cancel".
+    open_contact_menu(cx, window, "bea");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("up", cx);
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("contact-delete-dialog").is_some(), "the question is still open");
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("contact-delete-dialog").is_none());
+    })
+    .unwrap();
+    assert!(!busy(cx), "nothing is deleted");
+
+    // The failed first sync has reported itself; count from there.
+    let notes = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| window.notifications(cx).len()).unwrap()
+    };
+    let before = notes(cx);
+    open_contact_menu(cx, window, "bea");
+    press_menu_item(cx, window, "Kontakt löschen");
+    cx.update_window(window.into(), |_, window, cx| window.click("contact-delete-dialog-confirm", cx)).unwrap();
+    assert!(busy(cx));
+    wait_until(cx, |cx| !busy(cx));
+    assert!(notes(cx) > before, "the failure is shown");
+    assert!(core.cached_contacts(account.id).unwrap().iter().any(|c| c.id == "bea"));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find("contact-bea").is_some());
+    })
+    .unwrap();
+}
+
+/// Deletes one contact, then the chosen ones, from the context menu, on the
+/// server too.
+#[gpui_kit::test]
+fn deletes_contacts_from_the_context_menu(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let core = state.core.clone();
+    let mut ids = Vec::new();
+    for name in ["Ada", "Bea", "Cleo", "Dora"] {
+        let draft = kastell_core::model::ContactDraft {
+            given: name.into(),
+            surname: format!("Weg {tag}"),
+            ..Default::default()
+        };
+        let contact = futures_block_on(state.run({
+            let (core, account) = (core.clone(), account.clone());
+            async move { core.save_contact(&account, None, &draft).await }
+        }))
+        .unwrap();
+        ids.push(contact.id);
+    }
+    let (window, main) = open_main_window_with(cx, state.clone());
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.show_contacts(window, cx));
+        window.render_frame(cx);
+        window.click("contact-search", cx);
+        window.input(&format!("Weg {tag}"), cx);
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("contact-{}", ids[0])), cx);
+    })
+    .unwrap();
+    let left = |cx: &mut TestAppContext, count: usize| {
+        wait_until(cx, |cx| {
+            cx.update(|cx| {
+                let view = main.read(cx).contacts_view().unwrap().read(cx);
+                !view.is_busy() && view.visible(cx).len() == count
+            })
+        });
+    };
+    let confirm = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| window.click("contact-delete-dialog-confirm", cx)).unwrap();
+    };
+
+    open_contact_menu(cx, window, &ids[0]);
+    press_menu_item(cx, window, "Kontakt löschen");
+    confirm(cx);
+    left(cx, 3);
+    // The open contact is gone, so the next one opens.
+    cx.update(|cx| {
+        let view = main.read(cx).contacts_view().unwrap().read(cx);
+        assert_eq!(view.selected().map(|c| c.id.as_str()), Some(ids[1].as_str()));
+    });
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        for id in &ids[1..3] {
+            window.click(gpui_kit::SharedString::from(format!("contact-check-{id}")), cx);
+            window.render_frame(cx);
+        }
+    })
+    .unwrap();
+    open_contact_menu(cx, window, &ids[2]);
+    press_menu_item(cx, window, "Kontakte löschen");
+    confirm(cx);
+    left(cx, 1);
+
+    futures_block_on(state.run({
+        let (core, account) = (core.clone(), account.clone());
+        async move { core.sync_contacts(&account).await }
+    }))
+    .unwrap();
+    let kept: Vec<String> =
+        core.cached_contacts(account.id).unwrap().into_iter().map(|c| c.id).filter(|id| ids.contains(id)).collect();
+    assert_eq!(kept, ids[3..]);
+}

@@ -8,11 +8,13 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::menu::ContextMenuExt;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
-    Pixels, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
+    ParentElement, Pixels, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*,
+    px,
 };
 use kastell_core::account::{Account, AccountId};
 use std::collections::HashMap;
@@ -30,6 +32,8 @@ use crate::main_window::avatar;
 use crate::state::{AppState, CoreTask};
 use crate::theme;
 use crate::toast;
+
+mod menu;
 
 /// Requests for the main window.
 #[derive(Debug, Clone)]
@@ -89,6 +93,16 @@ pub fn contact_key(contact: &Contact) -> String {
     owned_key(&contact.owner, &contact.id)
 }
 
+/// The recipient for one of a contact's addresses.
+fn address_of(contact: &Contact, email: &ContactEmail) -> Address {
+    let name = Some(contact.display_name()).filter(|n| !n.is_empty() && *n != email.address);
+    Address { name, email: email.address.clone() }
+}
+
+fn first_address(contact: &Contact) -> Option<Address> {
+    contact.emails().first().map(|email| address_of(contact, email))
+}
+
 /// The open panel for sharing an address book of the user's own.
 struct Sharing {
     /// The address book's id.
@@ -113,7 +127,11 @@ pub struct ContactsView {
     loading: bool,
     busy: bool,
     confirm_delete: bool,
+    /// The question before the context menu deletes.
+    delete_question: Option<menu::DeleteQuestion>,
     error: Option<SharedString>,
+    /// Takes the focus when a dialog that had it closes.
+    focus_handle: FocusHandle,
     filter: Entity<InputState>,
     _filter_subscription: Subscription,
 }
@@ -162,7 +180,9 @@ impl ContactsView {
             editor: None,
             busy: false,
             confirm_delete: false,
+            delete_question: None,
             error: None,
+            focus_handle: cx.focus_handle(),
             filter,
             _filter_subscription: subscription,
         };
@@ -512,30 +532,34 @@ impl ContactsView {
         cx.notify();
     }
 
+    /// The contacts with these keys that still exist, in the order listed.
+    fn contacts_of(&self, keys: &[String]) -> Vec<&Contact> {
+        self.contacts.iter().filter(|c| keys.contains(&contact_key(c))).collect()
+    }
+
     fn checked_contacts(&self) -> Vec<&Contact> {
-        self.contacts.iter().filter(|c| self.checked.contains(&contact_key(c))).collect()
+        self.contacts_of(self.checked.ids())
     }
 
     /// The first address of each chosen contact that has one.
     fn checked_addresses(&self) -> Vec<Address> {
-        self.checked_contacts()
-            .into_iter()
-            .filter_map(|contact| {
-                let email = contact.emails().into_iter().next()?;
-                let name = Some(contact.display_name()).filter(|n| !n.is_empty() && *n != email.address);
-                Some(Address { name, email: email.address })
-            })
-            .collect()
+        self.checked_contacts().into_iter().filter_map(first_address).collect()
     }
 
-    /// Deletes every chosen contact the user may change, one after the
-    /// other; those that fail stay chosen.
+    /// Deletes every chosen contact the user may change; those that fail
+    /// stay chosen.
     pub fn delete_checked(&mut self, cx: &mut Context<Self>) {
+        self.delete_keys(self.checked.ids().to_vec(), cx);
+    }
+
+    /// Deletes those of the contacts the user may change, one after the
+    /// other.
+    fn delete_keys(&mut self, keys: Vec<String>, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         let keys: Vec<String> =
-            self.checked_contacts().into_iter().filter(|c| self.may_edit(c)).map(contact_key).collect();
+            self.contacts_of(&keys).into_iter().filter(|c| self.may_edit(c)).map(contact_key).collect();
         if keys.is_empty() {
             return;
         }
@@ -557,13 +581,7 @@ impl ContactsView {
                 let mut failure = None;
                 for (key, result) in results {
                     match result {
-                        Ok(()) => {
-                            this.contacts.retain(|c| contact_key(c) != key);
-                            this.checked.retain(|k| k != key);
-                            if this.selected.as_deref() == Some(key.as_str()) {
-                                this.selected = None;
-                            }
-                        }
+                        Ok(()) => this.forget(&key),
                         Err(error) => failure = Some(error),
                     }
                 }
@@ -571,13 +589,21 @@ impl ContactsView {
                     this.take_current(&error, cx);
                     toast::failed("contacts-error-delete", &error, cx);
                 }
-                if this.selected.is_none() {
-                    this.selected = this.contacts.first().map(contact_key);
-                }
                 cx.notify();
             },
         );
         cx.notify();
+    }
+
+    /// Takes a deleted contact out of the list. If it was open, its
+    /// neighbour opens.
+    fn forget(&mut self, key: &str) {
+        self.checked.retain(|k| k != key);
+        let Some(index) = self.contacts.iter().position(|c| contact_key(c) == key) else { return };
+        self.contacts.remove(index);
+        if self.selected.as_deref() == Some(key) {
+            self.selected = self.contacts.get(index.min(self.contacts.len().saturating_sub(1))).map(contact_key);
+        }
     }
 
     pub fn ask_delete(&mut self, cx: &mut Context<Self>) {
@@ -586,37 +612,7 @@ impl ContactsView {
     }
 
     pub fn delete_selected(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.selected.clone() else { return };
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        self.confirm_delete = false;
-        let account = self.account.clone();
-        let work = {
-            let id = id.clone();
-            move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
-                let (owner, id) = split_key(&id);
-                core.delete_contact_in(&account, owner, id).await
-            }
-        };
-        cx.core_task(work, move |this, result, cx| {
-            this.busy = false;
-            match result {
-                Ok(()) => {
-                    let index = this.contacts.iter().position(|c| contact_key(c) == id).unwrap_or(0);
-                    this.contacts.retain(|c| contact_key(c) != id);
-                    this.selected =
-                        this.contacts.get(index.min(this.contacts.len().saturating_sub(1))).map(contact_key);
-                }
-                Err(error) => {
-                    this.take_current(&error, cx);
-                    toast::failed("contacts-error-delete", &error, cx);
-                }
-            }
-            cx.notify();
-        });
-        cx.notify();
+        self.delete_keys(self.selected.iter().cloned().collect(), cx);
     }
 
     /// The address books of the user's own, which they can share.
@@ -871,6 +867,7 @@ impl ContactsView {
         }
         for contact in visible {
             let id = contact_key(&contact);
+            let (view, menu_id) = (cx.entity().downgrade(), id.clone());
             let is_checked = self.checked.contains(&id);
             let selected =
                 if self.checked.is_empty() { self.selected.as_deref() == Some(id.as_str()) } else { is_checked };
@@ -943,7 +940,8 @@ impl ContactsView {
                     )
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
                         this.click_row(id.clone(), RowClick::row(event.modifiers(), cx), cx)
-                    })),
+                    }))
+                    .context_menu(move |menu, window, cx| menu::contact_menu(menu, &view, &menu_id, window, cx)),
             );
         }
         // The scrollbar shows where in the list the view is, as in the mail list.
@@ -1069,8 +1067,7 @@ impl ContactsView {
             .into_iter()
             .enumerate()
             .map(|(i, email)| {
-                let address =
-                    Address { name: Some(name.clone()).filter(|n| n != &email.address), email: email.address.clone() };
+                let address = address_of(contact, &email);
                 div()
                     .flex()
                     .items_center()
@@ -1140,7 +1137,8 @@ impl ContactsView {
                 .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx)))
                 .into_any_element()
         };
-        let display = if name.is_empty() { t(cx, "contacts-no-name").to_string() } else { name.clone() };
+        let display = if name.is_empty() { t(cx, "contacts-no-name").to_string() } else { name };
+        let (view, key) = (cx.entity().downgrade(), contact_key(contact));
         let editable = self.may_edit(contact);
         let shared_by = (!contact.owner.is_empty()).then(|| {
             let owner = self
@@ -1231,6 +1229,7 @@ impl ContactsView {
                     .overflow_y_scrollbar()
                     .id("contact-card-scroll"),
             )
+            .context_menu(move |menu, window, cx| menu::contact_menu(menu, &view, &key, window, cx))
             .into_any_element()
     }
 
@@ -1551,11 +1550,13 @@ impl Render for ContactsView {
         let editor = self.editor.as_ref().map(|editor| self.render_editor(editor, cx));
         div()
             .id("contacts")
+            .track_focus(&self.focus_handle)
             .relative()
             .size_full()
             .flex()
             .child(self.render_list_column(list_width, cx))
             .child(div().flex_1().min_w_0().h_full().child(self.render_detail(cx)))
             .children(editor)
+            .children(self.render_delete_question(cx))
     }
 }

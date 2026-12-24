@@ -507,6 +507,13 @@ contacts-selection-delete-confirm = { $count ->
     [one] Delete 1 contact on the server too?
    *[other] Delete { $count } contacts on the server too?
 }
+contacts-delete-question = Delete “{ $name }” on the server too?
+contacts-menu = Contact actions
+contacts-menu-several = Actions for the chosen contacts
+contacts-menu-write = Write message
+contacts-menu-copy-email = Copy email address
+contacts-menu-copy-emails = Copy email addresses
+contacts-menu-copy-phone = Copy phone number
 compose-suggestions = Suggestions from your contacts
 
 nav-calendar = Calendar
