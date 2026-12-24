@@ -12,6 +12,7 @@ pub mod background;
 pub mod calendar_period;
 pub mod calendar_settings;
 pub mod calendar_view;
+pub mod clipboard;
 pub mod closing;
 pub mod commands;
 pub mod compose_view;
@@ -88,6 +89,7 @@ pub fn init(cx: &mut App, state: state::AppState, settings: &SettingsFile) {
     cx.set_global(settings.load::<logging::LogSettings>());
     language_settings::init(settings, cx);
     remote_images::install(&state, cx);
+    clipboard::init(cx);
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");
     commands::bind_keys(cx);

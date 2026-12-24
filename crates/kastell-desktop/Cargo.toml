@@ -37,8 +37,10 @@ url.workspace = true
 uuid.workspace = true
 cargo-packager-updater = "0.2.3"
 png = "0.18"
+arboard = { version = "3.7", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
+arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
 ksni = { version = "0.3", features = ["blocking"] }
 notify-rust = "4.19"
 

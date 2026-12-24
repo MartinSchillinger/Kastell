@@ -231,6 +231,15 @@ menu-browser = Im Browser öffnen
 code-copy = Sicherheitscode kopieren
 code-none = In der geöffneten E-Mail wurde kein Sicherheitscode gefunden.
 
+link-menu = Aktionen für den Link
+link-open = Im Browser öffnen
+link-copy = Link kopieren
+link-copy-address = Linkadresse kopieren
+link-write = E-Mail schreiben
+link-copy-email = E-Mail-Adresse kopieren
+link-call = Anrufen
+link-copy-phone = Telefonnummer kopieren
+
 details-show = Details
 details-hide = Details ausblenden
 details-title = Details der Nachricht

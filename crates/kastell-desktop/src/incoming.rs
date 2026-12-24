@@ -6,7 +6,7 @@ use std::path::Path;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::{App, ClipboardItem, ParentElement, Styled, div, px};
+use gpui_kit::{App, ClipboardItem, ParentElement, SharedString, Styled, div, px};
 use kastell_core::html::codes::copied_code;
 use kastell_core::html::safe_link;
 
@@ -187,7 +187,11 @@ pub fn mark_from_internet(path: &Path) {
 
 /// Lets a message's text show where its links lead and open only those
 /// that [`safe_link`] accepts. A click on a one-time code copies it.
-pub fn with_safe_links(text: TextView) -> TextView {
+/// `on_right_click` gets the link of a right click, for a menu.
+pub fn with_safe_links(
+    text: TextView,
+    on_right_click: impl Fn(&SharedString, &mut App) + Send + Sync + 'static,
+) -> TextView {
     text.link_tooltip(|link, window, cx| {
         if copied_code(link).is_some() {
             return Tooltip::new(t(cx, "code-copy")).build(window, cx);
@@ -198,8 +202,9 @@ pub fn with_safe_links(text: TextView) -> TextView {
         })
         .build(window, cx)
     })
-    .on_link_click(|link, event, _, cx| {
+    .on_link_click(move |link, event, _, cx| {
         if event.is_right_click() {
+            on_right_click(link, cx);
             return;
         }
         match copied_code(link) {

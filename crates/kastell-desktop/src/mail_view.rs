@@ -42,6 +42,7 @@ use crate::toast;
 mod actions;
 mod bar;
 mod inline_images;
+mod links;
 mod list;
 mod selection;
 mod source;
@@ -480,6 +481,8 @@ pub struct MailView {
     left_row: Option<String>,
     /// The rendered bodies of the open conversation, by email id.
     bodies: HashMap<String, Entity<TextViewState>>,
+    /// The link under the pointer in one of them.
+    pointed_link: links::PointedLink,
     /// The source of a message, shown over the mail view.
     source_dialog: Option<SourceDialog>,
     last_browser_page: Option<std::path::PathBuf>,
@@ -537,6 +540,7 @@ impl MailView {
             hovered_row: None,
             left_row: None,
             bodies: HashMap::new(),
+            pointed_link: links::PointedLink::default(),
             source_dialog: None,
             last_browser_page: None,
             list_scroll: ScrollHandle::new(),
