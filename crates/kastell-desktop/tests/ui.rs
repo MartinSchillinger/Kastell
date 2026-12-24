@@ -30,6 +30,8 @@ mod deleting;
 mod folders;
 #[path = "ui/mail.rs"]
 mod mail;
+#[path = "ui/mail_list.rs"]
+mod mail_list;
 #[path = "ui/notifications.rs"]
 mod notifications;
 #[path = "ui/recipients.rs"]

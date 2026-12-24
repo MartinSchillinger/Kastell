@@ -692,10 +692,9 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
         window.click(gpui_kit::SharedString::from(format!("filter-folder-{new}-{}", trash.id)), cx);
         window.click(gpui_kit::SharedString::from(format!("filter-read-{new}")), cx);
         window.render_frame(cx);
-        let label = format!("In „{}“ verschieben", trash.name);
         assert_eq!(
             window.find(gpui_kit::SharedString::from(format!("filter-move-{new}"))).label(),
-            Some(label.as_str())
+            Some("In „Papierkorb“ verschieben")
         );
         window.click("filters-save", cx);
     })
@@ -712,6 +711,7 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
     let rule = filters.rules.iter().find(|r| r.value == format!("ui-{tag}")).expect("the rule is on the server");
     assert_eq!(rule.field, kastell_core::model::RuleField::Subject);
     assert_eq!(rule.move_to.as_ref().map(|m| m.id.as_str()), Some(trash.id.as_str()));
+    assert_eq!(rule.move_to.as_ref().map(|m| &m.name), Some(&trash.name), "the server keeps its own name");
     assert!(rule.mark_read && !rule.flag);
     assert!(filters.active);
 

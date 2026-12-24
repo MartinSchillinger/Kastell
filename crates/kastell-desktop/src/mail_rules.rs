@@ -20,6 +20,7 @@ use kastell_core::model::{Mailbox, Rule, RuleField, RuleMailbox, Vacation};
 
 use crate::account_settings::settings_card;
 use crate::calendar_view::{format_date, parse_date};
+use crate::folder_name::folder_name;
 use crate::i18n::{self, I18n, t, t_args};
 use crate::rich_text::RichTextEditor;
 use crate::state::{AppState, CoreTask};
@@ -517,7 +518,12 @@ impl FiltersView {
         let theme = cx.theme().clone();
         let folder = row.move_to.as_ref().map_or_else(
             || t(cx, "filters-no-move"),
-            |m| t_args(cx, "filters-move-to", &[("folder", m.name.as_str())]),
+            |m| {
+                // The rule has the name the server knows.
+                let folder = self.mailboxes.iter().find(|mailbox| mailbox.id == m.id);
+                let name = folder.map_or_else(|| m.name.clone().into(), |f| folder_name(f, &self.mailboxes, cx));
+                t_args(cx, "filters-move-to", &[("folder", &name)])
+            },
         );
         let folders = (self.choosing == Some(index)).then(|| {
             let mut list = div()
@@ -542,7 +548,7 @@ impl FiltersView {
                         .ghost()
                         .small()
                         .icon(Icon::new(crate::main_window::mailbox_icon(mailbox.role)))
-                        .label(mailbox.name.clone())
+                        .label(folder_name(mailbox, &self.mailboxes, cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.set_folder(index, Some(&id), cx))),
                 );
             }

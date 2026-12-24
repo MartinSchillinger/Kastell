@@ -806,6 +806,21 @@ list-filter-flagged = Flagged
 list-empty-unread = No unread messages.
 list-empty-flagged = No flagged messages.
 list-pinned = Pinned
+# The date of a message: the last days by name.
+list-yesterday = Yesterday
+list-mon = Mon
+list-tue = Tue
+list-wed = Wed
+list-thu = Thu
+list-fri = Fri
+list-sat = Sat
+list-sun = Sun
+# Headings between the messages. Older months are called "November 2026".
+list-group-future = In the future
+list-group-today = Today
+list-group-this-week = This week
+list-group-last-week = Last week
+list-group-this-month = This month
 list-unread = Unread
 resize-sidebar = Resize sidebar
 resize-list = Resize list
@@ -866,6 +881,17 @@ selection-actions = Actions for the selection
 
 list-menu = Conversation actions
 folder-menu = Folder actions
+# Standard folders, whatever the server calls them.
+folder-name-inbox = Inbox
+folder-name-drafts = Drafts
+folder-name-sent = Sent
+folder-name-trash = Trash
+folder-name-junk = Spam
+folder-name-archive = Archive
+folder-name-important = Important
+folder-name-all = All messages
+folder-name-flagged = Flagged
+folder-name-templates = Templates
 folder-new = New folder
 folder-new-sub = New subfolder
 folder-create = Create

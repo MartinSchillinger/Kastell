@@ -10,10 +10,10 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight,
-    IntoElement, ParentElement, Render, Role, ScrollHandle, SharedString, Styled, Subscription, TestSupportExt, Window,
-    div, ease_in_out, prelude::*, px,
+    IntoElement, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, Styled, Subscription, Task,
+    TestSupportExt, Window, div, ease_in_out, prelude::*, px,
 };
-use jiff::{Timestamp, tz::TimeZone};
+use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
@@ -27,6 +27,7 @@ use kastell_core::store::ListingEntry;
 
 use crate::a11y::Pressable;
 use crate::compose_view::ComposeMode;
+use crate::folder_name::folder_name;
 use crate::format;
 use crate::i18n::{self, I18n, t, t_args};
 use crate::list_selection::ListSelection;
@@ -159,8 +160,14 @@ fn cached_listing(
     limit: usize,
     cx: &mut App,
 ) -> Vec<ListingEntry> {
-    let list = toast::stored(core.cached_view(account.id, mailbox_id, options, limit), cx).unwrap_or_default();
+    let mut list = toast::stored(core.cached_view(account.id, mailbox_id, options, limit), cx).unwrap_or_default();
+    // The cache keeps pages one after the other: see `MailView::sort_older`.
+    newest_first(&mut list);
     core.without_leaving(account.id, Some(mailbox_id), Instant::now(), list)
+}
+
+fn newest_first(list: &mut [ListingEntry]) {
+    list.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
 }
 
 /// The cached pinned conversations of a mailbox, like [`cached_listing`].
@@ -220,11 +227,11 @@ fn list_menu(
     let archive =
         this.mailbox_with_role(MailboxRole::Archive).filter(|m| Some(&m.id) != source.as_ref()).map(|m| m.id.clone());
     let in_junk = source.as_ref().is_some_and(|s| this.is_junk(s));
-    let folders: Vec<(String, String, Option<MailboxRole>)> = this
+    let folders: Vec<(String, SharedString, Option<MailboxRole>)> = this
         .mailboxes
         .iter()
         .filter(|m| Some(&m.id) != source.as_ref())
-        .map(|m| (m.id.clone(), m.name.clone(), m.role))
+        .map(|m| (m.id.clone(), folder_name(m, &this.mailboxes, cx), m.role))
         .collect();
     let item = |key: &str, icon: IconName, cx: &App| PopupMenuItem::new(t(cx, key)).icon(Icon::new(icon));
     let act = {
@@ -488,6 +495,12 @@ pub struct MailView {
     last_browser_page: Option<std::path::PathBuf>,
     /// Where the message list is scrolled to; its scrollbar follows it.
     list_scroll: ScrollHandle,
+    /// The row that stays where it is although messages were added above it,
+    /// and how far below the top of the list it ended before.
+    keep_place: Option<(String, Pixels)>,
+    /// The day the dates in the list were last shown for.
+    today: Date,
+    _day_changes: Task<()>,
     _search_subscription: Subscription,
 }
 
@@ -495,6 +508,13 @@ impl EventEmitter<MailViewEvent> for MailView {}
 
 /// How long the time and the quick actions of a row take to fade in.
 const QUICK_FADE: std::time::Duration = std::time::Duration::from_millis(150);
+
+/// How often the list checks whether a new day began.
+pub const DAY_CHECK: std::time::Duration = std::time::Duration::from_secs(30);
+
+fn local_day(cx: &App) -> Date {
+    crate::clock::now(cx).to_zoned_datetime(TimeZone::system()).date()
+}
 
 impl MailView {
     pub fn new(account: Account, mailbox_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -544,10 +564,33 @@ impl MailView {
             source_dialog: None,
             last_browser_page: None,
             list_scroll: ScrollHandle::new(),
+            keep_place: None,
+            today: local_day(cx),
+            _day_changes: Self::follow_the_day(cx),
             _search_subscription: subscription,
         };
         this.refresh(cx);
         this
+    }
+
+    /// Shows the list again when a new day begins. Asking for the time now
+    /// and then also works after the computer slept, or moved to another
+    /// time zone.
+    fn follow_the_day(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(DAY_CHECK).await;
+                let alive = this.update(cx, |this, cx| {
+                    let today = local_day(cx);
+                    if std::mem::replace(&mut this.today, today) != today {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    return;
+                }
+            }
+        })
     }
 
     /// The row under the mouse, if any.
@@ -998,6 +1041,9 @@ impl MailView {
                         let single = !options.grouped;
                         let core = &cx.global::<AppState>().core;
                         let page = core.without_leaving(this.account.id, Some(&this.mailbox_id), asked, page);
+                        // Pinned ones are at the top of the list.
+                        let last = this.listing.iter().rev().find(|e| !this.is_pinned(&e.email.thread_id));
+                        let last = last.map(|e| e.email.id.clone());
                         for entry in page {
                             let known = this.listing.iter().any(|e| {
                                 if single {
@@ -1010,6 +1056,7 @@ impl MailView {
                                 this.listing.push(entry);
                             }
                         }
+                        this.sort_older(last.as_deref());
                         this.limit = this.listing.len().max(PAGE_SIZE);
                         this.older_pages += 1;
                     }
@@ -1021,6 +1068,23 @@ impl MailView {
                 cx.notify();
             },
         );
+    }
+
+    /// Brings the list in order after a page was added at its end. An IMAP
+    /// server lists what was moved to the folder last first, so the page may
+    /// have messages that are newer than some above it. `last` is the id of
+    /// the message the list ended with, which stays where it is on screen.
+    fn sort_older(&mut self, last: Option<&str>) {
+        let position = |list: &[ListingEntry]| list.iter().position(|e| Some(e.email.id.as_str()) == last);
+        let before = position(&self.listing);
+        newest_first(&mut self.listing);
+        if let Some(at) = position(&self.listing).filter(|at| Some(*at) != before)
+            && let Some(rows) = self.list_scroll.bounds_for_item(0)
+        {
+            let email = &self.listing[at].email;
+            let row = if self.single_messages() { &email.id } else { &email.thread_id };
+            self.keep_place = Some((row.clone(), rows.size.height));
+        }
     }
 
     /// Opens a conversation and marks its unread messages as read. A
@@ -1242,7 +1306,7 @@ impl MailView {
                     .ghost()
                     .small()
                     .icon(Icon::new(crate::main_window::mailbox_icon(mailbox.role)))
-                    .label(mailbox.name.clone())
+                    .label(folder_name(mailbox, &self.mailboxes, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.move_threads(ids.clone(), to.clone(), cx))),
             );
         }

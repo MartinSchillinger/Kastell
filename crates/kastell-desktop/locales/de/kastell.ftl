@@ -806,6 +806,21 @@ list-filter-flagged = Markiert
 list-empty-unread = Keine ungelesenen Nachrichten.
 list-empty-flagged = Keine markierten Nachrichten.
 list-pinned = Angeheftet
+# The date of a message: the last days by name.
+list-yesterday = Gestern
+list-mon = Mo.
+list-tue = Di.
+list-wed = Mi.
+list-thu = Do.
+list-fri = Fr.
+list-sat = Sa.
+list-sun = So.
+# Headings between the messages. Older months are called "November 2026".
+list-group-future = In der Zukunft
+list-group-today = Heute
+list-group-this-week = Diese Woche
+list-group-last-week = Letzte Woche
+list-group-this-month = Diesen Monat
 list-unread = Ungelesen
 resize-sidebar = Breite der Seitenleiste ändern
 resize-list = Breite der Liste ändern
@@ -866,6 +881,17 @@ selection-actions = Aktionen für die Auswahl
 
 list-menu = Aktionen für die Unterhaltung
 folder-menu = Ordner-Aktionen
+# Standard folders, whatever the server calls them.
+folder-name-inbox = Posteingang
+folder-name-drafts = Entwürfe
+folder-name-sent = Gesendet
+folder-name-trash = Papierkorb
+folder-name-junk = Spam
+folder-name-archive = Archiv
+folder-name-important = Wichtig
+folder-name-all = Alle Nachrichten
+folder-name-flagged = Markiert
+folder-name-templates = Vorlagen
 folder-new = Neuer Ordner
 folder-new-sub = Neuer Unterordner
 folder-create = Anlegen

@@ -4,6 +4,7 @@
 use gpui_kit::{App, InputEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, point};
 use kastell_core::account::{Account, AccountId};
 use kastell_core::model::Mailbox;
+use kastell_desktop::language_settings::{LanguageChoice, set_language};
 use kastell_desktop::main_window::folder_moves::{self, OPEN_AFTER};
 use kastell_desktop::sidebar_settings::{sidebar_settings, update_sidebar_settings};
 
@@ -315,4 +316,108 @@ fn quitting_finishes_moves(cx: &mut TestAppContext) {
     let folders = core.cached_mailboxes(id).unwrap();
     let top: Vec<_> = folders.iter().filter(|m| m.parent_id.is_none()).map(|m| m.id.as_str()).collect();
     assert_eq!(top, ["Zeta", "Alpha", "INBOX", "Trash"]);
+}
+
+/// The standard folders are called the same whatever the server calls them,
+/// in the sidebar and above the list, and follow the language.
+#[gpui_kit::test]
+fn standard_folders_are_named_in_the_language_of_kastell(cx: &mut TestAppContext) {
+    let account = offline_imap_account();
+    let folders: Vec<Mailbox> = serde_json::from_value(serde_json::json!([
+        {"id": "INBOX", "name": "INBOX", "role": "inbox"},
+        {"id": "Deleted", "name": "Deleted Items", "role": "trash"},
+        {"id": "Alpha", "name": "Alpha"},
+    ]))
+    .unwrap();
+    let state = AppState::in_memory_with_store(|store| {
+        store.save_account(&account).unwrap();
+        store.replace_mailboxes(account.id, &folders).unwrap();
+    });
+    let core = state.core.clone();
+    let (window, _) = open_main_window_with(cx, state);
+    let id = account.id;
+    let star = |folder: &str| gpui_kit::SharedString::from(format!("mailbox-star-{id}-{folder}"));
+    cx.update(|cx| update_sidebar_settings(cx, |settings| settings.toggle_favorite(id, "Deleted")));
+    let names = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(row(id, "Deleted"), cx);
+            window.render_frame(cx);
+            let favorite = gpui_kit::SharedString::from(format!("favorite-{id}-Deleted"));
+            let ids = [row(id, "INBOX"), row(id, "Deleted"), row(id, "Alpha"), favorite, star("Deleted")];
+            let mut names = ids.map(|id| window.find(id).label().unwrap().to_string()).to_vec();
+            names.push(window.find("list-title").label().unwrap().to_string());
+            names
+        })
+        .unwrap()
+    };
+    let german = names(cx);
+    assert_eq!(german[..3], ["Posteingang", "Papierkorb", "Alpha"]);
+    assert!(german[3..].iter().all(|name| name.contains("Papierkorb")), "{german:?}");
+    cx.update(|cx| set_language(LanguageChoice::parse("en"), cx));
+    let english = names(cx);
+    assert_eq!(english[..3], ["Inbox", "Trash", "Alpha"]);
+    assert!(english[3..].iter().all(|name| name.contains("Trash")), "{english:?}");
+    // The server still has its own names.
+    let stored = core.cached_mailboxes(id).unwrap();
+    assert!(stored.iter().any(|m| m.name == "Deleted Items"));
+}
+
+/// A folder that is also a favorite is highlighted where it was opened, and
+/// only there; folded away, the nearest entry stands in for it.
+#[gpui_kit::test]
+fn one_entry_shows_which_folder_is_open(cx: &mut TestAppContext) {
+    let (state, account) = offline_folders();
+    let id = account.id;
+    let (window, main) = open_main_window_with(cx, state);
+    let favorite = |folder: &str| gpui_kit::SharedString::from(format!("favorite-{id}-{folder}"));
+    let header = gpui_kit::SharedString::from(format!("account-{id}"));
+    cx.update(|cx| {
+        update_sidebar_settings(cx, |settings| {
+            settings.toggle_favorite(id, "INBOX");
+            settings.toggle_favorite(id, "Zeta");
+            settings.toggle_expanded(id, "Alpha");
+        })
+    });
+    let all = ["INBOX", "Trash", "Alpha", "Alpha/Beta", "Alpha/Clients", "Zeta"];
+    let mut entries: Vec<_> = all.iter().map(|folder| row(id, folder)).collect();
+    entries.extend([favorite("INBOX"), favorite("Zeta"), header.clone()]);
+    let selected = |window: &mut Window, cx: &mut App| {
+        window.render_frame(cx);
+        let shown =
+            entries.iter().filter(|e| window.try_find((*e).clone()).is_some_and(|e| e.selected() == Some(true)));
+        shown.cloned().collect::<Vec<_>>()
+    };
+    let click = |cx: &mut TestAppContext, entry: gpui_kit::SharedString| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(entry, cx);
+            selected(window, cx)
+        })
+        .unwrap()
+    };
+    let shown =
+        |cx: &mut TestAppContext| cx.update_window(window.into(), |_, window, cx| selected(window, cx)).unwrap();
+    assert_eq!(shown(cx), [row(id, "INBOX")], "at the start");
+    assert_eq!(click(cx, favorite("Zeta")), [favorite("Zeta")]);
+    assert_eq!(click(cx, row(id, "Zeta")), [row(id, "Zeta")]);
+    // With the account folded, the favorite stands in, or its heading.
+    assert_eq!(click(cx, header.clone()), [favorite("Zeta")]);
+    assert_eq!(click(cx, header.clone()), [row(id, "Zeta")]);
+    click(cx, row(id, "Alpha/Beta"));
+    assert_eq!(click(cx, header.clone()), std::slice::from_ref(&header));
+    click(cx, header.clone());
+    let fold = gpui_kit::SharedString::from(format!("mailbox-fold-{id}-Alpha"));
+    assert_eq!(click(cx, fold), [row(id, "Alpha")]);
+    // Without its star, the folder is highlighted in the tree.
+    click(cx, favorite("INBOX"));
+    cx.update(|cx| main.update(cx, |main, cx| main.toggle_favorite(id, "INBOX", cx)));
+    assert_eq!(shown(cx), [row(id, "INBOX")]);
+    cx.update(|cx| main.update(cx, |main, cx| main.toggle_favorite(id, "INBOX", cx)));
+    assert_eq!(shown(cx), [row(id, "INBOX")]);
+    // Opened from somewhere else, such as a notification, the tree goes first.
+    click(cx, favorite("INBOX"));
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.open_notification(&format!("mail:{id}:"), window, cx))
+    })
+    .unwrap();
+    assert_eq!(shown(cx), [row(id, "INBOX")]);
 }

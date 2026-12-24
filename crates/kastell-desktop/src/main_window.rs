@@ -34,6 +34,7 @@ use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::file_picker::{FilePickerEvent, FilePickerView, PickFor};
 use crate::files_view::FilesView;
+use crate::folder_name::folder_name;
 use crate::i18n::{t, t_args};
 use crate::layout::{self, Pane};
 use crate::logging;
@@ -48,6 +49,7 @@ use crate::toast;
 use crate::tray;
 use crate::update::{self, Available, InstallKind};
 
+mod current_place;
 mod deleting;
 pub mod folder_moves;
 mod palette;
@@ -144,6 +146,8 @@ pub struct Toast {
 pub struct MainWindow {
     accounts: Vec<AccountEntry>,
     selected: Option<(AccountId, String)>,
+    /// The folder in `selected` was opened among the favorites.
+    opened_by_favorite: bool,
     /// The sidebar folder under the pointer, which shows its star.
     hovered_folder: Option<SharedString>,
     /// Folders that are dragged or on their way to another place.
@@ -294,6 +298,7 @@ impl MainWindow {
             window: window.window_handle(),
             accounts: Vec::new(),
             selected: None,
+            opened_by_favorite: false,
             hovered_folder: None,
             folder_moves: Default::default(),
             mail_view: None,
@@ -696,6 +701,7 @@ impl MainWindow {
         let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
         let account = entry.account.clone();
         self.selected = Some((account_id, mailbox_id.clone()));
+        self.opened_by_favorite = false;
         let files = self.file_accounts.contains(&account_id);
         let view = cx.new(|cx| {
             let mut view = MailView::new(account.clone(), mailbox_id, window, cx);
@@ -1224,6 +1230,7 @@ pub struct FolderDialog {
 /// What the context menu of a folder needs to know about it.
 struct FolderMenu {
     id: String,
+    /// The name on the server, for changing it.
     name: String,
     role: Option<MailboxRole>,
     has_children: bool,
@@ -1270,7 +1277,7 @@ fn folder_menu(
             view.update(cx, |this, cx| this.mark_folder_read(account, id.clone(), cx)).ok();
         }
     };
-    let places = view.upgrade().and_then(|view| view.read(cx).menu_places(account, id));
+    let places = view.upgrade().and_then(|view| view.read(cx).menu_places(account, id, cx));
     let go = {
         let (view, id) = (view.clone(), id.clone());
         move |place: Option<MailboxPlace>| {

@@ -4,7 +4,55 @@
 use super::*;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 
-use crate::list_selection::{ROW_GAP, ROW_PADDING, RowClick};
+use crate::format::DateGroup;
+use crate::list_selection::{ROW_GAP, ROW_PADDING, RowClick, RowMark};
+
+/// The rows that share a heading.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowGroup {
+    Pinned,
+    Received(DateGroup),
+}
+
+/// The headings of a list: for each row the group that begins there. The
+/// rows come newest first, so no group begins twice.
+fn row_groups(rows: &[(&ListingEntry, bool)], now: Timestamp, tz: &TimeZone) -> Vec<Option<RowGroup>> {
+    let mut current = None;
+    rows.iter()
+        .map(|(entry, pinned)| {
+            let group = if *pinned {
+                RowGroup::Pinned
+            } else {
+                RowGroup::Received(DateGroup::of(&entry.email.received_at, now, tz)?)
+            };
+            (current.replace(group) != Some(group)).then_some(group)
+        })
+        .collect()
+}
+
+fn render_heading(group: RowGroup, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    let (key, title) = match group {
+        RowGroup::Pinned => ("pinned".to_owned(), t(cx, "list-pinned")),
+        RowGroup::Received(date) => (date.key(), date.title(cx.global::<I18n>()).into()),
+    };
+    div()
+        .id(SharedString::from(format!("list-group-{key}")))
+        .role(Role::Heading)
+        .aria_level(2)
+        .test_support()
+        .aria_label(title.clone())
+        .px(ROW_PADDING)
+        .pt_3()
+        .pb_1p5()
+        .border_b_1()
+        .border_color(theme.border)
+        .text_xs()
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(theme.muted_foreground)
+        .child(title)
+        .into_any_element()
+}
 
 impl MailView {
     /// The buttons that take the place of the time while the mouse is over a row.
@@ -261,7 +309,7 @@ impl MailView {
         let mailbox = self.mailboxes.iter().find(|m| m.id == self.mailbox_id);
         let title: SharedString = match (&self.searching, mailbox) {
             (Some(_), _) => t(cx, "search-results"),
-            (None, Some(mailbox)) => mailbox.name.clone().into(),
+            (None, Some(mailbox)) => folder_name(mailbox, &self.mailboxes, cx),
             (None, None) => SharedString::default(),
         };
         let unread = mailbox.filter(|m| self.searching.is_none() && m.unread_emails > 0).map(|m| {
@@ -299,7 +347,18 @@ impl MailView {
                     .items_center()
                     .gap_2()
                     .min_w_0()
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).truncate().child(title))
+                    .child(
+                        div()
+                            .id("list-title")
+                            .test_support()
+                            .when(!title.is_empty(), |el| {
+                                el.role(Role::Heading).aria_level(1).aria_label(title.clone())
+                            })
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
+                            .child(title.clone()),
+                    )
                     .children(unread),
             )
             .child(sync)
@@ -307,8 +366,7 @@ impl MailView {
 
     pub(super) fn render_list(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let language = cx.global::<I18n>().language();
-        let (now, tz) = (Timestamp::now(), TimeZone::system());
+        let (now, tz) = (crate::clock::now(cx), TimeZone::system());
         let mut list = div().id("message-list").role(Role::List).flex().flex_col();
         let rows = self.rows();
 
@@ -328,28 +386,32 @@ impl MailView {
         let density = self.density;
         let compact = density == Density::Compact;
         let view = cx.entity().downgrade();
-        // Pinned rows are tinted, and a stronger line ends them.
+        // Pinned rows are tinted.
         let pinned_tint = theme.primary.opacity(0.06);
         let unread_tint = theme::unread_tint(&theme);
         let read_text = theme::read_text(&theme);
-        for (index, &(entry, pinned)) in rows.iter().enumerate() {
-            let last_pinned = pinned && !rows.get(index + 1).is_some_and(|(_, next)| *next);
+        let (open_text, open_muted) = (theme::open_row_text(&theme), theme::open_row_muted(&theme));
+        let headings = row_groups(&rows, now, &tz);
+        for (&(entry, pinned), heading) in rows.iter().zip(headings) {
+            list = list.children(heading.map(|group| render_heading(group, cx)));
             let email = &entry.email;
             let thread_id = email.thread_id.clone();
             let menu_thread = thread_id.clone();
             let email_id = email.id.clone();
             // A conversation being loaded is marked at once.
-            let thread_open = match &self.opening {
+            let open = match &self.opening {
                 Some(opening) => *opening == email.thread_id,
                 None => self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id),
             };
-            let selected = if self.checked.is_empty() {
-                match (single, &self.selected_email) {
-                    (true, Some(chosen)) => thread_open && *chosen == email.id,
-                    _ => thread_open,
-                }
-            } else {
-                self.checked.contains(&email.thread_id)
+            let open = match (single, &self.selected_email) {
+                (true, Some(chosen)) => open && *chosen == email.id,
+                _ => open,
+            };
+            let mark = RowMark::of(open, &email.thread_id, &self.checked);
+            let selected = mark != RowMark::Plain;
+            let (read_text, muted) = match mark {
+                RowMark::Open => (open_text, open_muted),
+                _ => (read_text, theme.muted_foreground),
             };
             // Dragging a chosen row takes the whole selection along.
             let dragged = if self.checked.contains(&email.thread_id) {
@@ -365,9 +427,11 @@ impl MailView {
                     label: email.subject.clone().unwrap_or_default().into(),
                 }
             };
+            let row_key = if single { &email.id } else { &email.thread_id };
             let row_id =
                 if single { format!("list-email-{}", email.id) } else { format!("thread-{}", email.thread_id) };
             let unread = email.is_unread();
+            let date = SharedString::from(format::short_date(&email.received_at, cx.global::<I18n>(), now, &tz));
             let (sender, sender_key) =
                 email.sender().map(|a| (a.display().to_owned(), a.email.clone())).unwrap_or_default();
             let subject = email.subject.clone().filter(|s| !s.trim().is_empty());
@@ -404,11 +468,9 @@ impl MailView {
                             .bg(theme.primary),
                     )
             });
-            let attachment = email
-                .has_attachment
-                .then(|| Icon::new(IconName::Paperclip).xsmall().text_color(theme.muted_foreground));
+            let attachment = email.has_attachment.then(|| Icon::new(IconName::Paperclip).xsmall().text_color(muted));
             let flag = email.is_flagged().then(|| Icon::new(IconName::StarFill).small().text_color(theme.warning));
-            let date_color = if unread { theme.primary } else { theme.muted_foreground };
+            let date_color = if unread { theme.primary } else { muted };
             let hovered = self.hovered_row.as_deref() == Some(row_id.as_str());
             let quick = if hovered { self.render_quick_actions(email, cx) } else { None };
             // The pin shows before the time; under the mouse the quick
@@ -443,24 +505,20 @@ impl MailView {
                     .when(compact, |el| el.py_2())
                     .when(!compact, |el| el.py_3())
                     .relative()
-                    .when(!last_pinned, |el| el.border_b_1())
-                    .when(last_pinned, |el| el.border_b_2())
+                    // Older messages may come in above this one.
+                    .children(
+                        self.keep_place
+                            .as_ref()
+                            .filter(|(row, _)| row == row_key)
+                            .map(|(_, bottom)| self.place_keeper(*bottom, cx)),
+                    )
+                    .border_b_1()
                     .border_color(theme.border)
                     .cursor_pointer()
                     .when(unread && !selected, |el| el.bg(unread_tint))
                     .when(pinned && !selected, |el| el.bg(pinned_tint))
-                    .when(selected, |el| {
-                        el.bg(theme.list_active).child(
-                            div()
-                                .absolute()
-                                .left_0()
-                                .top_0()
-                                .bottom_0()
-                                .w(theme::SELECTED_STRIPE)
-                                .bg(theme.list_active_border),
-                        )
-                    })
-                    .when(!selected, |el| el.hover(|el| el.bg(theme.list_hover)))
+                    .when(mark == RowMark::Open, |el| el.text_color(open_text))
+                    .map(|el| mark.show(el, open, &theme))
                     .child(check_area)
                     .child(
                         div()
@@ -531,24 +589,26 @@ impl MailView {
                                         match quick {
                                             Some(actions) => actions,
                                             None => {
-                                                let date = div()
+                                                let shown = div()
                                                     .id(SharedString::from(format!("list-date-{}", email.id)))
                                                     .role(Role::Paragraph)
                                                     .test_support()
+                                                    .aria_label(date.clone())
                                                     .flex_none()
                                                     .text_xs()
                                                     .text_color(date_color)
                                                     .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                                    .child(format::short_date(&email.received_at, language, now, &tz));
+                                                    .child(date);
                                                 if just_left {
-                                                    date.with_animation(
-                                                        SharedString::from(format!("date-in-{}", email.id)),
-                                                        Animation::new(QUICK_FADE).with_easing(ease_in_out),
-                                                        |date, delta| date.opacity(delta),
-                                                    )
-                                                    .into_any_element()
+                                                    shown
+                                                        .with_animation(
+                                                            SharedString::from(format!("date-in-{}", email.id)),
+                                                            Animation::new(QUICK_FADE).with_easing(ease_in_out),
+                                                            |shown, delta| shown.opacity(delta),
+                                                        )
+                                                        .into_any_element()
                                                 } else {
-                                                    date.into_any_element()
+                                                    shown.into_any_element()
                                                 }
                                             }
                                         },
@@ -582,7 +642,7 @@ impl MailView {
                                                 .flex_1()
                                                 .min_w_0()
                                                 .text_sm()
-                                                .text_color(theme.muted_foreground)
+                                                .text_color(muted)
                                                 .when(density == Density::Medium, |el| el.truncate())
                                                 .when(density == Density::Informative, |el| el.line_clamp(2))
                                                 .child(one_line(&email.preview)),
@@ -626,7 +686,9 @@ impl MailView {
                     .overflow_y_scroll()
                     .track_scroll(&self.list_scroll)
                     .pr(gutter)
-                    .child(list.children(self.render_older(cx)).children(self.render_elsewhere(cx))),
+                    .child(list)
+                    .children(self.render_older(cx))
+                    .children(self.render_elsewhere(cx)),
             )
             .child(
                 div().absolute().inset_0().child(
@@ -638,8 +700,34 @@ impl MailView {
             )
     }
 
-    /// Below the results of a search: the other accounts with matches in
-    /// their local index, each a button that searches there.
+    /// Scrolls the list so that the row this is part of ends where it did
+    /// before, `bottom` below the top of the list.
+    fn place_keeper(&self, bottom: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (view, scroll) = (cx.entity().downgrade(), self.list_scroll.clone());
+        gpui_kit::canvas(
+            move |bounds, _, cx| {
+                let mut offset = scroll.offset();
+                let moved = bounds.bottom() - scroll.bounds().top() - offset.y - bottom;
+                offset.y -= moved;
+                scroll.set_offset(offset);
+                cx.defer(move |cx| {
+                    view.update(cx, |view, cx| {
+                        view.keep_place = None;
+                        cx.notify();
+                    })
+                    .ok();
+                });
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .top_0()
+        .left_0()
+        .right_0()
+        // The line below the row belongs to it, too.
+        .bottom(px(-1.))
+    }
+
     /// The end of the list while there may be older conversations: loads
     /// them as soon as it scrolls into view, or when pressed.
     pub(super) fn render_older(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -688,6 +776,8 @@ impl MailView {
         )
     }
 
+    /// Below the results of a search: the other accounts with matches in
+    /// their local index, each a button that searches there.
     pub(super) fn render_elsewhere(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let text = self.searching.clone()?;
         if self.elsewhere.is_empty() {

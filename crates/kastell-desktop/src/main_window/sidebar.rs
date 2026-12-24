@@ -1,6 +1,7 @@
 //! The left side of the window: the rail, accounts, folders and
 //! favorites, and the folder dialogs.
 
+use super::current_place::{CurrentPlace, current_place};
 use super::folder_moves::{DraggedFolder, FolderCard, RowPart, WorkingGuard};
 use super::*;
 use crate::commands::NewMessage;
@@ -84,7 +85,12 @@ impl MainWindow {
     }
 
     /// The folders of one account as a tree, under the account's heading.
-    pub(super) fn render_folders(&self, entry: &AccountEntry, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_folders(
+        &self,
+        entry: &AccountEntry,
+        current: Option<&CurrentPlace>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let account_id = entry.account.id;
         let entry = &AccountEntry { account: entry.account.clone(), mailboxes: self.shown_mailboxes(entry) };
         let mut list = div()
@@ -114,7 +120,8 @@ impl MainWindow {
             if fold == Some(false) {
                 folded_below = Some(depth);
             }
-            list = list.child(self.render_folder_row(entry, mailbox, Some(TreeSpot { depth, fold, nested }), cx));
+            list =
+                list.child(self.render_folder_row(entry, mailbox, Some(TreeSpot { depth, fold, nested }), current, cx));
         }
         // Below a subfolder at the end there is no row to drop a folder at
         // the top level next to.
@@ -134,7 +141,11 @@ impl MainWindow {
 
     /// The starred folders of all accounts, in the order they were starred.
     /// Folders that are gone (or whose account is) are left out.
-    pub(super) fn render_favorites(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_favorites(
+        &self,
+        current: Option<&CurrentPlace>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let favorites = sidebar_settings(cx).favorites;
         let rows: Vec<AnyElement> = favorites
@@ -142,7 +153,7 @@ impl MainWindow {
             .filter_map(|favorite| {
                 let entry = self.accounts.iter().find(|e| e.account.id == favorite.account)?;
                 let mailbox = entry.mailboxes.iter().find(|m| m.id == favorite.mailbox)?;
-                Some(self.render_folder_row(entry, mailbox, None, cx))
+                Some(self.render_folder_row(entry, mailbox, None, current, cx))
             })
             .collect();
         let content = if rows.is_empty() {
@@ -181,15 +192,20 @@ impl MainWindow {
         entry: &AccountEntry,
         mailbox: &Mailbox,
         tree: Option<TreeSpot>,
+        current: Option<&CurrentPlace>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let account_id = entry.account.id;
+        let name = folder_name(mailbox, &entry.mailboxes, cx);
         let in_favorites = tree.is_none();
         let fold = tree.and_then(|spot| spot.fold);
         let prefix = if in_favorites { "favorite" } else { "mailbox" };
         let row_id = SharedString::from(format!("{prefix}-{account_id}-{}", mailbox.id));
-        let selected = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
+        let place = if in_favorites { CurrentPlace::Favorite } else { CurrentPlace::Folder };
+        let selected = current == Some(&place(account_id, mailbox.id.clone()));
+        // The open folder where it is not highlighted only has a colored icon.
+        let open = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
         let favorite = sidebar_settings(cx).is_favorite(account_id, &mailbox.id);
         let hovered = self.hovered_folder.as_ref() == Some(&row_id);
         let has_children = entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(mailbox.id.as_str()));
@@ -225,7 +241,7 @@ impl MainWindow {
                 .font_weight(FontWeight::SEMIBOLD)
                 .flex()
                 .justify_center()
-                .when(selected, |el| el.bg(theme.background).text_color(theme.sidebar_accent_foreground))
+                .when(selected, |el| el.bg(theme.background).text_color(theme.foreground))
                 .when(!selected, |el| el.bg(theme.secondary).text_color(theme.muted_foreground))
                 .child(count)
         });
@@ -233,7 +249,7 @@ impl MainWindow {
         // favorite keeps its filled star, so it can be told apart.
         let star = (hovered || (favorite && !in_favorites)).then(|| {
             let key = if favorite { "sidebar-favorite-remove" } else { "sidebar-favorite-add" };
-            let label = t_args(cx, key, &[("folder", &mailbox.name)]);
+            let label = t_args(cx, key, &[("folder", &name)]);
             let (icon, color) =
                 if favorite { (IconName::StarFill, theme.warning) } else { (IconName::Star, theme.muted_foreground) };
             let toggle_id = mailbox.id.clone();
@@ -258,6 +274,7 @@ impl MainWindow {
                     this.toggle_favorite(account_id, &toggle_id, cx);
                 }))
         });
+        let side_color = if selected { theme::current_place_text(&theme) } else { theme.muted_foreground };
         // Among the favorites the account is named when there are several.
         let account_name = (in_favorites && self.accounts.len() > 1).then(|| {
             div()
@@ -265,22 +282,22 @@ impl MainWindow {
                 .max_w(px(80.))
                 .truncate()
                 .text_xs()
-                .text_color(theme.muted_foreground)
+                .text_color(side_color)
                 .child(entry.account.display_name.clone())
         });
         let label = if in_favorites {
-            t_args(cx, "sidebar-favorite-label", &[("folder", &mailbox.name), ("account", &entry.account.display_name)])
+            t_args(cx, "sidebar-favorite-label", &[("folder", &name), ("account", &entry.account.display_name)])
         } else {
-            SharedString::from(mailbox.name.clone())
+            name.clone()
         };
-        let icon_color = if selected { theme.sidebar_accent_foreground } else { theme.muted_foreground };
+        let icon_color = if open && !selected { theme.primary } else { side_color };
         // The arrow that opens or folds the subfolders; other folders of a
         // nested tree keep its room free.
         let arrow = tree.filter(|spot| spot.nested).map(|_| {
             let slot = div().flex_none().size(px(16.)).flex().items_center().justify_center();
             let Some(open) = fold else { return slot.into_any_element() };
             let key = if open { "sidebar-subfolders-hide" } else { "sidebar-subfolders-show" };
-            let label = t_args(cx, key, &[("folder", &mailbox.name)]);
+            let label = t_args(cx, key, &[("folder", &name)]);
             let toggle_id = mailbox.id.clone();
             slot.id(SharedString::from(format!("mailbox-fold-{account_id}-{}", mailbox.id)))
                 .pressable(cx)
@@ -294,7 +311,7 @@ impl MainWindow {
                 .child(
                     Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
                         .xsmall()
-                        .text_color(icon_color),
+                        .text_color(side_color),
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
@@ -312,8 +329,7 @@ impl MainWindow {
         let drop_part = tree.and_then(|_| self.drop_part(account_id, Some(&mailbox.id), cx));
         // Below an open folder is the first place in it.
         let line_indent = if fold == Some(true) && drop_part == Some(RowPart::Below) { indent + 16. } else { indent };
-        let dragged_folder =
-            DraggedFolder { account: account_id, id: mailbox.id.clone(), name: mailbox.name.clone().into() };
+        let dragged_folder = DraggedFolder { account: account_id, id: mailbox.id.clone(), name: name.clone() };
         let weak = cx.entity().downgrade();
         let hover_key = row_id.clone();
         div()
@@ -323,6 +339,7 @@ impl MainWindow {
             .role(if in_favorites { Role::ListItem } else { Role::TreeItem })
             .test_support()
             .aria_label(label)
+            .aria_selected(selected)
             .when_some(fold, |el, open| el.aria_expanded(open))
             .flex()
             .items_center()
@@ -335,7 +352,7 @@ impl MainWindow {
             .when(readable, |el| el.cursor_pointer())
             .when(!readable, |el| el.text_color(theme.muted_foreground))
             .when(selected, |el| {
-                el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground).font_weight(FontWeight::MEDIUM)
+                el.bg(theme::current_place(&theme)).text_color(side_color).font_weight(FontWeight::MEDIUM)
             })
             .when(!selected, |el| el.hover(|el| el.bg(theme.secondary)))
             .relative()
@@ -345,7 +362,7 @@ impl MainWindow {
             }))
             .children(arrow)
             .child(Icon::new(mailbox_icon(mailbox.role)).small().text_color(icon_color))
-            .child(div().flex_1().min_w_0().truncate().child(mailbox.name.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(name))
             .children(account_name)
             .children(star)
             .children(unread)
@@ -374,6 +391,7 @@ impl MainWindow {
             .on_click(cx.listener(move |this, _, window, cx| {
                 if readable {
                     this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
+                    this.opened_by_favorite = in_favorites;
                 }
             }))
             .context_menu(move |menu, window, cx| folder_menu(menu, &weak, account_id, &menu_mailbox, window, cx))
@@ -393,6 +411,11 @@ impl MainWindow {
     /// Adds a folder to the favorites at the top of the sidebar, or takes it out.
     pub fn toggle_favorite(&mut self, account: AccountId, mailbox: &str, cx: &mut Context<Self>) {
         update_sidebar_settings(cx, |settings| settings.toggle_favorite(account, mailbox));
+        // Without its star the open folder is highlighted in the tree, and
+        // starring it again does not move the highlight.
+        if self.selected.as_ref().is_some_and(|(a, m)| *a == account && m == mailbox) {
+            self.opened_by_favorite = false;
+        }
         cx.notify();
     }
 
@@ -480,8 +503,9 @@ impl MainWindow {
     ) {
         let Some(entry) = self.accounts.iter().find(|e| e.account.id == account) else { return };
         let Some(mailbox) = entry.mailboxes.iter().find(|m| m.id == mailbox).cloned() else { return };
+        let name = folder_name(&mailbox, &entry.mailboxes, cx);
         let account = entry.account.clone();
-        let view = cx.new(|cx| ShareFolderView::new(account.clone(), mailbox, window, cx));
+        let view = cx.new(|cx| ShareFolderView::new(account.clone(), mailbox, name, window, cx));
         let subscription = cx.subscribe(&view, move |this, _, event: &ShareFolderEvent, cx| match event {
             ShareFolderEvent::Changed(mailboxes) => this.mailboxes_changed(account.id, mailboxes.clone(), cx),
             ShareFolderEvent::Closed => {
@@ -724,7 +748,11 @@ impl MainWindow {
 
     /// Every account with its folders below it. A click on the account folds
     /// its folders away or shows them again.
-    pub(super) fn render_accounts(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    pub(super) fn render_accounts(
+        &self,
+        current: Option<&CurrentPlace>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let settings = sidebar_settings(cx);
         let mut list = div()
@@ -753,7 +781,9 @@ impl MainWindow {
                 .flatten()
                 .map(|m| m.unread_emails)
                 .filter(|n| *n > 0)
-                .map(|n| div().text_xs().text_color(theme.muted_foreground).child(n.to_string()));
+                .map(|n| div().text_xs().child(n.to_string()));
+            let selected = current == Some(&CurrentPlace::Account(id));
+            let muted = if selected { theme::current_place_text(&theme) } else { theme.muted_foreground };
             let chevron = if expanded { IconName::ChevronDown } else { IconName::ChevronRight };
             let header = div()
                 .id(SharedString::from(format!("account-{id}")))
@@ -770,18 +800,20 @@ impl MainWindow {
                 .rounded(theme.radius)
                 .cursor_pointer()
                 .font_weight(FontWeight::SEMIBOLD)
-                .hover(|el| el.bg(theme.secondary))
-                .child(Icon::new(chevron).small().text_color(theme.muted_foreground))
+                // Only while the open folder is hidden in the account.
+                .when(selected, |el| el.aria_selected(true).bg(theme::current_place(&theme)).text_color(muted))
+                .when(!selected, |el| el.hover(|el| el.bg(theme.secondary)))
+                .child(Icon::new(chevron).small().text_color(muted))
                 .child(div().size(px(8.)).flex_none().rounded_full().bg(theme::avatar_color(&theme, &email)))
                 .child(div().flex_1().min_w_0().truncate().child(entry.account.display_name.clone()))
-                .children(unread)
+                .children(unread.map(|unread| unread.text_color(muted)))
                 .tooltip({
                     let email = SharedString::from(email.clone());
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(email.clone()).build(window, cx)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_account_folders(id, cx)));
             let storage = self.render_storage_meter(id, cx);
-            let folders = expanded.then(|| self.render_folders(entry, cx));
+            let folders = expanded.then(|| self.render_folders(entry, current, cx));
             list = list.child(div().flex().flex_col().gap_0p5().child(header).children(storage).children(folders));
         }
         div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(list)
@@ -884,12 +916,22 @@ impl MainWindow {
             })
     }
 
+    /// The one entry of the sidebar that is highlighted.
+    fn current_place(&self, cx: &App) -> Option<CurrentPlace> {
+        let (account, mailbox) = self.selected.as_ref()?;
+        let entry = self.accounts.iter().find(|e| e.account.id == *account)?;
+        let mailboxes = self.shown_mailboxes(entry);
+        current_place(*account, mailbox, self.opened_by_favorite, &mailboxes, &sidebar_settings(cx))
+    }
+
     /// The mail sidebar: "New", the favorite folders, and every account
     /// with its folders.
     pub(super) fn render_sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let has_mail = self.first_mail_account().is_some();
-        let favorites = has_mail.then(|| self.render_favorites(cx));
-        let accounts = has_mail.then(|| self.render_accounts(cx));
+        let current = self.current_place(cx);
+        let current = current.as_ref();
+        let favorites = has_mail.then(|| self.render_favorites(current, cx));
+        let accounts = has_mail.then(|| self.render_accounts(current, cx));
         let appearance = Self::render_appearance(cx);
         let theme = cx.theme().clone();
 

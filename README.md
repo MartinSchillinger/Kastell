@@ -67,6 +67,10 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   chooses everything in between, Ctrl (Cmd on macOS) adds or takes out one,
   Ctrl+Shift adds a range. While anything is chosen, a click anywhere on a
   row adds it or takes it out; Escape ends the choice.
+- The mail list says "Yesterday" or the weekday where a date takes longer to
+  read, and headings group it into today, yesterday, this week and so on.
+- The standard folders (inbox, sent, trash …) have the same name in every
+  account, in the language of Kastell. The server keeps its own names.
 - Arrange the folders of an account by dragging them: between two folders to
   change the order, onto a folder to move them into it. A folder that stays
   under the dragged one for a moment opens. The context menu does the same

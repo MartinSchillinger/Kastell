@@ -28,6 +28,7 @@ pub enum ShareFolderEvent {
 pub struct ShareFolderView {
     account: Account,
     mailbox: Mailbox,
+    name: SharedString,
     email: Entity<InputState>,
     /// Names of the people it is shared with, by principal id.
     names: BTreeMap<String, String>,
@@ -39,7 +40,14 @@ pub struct ShareFolderView {
 impl EventEmitter<ShareFolderEvent> for ShareFolderView {}
 
 impl ShareFolderView {
-    pub fn new(account: Account, mailbox: Mailbox, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// `name` is what the folder is called in the interface.
+    pub fn new(
+        account: Account,
+        mailbox: Mailbox,
+        name: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let placeholder = t(cx, "calendar-share-placeholder");
         let email = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         window.focus(&email.focus_handle(cx), cx);
@@ -49,7 +57,7 @@ impl ShareFolderView {
             }
         });
         let mut this =
-            Self { account, mailbox, email, names: BTreeMap::new(), busy: false, error: None, _enter: enter };
+            Self { account, mailbox, name, email, names: BTreeMap::new(), busy: false, error: None, _enter: enter };
         this.load_names(cx);
         this
     }
@@ -156,7 +164,7 @@ impl ShareFolderView {
 impl Render for ShareFolderView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let title = t_args(cx, "folder-share-title", &[("name", &self.mailbox.name)]);
+        let title = t_args(cx, "folder-share-title", &[("name", &self.name)]);
         let shares = self.mailbox.shares();
         let mut list = div()
             .id("folder-shares")

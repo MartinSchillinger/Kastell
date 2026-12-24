@@ -4,7 +4,10 @@
 //! clicks the same way: like the file list of Windows Explorer, except that
 //! a plain click does not throw the choice away.
 
-use gpui_kit::{App, Div, InteractiveElement, Modifiers, Pixels, SharedString, Stateful, Styled, div, px};
+use gpui_kit::component::theme::Theme;
+use gpui_kit::{App, Div, Modifiers, Pixels, SharedString, Stateful, Styled, div, prelude::*, px};
+
+use crate::theme;
 
 /// The space at both ends of a row.
 pub const ROW_PADDING: Pixels = px(16.);
@@ -16,6 +19,44 @@ pub const ROW_GAP: Pixels = px(12.);
 /// it before the checkbox, to a row that is `relative()`.
 pub fn check_area(row_id: &str, width: Pixels) -> Stateful<Div> {
     div().id(SharedString::from(format!("check-area-{row_id}"))).absolute().left_0().top_0().bottom_0().w(width)
+}
+
+/// What the background of a row says.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowMark {
+    Plain,
+    /// Chosen for an action on several rows.
+    Checked,
+    /// Its content is shown next to the list.
+    Open,
+}
+
+impl RowMark {
+    /// While rows are chosen, their number takes the place of the content of
+    /// the open row. Its background would look as if it was chosen as well,
+    /// so only its stripe stays.
+    pub fn of(open: bool, id: &str, checked: &ListSelection) -> Self {
+        match () {
+            () if checked.contains(id) => Self::Checked,
+            () if open && checked.is_empty() => Self::Open,
+            () => Self::Plain,
+        }
+    }
+
+    /// Marks a row that is `relative()`: with its background, and with a
+    /// stripe if it is `open`.
+    pub fn show<E: InteractiveElement + ParentElement + Styled>(self, row: E, open: bool, theme: &Theme) -> E {
+        let row = match self {
+            Self::Plain => row.hover(|row| row.bg(theme.list_hover)),
+            Self::Checked => row.bg(theme.list_active),
+            Self::Open => row.bg(theme::open_row(theme)),
+        };
+        row.children(
+            open.then(|| {
+                div().absolute().left_0().top_0().bottom_0().w(theme::OPEN_STRIPE).bg(theme.list_active_border)
+            }),
+        )
+    }
 }
 
 /// A row of a list, in the order shown.
@@ -169,6 +210,17 @@ mod tests {
     const CTRL_SHIFT: RowClick = RowClick { shift: true, ..CTRL };
     const CHECK: RowClick = RowClick { checkbox: true, ..PLAIN };
     const SHIFT_CHECK: RowClick = RowClick { shift: true, ..CHECK };
+
+    #[test]
+    fn only_one_background_says_what_an_action_works_on() {
+        let mut checked = ListSelection::default();
+        assert_eq!(RowMark::of(true, "a", &checked), RowMark::Open);
+        assert_eq!(RowMark::of(false, "b", &checked), RowMark::Plain);
+        checked.select_all(&[row("b")]);
+        assert_eq!(RowMark::of(true, "a", &checked), RowMark::Plain, "open, but not chosen");
+        assert_eq!(RowMark::of(false, "b", &checked), RowMark::Checked);
+        assert_eq!(RowMark::of(true, "b", &checked), RowMark::Checked);
+    }
 
     fn row(name: &str) -> Row {
         Row::of(name.into())

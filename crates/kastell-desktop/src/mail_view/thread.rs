@@ -106,7 +106,7 @@ impl MailView {
                         .ghost()
                         .small()
                         .icon(Icon::new(crate::main_window::mailbox_icon(mailbox.role)))
-                        .label(mailbox.name.clone())
+                        .label(folder_name(mailbox, &self.mailboxes, cx))
                         .on_click(cx.listener(move |this, _, _, cx| this.move_open_thread(id.clone(), cx))),
                 );
             }
