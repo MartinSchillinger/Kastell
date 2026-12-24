@@ -229,6 +229,15 @@ menu-select-all = Select all
 menu-source = View source
 menu-browser = Open in browser
 
+link-menu = Link actions
+link-open = Open in browser
+link-copy = Copy link
+link-copy-address = Copy link address
+link-write = Write email
+link-copy-email = Copy email address
+link-call = Call
+link-copy-phone = Copy phone number
+
 details-show = Details
 details-hide = Hide details
 details-title = Message details

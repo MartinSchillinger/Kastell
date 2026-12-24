@@ -145,6 +145,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - "Report spam" and "Not spam" in the toolbar, the context menu and for
   several conversations at once. They set `$junk`/`$notjunk` and move the
   mail, so Stalwart's spam filter learns from them.
+- Links in messages have a menu of their own: open in the browser, copy the
+  link with its text or only its address; for email addresses write a
+  message, for phone numbers call.
 - Quick actions: under the mouse, a row of the message list shows small
   buttons in place of the time (by default star and delete; reply, reply
   all, read/unread, archive and spam can be added under Appearance).

@@ -2171,3 +2171,195 @@ fn message_menu_details_and_source(cx: &mut TestAppContext) {
     assert!(page.contains(&format!("<title>{subject}</title>")), "{page}");
     assert!(page.contains("color:#123456"), "the sender's styles stay: {page}");
 }
+
+/// Right-clicking a link in a message opens a menu for the link: other
+/// actions for web pages, email addresses and phone numbers, also for linked
+/// images and while text is selected. Anywhere else, and from the keyboard,
+/// the menu of the message opens.
+#[gpui_kit::test]
+fn links_have_a_menu_of_their_own(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let (account, tag) = (account.clone(), tag.clone());
+        async move {
+            let inbox = core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            let body = "<p>Nur Text</p>\
+                <p><a href=\"https://shop.example/a?x=1&amp;y=2\">Rechnung ansehen</a></p>\
+                <p><a href=\"mailto:ada@example.org?subject=Hallo%20Ada\">Schreib mir</a></p>\
+                <p><a href=\"tel:+4930%20123\">Ruf an</a></p>\
+                <p><a href=\"https://shop.example/bild\"><img alt=\"Angebot\" width=\"200\" height=\"60\" \
+                src=\"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==\"></a></p>";
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {"e": {
+                "mailboxIds": {inbox.clone(): true},
+                "from": [{"name": "Ada", "email": "ada@kastell.test"}],
+                "subject": format!("Links {tag}"),
+                "receivedAt": jiff::Timestamp::now().to_string(),
+                "bodyStructure": {"type": "text/html", "partId": "1"},
+                "bodyValues": {"1": {"value": body}}
+            }}});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            inbox
+        }
+    }));
+    let (window, main) = open_main_window_with(cx, state);
+    let subject = format!("Links {tag}");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    let thread = std::cell::RefCell::new(String::new());
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            let found = view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject.as_str()));
+            if let Some(entry) = found {
+                *thread.borrow_mut() = entry.email.thread_id.clone();
+            }
+            found.is_some()
+        })
+    });
+    let thread = thread.into_inner();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("thread-{thread}")), cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+
+    // The menu a right click at `y` in the body opens: its name and items.
+    let menu_at = |cx: &mut TestAppContext, y: f32| -> (String, Vec<String>) {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let at = mail_view(&main, cx).read(cx).body(0).unwrap().read(cx).bounds().origin
+                + gpui_kit::point(px(8.), px(y));
+            window.simulate_mouse_move(at, cx);
+            window.render_frame(cx);
+            let press = gpui_kit::MouseDownEvent {
+                button: gpui_kit::MouseButton::Right,
+                position: at,
+                click_count: 1,
+                ..Default::default()
+            };
+            window.dispatch_event(gpui_kit::PlatformInput::MouseDown(press), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let name = window.find("popup-menu").label().unwrap_or_default().to_owned();
+            let menu = window.within("popup-menu");
+            let labels = [
+                "Im Browser öffnen",
+                "Link kopieren",
+                "Linkadresse kopieren",
+                "E-Mail schreiben",
+                "E-Mail-Adresse kopieren",
+                "Anrufen",
+                "Telefonnummer kopieren",
+                "Kopieren",
+                "Antworten",
+            ];
+            (name, labels.iter().filter(|l| menu.try_find_by_label(l).is_some()).map(|l| l.to_string()).collect())
+        })
+        .unwrap()
+    };
+    let close = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.press("escape", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let choose = |cx: &mut TestAppContext, label: &str| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let item = window.within("popup-menu").find_by_label(label);
+            window.click(item.path().last().unwrap().clone(), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    let copied = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+
+    // Where the lines are, by what their menus offer.
+    let bottom = cx.update(|cx| mail_view(&main, cx).read(cx).body(0).unwrap().read(cx).bounds().size.height);
+    let mut lines: Vec<(f32, (String, Vec<String>))> = Vec::new();
+    let mut y = 4.;
+    while px(y) < bottom {
+        let menu = menu_at(cx, y);
+        if lines.last().is_none_or(|(_, last)| *last != menu) {
+            lines.push((y, menu));
+        }
+        close(cx);
+        y += 8.;
+    }
+    let line = |items: &[&str]| -> Vec<f32> {
+        lines.iter().filter(|(_, (_, found))| found == items).map(|(y, _)| *y + 2.).collect()
+    };
+    let page = line(&["Im Browser öffnen", "Link kopieren", "Linkadresse kopieren"]);
+    let [text, image] = page[..] else { panic!("two links to pages: {lines:?}") };
+    let [mail] = line(&["E-Mail schreiben", "E-Mail-Adresse kopieren"])[..] else { panic!("{lines:?}") };
+    let [phone] = line(&["Anrufen", "Telefonnummer kopieren"])[..] else { panic!("{lines:?}") };
+    assert_eq!(lines[0].1, ("Aktionen für die Nachricht".into(), lines[0].1.1.clone()));
+    assert!(lines[0].1.1.contains(&"Antworten".to_owned()), "{lines:?}");
+
+    // Web pages, as text and as an image.
+    assert_eq!(menu_at(cx, text).0, "Aktionen für den Link");
+    choose(cx, "Im Browser öffnen");
+    assert_eq!(cx.opened_url().as_deref(), Some("https://shop.example/a?x=1&y=2"));
+    menu_at(cx, text);
+    choose(cx, "Linkadresse kopieren");
+    assert_eq!(copied(cx), "https://shop.example/a?x=1&y=2");
+    menu_at(cx, image);
+    choose(cx, "Link kopieren");
+    assert_eq!(copied(cx), "https://shop.example/bild", "programs without rich text get the address");
+
+    // Phone numbers and email addresses.
+    menu_at(cx, phone);
+    choose(cx, "Telefonnummer kopieren");
+    assert_eq!(copied(cx), "+4930 123");
+    menu_at(cx, mail);
+    choose(cx, "E-Mail-Adresse kopieren");
+    assert_eq!(copied(cx), "ada@example.org");
+
+    // Selected text does not hide the menu of a link and can be copied.
+    cx.update_window(window.into(), |_, window, cx| {
+        mail_view(&main, cx).update(cx, |view, cx| view.select_body(0, window, cx));
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let selected = menu_at(cx, text);
+    assert_eq!(selected.0, "Aktionen für den Link");
+    assert_eq!(selected.1, ["Im Browser öffnen", "Link kopieren", "Linkadresse kopieren", "Kopieren"]);
+    choose(cx, "Kopieren");
+    assert!(copied(cx).contains("Nur Text"), "{}", copied(cx));
+
+    // From the keyboard, the menu is for the message.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("shift-f10", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("popup-menu").label(), Some("Aktionen für die Nachricht"));
+    })
+    .unwrap();
+    close(cx);
+
+    // Writing opens the compose pane with what the link asks for.
+    menu_at(cx, mail);
+    choose(cx, "E-Mail schreiben");
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).compose_view().is_some()));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert_eq!(window.find("compose").label(), Some("Hallo Ada"));
+    })
+    .unwrap();
+}

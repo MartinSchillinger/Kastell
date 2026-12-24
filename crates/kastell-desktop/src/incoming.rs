@@ -6,7 +6,7 @@ use std::path::Path;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::{App, ParentElement, Styled, div, px};
+use gpui_kit::{App, ParentElement, SharedString, Styled, div, px};
 use kastell_core::html::safe_link;
 
 /// File types that run a program or change the system when opened, on any
@@ -182,8 +182,12 @@ pub fn mark_from_internet(path: &Path) {
 }
 
 /// Lets a message's text show where its links lead and open only those
-/// that [`safe_link`] accepts.
-pub fn with_safe_links(text: TextView) -> TextView {
+/// that [`safe_link`] accepts. `on_right_click` gets the link of a right
+/// click, for a menu.
+pub fn with_safe_links(
+    text: TextView,
+    on_right_click: impl Fn(&SharedString, &mut App) + Send + Sync + 'static,
+) -> TextView {
     text.link_tooltip(|link, window, cx| {
         let target = safe_link(link).map_or_else(|| link.to_string(), |url| url.to_string());
         Tooltip::element(move |_, cx| {
@@ -191,8 +195,10 @@ pub fn with_safe_links(text: TextView) -> TextView {
         })
         .build(window, cx)
     })
-    .on_link_click(|link, event, _, cx| {
-        if !event.is_right_click() {
+    .on_link_click(move |link, event, _, cx| {
+        if event.is_right_click() {
+            on_right_click(link, cx);
+        } else {
             open_link(link, cx);
         }
     })

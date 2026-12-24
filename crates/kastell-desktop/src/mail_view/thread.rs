@@ -802,12 +802,10 @@ impl MailView {
         let address = (!sender_email.is_empty() && sender_email != sender)
             .then(|| div().text_sm().text_color(theme.muted_foreground).truncate().child(format!("<{sender_email}>")));
         let body = match (&view.body, body) {
-            (Body::Html(_), Some(state)) => {
-                incoming::with_safe_links(TextView::new(&state).selectable(true)).into_any_element()
-            }
+            (Body::Html(_), Some(state)) => super::links::with_link_menu(TextView::new(&state).selectable(true), cx),
             (Body::Html(html), None) => {
                 let text = TextView::html(SharedString::from(format!("body-{}", view.id)), html.html.clone());
-                incoming::with_safe_links(text.selectable(true)).into_any_element()
+                super::links::with_link_menu(text.selectable(true), cx)
             }
             (Body::Preview(text), _) => div().child(text.clone()).into_any_element(),
         };

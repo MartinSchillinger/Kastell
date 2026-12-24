@@ -56,7 +56,7 @@ type WindowAction = Box<dyn Fn(&mut MailView, &mut Window, &mut Context<MailView
 
 impl MailView {
     /// The email at `message` of the open conversation, as the reader shows it.
-    fn shown_at(&self, message: usize) -> Option<Email> {
+    pub(super) fn shown_at(&self, message: usize) -> Option<Email> {
         let thread = self.thread.as_ref()?;
         Some(thread.shown_email(thread.emails.get(message)?))
     }
@@ -457,6 +457,9 @@ pub(super) fn message_menu(
         }
     };
     let compose = |mode: ComposeMode| -> WindowAction { Box::new(move |this, _, cx| this.compose(mode.clone(), cx)) };
+    if let Some(link) = entity.read(cx).link_for_menu(message, window) {
+        return super::links::link_menu(menu, view, link, selected, cx);
+    }
     let mut menu = menu.accessibility_label(t(cx, "message-menu"));
     menu = menu
         .item(item("menu-copy", IconName::Copy, cx).disabled(selected.is_empty()).on_click(
