@@ -9,11 +9,15 @@
 //! HTML comes in through [`Document::from_html`], which keeps what the editor
 //! can show and drops the rest (tables become lines, images their alt text),
 //! and goes out through [`Document::to_html`]. [`Document::to_text`] gives
-//! the plain-text alternative that goes along with HTML mail.
+//! the plain-text alternative that goes along with HTML mail. Web addresses
+//! turn into links as they are typed; see [`Document::link_urls`].
 
 use std::ops::Range;
 
 mod import;
+mod links;
+
+pub use links::{TouchedLinks, find_urls};
 
 /// The inline formatting of a piece of text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -557,12 +561,18 @@ impl Document {
             };
             number = if block.kind == BlockKind::Numbered && continues { number + 1 } else { 1 };
             let mut line = String::new();
-            for (range, style) in block.spans() {
+            let mut spans = block.spans().peekable();
+            while let Some((mut range, style)) = spans.next() {
+                // A link can span several formats and is still one.
+                while let Some((next, _)) = spans.next_if(|(_, s)| style.link.is_some() && s.link == style.link) {
+                    range.end = next.end;
+                }
                 let text = &block.text[range];
                 line.push_str(text);
                 if let Some(url) = &style.link {
                     let target = url.strip_prefix("mailto:").unwrap_or(url);
-                    if target != text.trim() {
+                    let shown = text.trim();
+                    if target != shown && find_urls(shown) != [(0..shown.len(), url.clone())] {
                         line.push_str(&format!(" <{url}>"));
                     }
                 }

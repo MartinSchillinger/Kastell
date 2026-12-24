@@ -4,7 +4,8 @@
 use gpui_kit::base::Root;
 use gpui_kit::test::TestWindowExt;
 use gpui_kit::{
-    AppContext, Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext, Window, div, px, size,
+    AppContext, ClipboardItem, Context, Entity, IntoElement, ParentElement, Render, Styled, TestAppContext, Window,
+    div, px, size,
 };
 use kastell_desktop::i18n::I18n;
 use kastell_desktop::rich_text::RichTextEditor;
@@ -131,4 +132,76 @@ fn plain_only_fields_take_no_formatting(cx: &mut TestAppContext) {
         assert!(window.try_find("rt-plain-hint").is_none());
     })
     .unwrap();
+}
+
+#[gpui_kit::test]
+fn typed_and_pasted_addresses_become_links(cx: &mut TestAppContext) {
+    let (window, editor) = open(cx);
+    let html = |cx: &mut TestAppContext| cx.update(|cx| editor.read(cx).html());
+    let key = |name: &str| format!("{}-{name}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" });
+    let link = |url: &str| format!("<a href=\"{url}\">{url}</a>");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("rt", cx);
+        // Without a space after it: the message can be sent right away.
+        window.input("Siehe https://example.org", cx);
+    })
+    .unwrap();
+    assert_eq!(html(cx), format!("<div>Siehe {}</div>", link("https://example.org")));
+    assert_eq!(cx.update(|cx| editor.read(cx).text()), "Siehe https://example.org");
+
+    // Backspace and Enter in the address change where it leads.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("backspace", cx);
+        window.input("a", cx);
+        window.press("left", cx);
+        window.press("left", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    assert_eq!(html(cx), format!("<div>Siehe {}</div><div>ra</div>", link("https://example.o")));
+    cx.update_window(window.into(), |_, window, cx| window.press("backspace", cx)).unwrap();
+    assert_eq!(html(cx), format!("<div>Siehe {}</div>", link("https://example.ora")));
+
+    // Pasting over everything; undo brings the old text and its link back.
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string("www.a.org\nund https://b.org.".into())));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press(&key("a"), cx);
+        window.press(&key("v"), cx);
+    })
+    .unwrap();
+    let pasted =
+        format!("<div><a href=\"https://www.a.org\">www.a.org</a></div><div>und {}.</div>", link("https://b.org"));
+    assert_eq!(html(cx), pasted);
+    cx.update_window(window.into(), |_, window, cx| window.press(&key("z"), cx)).unwrap();
+    assert_eq!(html(cx), format!("<div>Siehe {}</div>", link("https://example.ora")));
+
+    // "Remove link" is final, also when typing goes on.
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("end", cx);
+        window.click("rt-link", cx);
+        window.render_frame(cx);
+        window.click("rt-link-remove", cx);
+        window.input("/x und", cx);
+    })
+    .unwrap();
+    assert_eq!(html(cx), "<div>Siehe https://example.ora/x und</div>");
+}
+
+#[gpui_kit::test]
+fn plain_only_fields_link_nothing(cx: &mut TestAppContext) {
+    let (window, editor) = open(cx);
+    cx.update(|cx| editor.update(cx, |editor, cx| editor.set_plain_only(Some("Nur Text"), cx)));
+    cx.update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(" https://b.org".into())));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("rt", cx);
+        window.input("https://a.org", cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-v" } else { "ctrl-v" }, cx);
+    })
+    .unwrap();
+    cx.update(|cx| {
+        assert!(editor.read(cx).is_plain());
+        assert_eq!(editor.read(cx).text(), "https://a.org https://b.org");
+    });
 }

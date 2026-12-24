@@ -83,6 +83,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   mail. While it is there, closing the window keeps Kastell running in the
   background; new mail is still announced, and the tray menu opens Kastell,
   writes a new message or quits.
+- Web addresses (`https://…`, `www.…`) typed or pasted into messages, event
+  descriptions and signatures become links. "Remove link" in the link bar
+  takes one off for good. Event descriptions over CalDAV stay plain text.
 - Kastell can be the system's mail program: `mailto:` links open a new
   message, also when Kastell is already running.
 - Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on
