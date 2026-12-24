@@ -522,12 +522,15 @@ fn context_menu_of_contacts(cx: &mut TestAppContext) {
     assert_eq!(menu_item_enabled(cx, window, "Bearbeiten"), None);
     press_menu_item(cx, window, "E-Mail-Adressen kopieren");
     assert_eq!(clipboard(cx), "Ada Menü <ada@example.org>, Bea Menü <bea@example.org>");
+    // What the window reports without the question is not about it: on
+    // Windows, the system's buttons in the title bar are out of Tab's reach.
+    let before = cx.update_window(window.into(), |_, window, _| accessibility_problems(window, "contacts")).unwrap();
     open_contact_menu(cx, window, "cleo");
     press_menu_item(cx, window, "Kontakt löschen");
     cx.update_window(window.into(), |_, window, cx| {
         let dialog = window.find("contact-delete-dialog");
         assert_eq!((dialog.role(), dialog.label()), (Some(Role::Dialog), Some("Kontakt löschen")));
-        assert!(accessibility_problems(window, "delete question").is_empty());
+        assert_eq!(accessibility_problems(window, "contacts"), before);
         // Escape closes the question only, and the shortcuts still work.
         window.press("escape", cx);
         window.render_frame(cx);
