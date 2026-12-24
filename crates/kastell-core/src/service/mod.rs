@@ -222,12 +222,10 @@ mod outbox;
 mod security;
 mod sieve;
 mod sign_in;
-mod sources;
 
 pub use drafts::KeptDraft;
 pub use mail::ChangedMailboxes;
 use sign_in::SignIns;
-use sources::{calendar_source, contact_source, filter_source};
 
 impl Kastell {
     pub fn new(http: impl Into<HttpClient>, store: Store, secrets: Arc<dyn SecretStore>) -> Self {

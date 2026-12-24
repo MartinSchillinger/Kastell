@@ -1,4 +1,8 @@
 //! Calendars, events and meeting invitations.
+//!
+//! A JMAP account keeps them on its JMAP server, a Microsoft account behind
+//! Graph, and all others on a CalDAV server. Only JMAP has calendars of other
+//! owners; elsewhere `owner` is always `""`.
 
 use super::*;
 use serde_json::{Value, json};
@@ -21,7 +25,13 @@ impl Kastell {
             // contacts come through the parent account, if shared.
             return Ok(false);
         }
-        calendar_source(account).sync(self, account).await
+        match &account.server {
+            Server::Jmap { .. } => self.sync_jmap_calendars(account).await,
+            Server::Imap(_) | Server::Dav(_) => {
+                self.sync_dav_calendars(account).await.map_err(|error| dav::dav_error(account, error))
+            }
+            Server::Graph { .. } => self.sync_graph_calendars(account).await,
+        }
     }
 
     /// [`Self::sync_calendars`] over JMAP.
@@ -140,7 +150,11 @@ impl Kastell {
         existing: Option<&Event>,
         draft: &EventDraft,
     ) -> Result<Event> {
-        calendar_source(account).save_event(self, account, owner, existing, draft).await
+        match &account.server {
+            Server::Jmap { .. } => self.save_jmap_event(account, owner, existing, draft).await,
+            Server::Imap(_) | Server::Dav(_) => self.save_dav_event(account, existing, draft).await,
+            Server::Graph { .. } => self.save_graph_event(account, existing, draft).await,
+        }
     }
 
     /// Moves an event to a calendar of another account, or of another owner
@@ -175,9 +189,13 @@ impl Kastell {
                 draft.end = draft.end.checked_add(shift).unwrap_or(draft.end);
             }
         }
-        let copy = calendar_source(to).copy_event(self, to, to_owner, event, &draft).await?;
+        let copy = match &to.server {
+            Server::Jmap { .. } => self.copy_jmap_event(to, to_owner, event, &draft).await?,
+            Server::Imap(_) | Server::Dav(_) => self.copy_dav_event(to, event, &draft).await?,
+            Server::Graph { .. } => self.copy_graph_event(to, event, &draft).await?,
+        };
         let original = series.unwrap_or(&event.id);
-        if let Err(error) = calendar_source(from).delete_event(self, from, &event.owner, original).await {
+        if let Err(error) = self.delete_event_in(from, &event.owner, original).await {
             return Err(Error::NotMoved { copy_id: copy.id, source: Box::new(error) });
         }
         if series.is_some() {
@@ -334,7 +352,11 @@ impl Kastell {
         owner: &str,
         changes: &[(String, CalendarChange)],
     ) -> Result<()> {
-        calendar_source(account).update_calendars(self, account, owner, changes).await
+        match &account.server {
+            Server::Jmap { .. } => self.update_jmap_calendars(account, owner, changes).await,
+            // Kastell's own settings there; the servers do not know them.
+            Server::Imap(_) | Server::Dav(_) | Server::Graph { .. } => self.update_dav_calendars(account, changes),
+        }
     }
 
     /// [`Self::update_calendars`] over JMAP.
@@ -403,7 +425,11 @@ impl Kastell {
 
     /// Like [`Self::delete_event`], in the calendars of `owner`.
     pub async fn delete_event_in(&self, account: &Account, owner: &str, id: &str) -> Result<()> {
-        calendar_source(account).delete_event(self, account, owner, id).await
+        match &account.server {
+            Server::Jmap { .. } => self.delete_jmap_event(account, owner, id).await,
+            Server::Imap(_) | Server::Dav(_) => self.delete_dav_event(account, id).await,
+            Server::Graph { .. } => self.delete_graph_event(account, id).await,
+        }
     }
 
     /// [`Self::delete_event_in`] over JMAP.

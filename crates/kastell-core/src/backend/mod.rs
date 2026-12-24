@@ -10,9 +10,9 @@
 //! The data types are the ones the JMAP module defines ([`Email`],
 //! [`Mailbox`], …): JMAP was designed as a neutral model of mail, and other
 //! backends map onto it. Ids are opaque strings each backend chooses.
-//! Calendars, contacts and filter rules are not part of it: the service has
-//! sources of its own for them, since they can come from another server
-//! than the mail.
+//! Calendars, contacts and filter rules are not part of it: the service
+//! chooses by the account's [`Server`](crate::account::Server) where they
+//! are, since they can come from another server than the mail.
 
 pub mod graph;
 pub mod imap;
