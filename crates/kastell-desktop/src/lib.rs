@@ -22,6 +22,7 @@ pub mod encryption_settings;
 pub mod file_picker;
 pub mod files_view;
 pub mod flow;
+pub mod folder_name;
 pub mod format;
 pub mod i18n;
 pub mod incoming;

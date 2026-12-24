@@ -34,6 +34,7 @@ use crate::compose_view::{ComposeEvent, ComposeMode, ComposeView, UNDO_SECS};
 use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::file_picker::{FilePickerEvent, FilePickerView, PickFor};
 use crate::files_view::FilesView;
+use crate::folder_name::folder_name;
 use crate::i18n::{t, t_args};
 use crate::layout::{self, Pane};
 use crate::logging;
@@ -1213,6 +1214,7 @@ pub struct FolderDialog {
 /// What the context menu of a folder needs to know about it.
 struct FolderMenu {
     id: String,
+    /// The name on the server, for changing it.
     name: String,
     role: Option<MailboxRole>,
     has_children: bool,
@@ -1259,7 +1261,7 @@ fn folder_menu(
             view.update(cx, |this, cx| this.mark_folder_read(account, id.clone(), cx)).ok();
         }
     };
-    let places = view.upgrade().and_then(|view| view.read(cx).menu_places(account, id));
+    let places = view.upgrade().and_then(|view| view.read(cx).menu_places(account, id, cx));
     let go = {
         let (view, id) = (view.clone(), id.clone());
         move |place: Option<MailboxPlace>| {

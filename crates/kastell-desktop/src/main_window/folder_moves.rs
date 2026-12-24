@@ -173,7 +173,8 @@ pub(super) struct MenuPlaces {
     pub into: Vec<(SharedString, Option<MailboxRole>, MailboxPlace)>,
 }
 
-fn menu_places(mailboxes: &[Mailbox], id: &str) -> MenuPlaces {
+/// `name` says what a folder is called in the interface.
+fn menu_places(mailboxes: &[Mailbox], id: &str, name: impl Fn(&Mailbox) -> SharedString) -> MenuPlaces {
     let mut places = MenuPlaces { up: None, down: None, top: None, into: Vec::new() };
     let Some(mailbox) = mailboxes.iter().find(|m| m.id == id) else { return places };
     let parent = mailbox.parent_id.as_deref().filter(|parent| mailboxes.iter().any(|m| m.id == *parent));
@@ -186,10 +187,10 @@ fn menu_places(mailboxes: &[Mailbox], id: &str) -> MenuPlaces {
     }
     let allowed = |place: &MailboxPlace| check_place(mailboxes, id, place).is_ok();
     places.top = parent.map(|_| MailboxPlace::inside(None)).filter(allowed);
-    let mut path: Vec<&str> = Vec::new();
+    let mut path: Vec<SharedString> = Vec::new();
     for (target, depth) in mailbox_tree(mailboxes) {
         path.truncate(depth);
-        path.push(&target.name);
+        path.push(name(target));
         let place = MailboxPlace::inside(Some(&target.id));
         if Some(target.id.as_str()) != parent && allowed(&place) {
             places.into.push((path.join(" / ").into(), target.role, place));
@@ -209,9 +210,10 @@ impl MainWindow {
         mailboxes
     }
 
-    pub(super) fn menu_places(&self, account: AccountId, id: &str) -> Option<MenuPlaces> {
+    pub(super) fn menu_places(&self, account: AccountId, id: &str, cx: &App) -> Option<MenuPlaces> {
         let entry = self.accounts.iter().find(|e| e.account.id == account)?;
-        Some(menu_places(&self.shown_mailboxes(entry), id))
+        let mailboxes = self.shown_mailboxes(entry);
+        Some(menu_places(&mailboxes, id, |mailbox| folder_name(mailbox, &mailboxes, cx)))
     }
 
     /// Follows a dragged folder over a row of the sidebar.
@@ -509,17 +511,18 @@ mod tests {
     fn the_menu_offers_only_places_that_work() {
         let list = folders();
         let names = |places: &MenuPlaces| places.into.iter().map(|(name, ..)| name.to_string()).collect::<Vec<_>>();
-        let places = menu_places(&list, "z");
+        let menu_places = |id| menu_places(&list, id, |mailbox| mailbox.name.clone().into());
+        let places = menu_places("z");
         assert_eq!(
             (places.up.clone(), places.down.clone(), places.top.clone()),
             (Some(at(None, Some("a"))), None, None)
         );
         assert_eq!(names(&places), ["Inbox", "Alpha", "Alpha / Beta", "Alpha / Clients"]);
-        let places = menu_places(&list, "b");
+        let places = menu_places("b");
         assert_eq!((places.up.clone(), places.down.clone()), (None, Some(at(Some("a"), None))));
         assert_eq!(places.top, Some(MailboxPlace::inside(None)));
         assert_eq!(names(&places), ["Inbox", "Alpha / Clients", "Zeta"], "not where it is already");
-        let places = menu_places(&list, "i");
+        let places = menu_places("i");
         assert!(places.up.is_none() && places.down == Some(at(None, Some("a"))) && places.into.is_empty());
     }
 }

@@ -309,7 +309,7 @@ impl MailView {
         let mailbox = self.mailboxes.iter().find(|m| m.id == self.mailbox_id);
         let title: SharedString = match (&self.searching, mailbox) {
             (Some(_), _) => t(cx, "search-results"),
-            (None, Some(mailbox)) => mailbox.name.clone().into(),
+            (None, Some(mailbox)) => folder_name(mailbox, &self.mailboxes, cx),
             (None, None) => SharedString::default(),
         };
         let unread = mailbox.filter(|m| self.searching.is_none() && m.unread_emails > 0).map(|m| {
@@ -347,7 +347,18 @@ impl MailView {
                     .items_center()
                     .gap_2()
                     .min_w_0()
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).truncate().child(title))
+                    .child(
+                        div()
+                            .id("list-title")
+                            .test_support()
+                            .when(!title.is_empty(), |el| {
+                                el.role(Role::Heading).aria_level(1).aria_label(title.clone())
+                            })
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .truncate()
+                            .child(title.clone()),
+                    )
                     .children(unread),
             )
             .child(sync)

@@ -856,6 +856,17 @@ selection-actions = Actions for the selection
 
 list-menu = Conversation actions
 folder-menu = Folder actions
+# Standard folders, whatever the server calls them.
+folder-name-inbox = Inbox
+folder-name-drafts = Drafts
+folder-name-sent = Sent
+folder-name-trash = Trash
+folder-name-junk = Spam
+folder-name-archive = Archive
+folder-name-important = Important
+folder-name-all = All messages
+folder-name-flagged = Flagged
+folder-name-templates = Templates
 folder-new = New folder
 folder-new-sub = New subfolder
 folder-create = Create

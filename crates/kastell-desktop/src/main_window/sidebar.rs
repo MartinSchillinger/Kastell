@@ -185,6 +185,7 @@ impl MainWindow {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let account_id = entry.account.id;
+        let name = folder_name(mailbox, &entry.mailboxes, cx);
         let in_favorites = tree.is_none();
         let fold = tree.and_then(|spot| spot.fold);
         let prefix = if in_favorites { "favorite" } else { "mailbox" };
@@ -233,7 +234,7 @@ impl MainWindow {
         // favorite keeps its filled star, so it can be told apart.
         let star = (hovered || (favorite && !in_favorites)).then(|| {
             let key = if favorite { "sidebar-favorite-remove" } else { "sidebar-favorite-add" };
-            let label = t_args(cx, key, &[("folder", &mailbox.name)]);
+            let label = t_args(cx, key, &[("folder", &name)]);
             let (icon, color) =
                 if favorite { (IconName::StarFill, theme.warning) } else { (IconName::Star, theme.muted_foreground) };
             let toggle_id = mailbox.id.clone();
@@ -269,9 +270,9 @@ impl MainWindow {
                 .child(entry.account.display_name.clone())
         });
         let label = if in_favorites {
-            t_args(cx, "sidebar-favorite-label", &[("folder", &mailbox.name), ("account", &entry.account.display_name)])
+            t_args(cx, "sidebar-favorite-label", &[("folder", &name), ("account", &entry.account.display_name)])
         } else {
-            SharedString::from(mailbox.name.clone())
+            name.clone()
         };
         let icon_color = if selected { theme.sidebar_accent_foreground } else { theme.muted_foreground };
         // The arrow that opens or folds the subfolders; other folders of a
@@ -280,7 +281,7 @@ impl MainWindow {
             let slot = div().flex_none().size(px(16.)).flex().items_center().justify_center();
             let Some(open) = fold else { return slot.into_any_element() };
             let key = if open { "sidebar-subfolders-hide" } else { "sidebar-subfolders-show" };
-            let label = t_args(cx, key, &[("folder", &mailbox.name)]);
+            let label = t_args(cx, key, &[("folder", &name)]);
             let toggle_id = mailbox.id.clone();
             slot.id(SharedString::from(format!("mailbox-fold-{account_id}-{}", mailbox.id)))
                 .pressable(cx)
@@ -312,8 +313,7 @@ impl MainWindow {
         let drop_part = tree.and_then(|_| self.drop_part(account_id, Some(&mailbox.id), cx));
         // Below an open folder is the first place in it.
         let line_indent = if fold == Some(true) && drop_part == Some(RowPart::Below) { indent + 16. } else { indent };
-        let dragged_folder =
-            DraggedFolder { account: account_id, id: mailbox.id.clone(), name: mailbox.name.clone().into() };
+        let dragged_folder = DraggedFolder { account: account_id, id: mailbox.id.clone(), name: name.clone() };
         let weak = cx.entity().downgrade();
         let hover_key = row_id.clone();
         div()
@@ -345,7 +345,7 @@ impl MainWindow {
             }))
             .children(arrow)
             .child(Icon::new(mailbox_icon(mailbox.role)).small().text_color(icon_color))
-            .child(div().flex_1().min_w_0().truncate().child(mailbox.name.clone()))
+            .child(div().flex_1().min_w_0().truncate().child(name))
             .children(account_name)
             .children(star)
             .children(unread)
@@ -480,8 +480,9 @@ impl MainWindow {
     ) {
         let Some(entry) = self.accounts.iter().find(|e| e.account.id == account) else { return };
         let Some(mailbox) = entry.mailboxes.iter().find(|m| m.id == mailbox).cloned() else { return };
+        let name = folder_name(&mailbox, &entry.mailboxes, cx);
         let account = entry.account.clone();
-        let view = cx.new(|cx| ShareFolderView::new(account.clone(), mailbox, window, cx));
+        let view = cx.new(|cx| ShareFolderView::new(account.clone(), mailbox, name, window, cx));
         let subscription = cx.subscribe(&view, move |this, _, event: &ShareFolderEvent, cx| match event {
             ShareFolderEvent::Changed(mailboxes) => this.mailboxes_changed(account.id, mailboxes.clone(), cx),
             ShareFolderEvent::Closed => {

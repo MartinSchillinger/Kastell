@@ -27,6 +27,7 @@ use kastell_core::store::ListingEntry;
 
 use crate::a11y::Pressable;
 use crate::compose_view::ComposeMode;
+use crate::folder_name::folder_name;
 use crate::format;
 use crate::i18n::{self, I18n, t, t_args};
 use crate::list_selection::ListSelection;
@@ -225,11 +226,11 @@ fn list_menu(
     let archive =
         this.mailbox_with_role(MailboxRole::Archive).filter(|m| Some(&m.id) != source.as_ref()).map(|m| m.id.clone());
     let in_junk = source.as_ref().is_some_and(|s| this.is_junk(s));
-    let folders: Vec<(String, String, Option<MailboxRole>)> = this
+    let folders: Vec<(String, SharedString, Option<MailboxRole>)> = this
         .mailboxes
         .iter()
         .filter(|m| Some(&m.id) != source.as_ref())
-        .map(|m| (m.id.clone(), m.name.clone(), m.role))
+        .map(|m| (m.id.clone(), folder_name(m, &this.mailboxes, cx), m.role))
         .collect();
     let item = |key: &str, icon: IconName, cx: &App| PopupMenuItem::new(t(cx, key)).icon(Icon::new(icon));
     let act = {
@@ -1301,7 +1302,7 @@ impl MailView {
                     .ghost()
                     .small()
                     .icon(Icon::new(crate::main_window::mailbox_icon(mailbox.role)))
-                    .label(mailbox.name.clone())
+                    .label(folder_name(mailbox, &self.mailboxes, cx))
                     .on_click(cx.listener(move |this, _, _, cx| this.move_threads(ids.clone(), to.clone(), cx))),
             );
         }

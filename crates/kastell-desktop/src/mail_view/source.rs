@@ -258,7 +258,10 @@ impl MailView {
             .mailbox_ids
             .iter()
             .filter(|(_, on)| **on)
-            .map(|(id, _)| self.mailboxes.iter().find(|m| &m.id == id).map_or(id.as_str(), |m| m.name.as_str()))
+            .map(|(id, _)| match self.mailboxes.iter().find(|m| &m.id == id) {
+                Some(mailbox) => folder_name(mailbox, &self.mailboxes, cx),
+                None => id.clone().into(),
+            })
             .collect::<Vec<_>>()
             .join(", ");
         let keywords =
