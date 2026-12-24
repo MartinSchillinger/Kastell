@@ -4,9 +4,10 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use url::Url;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Email, EmailPage, Mailbox, Session, Thread, capability, mailbox::sort_for_display};
+use crate::backend::MailboxMove;
 use crate::http::HttpClient;
 use crate::{Error, Result};
 
@@ -390,6 +391,8 @@ impl JmapClient {
             &[capability::CORE, capability::MAIL]
         };
         let mut list: Vec<Mailbox> = self.get_all(using, "Mailbox/get", &account_id).await?;
+        // 0 is what folders have that nobody gave a place.
+        list.iter_mut().for_each(|m| m.placed = Some(m.sort_order).filter(|order| *order > 0));
         sort_for_display(&mut list);
         Ok(list)
     }
@@ -637,6 +640,48 @@ impl JmapClient {
             .call(&[capability::CORE, capability::MAIL], &[MethodCall("Mailbox/set".into(), update, "m".into())])
             .await?;
         check_set_errors(response_args(&responses, "m")?, "notUpdated")
+    }
+
+    /// Moves a folder into another one or to the top, and gives folders
+    /// their places. Refuses if the folder was moved elsewhere meanwhile.
+    pub async fn move_mailbox(&self, change: MailboxMove<'_>) -> Result<()> {
+        /// Mail that arrives changes the folders' state as well.
+        const ATTEMPTS: usize = 5;
+        let account = self.mail_account_id()?;
+        let using = [capability::CORE, capability::MAIL];
+        let mut attempt = 1;
+        let ids: BTreeSet<&str> =
+            change.order.iter().map(|(id, _)| id.as_str()).chain(std::iter::once(change.id)).collect();
+        loop {
+            let get = json!({"accountId": account, "ids": ids, "properties": ["id", "parentId", "sortOrder"]});
+            let responses = self.call(&using, &[MethodCall("Mailbox/get".into(), get, "g".into())]).await?;
+            let now = response_args(&responses, "g")?;
+            let find = |id: &str| now["list"].as_array()?.iter().find(|m| m["id"] == id);
+            let folder = find(change.id).ok_or_else(|| Error::MissingMailbox(change.id.to_owned()))?;
+            let mut patches = serde_json::Map::new();
+            if let Some((from, to)) = change.parent {
+                if folder["parentId"].as_str() != from {
+                    return Err(Error::ChangedElsewhere);
+                }
+                patches.insert(change.id.to_owned(), json!({"parentId": to}));
+            }
+            for (id, place) in change.order {
+                let place = place.unwrap_or(0);
+                // Folders that are gone need no place.
+                if find(id).is_some_and(|m| m["sortOrder"].as_u64().unwrap_or(0) != u64::from(place)) {
+                    patches.entry(id.clone()).or_insert_with(|| json!({}))["sortOrder"] = json!(place);
+                }
+            }
+            if patches.is_empty() {
+                return Ok(());
+            }
+            let update = json!({"accountId": account, "ifInState": now["state"], "update": patches});
+            match self.call(&using, &[MethodCall("Mailbox/set".into(), update, "m".into())]).await {
+                Ok(responses) => return check_set_errors(response_args(&responses, "m")?, "notUpdated"),
+                Err(Error::Jmap { kind, .. }) if kind == "stateMismatch" && attempt < ATTEMPTS => attempt += 1,
+                Err(error) => return Err(error),
+            }
+        }
     }
 
     /// Shares a folder with a principal, changes their rights, or stops

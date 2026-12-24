@@ -931,12 +931,6 @@ fn breakable_state(accounts: &[kastell_core::account::Account]) -> (tempfile::Te
     (dir, AppState::with_store(store), connection)
 }
 
-fn toast_count(cx: &mut TestAppContext, window: WindowHandle<Root>) -> usize {
-    use gpui_kit::component::WindowExt;
-    cx.run_until_parked();
-    cx.update_window(window.into(), |_, window, cx| window.notifications(cx).len()).unwrap()
-}
-
 /// One broken account is reported, and the others work as usual.
 #[gpui_kit::test]
 fn a_broken_account_does_not_hide_the_others(cx: &mut TestAppContext) {

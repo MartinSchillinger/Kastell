@@ -20,7 +20,7 @@ use kastell_core::account::{Account, AccountId, Server};
 use kastell_core::compose::Draft;
 use kastell_core::mailto::MailtoLink;
 use kastell_core::mcp::{Action, Request};
-use kastell_core::model::{Mailbox, MailboxRole, SentMessage, keyword};
+use kastell_core::model::{Mailbox, MailboxPlace, MailboxRole, SentMessage, keyword};
 use kastell_core::service::KeptDraft;
 use kastell_core::sync::{SyncEvent, SyncPart};
 
@@ -48,10 +48,13 @@ use crate::toast;
 use crate::tray;
 use crate::update::{self, Available, InstallKind};
 
+mod folder_moves;
 mod palette;
 mod settings;
 mod sidebar;
 mod sync;
+
+pub use folder_moves::OPEN_AFTER;
 
 /// How often the window looks for requests from AI assistants.
 pub const MCP_POLL: Duration = Duration::from_secs(2);
@@ -142,6 +145,8 @@ pub struct MainWindow {
     selected: Option<(AccountId, String)>,
     /// The sidebar folder under the pointer, which shows its star.
     hovered_folder: Option<SharedString>,
+    /// Folders that are dragged or on their way to another place.
+    folder_moves: folder_moves::FolderMoves,
     mail_view: Option<(Entity<MailView>, Subscription)>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
     folder_dialog: Option<FolderDialog>,
@@ -280,6 +285,7 @@ impl MainWindow {
             accounts: Vec::new(),
             selected: None,
             hovered_folder: None,
+            folder_moves: Default::default(),
             mail_view: None,
             add_account: None,
             folder_dialog: None,
@@ -1200,6 +1206,7 @@ fn folder_menu(
     view: &gpui_kit::WeakEntity<MainWindow>,
     account: AccountId,
     folder: &FolderMenu,
+    window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let FolderMenu { id, name, role, has_children, shareable, favorite } = folder;
@@ -1230,6 +1237,17 @@ fn folder_menu(
             view.update(cx, |this, cx| this.mark_folder_read(account, id.clone(), cx)).ok();
         }
     };
+    let places = view.upgrade().and_then(|view| view.read(cx).menu_places(account, id));
+    let go = {
+        let (view, id) = (view.clone(), id.clone());
+        move |place: Option<MailboxPlace>| {
+            let (view, id) = (view.clone(), id.clone());
+            move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+                let Some(place) = place.clone() else { return };
+                view.update(cx, |this, cx| this.move_folder(account, id.clone(), place, cx)).ok();
+            }
+        }
+    };
     menu.accessibility_label(t(cx, "folder-menu"))
         .item(
             PopupMenuItem::new(t(cx, "folder-new"))
@@ -1249,6 +1267,39 @@ fn folder_menu(
         )
         .when(*shareable, |menu| {
             menu.item(PopupMenuItem::new(t(cx, "folder-share")).icon(Icon::new(IconName::Users)).on_click(share))
+        })
+        .when_some(places, |menu, places| {
+            let mut menu = menu.separator();
+            for (key, icon, place) in [
+                ("folder-move-up", IconName::ArrowUp, places.up),
+                ("folder-move-down", IconName::ArrowDown, places.down),
+            ] {
+                menu = menu.item(
+                    PopupMenuItem::new(t(cx, key)).icon(Icon::new(icon)).disabled(place.is_none()).on_click(go(place)),
+                );
+            }
+            if places.top.is_none() && places.into.is_empty() {
+                return menu;
+            }
+            let (icon, label) = (Icon::new(IconName::FolderInput), t(cx, "folder-move-into"));
+            menu.submenu_with_icon(Some(icon), label, window, cx, move |menu, _, cx| {
+                let mut menu = menu.scrollable(true).max_h(px(360.));
+                if let Some(place) = &places.top {
+                    menu = menu.item(
+                        PopupMenuItem::new(t(cx, "folder-move-top"))
+                            .icon(Icon::new(IconName::CornerLeftUp))
+                            .on_click(go(Some(place.clone()))),
+                    );
+                }
+                for (name, role, place) in &places.into {
+                    menu = menu.item(
+                        PopupMenuItem::new(name.clone())
+                            .icon(Icon::new(mailbox_icon(*role)))
+                            .on_click(go(Some(place.clone()))),
+                    );
+                }
+                menu
+            })
         })
         .separator()
         .item(PopupMenuItem::new(t(cx, star_key)).icon(Icon::new(star_icon)).on_click(star))

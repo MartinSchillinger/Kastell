@@ -146,6 +146,14 @@ pub enum NotAllowed {
     SystemFolder,
     #[error("the folder has subfolders; delete them first")]
     HasSubfolders,
+    #[error("a folder cannot be moved into itself")]
+    FolderIntoItself,
+    #[error("folders are not moved into trash or spam, where servers delete what is old; delete the folder instead")]
+    FolderIntoTrash,
+    #[error("there is already a folder with this name")]
+    FolderNameTaken,
+    #[error("the server does not let the user move this folder there")]
+    MoveFolderHere,
     #[error("the account's own address stays")]
     OwnAddress,
     #[error("the folder belongs to another user")]

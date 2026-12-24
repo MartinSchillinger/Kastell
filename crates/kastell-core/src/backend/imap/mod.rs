@@ -30,12 +30,12 @@ use connection::{Connection, Fetched, VISIBLE, is_deleted};
 pub use connection::{ImapAuth, ImapConfig};
 use convert::{MessageRef, email_from_raw, keyword_for_flag, parse_blob_id, part_content, quote, uid_set};
 
-use super::{Capabilities, DeliveryError, HeldMessage, MailBackend};
+use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, MailboxMove};
 use crate::compose::{Draft, is_only_here};
 use crate::crypto::pgp_mime::{self, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
 use crate::list_view::{ListOptions, QuickFilter};
-use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, Quota, SentMessage};
+use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, Quota, RenamedMailboxes, SentMessage};
 use crate::{Error, Result};
 
 /// How much of the text is fetched for list entries, besides the header
@@ -324,6 +324,7 @@ impl Connection {
                 parent_id,
                 role: name.role,
                 sort_order: position as u32,
+                placed: None,
                 total_emails: total.into(),
                 unread_emails: unread.into(),
                 total_threads: total.into(),
@@ -908,7 +909,7 @@ impl MailBackend for ImapBackend {
         })
     }
 
-    fn rename_mailbox<'a>(&'a self, id: &'a str, name: &'a str) -> BoxFuture<'a, Result<()>> {
+    fn rename_mailbox<'a>(&'a self, id: &'a str, name: &'a str) -> BoxFuture<'a, Result<RenamedMailboxes>> {
         on_connection!(self, c => async {
                 let delimiter = c.delimiter().await?;
                 let encoded = convert::encode_mailbox_name(name);
@@ -916,8 +917,21 @@ impl MailBackend for ImapBackend {
                     Some((parent, _)) if !delimiter.is_empty() => format!("{parent}{delimiter}{encoded}"),
                     _ => encoded,
                 };
-                c.unselect_if(id).await?;
-                c.run(&format!("RENAME {} {}", quote(id), quote(&full))).await
+                c.rename(id, &full).await
+        })
+    }
+
+    /// IMAP has no place for the order of folders.
+    fn move_mailbox<'a>(&'a self, change: MailboxMove<'a>) -> BoxFuture<'a, Result<RenamedMailboxes>> {
+        on_connection!(self, c => async {
+                let Some((_, to)) = change.parent else { return Ok(RenamedMailboxes::new()) };
+                let delimiter = c.delimiter().await?;
+                let leaf = match change.id.rsplit_once(delimiter.as_str()) {
+                    Some((_, leaf)) if !delimiter.is_empty() => leaf,
+                    _ => change.id,
+                };
+                let full = to.map_or_else(|| leaf.to_owned(), |parent| format!("{parent}{delimiter}{leaf}"));
+                c.rename(change.id, &full).await
         })
     }
 
@@ -1425,6 +1439,36 @@ mod tests {
         server.change("Archive", |folder| folder.add("marked elsewhere", None, &["\\Deleted"]));
         backend(&server).delete_mailbox("Archive", "Trash").await.unwrap();
         assert_eq!(server.subjects("Trash"), ["marked elsewhere*"]);
+    }
+
+    /// Moving a folder renames everything in it, on the server and in what
+    /// other mail programs show.
+    #[tokio::test]
+    async fn moving_a_folder_takes_its_subfolders_and_subscriptions_along() {
+        let server = TestServer::start("UIDPLUS MOVE").await;
+        for name in ["Work", "Work/Clients", "Workshop", "Old"] {
+            server.state().folders.insert(name.into(), Folder::new(7));
+        }
+        server.state().subscribed = ["Work", "Work/Clients", "Workshop"].map(str::to_owned).into();
+        server.change("Work/Clients", |folder| folder.add("kept", None, &[]));
+        let imap = backend(&server);
+        // The folder is open, and renaming must not depend on that.
+        listed(&imap, "Work/Clients").await;
+        let change = |id, from, to| MailboxMove { id, parent: Some((from, to)), order: &[] };
+        let ids = imap.move_mailbox(change("Work", None, Some("Old"))).await.unwrap();
+        let expected = [("Work", "Old/Work"), ("Work/Clients", "Old/Work/Clients")];
+        assert_eq!(ids, expected.map(|(old, new)| (old.to_owned(), new.to_owned())).into());
+        assert_eq!(server.subjects("Old/Work/Clients"), ["kept"]);
+        assert_eq!(server.state().subscribed, ["Old/Work", "Old/Work/Clients", "Workshop"].map(str::to_owned).into());
+
+        let ids = imap.move_mailbox(change("Old/Work/Clients", Some("Old/Work"), None)).await.unwrap();
+        assert_eq!(ids, [("Old/Work/Clients".to_owned(), "Clients".to_owned())].into());
+        // The server refuses a name that is taken, and nothing changes.
+        server.state().folders.insert("Old/Workshop".into(), Folder::new(8));
+        assert!(imap.move_mailbox(change("Workshop", None, Some("Old"))).await.is_err());
+        assert!(server.state().folders.contains_key("Workshop") && server.state().subscribed.contains("Workshop"));
+        let ids = imap.rename_mailbox("Old/Work", "Job").await.unwrap();
+        assert_eq!(ids, [("Old/Work".to_owned(), "Old/Job".to_owned())].into());
     }
 
     /// The commands since the last call, without their arguments.

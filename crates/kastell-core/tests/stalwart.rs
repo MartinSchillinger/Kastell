@@ -10,7 +10,7 @@ use kastell_core::account::EmailAddress;
 use kastell_core::discovery::{Discoverer, NoSrv, SignIn};
 use kastell_core::http::{self, HttpOptions};
 use kastell_core::jmap::capability;
-use kastell_core::model::MailboxRole;
+use kastell_core::model::{Mailbox, MailboxPlace, MailboxRole, MailboxSpot};
 use kastell_core::secrets::MemoryStore;
 use kastell_core::service::Kastell;
 use kastell_core::store::Store;

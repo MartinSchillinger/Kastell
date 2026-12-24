@@ -62,6 +62,12 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   chooses everything in between, Ctrl (Cmd on macOS) adds or takes out one,
   Ctrl+Shift adds a range. While anything is chosen, a click anywhere on a
   row adds it or takes it out; Escape ends the choice.
+- Arrange the folders of an account by dragging them: between two folders to
+  change the order, onto a folder to move them into it. A folder that stays
+  under the dragged one for a moment opens. The context menu does the same
+  for the keyboard. JMAP accounts keep the order on the server; IMAP and
+  Microsoft accounts and folders others share have none there, so Kastell
+  keeps it on the device.
 - Calendars from the server (JMAP for Calendars): a week view, and events
   you can create, edit, repeat and delete. Repeating events are expanded by
   Kastell itself, so every server shows them the same way. Events move

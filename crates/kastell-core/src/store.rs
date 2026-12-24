@@ -1,6 +1,7 @@
 //! Local SQLite database: configured accounts and the caches of mail,
 //! contacts and calendars.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
@@ -8,7 +9,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use crate::Result;
 use crate::account::{Account, AccountId};
 use crate::mcp::{Access, Request, RequestStatus};
-use crate::model::{AddressBook, Calendar, Contact, Email, EmailPage, Event, Mailbox, sort_for_display};
+use crate::model::{
+    AddressBook, Calendar, Contact, Email, EmailPage, Event, Mailbox, RenamedMailboxes, sort_for_display,
+};
 
 mod drafts;
 mod migrate;
@@ -250,6 +253,15 @@ const MIGRATIONS: &[&str] = &[
     CREATE INDEX emails_with_large_body ON emails (account_id, received_at)
         WHERE has_body IN (1, 2) AND octet_length(data) > 8192;
 ",
+    // The places the user gave folders, where the server keeps no order.
+    "
+    CREATE TABLE mailbox_order (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        mailbox_id TEXT NOT NULL,
+        place      INTEGER NOT NULL,
+        PRIMARY KEY (account_id, mailbox_id)
+    );
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -429,9 +441,17 @@ impl Store {
     pub fn clear_server_cache(&self, account: AccountId) -> Result<()> {
         let tx = self.write()?;
         let id = account.to_string();
-        for table in
-            ["emails", "mailbox_listing", "mailboxes", "events", "calendars", "contacts", "address_books", "files"]
-        {
+        for table in [
+            "emails",
+            "mailbox_listing",
+            "mailboxes",
+            "mailbox_order",
+            "events",
+            "calendars",
+            "contacts",
+            "address_books",
+            "files",
+        ] {
             tx.execute(&format!("DELETE FROM {table} WHERE account_id = ?1"), [&id])?;
         }
         tx.execute("DELETE FROM sync_state WHERE account_id = ?1 AND data_type NOT LIKE 'x:%'", [&id])?;
@@ -461,24 +481,79 @@ impl Store {
     /// Replaces the cached mailboxes of an account.
     pub fn replace_mailboxes(&self, account: AccountId, mailboxes: &[Mailbox]) -> Result<()> {
         let tx = self.write()?;
-        tx.execute("DELETE FROM mailboxes WHERE account_id = ?1", [account.to_string()])?;
-        {
-            let mut insert = tx.prepare("INSERT INTO mailboxes (account_id, id, data) VALUES (?1, ?2, ?3)")?;
-            for mailbox in mailboxes {
-                insert.execute(params![account.to_string(), mailbox.id, serde_json::to_string(mailbox)?])?;
+        write_mailboxes(&tx, account, mailboxes)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Changes the cached mailboxes after the user renamed or moved one:
+    /// `ids` got new ids, and `order` are the places to remember where the
+    /// server does not (`None` for the usual one).
+    pub fn change_mailboxes(
+        &self,
+        account: AccountId,
+        ids: &RenamedMailboxes,
+        order: &[(String, Option<u32>)],
+        change: impl FnOnce(&mut Vec<Mailbox>),
+    ) -> Result<()> {
+        let tx = self.write()?;
+        let mut mailboxes = self.mailboxes(account)?;
+        crate::model::mailbox::rename_ids(&mut mailboxes, ids);
+        change(&mut mailboxes);
+        write_mailboxes(&tx, account, &mailboxes)?;
+
+        let mut places = self.mailbox_order(account)?;
+        for (old, new) in ids {
+            if let Some(place) = places.remove(old) {
+                places.insert(new.clone(), place);
             }
+        }
+        for (id, place) in order {
+            match place {
+                Some(place) => places.insert(id.clone(), *place),
+                None => places.remove(id),
+            };
+        }
+        tx.execute("DELETE FROM mailbox_order WHERE account_id = ?1", [account.to_string()])?;
+        for (id, place) in places {
+            tx.execute(
+                "INSERT INTO mailbox_order (account_id, mailbox_id, place) VALUES (?1, ?2, ?3)",
+                params![account.to_string(), id, place],
+            )?;
         }
         tx.commit()?;
         Ok(())
     }
 
+    /// The places the user gave folders, where the server keeps no order.
+    fn mailbox_order(&self, account: AccountId) -> Result<BTreeMap<String, u32>> {
+        let mut statement = self.conn.prepare("SELECT mailbox_id, place FROM mailbox_order WHERE account_id = ?1")?;
+        let places = statement.query_map([account.to_string()], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(places.collect::<rusqlite::Result<_>>()?)
+    }
+
     /// Cached mailboxes of an account, sorted for display.
     pub fn mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>> {
-        let mut list =
+        let mut list: Vec<Mailbox> =
             self.cached_rows("mailboxes", account, "SELECT id, data FROM mailboxes WHERE account_id = ?1")?;
+        let places = self.mailbox_order(account)?;
+        for mailbox in &mut list {
+            if let Some(place) = places.get(&mailbox.id) {
+                mailbox.placed = Some(*place);
+            }
+        }
         sort_for_display(&mut list);
         Ok(list)
     }
+}
+
+fn write_mailboxes(tx: &Transaction<'_>, account: AccountId, mailboxes: &[Mailbox]) -> Result<()> {
+    tx.execute("DELETE FROM mailboxes WHERE account_id = ?1", [account.to_string()])?;
+    let mut insert = tx.prepare("INSERT INTO mailboxes (account_id, id, data) VALUES (?1, ?2, ?3)")?;
+    for mailbox in mailboxes {
+        insert.execute(params![account.to_string(), mailbox.id, serde_json::to_string(mailbox)?])?;
+    }
+    Ok(())
 }
 
 /// A cached conversation entry of a mailbox listing.
@@ -1531,7 +1606,8 @@ mod tests {
 
     /// Takes back a migration, for a database as an older Kastell left it.
     const UNDO_BODY_INDEXES: &str = "DROP INDEX emails_without_body; DROP INDEX emails_pinned;
-        DROP INDEX emails_with_large_body; ALTER TABLE emails DROP COLUMN body_saved_at;";
+        DROP INDEX emails_with_large_body; ALTER TABLE emails DROP COLUMN body_saved_at;
+        DROP TABLE mailbox_order;";
 
     #[test]
     fn migrates_to_latest_version() {

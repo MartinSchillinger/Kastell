@@ -308,24 +308,28 @@ pub struct DragPreview(pub SharedString);
 
 impl Render for DragPreview {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .max_w(px(280.))
-            .px_3()
-            .py_1p5()
-            .rounded(theme.radius)
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.popover)
-            .text_color(theme.popover_foreground)
-            .text_sm()
-            .shadow_md()
-            .child(Icon::new(IconName::Mail).small().text_color(theme.primary))
-            .child(div().truncate().child(self.0.clone()))
+        drag_card(IconName::Mail, self.0.clone(), cx)
     }
+}
+
+pub(crate) fn drag_card(icon: IconName, label: SharedString, cx: &App) -> gpui_kit::Div {
+    let theme = cx.theme();
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .max_w(px(280.))
+        .px_3()
+        .py_1p5()
+        .rounded(theme.radius)
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
+        .text_sm()
+        .shadow_md()
+        .child(Icon::new(icon).small().text_color(theme.primary))
+        .child(div().truncate().child(label))
 }
 
 /// A file name for an attachment that cannot leave the folder it is saved
@@ -712,6 +716,16 @@ impl MailView {
         self.density = density;
         update_list_settings(cx, |settings| settings.density = density);
         cx.notify();
+    }
+
+    /// The shown folder may have a new id, after it or one above it was
+    /// moved or renamed.
+    pub fn follow_mailbox(&mut self, ids: &kastell_core::model::RenamedMailboxes, cx: &mut Context<Self>) {
+        if let Some(new) = ids.get(&self.mailbox_id) {
+            self.mailbox_id.clone_from(new);
+            // The messages have new ids, too.
+            self.refresh(cx);
+        }
     }
 
     /// New folder data from a sync, for the unread count and move targets.

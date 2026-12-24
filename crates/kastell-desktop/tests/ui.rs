@@ -22,6 +22,8 @@ mod calendar;
 mod compose;
 #[path = "ui/contacts.rs"]
 mod contacts;
+#[path = "ui/folders.rs"]
+mod folders;
 #[path = "ui/mail.rs"]
 mod mail;
 #[path = "ui/notifications.rs"]
@@ -98,6 +100,13 @@ fn wait_for(
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     false
+}
+
+/// How many toasts show in the window.
+fn toast_count(cx: &mut TestAppContext, window: WindowHandle<Root>) -> usize {
+    use gpui_kit::component::WindowExt;
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| window.notifications(cx).len()).unwrap()
 }
 
 /// Waits for the summary after signing in and finishes the dialog there.

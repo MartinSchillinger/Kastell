@@ -453,6 +453,39 @@ async fn imap_accounts_keep_filters_and_vacation_over_managesieve() {
     let filed = wait_for(&kastell, &account, MailboxRole::Trash, &subject).await;
     assert!(filed.keywords.contains_key("$seen"), "marked as read");
 
+    // Rules name folders by their path there, so they follow one that
+    // moves, with everything in it.
+    let (projects, _) = kastell.create_mailbox(&account, &format!("Projekte {tag}"), None).await.unwrap();
+    let (client, _) = kastell.create_mailbox(&account, "Müller", Some(&projects)).await.unwrap();
+    let (old, _) = kastell.create_mailbox(&account, &format!("Alt {tag}"), None).await.unwrap();
+    let rule = |id: &str| Rule {
+        value: format!("Kunde {tag}"),
+        move_to: Some(RuleMailbox { id: id.into(), name: "Müller".into() }),
+        ..rules[0].clone()
+    };
+    kastell.save_filters(&account, &[rule(&client)]).await.unwrap();
+    let moved = kastell.move_mailbox(&account, &projects, &MailboxPlace::inside(Some(&old))).await.unwrap();
+    let new_client = &moved.ids[&client];
+    kastell.follow_in_filters(&account, &moved.ids).await.unwrap();
+    assert_eq!(kastell.filters(&account).await.unwrap().rules, [rule(new_client)]);
+    let subject = format!("Kunde {tag}");
+    let draft = draft_to_self(&kastell, &account, &server, &subject).await;
+    kastell.send(&account, &draft, 0).await.unwrap();
+    let mut filed = false;
+    for _ in 0..50 {
+        let listing = kastell.sync_listing(&account, new_client, 10).await.unwrap();
+        filed = listing.iter().any(|e| e.email.subject.as_deref() == Some(subject.as_str()));
+        if filed {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+    assert!(filed, "the rule files into the moved folder");
+    for folder in [new_client, &moved.ids[&projects], &old] {
+        kastell.sync_mailboxes(&account).await.unwrap();
+        kastell.delete_mailbox(&account, folder).await.unwrap();
+    }
+
     kastell.save_vacation(&account, &Vacation::default()).await.unwrap();
     kastell.save_filters(&account, &[]).await.unwrap();
     let filters = kastell.filters(&account).await.unwrap();

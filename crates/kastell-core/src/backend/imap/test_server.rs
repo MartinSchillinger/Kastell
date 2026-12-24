@@ -72,6 +72,7 @@ pub struct State {
     pub changes: Vec<String>,
     /// All commands since the test last emptied the list.
     pub commands: Vec<String>,
+    pub subscribed: BTreeSet<String>,
     /// SEARCH finds nothing by message ids, as on Stalwart.
     pub ignores_headers: bool,
 }
@@ -195,6 +196,30 @@ impl State {
         match name {
             "CAPABILITY" => Some(format!("* CAPABILITY {}\r\n", self.capabilities)),
             "LIST" => Some(self.folders.keys().map(|name| list_line(name)).collect()),
+            "LSUB" => Some(self.subscribed.iter().map(|name| format!("* LSUB () \"/\" \"{name}\"\r\n")).collect()),
+            "SUBSCRIBE" => {
+                self.subscribed.insert(word(arguments).0.to_owned());
+                Some(String::new())
+            }
+            "UNSUBSCRIBE" => {
+                self.subscribed.remove(word(arguments).0);
+                Some(String::new())
+            }
+            "RENAME" => {
+                let (from, rest) = word(arguments);
+                let to = word(rest).0;
+                if self.folders.contains_key(to) || !self.folders.contains_key(from) {
+                    return None;
+                }
+                let inside = format!("{from}/");
+                let names: Vec<String> =
+                    self.folders.keys().filter(|n| *n == from || n.starts_with(&inside)).cloned().collect();
+                for name in names {
+                    let folder = self.folders.remove(&name).unwrap();
+                    self.folders.insert(format!("{to}{}", &name[from.len()..]), folder);
+                }
+                Some(String::new())
+            }
             "SELECT" => {
                 let folder = self.folders.get(word(arguments).0)?;
                 *selected = word(arguments).0.to_owned();

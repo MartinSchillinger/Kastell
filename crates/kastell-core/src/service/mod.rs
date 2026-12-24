@@ -106,6 +106,9 @@ pub struct Kastell {
     /// One delta sync per account at a time, so that two callers (a push
     /// and F5, say) do not both report the same new mail.
     syncing: Mutex<std::collections::HashMap<AccountId, Arc<tokio::sync::Mutex<()>>>>,
+    /// How often the folders of an account were renamed or moved here, so
+    /// that a list asked for before that does not bring the old ones back.
+    folder_changes: Mutex<std::collections::HashMap<AccountId, u64>>,
     /// Accept invalid TLS certificates on IMAP and SMTP connections. Only
     /// for local test servers.
     accept_invalid_certs: bool,
@@ -214,6 +217,7 @@ mod sign_in;
 mod sources;
 
 pub use drafts::KeptDraft;
+pub use mail::ChangedMailboxes;
 use sign_in::SignIns;
 use sources::{calendar_source, contact_source, filter_source};
 
@@ -237,6 +241,7 @@ impl Kastell {
             graph: Mutex::new(Default::default()),
             indexing: Mutex::new(Default::default()),
             syncing: Mutex::new(Default::default()),
+            folder_changes: Mutex::new(Default::default()),
             accept_invalid_certs: false,
             restarts: tokio::sync::broadcast::channel(16).0,
             files: OpenFiles::default(),

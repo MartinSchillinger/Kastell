@@ -1,6 +1,6 @@
 //! One signed-in IMAP connection, with the commands the backend needs.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use async_imap::types::{Capabilities as ImapCapabilities, NameAttribute};
@@ -13,10 +13,10 @@ use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
-use super::convert::FetchMeta;
+use super::convert::{FetchMeta, quote};
 use super::stream::{Patience, PatientStream};
 use crate::account::{Endpoint, Security};
-use crate::model::MailboxRole;
+use crate::model::{MailboxRole, RenamedMailboxes};
 use crate::{Error, Result};
 
 /// How long Kastell waits for the server to accept a connection.
@@ -406,6 +406,55 @@ impl Connection {
             }
         }
         Ok(())
+    }
+
+    /// Renames a folder with everything in it, and returns the old and new
+    /// names of all of them. The folders another mail program shows (the
+    /// subscribed ones) stay the same: servers keep that by name.
+    pub async fn rename(&mut self, from: &str, to: &str) -> Result<RenamedMailboxes> {
+        let delimiter = self.delimiter().await?;
+        let new_name = |name: &str| match name.strip_prefix(from)? {
+            "" => Some(to.to_owned()),
+            rest if !delimiter.is_empty() && rest.starts_with(delimiter.as_str()) => Some(format!("{to}{rest}")),
+            _ => None,
+        };
+        let names = self.list().await?;
+        let renamed: RenamedMailboxes =
+            names.iter().filter_map(|n| Some((n.name.clone(), new_name(&n.name)?))).collect();
+        let subscribed = self.subscribed().await?;
+        if let Some((selected, _)) = &self.selected
+            && renamed.contains_key(selected)
+        {
+            let selected = selected.clone();
+            self.unselect_if(&selected).await?;
+        }
+        self.run(&format!("RENAME {} {}", quote(from), quote(to))).await?;
+        for (old, new) in renamed.iter().filter(|(old, _)| subscribed.contains(*old)) {
+            for command in [format!("SUBSCRIBE {}", quote(new)), format!("UNSUBSCRIBE {}", quote(old))] {
+                // The folder has moved by now, so this is no failure of the
+                // move. Kastell itself shows folders without a subscription.
+                if let Err(error) = self.run(&command).await {
+                    tracing::warn!(%error, "could not keep the subscription of a renamed folder");
+                }
+            }
+        }
+        Ok(renamed)
+    }
+
+    /// The names of the subscribed folders. Servers may refuse to list them.
+    async fn subscribed(&mut self) -> Result<BTreeSet<String>> {
+        self.last_used = std::time::Instant::now();
+        let session = &mut self.session;
+        let result: std::result::Result<Vec<_>, _> =
+            async { session.lsub(Some(""), Some("*")).await?.try_collect().await }.await;
+        match result.map_err(|error| self.fail(error)) {
+            Ok(names) => Ok(names.iter().map(|name| name.name().to_owned()).collect()),
+            Err(error) if self.is_broken() => Err(error),
+            Err(error) => {
+                tracing::debug!(%error, "the server does not list subscriptions");
+                Ok(BTreeSet::new())
+            }
+        }
     }
 
     /// The UIDs in a folder that meet the criteria.
