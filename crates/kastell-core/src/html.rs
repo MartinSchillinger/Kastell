@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::model::{BodyPart, Email};
 
+pub mod codes;
 pub mod images;
 mod layout;
 mod page;
@@ -75,6 +76,14 @@ fn image_source(source: &str) -> ImageSource {
 pub fn safe_link(link: &str) -> Option<Url> {
     let url = Url::parse(link.trim()).ok()?;
     matches!(url.scheme(), "http" | "https" | "mailto" | "tel").then_some(url)
+}
+
+/// The number a `tel:` link calls, as people write it.
+pub fn phone_number(link: &str) -> Option<String> {
+    let url = safe_link(link).filter(|url| url.scheme() == "tel")?;
+    // Parameters such as an extension follow a semicolon (RFC 3966).
+    let number = url.path().split(';').next().unwrap_or_default();
+    Some(percent_encoding::percent_decode_str(number).decode_utf8_lossy().trim().to_owned())
 }
 
 /// The embedded images of a message as `data:` URLs, by [`content_id`].
@@ -473,5 +482,12 @@ mod tests {
         let allowed = browser_page(html, "x", RemoteImages::Allow, &InlineImages::default());
         assert!(allowed.contains("img-src data: http: https:;"));
         assert!(allowed.contains("cid:Logo@Example"), "unknown cids stay");
+    }
+
+    #[test]
+    fn reads_phone_numbers() {
+        assert_eq!(phone_number("tel:+49%2030%20123;ext=4").as_deref(), Some("+49 30 123"));
+        assert_eq!(phone_number("TEL:030-123").as_deref(), Some("030-123"));
+        assert_eq!(phone_number("https://a.example/tel:1"), None);
     }
 }

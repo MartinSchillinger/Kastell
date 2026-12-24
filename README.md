@@ -101,7 +101,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Web addresses (`https://…`, `www.…`) typed or pasted into messages, event
   descriptions and signatures become links. "Remove link" in the link bar
   takes one off for good. Event descriptions over CalDAV stay plain text.
-- Kastell can be the system's mail program: `mailto:` links open a new
+- Kastell can be the system's mail program. Settings › Default program sets
+  it on Linux and macOS (which asks first), and opens the right page of the
+  settings on Windows, where only the user may choose. Mail links open a new
   message, also when Kastell is already running.
 - Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on
   macOS) that lists every command with its shortcut.
@@ -143,12 +145,17 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   search the server runs over names and contents. Attachments can be
   saved to files, and files attached to new messages, without a
   download.
+- One-time codes in German and English messages are recognised and marked
+  with a copy icon: a click copies the code, and so does Ctrl+Shift+C.
 - Meeting invitations show as a card in the message with Accept, Maybe and
   Decline. The answer goes into the calendar and to the organizer (the
   server sends it); cancelled meetings can be removed from the calendar.
 - "Report spam" and "Not spam" in the toolbar, the context menu and for
   several conversations at once. They set `$junk`/`$notjunk` and move the
   mail, so Stalwart's spam filter learns from them.
+- Links in messages have a menu of their own: open in the browser, copy the
+  link with its text or only its address; for email addresses write a
+  message, for phone numbers call.
 - Quick actions: under the mouse, a row of the message list shows small
   buttons in place of the time (by default star and delete; reply, reply
   all, read/unread, archive and spam can be added under Appearance).

@@ -681,3 +681,74 @@ fn deletes_contacts_from_the_context_menu(cx: &mut TestAppContext) {
         core.cached_contacts(account.id).unwrap().into_iter().map(|c| c.id).filter(|id| ids.contains(id)).collect();
     assert_eq!(kept, ids[3..]);
 }
+
+/// When the open contact is deleted, here or on another device, the next one
+/// that the search shows opens, not its neighbour in the address book.
+#[gpui_kit::test]
+fn a_deleted_contact_gives_way_to_another_result_of_the_search(cx: &mut TestAppContext) {
+    let account = offline_imap_account();
+    // Every other contact matches the search.
+    let contacts: Vec<kastell_core::model::Contact> = ["ada", "bea", "cleo", "dora", "emil", "finn", "gina", "hans"]
+        .into_iter()
+        .enumerate()
+        .map(|(index, id)| {
+            let domain = if index % 2 == 0 { "match.example" } else { "other.example" };
+            serde_json::from_value(serde_json::json!({
+                "id": id,
+                "name": {"components": [{"kind": "given", "value": id}]},
+                "emails": {"1": {"address": format!("{id}@{domain}")}}
+            }))
+            .unwrap()
+        })
+        .collect();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("kastell.db");
+    let store = kastell_core::store::Store::open(&path).unwrap();
+    store.save_account(&account).unwrap();
+    store.replace_contacts(account.id, "", &contacts).unwrap();
+    let (window, main) = open_main_window_with(cx, AppState::with_store(store));
+    let other_device = rusqlite::Connection::open(&path).unwrap();
+    // Without a server, only a contact that is gone from the cache already
+    // can be deleted.
+    let forget = |id: &str| assert_eq!(other_device.execute("DELETE FROM contacts WHERE id = ?1", [id]).unwrap(), 1);
+    let open = |cx: &mut TestAppContext| {
+        cx.update(|cx| main.read(cx).contacts_view().unwrap().read(cx).selected().map(|c| c.id.clone()))
+    };
+    let delete_open = |cx: &mut TestAppContext| {
+        let id = open(cx).unwrap();
+        forget(&id);
+        open_contact_menu(cx, window, &id);
+        press_menu_item(cx, window, "Kontakt löschen");
+        cx.update_window(window.into(), |_, window, cx| window.click("contact-delete-dialog-confirm", cx)).unwrap();
+        wait_until(cx, |cx| cx.update(|cx| !main.read(cx).contacts_view().unwrap().read(cx).is_busy()));
+    };
+    let choose = |cx: &mut TestAppContext, id: &str| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(gpui_kit::SharedString::from(format!("contact-{id}")), cx);
+        })
+        .unwrap();
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.show_contacts(window, cx));
+        window.render_frame(cx);
+        window.click("contact-search", cx);
+        window.input("match.example", cx);
+    })
+    .unwrap();
+
+    choose(cx, "ada");
+    delete_open(cx);
+    assert_eq!(open(cx).as_deref(), Some("cleo"), "the next result");
+
+    forget("cleo");
+    cx.update(|cx| main.read(cx).contacts_view().unwrap().clone().update(cx, |view, cx| view.reload_cached(cx)));
+    assert_eq!(open(cx).as_deref(), Some("emil"), "the next result after a sync");
+
+    choose(cx, "gina");
+    delete_open(cx);
+    assert_eq!(open(cx).as_deref(), Some("emil"), "the one before the last result");
+
+    delete_open(cx);
+    assert_eq!(open(cx), None, "no result is left");
+}

@@ -149,6 +149,10 @@ jobs:
         run: |
           plugin="$(cygpath "$LOCALAPPDATA")/.cargo-packager/NSIS/Plugins/x86-unicode/ApplicationID.dll"
           echo "f6851dcbf0a39edecd8a46564bc455e5273736c3dbcb02b954c201c79ccdf117 *$plugin" | sha256sum --check
+      - name: Check that the setup registers Kastell for mail links
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/check-windows-setup.ps1 (Get-Item packages/*-setup.exe).FullName
       # A bundle without a valid signature counts as damaged once it was
       # downloaded. Starting it needs a Mac of the same kind.
       - name: Check the app bundle

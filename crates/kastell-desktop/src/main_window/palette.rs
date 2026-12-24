@@ -89,6 +89,7 @@ impl MainWindow {
                 this.on_mail_command(cx, |v, cx| v.set_open_thread_keyword(keyword::SEEN, false, cx))
             }))
             .on_action(cx.listener(|this, _: &ToggleFlag, _, cx| this.on_mail_command(cx, |v, cx| v.toggle_flag(cx))))
+            .on_action(cx.listener(|this, _: &CopyCode, _, cx| this.on_mail_command(cx, |v, cx| v.copy_code(cx))))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
                 if let Some(view) = this.shown_mail() {
                     view.update(cx, |v, cx| v.select_all(cx));

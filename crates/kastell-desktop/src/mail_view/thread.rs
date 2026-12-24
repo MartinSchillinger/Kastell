@@ -415,6 +415,16 @@ impl MailView {
         self.last_attachment.as_deref()
     }
 
+    /// Copies the one-time code of the open conversation, the newest if it
+    /// has several.
+    pub fn copy_code(&mut self, cx: &mut Context<Self>) {
+        let shown = self.thread.as_ref().map(OpenThread::shown).unwrap_or_default();
+        match shown.iter().rev().find_map(reader::security_code) {
+            Some(code) => incoming::copy_code(&code, cx),
+            None => toast::info(t(cx, "code-none"), cx),
+        }
+    }
+
     pub fn load_remote_images(&mut self, cx: &mut Context<Self>) {
         if let Some(thread) = &mut self.thread {
             thread.remote_images = RemoteImages::Allow;
@@ -802,12 +812,10 @@ impl MailView {
         let address = (!sender_email.is_empty() && sender_email != sender)
             .then(|| div().text_sm().text_color(theme.muted_foreground).truncate().child(format!("<{sender_email}>")));
         let body = match (&view.body, body) {
-            (Body::Html(_), Some(state)) => {
-                incoming::with_safe_links(TextView::new(&state).selectable(true)).into_any_element()
-            }
+            (Body::Html(_), Some(state)) => super::links::with_link_menu(TextView::new(&state).selectable(true), cx),
             (Body::Html(html), None) => {
                 let text = TextView::html(SharedString::from(format!("body-{}", view.id)), html.html.clone());
-                incoming::with_safe_links(text.selectable(true)).into_any_element()
+                super::links::with_link_menu(text.selectable(true), cx)
             }
             (Body::Preview(text), _) => div().child(text.clone()).into_any_element(),
         };
@@ -958,8 +966,15 @@ impl MailView {
         };
         let thread = self.thread.as_ref().expect("checked above");
         let shown = thread.shown();
-        let views: Vec<MessageView> =
-            shown.iter().map(|e| reader::message_view_with(e, thread.remote_images, &thread.inline_images)).collect();
+        let link_color = format!("#{:06x}", u32::from(theme.link.to_rgb()) >> 8);
+        let views: Vec<MessageView> = shown
+            .iter()
+            .map(|e| {
+                let mut view = reader::message_view_with(e, thread.remote_images, &thread.inline_images);
+                view.mark_code(e.subject.as_deref().unwrap_or_default(), &link_color);
+                view
+            })
+            .collect();
         for view in &views {
             remote_images::permit(view.remote_images(), cx);
         }

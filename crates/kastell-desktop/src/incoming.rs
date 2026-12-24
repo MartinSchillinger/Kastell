@@ -6,8 +6,12 @@ use std::path::Path;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::{App, ParentElement, Styled, div, px};
+use gpui_kit::{App, ClipboardItem, ParentElement, SharedString, Styled, div, px};
+use kastell_core::html::codes::copied_code;
 use kastell_core::html::safe_link;
+
+use crate::i18n::t;
+use crate::toast;
 
 /// File types that run a program or change the system when opened, on any
 /// of the systems Kastell runs on, or that carry other files past the
@@ -182,20 +186,39 @@ pub fn mark_from_internet(path: &Path) {
 }
 
 /// Lets a message's text show where its links lead and open only those
-/// that [`safe_link`] accepts.
-pub fn with_safe_links(text: TextView) -> TextView {
+/// that [`safe_link`] accepts. A click on a one-time code copies it.
+/// `on_right_click` gets the link of a right click, for a menu.
+pub fn with_safe_links(
+    text: TextView,
+    on_right_click: impl Fn(&SharedString, &mut App) + Send + Sync + 'static,
+) -> TextView {
     text.link_tooltip(|link, window, cx| {
+        if copied_code(link).is_some() {
+            return Tooltip::new(t(cx, "code-copy")).build(window, cx);
+        }
         let target = safe_link(link).map_or_else(|| link.to_string(), |url| url.to_string());
         Tooltip::element(move |_, cx| {
             div().max_w(px(480.)).text_xs().text_color(cx.theme().popover_foreground).child(shortened(&target))
         })
         .build(window, cx)
     })
-    .on_link_click(|link, event, _, cx| {
-        if !event.is_right_click() {
-            open_link(link, cx);
+    .on_link_click(move |link, event, _, cx| {
+        if event.is_right_click() {
+            on_right_click(link, cx);
+            return;
+        }
+        match copied_code(link) {
+            Some(code) => copy_code(code, cx),
+            None => open_link(link, cx),
         }
     })
+}
+
+/// Copies a one-time code. The message about it, which is also logged, does
+/// not repeat the code.
+pub fn copy_code(code: &str, cx: &mut App) {
+    cx.write_to_clipboard(ClipboardItem::new_string(code.to_owned()));
+    toast::success(t(cx, "toast-code-copied"), cx);
 }
 
 /// Opens a link of a message with the system's app for it.

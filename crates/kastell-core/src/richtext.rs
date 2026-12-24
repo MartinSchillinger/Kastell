@@ -599,6 +599,31 @@ pub fn text_to_html(text: &str) -> String {
     Document::from_text(text).to_html()
 }
 
+/// The text of the first link in `html` that leads to `url`: what it says,
+/// or the description of its image. `None` if it has neither.
+pub fn link_text(html: &str, url: &str) -> Option<String> {
+    Document::from_html(html).blocks.iter().find_map(|block| {
+        let text: String = block
+            .spans()
+            .skip_while(|(_, style)| style.link.as_deref() != Some(url))
+            .take_while(|(_, style)| style.link.as_deref() == Some(url))
+            .map(|(range, _)| &block.text[range])
+            .collect();
+        let text = text.split_whitespace().collect::<Vec<_>>().join(" ");
+        (!text.is_empty()).then_some(text)
+    })
+}
+
+/// A link on its own as HTML, to paste into other programs.
+pub fn link_html(url: &str, text: &str) -> String {
+    let mut html = String::from("<a href=\"");
+    escape(url, &mut html);
+    html.push_str("\">");
+    escape(text, &mut html);
+    html.push_str("</a>");
+    html
+}
+
 /// HTML as plain text, through the document: lists, quotes and links as
 /// [`Document::to_text`] writes them.
 pub fn html_to_text(html: &str) -> String {
@@ -777,5 +802,25 @@ mod tests {
         assert!(doc.all(range.clone(), &|s| s.italic));
         assert!(!doc.all(Pos::new(0, 0)..Pos::new(1, 2), &|s| s.italic));
         assert_eq!(doc.blocks[1].runs.len(), 2);
+    }
+
+    #[test]
+    fn finds_what_a_link_says() {
+        let html = "<p>Hi <a href=\"https://a.example/?x=1&amp;y=2\">read <b>all</b>\n of it</a>, \
+                    <a href=\"https://b.example/\"><img src=\"cid:x\" alt=\"Shop &amp; more\"></a> \
+                    <a href=\"https://c.example/\"><img src=\"cid:y\"></a></p>\
+                    <p><a href=\"https://c.example/\">Third</a></p>";
+        assert_eq!(link_text(html, "https://a.example/?x=1&y=2").as_deref(), Some("read all of it"));
+        assert_eq!(link_text(html, "https://b.example/").as_deref(), Some("Shop & more"));
+        assert_eq!(link_text(html, "https://c.example/").as_deref(), Some("Third"), "the image says nothing");
+        assert_eq!(link_text(html, "https://d.example/"), None);
+    }
+
+    #[test]
+    fn a_copied_link_can_not_add_markup() {
+        assert_eq!(
+            link_html("https://a.example/?x=1&y=\"2", "<b>1 & 2</b>"),
+            "<a href=\"https://a.example/?x=1&amp;y=&quot;2\">&lt;b&gt;1 &amp; 2&lt;/b&gt;</a>"
+        );
     }
 }

@@ -22,6 +22,8 @@ mod calendar;
 mod compose;
 #[path = "ui/contacts.rs"]
 mod contacts;
+#[path = "ui/default_mail.rs"]
+mod default_mail;
 #[path = "ui/deleting.rs"]
 mod deleting;
 #[path = "ui/folders.rs"]

@@ -103,6 +103,8 @@ pub enum SettingsPage {
     Language,
     /// What closing the window does, and a test notification.
     Window,
+    /// Whether mail links open in Kastell.
+    DefaultMail,
     /// The version, and a button to look for updates.
     About,
     Account(AccountId, AccountPage),
@@ -194,6 +196,7 @@ pub struct MainWindow {
     _sync_events: Task<()>,
     _unreadable: Task<()>,
     _appearance: Subscription,
+    _activation: Subscription,
     /// The window this view fills, to tell whether it is in front.
     window: AnyWindowHandle,
     /// Where keyboard shortcuts arrive when no field has the focus.
@@ -281,6 +284,12 @@ impl MainWindow {
             let target = window.focus_lost_restore_target(cx).unwrap_or_else(|| this.focus_handle.clone());
             window.focus(&target, cx);
         });
+        // The user returns, perhaps from the system's settings.
+        let activation = cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() && this.settings_page == Some(SettingsPage::DefaultMail) {
+                crate::default_mail::refresh(cx);
+            }
+        });
         let mut this = Self {
             focus_handle,
             _focus_lost: focus_lost,
@@ -324,6 +333,7 @@ impl MainWindow {
             _sync_events: sync_events,
             _unreadable: crate::unreadable::watch(cx),
             _appearance: appearance,
+            _activation: activation,
         };
         this.load_cached(cx);
         // Start in the inbox of the first account, like the mockup; with
@@ -998,6 +1008,7 @@ impl MainWindow {
             Some(SettingsPage::About) => return self.render_about_page(cx),
             Some(SettingsPage::Language) => return crate::language_settings::render_page(cx),
             Some(SettingsPage::Window) => return crate::closing::render_page(cx),
+            Some(SettingsPage::DefaultMail) => return crate::default_mail::render_page(cx),
             Some(SettingsPage::Themes) => {
                 if let Some(view) = &self.themes {
                     return view.clone().into_any_element();
