@@ -301,12 +301,18 @@ mod system {
 
 #[cfg(not(any(windows, target_os = "macos")))]
 mod system {
+    use std::io::Read;
     use std::path::PathBuf;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
 
-    use super::linux::{Desktop, run};
+    use super::linux::Desktop;
     use super::{MailPrograms, Problem, Request, Status};
 
     pub struct System;
+
+    /// `xdg-mime` asks the desktop in some cases, which may not answer.
+    const LIMIT: Duration = Duration::from_secs(10);
 
     fn desktop() -> Option<Desktop> {
         let data_home = dirs::data_dir()?;
@@ -329,15 +335,64 @@ mod system {
             desktop().ok_or(Problem::NotInstalled)?.make_default()
         }
     }
+
+    /// Runs a small program that prints next to nothing.
+    fn run(program: &str, args: &[&str]) -> Result<String, String> {
+        run_within(LIMIT, program, args)
+    }
+
+    fn run_within(limit: Duration, program: &str, args: &[&str]) -> Result<String, String> {
+        let mut child = Command::new(program)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .map_err(|error| format!("{program}: {error}"))?;
+        let started = Instant::now();
+        let status = loop {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
+                outcome => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err(match outcome {
+                        Err(error) => format!("{program}: {error}"),
+                        Ok(_) => format!("{program}: no answer"),
+                    });
+                }
+            }
+        };
+        if !status.success() {
+            return Err(format!("{program}: {status}"));
+        }
+        let mut text = String::new();
+        if let Some(mut stdout) = child.stdout.take() {
+            stdout.read_to_string(&mut text).map_err(|error| format!("{program}: {error}"))?;
+        }
+        Ok(text)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn does_not_wait_forever() {
+            assert_eq!(run_within(LIMIT, "echo", &["kastell.desktop"]).unwrap(), "kastell.desktop\n");
+            assert!(run_within(LIMIT, "false", &[]).is_err());
+            assert!(run_within(LIMIT, "kastell-has-no-such-program", &[]).is_err());
+            let error = run_within(Duration::from_millis(50), "sleep", &["60"]).unwrap_err();
+            assert!(error.ends_with("no answer"), "{error}");
+        }
+    }
 }
 
 /// Desktops that follow the freedesktop.org standards.
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
 mod linux {
-    use std::io::Read;
     use std::path::{Path, PathBuf};
-    use std::process::{Command, Stdio};
-    use std::time::{Duration, Instant};
 
     use super::{Problem, Request, Status};
 
@@ -348,9 +403,6 @@ mod linux {
     /// a name of its own, so that it never hides that of a package.
     const APPIMAGE_ENTRY: &str = "kastell-appimage.desktop";
     const ICON: &[u8] = include_bytes!("../icons/256x256.png");
-
-    /// `xdg-mime` asks the desktop in some cases, which may not answer.
-    const LIMIT: Duration = Duration::from_secs(10);
 
     pub struct Desktop {
         pub data_home: PathBuf,
@@ -466,44 +518,6 @@ mod linux {
         value.replace('\\', r"\\").replace('\n', r"\n").replace('\r', r"\r").replace('\t', r"\t")
     }
 
-    /// Runs a small program that prints next to nothing.
-    pub fn run(program: &str, args: &[&str]) -> Result<String, String> {
-        run_within(LIMIT, program, args)
-    }
-
-    fn run_within(limit: Duration, program: &str, args: &[&str]) -> Result<String, String> {
-        let mut child = Command::new(program)
-            .args(args)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(|error| format!("{program}: {error}"))?;
-        let started = Instant::now();
-        let status = loop {
-            match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if started.elapsed() < limit => std::thread::sleep(Duration::from_millis(20)),
-                outcome => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(match outcome {
-                        Err(error) => format!("{program}: {error}"),
-                        Ok(_) => format!("{program}: no answer"),
-                    });
-                }
-            }
-        };
-        if !status.success() {
-            return Err(format!("{program}: {status}"));
-        }
-        let mut text = String::new();
-        if let Some(mut stdout) = child.stdout.take() {
-            stdout.read_to_string(&mut text).map_err(|error| format!("{program}: {error}"))?;
-        }
-        Ok(text)
-    }
-
     #[cfg(test)]
     mod tests {
         use super::*;
@@ -575,16 +589,6 @@ mod linux {
         fn special_characters_in_paths_are_no_commands() {
             assert_eq!(escape(&quote(r#"/a "b" $c `d` 100%"#)), r#""/a \\"b\\" \\$c \\`d\\` 100%%""#);
             assert_eq!(escape("/a\nExec=evil"), r"/a\nExec=evil");
-        }
-
-        #[cfg(unix)]
-        #[test]
-        fn does_not_wait_forever() {
-            assert_eq!(run_within(LIMIT, "echo", &["kastell.desktop"]).unwrap(), "kastell.desktop\n");
-            assert!(run_within(LIMIT, "false", &[]).is_err());
-            assert!(run_within(LIMIT, "kastell-has-no-such-program", &[]).is_err());
-            let error = run_within(Duration::from_millis(50), "sleep", &["60"]).unwrap_err();
-            assert!(error.ends_with("no answer"), "{error}");
         }
     }
 }
