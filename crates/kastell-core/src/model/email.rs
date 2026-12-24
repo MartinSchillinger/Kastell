@@ -193,6 +193,25 @@ impl Email {
         Self::join_parts(&self.html_body, &self.body_values, "text/html")
     }
 
+    /// Replaces the body by its plain text, which is what the search index
+    /// has of it. Leaves a message without any text as it is.
+    pub(crate) fn keep_only_text(&mut self) {
+        let Some(text) = self.text().or_else(|| self.html().map(|html| crate::html::to_text(&html))) else { return };
+        self.text_body = vec![BodyPart {
+            part_id: Some("text".into()),
+            blob_id: None,
+            size: text.len() as u64,
+            name: None,
+            media_type: "text/plain".into(),
+            charset: None,
+            disposition: None,
+            cid: None,
+        }];
+        self.html_body.clear();
+        let value = BodyValue { value: text, is_truncated: false, is_encoding_problem: false };
+        self.body_values = BTreeMap::from([("text".to_owned(), value)]);
+    }
+
     fn join_parts(parts: &[BodyPart], values: &BTreeMap<String, BodyValue>, media_type: &str) -> Option<String> {
         let texts: Vec<&str> = parts
             .iter()

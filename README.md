@@ -50,6 +50,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   can have a name of its own, which only you see; without one it goes by
   its email address. The settings list the accounts under "Accounts", with
   an icon for how each connects, and fold their pages away.
+- The cache makes room by itself: of messages older than a year, unless
+  opened in the last 30 days, only the text stays on the device. The search
+  still finds them, and opening one fetches the rest from the server again.
 - Changes arrive by push: over a WebSocket (RFC 8887) when the server offers
   one, otherwise over the JMAP event source.
 - Contacts from the server's address books (JMAP for Contacts): search,

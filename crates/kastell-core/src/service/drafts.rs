@@ -255,7 +255,7 @@ impl Kastell {
     /// The drafts only this device has, without those a pane shows or that
     /// are on their way to the server.
     pub fn kept_drafts(&self) -> Result<Vec<KeptDraft>> {
-        let kept = self.store().local_drafts()?;
+        let kept = self.reads().local_drafts()?;
         let drafts = self.drafts.lock().expect("drafts");
         Ok(kept
             .into_iter()

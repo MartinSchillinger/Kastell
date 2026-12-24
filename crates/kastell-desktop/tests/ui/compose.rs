@@ -168,6 +168,59 @@ fn composes_sends_and_undoes(cx: &mut TestAppContext) {
     assert!(gone, "discarding deletes the draft");
 }
 
+/// Missing keys show once the typing stops, not after every letter, and
+/// sending looks again in any case.
+#[gpui_kit::test]
+fn looks_for_keys_after_typing(cx: &mut TestAppContext) {
+    let account = offline_imap_account();
+    let state = AppState::in_memory();
+    futures_block_on(state.run({
+        let (core, account) = (state.core.clone(), account.clone());
+        async move {
+            core.save_account_settings(&account)?;
+            core.create_openpgp_key(&account).await
+        }
+    }))
+    .unwrap();
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-button", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing)
+        })
+    });
+    let compose = cx.update(|cx| main.read(cx).compose_view().cloned().unwrap());
+    let missing = |cx: &mut TestAppContext| cx.update(|cx| compose.read(cx).missing_keys().to_vec());
+    let add = |text: &str, cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("compose-to", cx);
+            window.press("end", cx);
+            window.input(text, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    };
+    add("bea@kastell.test", cx);
+    cx.update(|cx| compose.update(cx, |view, cx| view.set_encrypt(true, cx)));
+    assert_eq!(missing(cx), ["bea@kastell.test"], "at once after turning encryption on");
+
+    add(", cleo@kastell.test", cx);
+    assert_eq!(missing(cx), ["bea@kastell.test"], "not while typing");
+    cx.executor().advance_clock(compose_view::KEY_CHECK_DELAY);
+    cx.run_until_parked();
+    assert_eq!(missing(cx), ["bea@kastell.test", "cleo@kastell.test"]);
+
+    add(", dora@kastell.test", cx);
+    cx.update(|cx| compose.update(cx, |view, cx| view.send(cx)));
+    assert_eq!(missing(cx).last().map(String::as_str), Some("dora@kastell.test"));
+    cx.update(|cx| assert_eq!(*compose.read(cx).status(), compose_view::Status::Editing, "nothing was sent"));
+}
+
 /// Drafts are saved on the server a few seconds after the last change.
 #[gpui_kit::test]
 fn saves_drafts_automatically(cx: &mut TestAppContext) {

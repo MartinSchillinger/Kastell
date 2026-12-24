@@ -144,7 +144,7 @@ impl Kastell {
 
     /// The key Kastell turned on encryption at rest with, if it did.
     pub fn storage_key(&self, account: &Account) -> Result<Option<StorageKey>> {
-        Ok(self.store().sync_state(account.id, STORAGE_KEY_STATE)?.as_deref().and_then(StorageKey::parse))
+        Ok(self.reads().sync_state(account.id, STORAGE_KEY_STATE)?.as_deref().and_then(StorageKey::parse))
     }
 
     /// Turns encryption at rest on again with the key Kastell used before.

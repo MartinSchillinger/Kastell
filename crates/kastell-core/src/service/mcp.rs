@@ -6,7 +6,7 @@ use super::*;
 impl Kastell {
     /// How assistants may use an account through MCP.
     pub fn mcp_access(&self, account: AccountId) -> Result<crate::mcp::Access> {
-        self.store().mcp_access(account)
+        self.reads().mcp_access(account)
     }
 
     pub fn set_mcp_access(&self, account: AccountId, access: crate::mcp::Access) -> Result<()> {
@@ -16,11 +16,10 @@ impl Kastell {
     /// Requests that wait for the user's confirmation, oldest first.
     /// Requests left behind by a stopped MCP server expire here.
     pub fn pending_mcp_requests(&self) -> Result<Vec<crate::mcp::Request>> {
-        let store = self.store();
         let now = SystemTime::now();
-        let mut pending = store.pending_mcp_requests()?;
+        let mut pending = self.reads().pending_mcp_requests()?;
         for stale in pending.iter().filter(|r| r.is_stale(now)) {
-            store.decide_mcp_request(&stale.id, crate::mcp::RequestStatus::Expired)?;
+            self.store().decide_mcp_request(&stale.id, crate::mcp::RequestStatus::Expired)?;
         }
         pending.retain(|r| !r.is_stale(now));
         Ok(pending)

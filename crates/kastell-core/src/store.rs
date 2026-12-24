@@ -239,6 +239,17 @@ const MIGRATIONS: &[&str] = &[
     "
     INSERT OR IGNORE INTO mcp_access (account_id, level) SELECT id, 'read' FROM accounts;
 ",
+    // Finds the messages without text, the pinned ones and those whose
+    // body takes much space without going through all of them. The
+    // conditions have to stay word for word as in the queries.
+    "
+    ALTER TABLE emails ADD COLUMN body_saved_at INTEGER;
+    CREATE INDEX emails_without_body ON emails (account_id, received_at) WHERE has_body = 0;
+    CREATE INDEX emails_pinned ON emails (account_id, received_at)
+        WHERE CASE WHEN json_valid(data) THEN json_extract(data, '$.keywords.\"$pinned\"') = 1 END;
+    CREATE INDEX emails_with_large_body ON emails (account_id, received_at)
+        WHERE has_body IN (1, 2) AND octet_length(data) > 8192;
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -258,8 +269,24 @@ pub struct Store {
 const BODY_NONE: i64 = 0;
 /// … the whole message, as the reader shows it …
 const BODY_WHOLE: i64 = 1;
-/// … or its text for the search index, perhaps without all its parts.
+/// … its text for the search index, perhaps without all its parts …
 const BODY_TEXT: i64 = 2;
+/// … or only its text: the rest was removed to save space.
+const BODY_TRIMMED: i64 = 3;
+
+// Queries with an index of their own (see `MIGRATIONS`). SQLite only uses it
+// when the condition is the same as there.
+const PINNED: &str = "SELECT e.id, e.data,
+        (SELECT COUNT(*) FROM emails t WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id)
+    FROM emails e WHERE e.account_id = ?1
+        AND CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.keywords.\"$pinned\"') = 1 END
+    ORDER BY e.received_at DESC, e.id DESC";
+const WITHOUT_BODY: &str = "SELECT id FROM emails WHERE account_id = ?1 AND has_body = 0 AND received_at >= ?2
+    ORDER BY received_at DESC LIMIT ?3";
+const LARGE_BODIES: &str = "SELECT rowid, id, data FROM emails WHERE account_id = ?1 AND received_at < ?2
+        AND has_body IN (1, 2) AND octet_length(data) > 8192
+        AND (body_saved_at IS NULL OR body_saved_at < ?3)
+    ORDER BY received_at LIMIT ?4";
 
 /// Where Kastell keeps its database. The desktop app and the MCP server
 /// use the same file.
@@ -477,35 +504,44 @@ impl Store {
 
     fn save_emails_as(&self, account: AccountId, emails: &[Email], level: i64) -> Result<()> {
         let tx = self.write()?;
+        let fetched = level == BODY_WHOLE;
         for email in emails {
             let mut email = email.clone();
             let mut level = level;
-            if level == BODY_NONE {
-                let cached = tx
-                    .query_row(
-                        "SELECT data, has_body FROM emails WHERE account_id = ?1 AND id = ?2 AND has_body <> 0",
-                        params![account.to_string(), email.id],
-                        |row| Ok((unreadable::data(row, 0), row.get::<_, i64>(1)?)),
-                    )
-                    .optional()?;
-                // A body that cannot be read is fetched again when it is needed.
-                if let Some((cached, cached_level)) = cached
-                    && let Some(cached) = self.cached::<Email>("emails", &account.to_string(), &email.id, cached)
-                {
-                    level = cached_level;
-                    email.bcc = cached.bcc;
-                    email.text_body = cached.text_body;
-                    email.html_body = cached.html_body;
-                    email.attachments = cached.attachments;
-                    email.body_values = cached.body_values;
-                }
+            let cached = tx
+                .query_row(
+                    "SELECT data, has_body FROM emails WHERE account_id = ?1 AND id = ?2",
+                    params![account.to_string(), email.id],
+                    |row| Ok((unreadable::data(row, 0), row.get::<_, i64>(1)?)),
+                )
+                .optional()?;
+            // A body that cannot be read is fetched again when it is needed.
+            let cached = cached.and_then(|(data, cached_level)| {
+                let cached = self.cached::<Email>("emails", &account.to_string(), &email.id, data)?;
+                Some((cached, cached_level))
+            });
+            if level == BODY_NONE
+                && let Some((cached, cached_level)) = &cached
+                && *cached_level != BODY_NONE
+            {
+                level = *cached_level;
+                email.bcc = cached.bcc.clone();
+                email.text_body = cached.text_body.clone();
+                email.html_body = cached.html_body.clone();
+                email.attachments = cached.attachments.clone();
+                email.body_values = cached.body_values.clone();
             }
             let has_body = if level == BODY_NONE && !email.body_values.is_empty() { BODY_WHOLE } else { level };
+            // Most of what a sync brings is known already.
+            if !fetched && cached.as_ref().is_some_and(|(cached, level)| *cached == email && *level == has_body) {
+                continue;
+            }
             let rowid: i64 = tx.query_row(
-                "INSERT INTO emails (account_id, id, thread_id, received_at, has_body, data)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO emails (account_id, id, thread_id, received_at, has_body, data, body_saved_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(account_id, id) DO UPDATE SET thread_id = excluded.thread_id,
-                     received_at = excluded.received_at, has_body = excluded.has_body, data = excluded.data
+                     received_at = excluded.received_at, has_body = excluded.has_body, data = excluded.data,
+                     body_saved_at = coalesce(excluded.body_saved_at, body_saved_at)
                  RETURNING rowid",
                 params![
                     account.to_string(),
@@ -513,20 +549,67 @@ impl Store {
                     email.thread_id,
                     email.received_at,
                     has_body,
-                    serde_json::to_string(&email)?
+                    serde_json::to_string(&email)?,
+                    fetched.then(now_secs)
                 ],
                 |row| row.get(0),
             )?;
-            index_email(&tx, rowid, &email)?;
+            // The index takes far longer than the rest. Marking a message as
+            // read or moving it does not change what it is found by.
+            if cached.is_none_or(|(cached, _)| !crate::search::is_same_text(&cached, &email)) {
+                index_email(&tx, rowid, &email)?;
+            }
         }
         tx.commit()?;
         Ok(())
+    }
+
+    /// Makes room: of messages received before `received` (RFC 3339) whose
+    /// body was saved before `saved` (Unix time), keeps only the summary and
+    /// the text, so that the search still finds them. The server has the
+    /// rest when they are opened. At most `limit` at a time, the oldest
+    /// first; returns how many.
+    pub fn trim_bodies(&self, account: AccountId, received: &str, saved: i64, limit: usize) -> Result<usize> {
+        let account = account.to_string();
+        let tx = self.write()?;
+        let large: Vec<(i64, String, unreadable::Data)> = tx
+            .prepare(LARGE_BODIES)?
+            .query_map(params![account, received, saved, i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
+                Ok((row.get(0)?, row.get(1)?, unreadable::data(row, 2)))
+            })?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut trimmed = 0;
+        for (rowid, id, data) in large {
+            // One that cannot be read is fetched again anyway.
+            let Some(mut email) = self.cached::<Email>("emails", &account, &id, data) else { continue };
+            // What the search index has stays as it is: this is the same text.
+            email.keep_only_text();
+            tx.execute(
+                "UPDATE emails SET has_body = ?2, data = ?3 WHERE rowid = ?1",
+                params![rowid, BODY_TRIMMED, serde_json::to_string(&email)?],
+            )?;
+            trimmed += 1;
+        }
+        tx.commit()?;
+        Ok(trimmed)
+    }
+
+    /// As if every body was saved long ago.
+    #[cfg(test)]
+    pub(crate) fn make_bodies_old(&self) {
+        self.conn.execute("UPDATE emails SET body_saved_at = 1", []).unwrap();
     }
 
     /// Stores one page of a mailbox listing. A page at position 0 replaces
     /// the whole cached listing; later pages replace their range.
     pub fn save_page(&self, account: AccountId, mailbox_id: &str, page: &EmailPage) -> Result<()> {
         self.save_emails(account, &page.emails, false)?;
+        self.save_listing(account, mailbox_id, page)
+    }
+
+    /// The part of [`Self::save_page`] after the messages: which ones the
+    /// listing shows, and where.
+    pub fn save_listing(&self, account: AccountId, mailbox_id: &str, page: &EmailPage) -> Result<()> {
         let tx = self.write()?;
         let start = i64::try_from(page.position).unwrap_or(i64::MAX);
         tx.execute(
@@ -741,12 +824,7 @@ impl Store {
     /// The cached pinned messages of a mailbox, newest first, each with
     /// how many messages of its conversation are cached.
     pub fn pinned(&self, account: AccountId, mailbox_id: &str) -> Result<Vec<ListingEntry>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT e.id, e.data, (SELECT COUNT(*) FROM emails t WHERE t.account_id = e.account_id AND t.thread_id = e.thread_id)
-             FROM emails e WHERE e.account_id = ?1
-                 AND CASE WHEN json_valid(e.data) THEN json_extract(e.data, '$.keywords.\"$pinned\"') = 1 END
-             ORDER BY e.received_at DESC, e.id DESC",
-        )?;
+        let mut stmt = self.conn.prepare(PINNED)?;
         let account = account.to_string();
         let rows = stmt.query_map([&account], |row| {
             Ok((row.get::<_, String>(0)?, unreadable::data(row, 1), row.get::<_, i64>(2)?))
@@ -905,10 +983,7 @@ impl Store {
     /// Ids of cached emails received at or after `since` (RFC 3339) that
     /// have no body yet, newest first: the ones the background indexer fetches.
     pub fn emails_without_body(&self, account: AccountId, since: &str, limit: usize) -> Result<Vec<String>> {
-        let mut stmt = self.conn.prepare(
-            "SELECT id FROM emails WHERE account_id = ?1 AND has_body = 0 AND received_at >= ?2
-             ORDER BY received_at DESC LIMIT ?3",
-        )?;
+        let mut stmt = self.conn.prepare(WITHOUT_BODY)?;
         let rows = stmt
             .query_map(params![account.to_string(), since, i64::try_from(limit).unwrap_or(i64::MAX)], |row| {
                 row.get::<_, String>(0)
@@ -1454,6 +1529,10 @@ mod tests {
         serde_json::from_value(serde_json::json!({"id": id, "name": name, "role": role})).unwrap()
     }
 
+    /// Takes back a migration, for a database as an older Kastell left it.
+    const UNDO_BODY_INDEXES: &str = "DROP INDEX emails_without_body; DROP INDEX emails_pinned;
+        DROP INDEX emails_with_large_body; ALTER TABLE emails DROP COLUMN body_saved_at;";
+
     #[test]
     fn migrates_to_latest_version() {
         let store = Store::open_in_memory().unwrap();
@@ -1714,6 +1793,7 @@ mod tests {
             // As the version before left it.
             store.conn.execute("DELETE FROM mcp_access WHERE account_id = ?1", [never_set.id.to_string()]).unwrap();
             let writes_it_down = MIGRATIONS.iter().position(|m| m.contains("SELECT id, 'read' FROM accounts")).unwrap();
+            store.conn.execute_batch(UNDO_BODY_INDEXES).unwrap();
             store.conn.pragma_update(None, "user_version", i64::try_from(writes_it_down).unwrap()).unwrap();
         }
         let store = Store::open(&path).unwrap();
@@ -1786,6 +1866,112 @@ mod tests {
 
         store.update_email(acc.id, "e2", |e| e.subject = Some("neu".into())).unwrap();
         assert_eq!(store.thread(acc.id, "t").unwrap()[1].subject.as_deref(), Some("neu"));
+    }
+
+    #[test]
+    fn known_messages_are_not_written_or_indexed_again() {
+        let store = Store::open_in_memory().unwrap();
+        let acc = account("a@example.org");
+        store.save_account(&acc).unwrap();
+        let date = "2026-01-02T00:00:00Z";
+        store.save_emails(acc.id, &[indexed("1", "t", date, "Rechnung", Some("Zahlung"))], true).unwrap();
+        let writes = || store.conn.total_changes();
+
+        let before = writes();
+        let summary = indexed("1", "t", date, "Rechnung", None);
+        store.save_emails(acc.id, std::slice::from_ref(&summary), false).unwrap();
+        assert_eq!(writes(), before, "nothing new, nothing written");
+
+        // Read elsewhere: one row, and the index stays as it is.
+        let mut read = summary.clone();
+        read.keywords.insert("$seen".into(), true);
+        store.save_emails(acc.id, &[read], false).unwrap();
+        assert_eq!(writes(), before + 1);
+        assert!(!store.email(acc.id, "1").unwrap().unwrap().is_unread());
+        assert_eq!(found(&store, "Zahlung", None), ["1"]);
+
+        // What it is found by did change.
+        store.save_emails(acc.id, &[indexed("1", "t", date, "Mahnung", None)], false).unwrap();
+        assert_eq!(found(&store, "Mahnung", None), ["1"]);
+        assert_eq!(found(&store, "Zahlung", None), ["1"]);
+        assert!(found(&store, "Rechnung", None).is_empty());
+    }
+
+    /// A message with `text` and much HTML around it.
+    fn newsletter(id: &str, received: &str, text: &str) -> Email {
+        let mut email = email(id, id, received, None);
+        let part = serde_json::json!({"partId": "h", "type": "text/html"});
+        email.html_body = vec![serde_json::from_value(part).unwrap()];
+        let html = format!("<div style=\"{}\">{text}</div>", "margin:0;".repeat(2000));
+        email.body_values =
+            [("h".to_owned(), serde_json::from_value(serde_json::json!({"value": html})).unwrap())].into();
+        email
+    }
+
+    #[test]
+    fn old_bodies_make_room_and_are_still_found() {
+        let store = Store::open_in_memory().unwrap();
+        let (a, b) = (account("a@example.org"), account("b@example.org"));
+        store.save_account(&a).unwrap();
+        store.save_account(&b).unwrap();
+        let (old, new) = ("2024-01-01T00:00:00Z", "2026-01-01T00:00:00Z");
+        let mails = [newsletter("old", old, "Wintermantel"), newsletter("new", new, "Sommerhut")];
+        store.save_emails(a.id, &mails, true).unwrap();
+        store.save_emails(a.id, &[email("small", "small", old, Some("Kurzer Gruß"))], true).unwrap();
+        store.save_emails(b.id, &[newsletter("other", old, "Wintermantel")], true).unwrap();
+        let size = |id: &str| -> i64 {
+            store.conn.query_row("SELECT octet_length(data) FROM emails WHERE id = ?1", [id], |row| row.get(0)).unwrap()
+        };
+        let before = size("old");
+        let later = now_secs() + 60;
+
+        assert_eq!(store.trim_bodies(a.id, "2025-01-01T00:00:00Z", now_secs() - 60, 10).unwrap(), 0, "just opened");
+        assert_eq!(store.trim_bodies(a.id, "2025-01-01T00:00:00Z", later, 10).unwrap(), 1);
+        assert_eq!(store.trim_bodies(a.id, "2025-01-01T00:00:00Z", later, 10).unwrap(), 0, "only once");
+        assert!(size("old") * 10 < before, "{} of {before}", size("old"));
+        assert!(store.thread(a.id, "old").unwrap().is_empty(), "the reader asks the server for the whole message");
+        for (id, account) in [("new", &a), ("small", &a), ("other", &b)] {
+            assert_eq!(store.thread(account.id, id).unwrap().len(), 1, "{id} stays");
+        }
+        assert_eq!(found(&store, "Wintermantel", Some(&[a.id])), ["old"]);
+        assert!(store.emails_without_body(a.id, "2020", 10).unwrap().is_empty(), "nobody fetches it again for that");
+
+        // Also after a sync wrote it again, with another subject.
+        let mut summary = email("old", "old", old, None);
+        summary.subject = Some("Neuer Betreff".into());
+        store.save_emails(a.id, &[summary], false).unwrap();
+        assert_eq!(found(&store, "Wintermantel", Some(&[a.id])), ["old"]);
+        assert!(store.thread(a.id, "old").unwrap().is_empty());
+
+        // Opened again, it is whole again.
+        store.save_emails(a.id, &mails[..1], true).unwrap();
+        assert_eq!(store.thread(a.id, "old").unwrap(), mails[..1]);
+        assert_eq!(found(&store, "Wintermantel", Some(&[a.id])), ["old"]);
+    }
+
+    /// Without the indexes these go through every message of the account.
+    #[test]
+    fn rare_messages_are_found_through_an_index() {
+        let store = Store::open_in_memory().unwrap();
+        let plan = |sql: &str| -> String {
+            let mut statement = store.conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            for n in 1..=statement.parameter_count() {
+                statement.raw_bind_parameter(n, 1).unwrap();
+            }
+            let mut rows = statement.raw_query();
+            let mut plan = String::new();
+            while let Some(row) = rows.next().unwrap() {
+                plan += &(row.get::<_, String>(3).unwrap() + "; ");
+            }
+            plan
+        };
+        for (sql, index) in
+            [(PINNED, "emails_pinned"), (WITHOUT_BODY, "emails_without_body"), (LARGE_BODIES, "emails_with_large_body")]
+        {
+            let plan = plan(sql);
+            assert!(plan.contains(index), "{index}: {plan}");
+            assert!(!plan.contains("TEMP B-TREE") || sql == PINNED, "{index} is in order: {plan}");
+        }
     }
 
     #[test]
@@ -1971,6 +2157,7 @@ mod tests {
                      DROP TABLE files; DROP TABLE openpgp_key_addresses; DROP TABLE outbox; DROP TABLE local_draft_files; DROP TABLE local_drafts;",
                 )
                 .unwrap();
+            store.conn.execute_batch(UNDO_BODY_INDEXES).unwrap();
             store.conn.pragma_update(None, "user_version", 10).unwrap();
         }
         let store = Store::open(&path).unwrap();
@@ -1999,6 +2186,7 @@ mod tests {
                 store.save_smime_certificate(&certificate).unwrap();
             }
             store.conn.execute_batch("DROP TABLE openpgp_key_addresses; DROP TABLE outbox; DROP TABLE local_draft_files; DROP TABLE local_drafts;").unwrap();
+            store.conn.execute_batch(UNDO_BODY_INDEXES).unwrap();
             store.conn.pragma_update(None, "user_version", 13).unwrap();
         }
         let store = Store::open(&path).unwrap();

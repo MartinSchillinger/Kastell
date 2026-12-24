@@ -24,7 +24,7 @@ impl Kastell {
 
     /// The cached folders and files of an account.
     pub fn cached_files(&self, account: AccountId) -> Result<Vec<FileNode>> {
-        self.store().files(account)
+        self.reads().files(account)
     }
 
     /// Brings the cached folders and files up to date and returns whether

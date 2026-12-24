@@ -5,12 +5,12 @@ use serde_json::{Value, json};
 
 impl Kastell {
     pub fn cached_calendars(&self, account: AccountId) -> Result<Vec<Calendar>> {
-        self.store().calendars(account)
+        self.reads().calendars(account)
     }
 
     /// The cached events of an account; recurring ones once each.
     pub fn cached_events(&self, account: AccountId) -> Result<Vec<Event>> {
-        self.store().events(account)
+        self.reads().events(account)
     }
 
     /// Brings the calendar cache up to date, like [`Self::sync_contacts`]:
