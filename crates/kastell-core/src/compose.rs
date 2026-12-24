@@ -1,17 +1,39 @@
 //! Building new messages, replies and forwards. Pure functions, no network.
 
+mod files;
+
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::model::{Address, Email, Identity, keyword};
 
-/// An attachment that has been uploaded (or already exists on the server).
+pub use files::AttachmentFile;
+pub(crate) use files::{OpenFiles, is_only_here};
+
+/// An attachment: a file on the server, or one that only this device has.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Attachment {
     pub blob_id: String,
     pub name: String,
     pub media_type: String,
     pub size: u64,
+    /// The content, if it is in memory. It stays there as long as a copy of
+    /// the attachment does.
+    #[serde(skip)]
+    pub file: AttachmentFile,
+}
+
+impl Attachment {
+    /// A file the server has as `blob_id`.
+    pub fn new(blob_id: impl Into<String>, name: impl Into<String>, media_type: impl Into<String>, size: u64) -> Self {
+        Self {
+            blob_id: blob_id.into(),
+            name: name.into(),
+            media_type: media_type.into(),
+            size,
+            file: AttachmentFile::default(),
+        }
+    }
 }
 
 /// A message being written.
@@ -289,12 +311,8 @@ fn attachments_of(email: &Email) -> Vec<Attachment> {
         .attachments
         .iter()
         .filter_map(|part| {
-            Some(Attachment {
-                blob_id: part.blob_id.clone()?,
-                name: part.name.clone().unwrap_or_else(|| "attachment".into()),
-                media_type: part.media_type.clone(),
-                size: part.size,
-            })
+            let name = part.name.as_deref().unwrap_or("attachment");
+            Some(Attachment::new(part.blob_id.clone()?, name, &part.media_type, part.size))
         })
         .collect()
 }
@@ -600,12 +618,7 @@ mod tests {
         assert_eq!(simple["textBody"][0]["partId"], "body");
         assert_eq!(simple["inReplyTo"][0], "m1@example.org");
 
-        draft.attachments.push(Attachment {
-            blob_id: "b9".into(),
-            name: "x.txt".into(),
-            media_type: "text/plain".into(),
-            size: 1,
-        });
+        draft.attachments.push(Attachment::new("b9", "x.txt", "text/plain", 1));
         let multi = draft.to_email_object("sent", false);
         assert!(multi["keywords"].get("$draft").is_none());
         assert_eq!(multi["bodyStructure"]["type"], "multipart/mixed");
@@ -668,12 +681,7 @@ mod tests {
         assert_eq!(email["bodyStructure"]["type"], "multipart/alternative");
         assert_eq!(email["bodyStructure"]["subParts"][1]["type"], "text/html");
         assert_eq!(email["bodyValues"]["html"]["value"], "<div>Oben</div><div>Hallo</div>");
-        draft.attachments.push(Attachment {
-            blob_id: "b".into(),
-            name: "a".into(),
-            media_type: "text/plain".into(),
-            size: 1,
-        });
+        draft.attachments.push(Attachment::new("b", "a", "text/plain", 1));
         let email = draft.to_email_object("drafts", true);
         assert_eq!(email["bodyStructure"]["subParts"][0]["type"], "multipart/alternative");
     }

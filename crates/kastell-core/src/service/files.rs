@@ -168,6 +168,6 @@ impl Kastell {
             kind: "notFound".into(),
             description: format!("{} is a folder", file.name),
         })?;
-        Ok(Attachment { blob_id, name: file.name.clone(), media_type: file.media_type().to_owned(), size: file.size })
+        Ok(Attachment::new(blob_id, &file.name, file.media_type(), file.size))
     }
 }

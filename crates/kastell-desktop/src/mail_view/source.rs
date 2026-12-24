@@ -473,7 +473,7 @@ pub(super) fn message_menu(
     if email.has_keyword(keyword::DRAFT) {
         menu = menu.item(
             item("reader-edit-draft", IconName::SquarePen, cx)
-                .on_click(act(compose(ComposeMode::SavedDraft(boxed.clone())))),
+                .on_click(act(compose(ComposeMode::SavedDraft(boxed.clone(), Vec::new())))),
         );
     } else {
         menu = menu
@@ -485,7 +485,10 @@ pub(super) fn message_menu(
                 item("reader-reply-all", IconName::ReplyAll, cx)
                     .on_click(act(compose(ComposeMode::Reply { original: boxed.clone(), all: true }))),
             )
-            .item(item("reader-forward", IconName::Forward, cx).on_click(act(compose(ComposeMode::Forward(boxed)))));
+            .item(
+                item("reader-forward", IconName::Forward, cx)
+                    .on_click(act(compose(ComposeMode::Forward(boxed, Vec::new())))),
+            );
     }
     menu.separator()
         .item(

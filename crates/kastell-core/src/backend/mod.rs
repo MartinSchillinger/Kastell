@@ -17,13 +17,11 @@
 pub mod graph;
 pub mod imap;
 mod jmap;
-mod uploads;
-
-pub use uploads::Uploads;
 
 use futures_util::future::BoxFuture;
 
 use crate::compose::Draft;
+use crate::crypto::pgp_mime;
 use crate::jmap::EmailChanges;
 use crate::list_view::ListOptions;
 use crate::model::{Email, EmailPage, Identity, Mailbox, Quota, SentMessage, UploadedBlob};
@@ -50,6 +48,32 @@ pub struct Capabilities {
     pub contacts: bool,
     /// The server keeps files and folders for the account (JMAP FileNode).
     pub files: bool,
+}
+
+/// The files of a draft's attachments, for a message Kastell builds itself.
+async fn attachment_data(mail: &dyn MailBackend, draft: &Draft) -> Result<Vec<pgp_mime::Attachment>> {
+    let mut attachments = Vec::new();
+    for attachment in &draft.attachments {
+        let data = match attachment.file.content() {
+            Some(data) => data.to_vec(),
+            None => {
+                let data = mail.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
+                // The draft's old copy is about to be deleted, and the draft
+                // goes on naming the file by it.
+                let message = imap::convert::parse_blob_id(&attachment.blob_id).0;
+                if draft.saved_as.as_deref() == Some(message) {
+                    attachment.file.fill(data.clone());
+                }
+                data
+            }
+        };
+        attachments.push(pgp_mime::Attachment {
+            name: attachment.name.clone(),
+            media_type: attachment.media_type.clone(),
+            data,
+        });
+    }
+    Ok(attachments)
 }
 
 /// The mail operations of one connected account.
@@ -145,8 +169,11 @@ pub trait MailBackend: Send + Sync {
     /// if the server cannot tell any more: the caller starts over.
     fn mail_changes<'a>(&'a self, state: &'a str, max: u64) -> BoxFuture<'a, Result<Option<EmailChanges>>>;
 
-    /// Stores data for an attachment and returns its blob.
-    fn upload<'a>(&'a self, data: Vec<u8>, media_type: &'a str) -> BoxFuture<'a, Result<UploadedBlob>>;
+    /// Stores data for an attachment and returns its blob. Only for JMAP:
+    /// other servers have no place for files that no message has yet.
+    fn upload<'a>(&'a self, _data: Vec<u8>, _media_type: &'a str) -> BoxFuture<'a, Result<UploadedBlob>> {
+        Box::pin(async { Err(Error::MissingCapability("files without a message".into())) })
+    }
 
     /// The content of a blob: an attachment or a whole message.
     fn download<'a>(&'a self, blob_id: &'a str, media_type: &'a str, name: &'a str) -> BoxFuture<'a, Result<Vec<u8>>>;

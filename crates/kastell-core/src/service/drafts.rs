@@ -94,14 +94,10 @@ impl Kastell {
         if state.saved_as.is_some() {
             draft.saved_as = state.saved_as.clone();
         }
+        self.files.share(account.id, &mut draft);
         let store = self.store();
         let saved = store.local_draft_file_ids(key)?;
-        let files: Vec<_> = draft
-            .attachments
-            .iter()
-            .filter(|a| !saved.contains(&a.blob_id))
-            .filter_map(|a| Some((a.blob_id.clone(), self.uploads.content(account.id, &a.blob_id)?)))
-            .collect();
+        let files: Vec<_> = draft.attachments.iter().filter(|a| !saved.contains(&a.blob_id)).collect();
         store.save_local_draft(key, account.id, &draft, &files)
     }
 
@@ -140,7 +136,7 @@ impl Kastell {
         if let Some(saved_as) = slot.state().saved_as.clone() {
             draft.saved_as = Some(saved_as);
         }
-        self.restore_files(key)?;
+        self.restore_files(key, account.id, &mut draft)?;
         let id = self.save_draft(account, &draft).await?;
         let gone = {
             let mut state = slot.state();
@@ -156,18 +152,13 @@ impl Kastell {
         Ok(Some(id))
     }
 
-    /// Makes the attachments saved with a draft available again.
-    fn restore_files(&self, key: &str) -> Result<()> {
-        let store = self.store();
-        let Some(LocalDraft { account, .. }) = store.local_draft(key)? else { return Ok(()) };
-        if store.local_draft_file_ids(key)?.iter().any(|id| self.uploads.content(account, id).is_none()) {
-            let is_jmap = store.account(account)?.is_some_and(|account| account.is_jmap());
-            for (id, data) in store.local_draft_files(key)? {
-                // Other servers' ids for blobs are not unique among accounts.
-                match is_jmap && !Uploads::is_upload(&id) {
-                    true => self.uploads.keep_download(account, &id, &data),
-                    false => self.uploads.keep(&id, data),
-                }
+    /// Gives a draft from the database its attachments back: from other
+    /// copies of it, or else as they were saved with it.
+    fn restore_files(&self, key: &str, account: AccountId, draft: &mut Draft) -> Result<()> {
+        self.files.share(account, draft);
+        for attachment in draft.attachments.iter().filter(|a| a.file.content().is_none()) {
+            if let Some(data) = self.store().local_draft_file(key, &attachment.blob_id)? {
+                attachment.file.fill(data);
             }
         }
         Ok(())
@@ -210,6 +201,7 @@ impl Kastell {
         if let Some(saved_as) = slot.state().saved_as.clone() {
             draft.saved_as = Some(saved_as);
         }
+        self.files.share(account.id, &mut draft);
         let result = self.send(account, &draft, undo_secs).await;
         match &result {
             Ok(_) => {
@@ -275,8 +267,8 @@ impl Kastell {
     /// Opens a kept draft again in a pane, which goes on with its key.
     /// Returns the draft as it is now; `None` if it is on the server by now.
     pub fn reopen_draft(&self, key: &str) -> Result<Option<Draft>> {
-        let Some(kept) = self.store().local_draft(key)? else { return Ok(None) };
-        self.restore_files(key)?;
+        let Some(mut kept) = self.store().local_draft(key)? else { return Ok(None) };
+        self.restore_files(key, kept.account, &mut kept.draft)?;
         let slot = self.open_draft(key);
         let mut state = slot.state();
         state.open = true;
@@ -414,9 +406,8 @@ mod tests {
         Draft { body: body.into(), ..draft() }
     }
 
-    async fn attachment(kastell: &Kastell, account: &Account) -> Attachment {
-        let blob = kastell.mail(account).await.unwrap().upload(b"a;b".to_vec(), "text/csv").await.unwrap();
-        Attachment { blob_id: blob.blob_id, name: "a.csv".into(), media_type: "text/csv".into(), size: 3 }
+    fn attachment() -> Attachment {
+        Attachment::from_data(b"a;b".to_vec(), "a.csv", "text/csv")
     }
 
     /// Starts a save and waits until the server works on it.
@@ -631,22 +622,13 @@ mod tests {
     async fn attachments_survive_saving_again_and_again() {
         let messages = Messages::default();
         let (_server, kastell, account) = setup(&messages).await;
-        let file = attachment(&kastell, &account).await;
-        let new = Draft { attachments: vec![file.clone()], ..text("Eins") };
+        let new = Draft { attachments: vec![attachment()], ..text("Eins") };
         kastell.keep_draft(&account, "a", 1, &new).unwrap();
         let id = kastell.upload_draft(&account, "a").await.unwrap().unwrap();
+        drop(new);
         // Opened again later: the file is a part of the saved message now.
-        let email = &kastell.mail(&account).await.unwrap().download(&id, "message/rfc822", "a.eml").await.unwrap();
-        assert!(String::from_utf8_lossy(email).contains("a.csv"));
-        let part = (0..4)
-            .map(|part| crate::backend::imap::convert::part_blob_id(&id, part))
-            .find(|blob| {
-                let (_, index) = crate::backend::imap::convert::parse_blob_id(blob);
-                crate::backend::imap::convert::part_content(email, index.unwrap()).as_deref() == Some(b"a;b")
-            })
-            .expect("the attachment");
-        let opened =
-            Draft { attachments: vec![Attachment { blob_id: part, ..file }], saved_as: Some(id), ..text("Zwei") };
+        let file = Attachment::new(csv_in(&messages, &id), "a.csv", "text/csv", 3);
+        let opened = Draft { attachments: vec![file], saved_as: Some(id), ..text("Zwei") };
         for version in 1..4 {
             kastell.keep_draft(&account, "b", version, &opened).unwrap();
             kastell.upload_draft(&account, "b").await.unwrap();
@@ -709,7 +691,7 @@ mod tests {
         let messages = Messages::default();
         let (_server, kastell, account) = setup(&messages).await;
         kastell.create_openpgp_key(&account).await.unwrap();
-        let file = attachment(&kastell, &account).await;
+        let file = attachment();
         let mut draft = Draft { attachments: vec![file], ..text("Eins") };
         for (version, encrypt) in [false, true, false, true].into_iter().enumerate() {
             draft.encrypt = encrypt;
@@ -730,7 +712,7 @@ mod tests {
         messages.fail(Some(403));
         {
             let kastell = kastell(Store::open(&file).unwrap(), &account);
-            let attachments = vec![attachment(&kastell, &account).await];
+            let attachments = vec![attachment()];
             let draft = Draft { attachments, ..text("Mit Anlage") };
             kastell.keep_draft(&account, "a", 1, &draft).unwrap();
             assert!(kastell.upload_draft(&account, "a").await.is_err());
@@ -744,5 +726,121 @@ mod tests {
         let raw = messages.only();
         assert!(raw.contains("Mit Anlage") && raw.contains("a.csv"));
         assert_eq!(kastell.reopen_draft("a").unwrap(), None);
+    }
+
+    /// The id of `a.csv` as a part of a message on the server.
+    fn csv_in(messages: &Messages, id: &str) -> String {
+        use crate::backend::imap::convert::{parse_blob_id, part_blob_id, part_content};
+        let stored = messages.stored.lock().unwrap();
+        let is_csv =
+            |blob: &String| part_content(&stored[id], parse_blob_id(blob).1.unwrap()).as_deref() == Some(b"a;b");
+        (0..4).map(|part| part_blob_id(id, part)).find(is_csv).expect("the attachment")
+    }
+
+    /// Whatever becomes of a draft, its files do not stay in memory.
+    #[tokio::test]
+    async fn attachments_leave_memory_with_their_draft() {
+        let messages = Messages::default();
+        let (_server, kastell, account) = setup(&messages).await;
+        let write = |key: &str| {
+            kastell.begin_draft(key);
+            let draft = Draft { attachments: vec![attachment()], ..text("Mit Anlage") };
+            kastell.keep_draft(&account, key, 1, &draft).unwrap();
+            assert_eq!(kastell.attachments_in_memory(), 3);
+            draft
+        };
+        for undo_secs in [0, 30] {
+            let draft = write("sent");
+            kastell.send_draft(&account, &format!("sent{undo_secs}"), 1, &draft, undo_secs).await.unwrap();
+            drop(draft);
+            assert_eq!(kastell.attachments_in_memory(), 0, "sent, undo time {undo_secs}");
+        }
+
+        let draft = write("discarded");
+        kastell.discard_kept(&account, "discarded", None).await.unwrap();
+        drop(draft);
+        assert_eq!(kastell.attachments_in_memory(), 0, "discarded");
+
+        let draft = write("saved");
+        kastell.upload_draft(&account, "saved").await.unwrap();
+        assert_eq!(kastell.attachments_in_memory(), 3, "the pane may save it again");
+        kastell.leave_draft("saved");
+        drop(draft);
+        assert_eq!(kastell.attachments_in_memory(), 0, "saved on the server");
+
+        // Without the server the file waits in the database.
+        messages.fail(Some(403));
+        let draft = write("kept");
+        kastell.leave_draft("kept");
+        drop(draft);
+        assert!(kastell.upload_draft(&account, "kept").await.is_err());
+        assert_eq!(kastell.attachments_in_memory(), 0, "only on this device");
+        let reopened = kastell.reopen_draft("kept").unwrap().unwrap();
+        assert_eq!(reopened.attachments[0].file.content(), Some(&b"a;b"[..]));
+        drop(reopened);
+        messages.fail(None);
+        messages.stored.lock().unwrap().clear();
+        kastell.leave_draft("kept");
+        kastell.upload_kept_drafts(&account).await;
+        assert!(messages.only().contains("a.csv"));
+        assert_eq!(kastell.attachments_in_memory(), 0, "saved later");
+    }
+
+    /// "Undo send" goes back to the message as it was, with its files: new
+    /// ones, and those of the saved draft that sending replaced.
+    #[tokio::test]
+    async fn undoing_brings_the_attachments_back() {
+        let messages = Messages::default();
+        let (_server, kastell, account) = setup(&messages).await;
+        let new = Draft { attachments: vec![attachment()], ..text("Eins") };
+        kastell.keep_draft(&account, "first", 1, &new).unwrap();
+        let saved = kastell.upload_draft(&account, "first").await.unwrap().unwrap();
+        drop(new);
+        let mut opened = Draft {
+            attachments: vec![Attachment::new(csv_in(&messages, &saved), "a.csv", "text/csv", 3), attachment()],
+            saved_as: Some(saved),
+            ..text("Zwei")
+        };
+        kastell.share_files(&account, &mut opened);
+
+        let undo = opened.clone();
+        let sent = kastell.send_draft(&account, "second", 1, &opened, 30).await.unwrap();
+        drop(opened);
+        assert_eq!(kastell.attachments_in_memory(), 6, "both can still be needed");
+        kastell.cancel_send(&account, &sent).await.unwrap();
+        let back = Draft { saved_as: Some(sent.email_id), ..undo };
+        kastell.keep_draft(&account, "third", 1, &back).unwrap();
+        kastell.upload_draft(&account, "third").await.unwrap();
+        assert_eq!(messages.only().matches("filename=\"a.csv\"").count(), 2, "{}", messages.only());
+        drop(back);
+        assert_eq!(kastell.attachments_in_memory(), 0);
+    }
+
+    /// A draft is opened again while its last save still runs, which
+    /// deletes the copy the new pane has its files from.
+    #[tokio::test]
+    async fn a_draft_opened_during_its_last_save_keeps_its_files() {
+        let messages = Messages::slow();
+        let (_server, kastell, account) = setup(&messages).await;
+        let draft = Draft { attachments: vec![attachment()], ..text("Eins") };
+        kastell.keep_draft(&account, "0", 1, &draft).unwrap();
+        let saved = kastell.upload_draft(&account, "0").await.unwrap().unwrap();
+        let open = || {
+            let attachments = vec![Attachment::new(csv_in(&messages, &saved), "a.csv", "text/csv", 3)];
+            let mut draft = Draft { attachments, saved_as: Some(saved.clone()), ..text("Zwei") };
+            kastell.share_files(&account, &mut draft);
+            draft
+        };
+        let first = open();
+        kastell.keep_draft(&account, "a", 1, &first).unwrap();
+        let saving = start_save(&kastell, &account).await;
+        drop(first);
+        let second = open();
+        saving.await.unwrap().unwrap();
+        assert!(!messages.stored.lock().unwrap().contains_key(&saved), "the old copy is gone");
+        kastell.keep_draft(&account, "b", 1, &second).unwrap();
+        kastell.upload_draft(&account, "b").await.unwrap();
+        let stored = messages.stored.lock().unwrap();
+        assert!(stored.values().all(|raw| String::from_utf8_lossy(raw).contains("a.csv")));
     }
 }

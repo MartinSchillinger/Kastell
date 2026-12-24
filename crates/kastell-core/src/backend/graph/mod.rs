@@ -29,12 +29,12 @@ use serde_json::{Value, json};
 use self::client::{BatchRequest, GraphClient, Page, is_not_found};
 use self::convert::{FOLDER, GraphFolder, GraphMessage, SUMMARY, WELL_KNOWN, id_path, odata_string};
 use super::imap::convert::{parse_blob_id, part_content};
-use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, Uploads};
-use crate::compose::Draft;
+use super::{Capabilities, DeliveryError, HeldMessage, MailBackend};
+use crate::compose::{Draft, is_only_here};
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
 use crate::list_view::{ListOptions, QuickFilter};
-use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, SentMessage, UploadedBlob};
+use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, SentMessage};
 use crate::{Error, Result};
 
 /// Folders whose changes [`MailBackend::mail_changes`] follows. Others
@@ -70,8 +70,6 @@ pub struct GraphBackend {
     email: String,
     /// The roles of the well-known folders by folder id, once asked.
     roles: tokio::sync::Mutex<Option<BTreeMap<String, MailboxRole>>>,
-    /// Attachments uploaded for drafts, until the draft is saved or sent.
-    uploads: Uploads,
 }
 
 /// The delta state of one folder.
@@ -101,8 +99,8 @@ fn now() -> i64 {
 }
 
 impl GraphBackend {
-    pub fn new(client: GraphClient, email: impl Into<String>, uploads: Uploads) -> Self {
-        Self { client, email: email.into(), roles: tokio::sync::Mutex::new(None), uploads }
+    pub fn new(client: GraphClient, email: impl Into<String>) -> Self {
+        Self { client, email: email.into(), roles: tokio::sync::Mutex::new(None) }
     }
 
     /// The Graph client, for calendars, contacts and settings.
@@ -205,26 +203,11 @@ impl GraphBackend {
         Ok(())
     }
 
-    /// The files of a draft's attachments.
-    async fn attachment_data(&self, draft: &Draft) -> Result<Vec<MimeAttachment>> {
-        let mut attachments = Vec::new();
-        for attachment in &draft.attachments {
-            let data = self.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
-            self.uploads.keep_from_old_copy(draft, &attachment.blob_id, &data);
-            attachments.push(MimeAttachment {
-                name: attachment.name.clone(),
-                media_type: attachment.media_type.clone(),
-                data,
-            });
-        }
-        Ok(attachments)
-    }
-
     /// The draft as a message to send: MIME with Bcc (Graph takes the
     /// recipients from the headers and leaves Bcc out of what it
     /// delivers), or the parts of a large one.
     async fn payload(&self, draft: &Draft) -> Result<Payload> {
-        let attachments = self.attachment_data(draft).await?;
+        let attachments = super::attachment_data(self, draft).await?;
         let envelope = draft.mime_envelope();
         let content = Content { text: draft.body.clone(), html: draft.html.clone(), attachments: attachments.clone() };
         let bcc: Vec<_> = draft.bcc.iter().map(|a| MimeMailbox::new(a.name.as_deref(), &a.email)).collect();
@@ -787,21 +770,13 @@ impl MailBackend for GraphBackend {
         .boxed()
     }
 
-    fn upload<'a>(&'a self, data: Vec<u8>, media_type: &'a str) -> BoxFuture<'a, Result<UploadedBlob>> {
-        let blob = self.uploads.add(data, media_type);
-        async move { Ok(blob) }.boxed()
-    }
-
     fn download<'a>(
         &'a self,
         blob_id: &'a str,
         _media_type: &'a str,
         _name: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>>> {
-        if let Some(data) = self.uploads.get(blob_id) {
-            return async move { Ok(data.to_vec()) }.boxed();
-        }
-        if Uploads::is_upload(blob_id) {
+        if is_only_here(blob_id) {
             return async move { Err(Error::Graph { code: "uploadGone".into(), message: format!("{blob_id} is gone") }) }.boxed();
         }
         async move {

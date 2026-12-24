@@ -17,7 +17,7 @@ async fn graph() -> (MockServer, GraphBackend) {
     let server = MockServer::start().await;
     let api = url::Url::parse(&format!("{}/v1.0/", server.uri())).unwrap();
     let client = GraphClient::new(reqwest::Client::new(), api, Arc::new("token".to_owned()));
-    (server, GraphBackend::new(client, "ada@outlook.com", Uploads::default()))
+    (server, GraphBackend::new(client, "ada@outlook.com"))
 }
 
 /// Answers `$batch` requests one by one with `answer(method, url, body)`.
@@ -352,14 +352,8 @@ async fn large_attachments_go_through_an_upload_session() {
         .mount(&server)
         .await;
     let data = vec![7u8; MIME_LIMIT + 1024];
-    let blob = graph.upload(data.clone(), "application/zip").await.unwrap();
     let mut large = draft("Anbei");
-    large.attachments.push(Attachment {
-        blob_id: blob.blob_id,
-        name: "gross.zip".into(),
-        media_type: "application/zip".into(),
-        size: blob.size,
-    });
+    large.attachments.push(Attachment::from_data(data.clone(), "gross.zip", "application/zip"));
     graph.send(&large, "drafts-id", "sent-id", 0).await.unwrap();
     assert_eq!(*uploaded.lock().unwrap(), data.len());
 }

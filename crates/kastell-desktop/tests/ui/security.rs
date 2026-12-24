@@ -570,6 +570,8 @@ fn goes_on_with_an_encrypted_draft(cx: &mut TestAppContext) {
     assert!(draft.body.contains("Streng geheim"), "{:?}", draft.body);
     assert_eq!(draft.saved_as.as_deref(), Some(id.as_str()));
     assert_eq!(draft.attachments.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["zahlen.csv"]);
+    assert_eq!(draft.attachments[0].file.content(), Some(&b"a;b"[..]), "no server has the file");
+    drop(draft);
 
     // Saved again, it is still encrypted, with the file.
     cx.update(|cx| {

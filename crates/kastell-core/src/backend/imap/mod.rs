@@ -30,12 +30,12 @@ use connection::{Connection, Fetched, VISIBLE, is_deleted};
 pub use connection::{ImapAuth, ImapConfig};
 use convert::{MessageRef, email_from_raw, keyword_for_flag, parse_blob_id, part_content, quote, uid_set};
 
-use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, Uploads};
-use crate::compose::Draft;
-use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
+use super::{Capabilities, DeliveryError, HeldMessage, MailBackend};
+use crate::compose::{Draft, is_only_here};
+use crate::crypto::pgp_mime::{self, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
 use crate::list_view::{ListOptions, QuickFilter};
-use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, Quota, SentMessage, UploadedBlob};
+use crate::model::{Address, Email, EmailPage, Identity, Mailbox, MailboxRole, Quota, SentMessage};
 use crate::{Error, Result};
 
 /// How much of the text is fetched for list entries, besides the header
@@ -66,9 +66,6 @@ pub struct ImapBackend {
     /// The connection for background work: sync, folder counts, the
     /// search index.
     background: tokio::sync::Mutex<Option<Connection>>,
-    /// Attachments uploaded for drafts, until the draft is saved or sent:
-    /// IMAP has no place for loose files. Kept for this session only.
-    uploads: Uploads,
 }
 
 /// How SMTP gets a message, beside the message itself.
@@ -88,8 +85,8 @@ impl Envelope {
 }
 
 impl ImapBackend {
-    pub fn new(config: ImapConfig, uploads: Uploads) -> Self {
-        Self { config, connection: tokio::sync::Mutex::new(None), background: tokio::sync::Mutex::new(None), uploads }
+    pub fn new(config: ImapConfig) -> Self {
+        Self { config, connection: tokio::sync::Mutex::new(None), background: tokio::sync::Mutex::new(None) }
     }
 
     /// Signs in to IMAP and SMTP once, to check the settings before an
@@ -114,21 +111,6 @@ impl ImapBackend {
         lock_connection(&self.background, &self.config).await
     }
 
-    /// The files of a draft's attachments.
-    async fn attachment_data(&self, draft: &Draft) -> Result<Vec<MimeAttachment>> {
-        let mut attachments = Vec::new();
-        for attachment in &draft.attachments {
-            let data = self.download(&attachment.blob_id, &attachment.media_type, &attachment.name).await?;
-            self.uploads.keep_from_old_copy(draft, &attachment.blob_id, &data);
-            attachments.push(MimeAttachment {
-                name: attachment.name.clone(),
-                media_type: attachment.media_type.clone(),
-                data,
-            });
-        }
-        Ok(attachments)
-    }
-
     /// The draft as a whole message: to send (without Bcc) and to keep in
     /// the drafts folder (with Bcc), with the same message id.
     async fn build(&self, draft: &Draft) -> Result<(Vec<u8>, Vec<u8>)> {
@@ -136,7 +118,7 @@ impl ImapBackend {
         let content = Content {
             text: draft.body.clone(),
             html: draft.html.clone(),
-            attachments: self.attachment_data(draft).await?,
+            attachments: super::attachment_data(self, draft).await?,
         };
         let bcc: Vec<_> = draft.bcc.iter().map(|a| MimeMailbox::new(a.name.as_deref(), &a.email)).collect();
         Ok((pgp_mime::build_plain(&envelope, &content, &[])?, pgp_mime::build_plain(&envelope, &content, &bcc)?))
@@ -982,21 +964,13 @@ impl MailBackend for ImapBackend {
         })
     }
 
-    fn upload<'a>(&'a self, data: Vec<u8>, media_type: &'a str) -> BoxFuture<'a, Result<UploadedBlob>> {
-        let blob = self.uploads.add(data, media_type);
-        async move { Ok(blob) }.boxed()
-    }
-
     fn download<'a>(
         &'a self,
         blob_id: &'a str,
         _media_type: &'a str,
         _name: &'a str,
     ) -> BoxFuture<'a, Result<Vec<u8>>> {
-        if let Some(data) = self.uploads.get(blob_id) {
-            return async move { Ok(data.to_vec()) }.boxed();
-        }
-        if Uploads::is_upload(blob_id) {
+        if is_only_here(blob_id) {
             return async move { Err(Error::Imap(format!("the attachment {blob_id} is gone"))) }.boxed();
         }
         on_connection!(self, c => async {
@@ -1176,7 +1150,7 @@ mod tests {
             sieve: (imap.host, imap.port),
             accept_invalid_certs: true,
         };
-        ImapBackend::new(config, Uploads::default())
+        ImapBackend::new(config)
     }
 
     async fn listed(imap: &ImapBackend, folder: &str) -> Vec<Email> {
