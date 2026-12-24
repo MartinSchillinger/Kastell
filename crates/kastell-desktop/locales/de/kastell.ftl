@@ -288,6 +288,25 @@ undo-sending = Nachricht wird gesendet …
 undo-send = Rückgängig
 undo-canceled = Senden abgebrochen. Die Nachricht liegt wieder in den Entwürfen.
 undo-too-late = Zu spät, die Nachricht wurde schon gesendet.
+deleted-notice = { $count ->
+    [one] E-Mail gelöscht.
+   *[other] { $count } E-Mails gelöscht.
+}
+deleted-for-good = { $count ->
+    [one] E-Mail endgültig gelöscht.
+   *[other] { $count } E-Mails endgültig gelöscht.
+}
+undo-delete = Rückgängig
+restoring-deleted = Wird wiederhergestellt …
+deleted-restored = { $count ->
+    [one] E-Mail wiederhergestellt.
+   *[other] { $count } E-Mails wiederhergestellt.
+}
+restore-failed = Die gelöschten E-Mails konnten nicht wiederhergestellt werden: { $details }
+restore-missing = { $count ->
+    [one] Eine gelöschte E-Mail konnte nicht wiederhergestellt werden, weil Kastell sie im Papierkorb nicht mehr findet.
+   *[other] { $count } gelöschte E-Mails konnten nicht wiederhergestellt werden, weil Kastell sie im Papierkorb nicht mehr findet.
+}
 unsent-title = Nachricht nicht gesendet
 unsent-delayed = „{ $subject }“ ist noch nicht gesendet, weil der Server nicht erreichbar ist. Kastell sendet die Nachricht, sobald er wieder antwortet.
 unsent-failed = „{ $subject }“ wurde nicht gesendet und liegt in den Entwürfen. { $details }
