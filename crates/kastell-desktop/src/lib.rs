@@ -38,6 +38,7 @@ pub mod modal;
 pub mod notifications;
 pub mod open_files;
 pub mod reader;
+pub mod recipient_field;
 pub mod remote_images;
 pub mod rich_text;
 pub mod security_settings;

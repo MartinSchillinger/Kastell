@@ -255,6 +255,9 @@ compose-from = Von
 compose-to = An
 compose-cc = Kopie
 compose-bcc = Blindkopie
+compose-recipient-known = { $name }, in deinen Kontakten
+compose-recipient-unknown = { $name }, nicht in deinen Kontakten
+compose-remove-recipient = { $name } entfernen
 compose-show-cc = Kopie/Blindkopie
 compose-subject = Betreff
 compose-body = Nachricht
@@ -288,6 +291,25 @@ undo-sending = Nachricht wird gesendet …
 undo-send = Rückgängig
 undo-canceled = Senden abgebrochen. Die Nachricht liegt wieder in den Entwürfen.
 undo-too-late = Zu spät, die Nachricht wurde schon gesendet.
+deleted-notice = { $count ->
+    [one] E-Mail gelöscht.
+   *[other] { $count } E-Mails gelöscht.
+}
+deleted-for-good = { $count ->
+    [one] E-Mail endgültig gelöscht.
+   *[other] { $count } E-Mails endgültig gelöscht.
+}
+undo-delete = Rückgängig
+restoring-deleted = Wird wiederhergestellt …
+deleted-restored = { $count ->
+    [one] E-Mail wiederhergestellt.
+   *[other] { $count } E-Mails wiederhergestellt.
+}
+restore-failed = Die gelöschten E-Mails konnten nicht wiederhergestellt werden: { $details }
+restore-missing = { $count ->
+    [one] Eine gelöschte E-Mail konnte nicht wiederhergestellt werden, weil Kastell sie im Papierkorb nicht mehr findet.
+   *[other] { $count } gelöschte E-Mails konnten nicht wiederhergestellt werden, weil Kastell sie im Papierkorb nicht mehr findet.
+}
 unsent-title = Nachricht nicht gesendet
 unsent-delayed = „{ $subject }“ ist noch nicht gesendet, weil der Server nicht erreichbar ist. Kastell sendet die Nachricht, sobald er wieder antwortet.
 unsent-failed = „{ $subject }“ wurde nicht gesendet und liegt in den Entwürfen. { $details }
@@ -756,6 +778,7 @@ list-filter-flagged = Markiert
 list-empty-unread = Keine ungelesenen Nachrichten.
 list-empty-flagged = Keine markierten Nachrichten.
 list-pinned = Angeheftet
+list-unread = Ungelesen
 resize-sidebar = Breite der Seitenleiste ändern
 resize-list = Breite der Liste ändern
 list-view = Ansicht

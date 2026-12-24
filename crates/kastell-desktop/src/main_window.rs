@@ -48,6 +48,7 @@ use crate::toast;
 use crate::tray;
 use crate::update::{self, Available, InstallKind};
 
+mod deleting;
 mod palette;
 mod settings;
 mod sidebar;
@@ -168,6 +169,8 @@ pub struct MainWindow {
     file_accounts: std::collections::HashSet<AccountId>,
     calendar: Option<Entity<CalendarView>>,
     toast: Option<Toast>,
+    /// What was deleted a moment ago and can still be brought back.
+    deleted: Option<deleting::DeletedNotice>,
     mcp_requests: Vec<Request>,
     /// Whether reading them failed last time.
     mcp_requests_failed: bool,
@@ -298,6 +301,7 @@ impl MainWindow {
             files: None,
             file_accounts: Default::default(),
             toast: None,
+            deleted: None,
             mcp_requests: Vec::new(),
             mcp_requests_failed: false,
             mcp_scroll: ScrollHandle::new(),
@@ -698,6 +702,7 @@ impl MainWindow {
                     });
                 }
                 MailViewEvent::Compose(mode) => this.compose(mode.clone(), window, cx),
+                MailViewEvent::Act(action) => this.run_thread_action(account.clone(), action.clone(), cx),
                 MailViewEvent::Changed => this.request_sync(account.id, SyncPart::Mail, cx),
                 MailViewEvent::CalendarChanged => this.request_sync(account.id, SyncPart::Calendars, cx),
                 MailViewEvent::ShowContact(address) => {
@@ -1058,6 +1063,30 @@ impl MainWindow {
     }
 }
 
+/// A message at the bottom of the window, with a button to undo what it says.
+fn bottom_notice(id: &'static str, text: SharedString, undo: Option<Button>, cx: &App) -> AnyElement {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .role(Role::Status)
+        .test_support()
+        .aria_label(text.clone())
+        .flex()
+        .items_center()
+        .gap_4()
+        .px_4()
+        .py_2()
+        .rounded_lg()
+        .shadow_lg()
+        .bg(theme.popover)
+        .text_color(theme.popover_foreground)
+        .border_1()
+        .border_color(theme.border)
+        .child(text)
+        .children(undo)
+        .into_any_element()
+}
+
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_mailbox(window, cx);
@@ -1079,26 +1108,21 @@ impl Render for MainWindow {
                     .label(t(cx, "undo-send"))
                     .on_click(cx.listener(|this, _, window, cx| this.undo_send(window, cx)))
             });
-            div().absolute().bottom_4().left_0().right_0().flex().justify_center().child(
-                div()
-                    .id("toast")
-                    .role(Role::Status)
-                    .test_support()
-                    .aria_label(toast.message.clone())
-                    .flex()
-                    .items_center()
-                    .gap_4()
-                    .px_4()
-                    .py_2()
-                    .rounded_lg()
-                    .shadow_lg()
-                    .bg(cx.theme().popover)
-                    .text_color(cx.theme().popover_foreground)
-                    .border_1()
-                    .border_color(cx.theme().border)
-                    .child(toast.message.clone())
-                    .children(undo),
-            )
+            bottom_notice("toast", toast.message.clone(), undo, cx)
+        });
+        let deleted = self.render_deleted(cx);
+        let notices = (toast.is_some() || deleted.is_some()).then(|| {
+            div()
+                .absolute()
+                .bottom_4()
+                .left_0()
+                .right_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .gap_2()
+                .children(deleted)
+                .children(toast)
         });
         let palette = self.render_palette(cx);
         let root = div().id("main-window").track_focus(&self.focus_handle).key_context(commands::CONTEXT);
@@ -1140,8 +1164,8 @@ impl Render for MainWindow {
             .children(file_picker)
             .children(palette)
             .children(close_prompt)
-            // On top, since undoing a message only works for a few seconds.
-            .children(toast);
+            // On top, since undoing only works for a few seconds.
+            .children(notices);
         self.register_commands(root, cx)
             .size_full()
             .relative()

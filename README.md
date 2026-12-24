@@ -60,6 +60,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   typing recipients. Cards keep everything Kastell does not edit. The
   context menu of a contact writes to it, copies its addresses and numbers,
   edits and deletes it, or acts on all chosen contacts.
+- Recipients show as pills that a click on the × or Backspace removes and a
+  double click corrects. People from the contacts have another color than
+  those who are not in them.
 - Choose several mails or contacts like files in Windows Explorer: Shift
   chooses everything in between, Ctrl (Cmd on macOS) adds or takes out one,
   Ctrl+Shift adds a range. While anything is chosen, a click anywhere on a
@@ -136,6 +139,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Quick actions: under the mouse, a row of the message list shows small
   buttons in place of the time (by default star and delete; reply, reply
   all, read/unread, archive and spam can be added under Appearance).
+- Deleted messages leave the list at once, so many can be deleted quickly. A
+  notice counts them and brings them back with "Undo" for ten seconds.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - Themes like in a code editor: Kastell and Stalwart (in the colors of stalw.art) in light and dark, One Dark Pro, Monokai, Dracula, Nord, GitHub, Solarized and One Light built in; import, export and customize themes as JSON files (format of Zed and GPUI).

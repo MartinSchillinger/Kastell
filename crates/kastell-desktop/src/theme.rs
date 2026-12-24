@@ -21,6 +21,10 @@ pub const RAIL_WIDTH: Pixels = px(56.);
 pub const AVATAR_SIZE: Pixels = px(36.);
 /// Width of the accent stripe that marks the selected conversation.
 pub const SELECTED_STRIPE: Pixels = px(3.);
+/// Diameter of the dot in front of an unread conversation.
+pub const UNREAD_DOT: Pixels = px(8.);
+/// Opacity of the sender avatar of a conversation that was read.
+pub const READ_AVATAR_OPACITY: f32 = 0.6;
 
 static THEMES: &str = include_str!("../assets/kastell-theme.json");
 
@@ -200,6 +204,20 @@ pub fn avatar_color(theme: &Theme, key: &str) -> Hsla {
     palette[hash as usize % palette.len()]
 }
 
+/// The color of the sender and subject of a conversation that was read:
+/// between the text color and the muted color, so that it steps back behind
+/// unread ones and still reads better than the preview below it.
+pub fn read_text(theme: &Theme) -> Hsla {
+    theme.foreground.blend(theme.muted_foreground.opacity(0.6))
+}
+
+/// The background of an unread conversation, a hint of the accent color. It
+/// stays weaker than the tint of pinned rows, because often most of the list
+/// is unread.
+pub fn unread_tint(theme: &Theme) -> Hsla {
+    theme.primary.opacity(0.04)
+}
+
 /// Up to two initials for an avatar: "Ada Lovelace" → "AL", "news@shop" → "N".
 pub fn initials(name: &str) -> String {
     let name = name.split('@').next().unwrap_or_default();
@@ -255,6 +273,31 @@ mod tests {
         assert_eq!(initials(""), "");
         let theme = Theme::default();
         assert_eq!(avatar_color(&theme, "ada@example.org"), avatar_color(&theme, "ADA@example.org"));
+    }
+
+    /// The contrast between two opaque colors, as WCAG 2 defines it.
+    fn contrast(a: Hsla, b: Hsla) -> f32 {
+        let luminance = |color: Hsla| {
+            let color = gpui_kit::Rgba::from(color);
+            let linear = |c: f32| if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) };
+            0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+        };
+        let (a, b) = (luminance(a), luminance(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn read_and_unread_conversations_differ_and_stay_readable_in_every_theme() {
+        for entry in crate::themes::ThemeLibrary::built_in().themes() {
+            let (theme, name) = (crate::themes::resolve(&entry.config), entry.name());
+            let read = contrast(read_text(&theme), theme.background);
+            let unread_background = theme.background.blend(unread_tint(&theme));
+            let unread = contrast(theme.foreground, unread_background);
+            assert!(read > contrast(theme.muted_foreground, theme.background), "{name}: fainter than the preview");
+            assert!(read >= 3.5, "{name}: a read row has a contrast of {read}");
+            assert!(unread >= read * 1.2, "{name}: {unread} for unread rows, {read} for read ones");
+            assert!(contrast(theme.primary, unread_background) >= 3., "{name}: the dot is hard to see");
+        }
     }
 
     #[test]

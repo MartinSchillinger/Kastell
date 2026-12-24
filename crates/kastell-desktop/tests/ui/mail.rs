@@ -157,8 +157,26 @@ fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
         })
     });
     let thread_id = thread_id.into_inner();
+    let dot = cx.update(|cx| {
+        let view = mail_view(&main, cx).read(cx);
+        let entry = view.listing().iter().find(|e| e.email.thread_id == thread_id).unwrap();
+        gpui_kit::SharedString::from(format!("unread-{}", entry.email.id))
+    });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
+        assert_eq!(window.find(dot.clone()).label(), Some("Ungelesen"));
+        // The dot belongs to the left end of the row, which chooses it.
+        window.click(dot.clone(), cx);
+        assert_eq!(mail_view(&main, cx).read(cx).checked(), std::slice::from_ref(&thread_id));
+        window.render_frame(cx);
+        assert!(window.try_find(dot.clone()).is_some(), "the checkbox does not take the place of the dot");
+        window.click(dot.clone(), cx);
+        assert!(mail_view(&main, cx).read(cx).checked().is_empty());
+        for density in kastell_desktop::list_settings::Density::ALL {
+            mail_view(&main, cx).update(cx, |view, cx| view.set_density(density, cx));
+            window.render_frame(cx);
+            assert!(window.find(dot.clone()).visible(), "no dot in {density:?}");
+        }
         window.click(gpui_kit::SharedString::from(format!("thread-{thread_id}")), cx);
     })
     .unwrap();
@@ -179,6 +197,11 @@ fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
         let entry = view.listing().iter().find(|e| e.email.thread_id == thread_id).unwrap();
         assert!(!entry.email.is_unread(), "opening marks the message as read");
     });
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        assert!(window.try_find(dot.clone()).is_none(), "a read message has no dot");
+    })
+    .unwrap();
 
     // Reply: the compose pane opens addressed to the sender, with the quote.
     cx.update_window(window.into(), |_, window, cx| {
@@ -193,7 +216,10 @@ fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("compose").label(), Some(format!("Re: {subject}").as_str()));
-        assert_eq!(window.find("compose-to").value(), Some("Newsletter <news@kastell.test>"));
+        assert_eq!(
+            window.find("compose-to-pill-0").label(),
+            Some("Newsletter <news@kastell.test>, nicht in deinen Kontakten")
+        );
     })
     .unwrap();
     cx.update(|cx| {
@@ -756,6 +782,12 @@ fn list_view_options_filter_and_regroup(cx: &mut TestAppContext) {
         assert_eq!(window.find("list-view-menu").role(), Some(Role::Menu));
         assert_eq!(window.find("list-density-medium").role(), Some(Role::MenuItemRadio));
         window.click("list-density-compact", cx);
+        // The menu covers rows; a click in it must not reach them.
+        window.render_frame(cx);
+        for entry in mail_view(&main, cx).read(cx).listing().to_vec() {
+            let row = gpui_kit::SharedString::from(format!("thread-{}", entry.email.thread_id));
+            assert_eq!(window.find(row).selected(), Some(false), "the menu opened the message below it");
+        }
         window.click("list-single", cx);
     })
     .unwrap();
@@ -765,9 +797,15 @@ fn list_view_options_filter_and_regroup(cx: &mut TestAppContext) {
         assert_eq!(view.density(), Density::Compact);
         assert!(!view.options().grouped);
         assert!(view.listing().iter().all(|e| e.thread_size == 1));
+        assert!(view.open_thread().is_none());
+        assert!(view.listing().iter().any(|e| e.email.id == starred && e.email.is_unread()));
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
+        // The menu still covers the rows; a click anywhere else closes it.
+        window.click("search", cx);
+        window.render_frame(cx);
+        assert!(!mail_view(&main, cx).read(cx).is_view_menu_open());
         let row = gpui_kit::SharedString::from(format!("list-email-{starred}"));
         assert_eq!(window.find(row.clone()).label(), Some(format!("Stern {tag}").as_str()));
         window.click(row, cx);

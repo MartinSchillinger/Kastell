@@ -3,6 +3,21 @@
 use super::*;
 use crate::state::CoreTask;
 
+/// Something done with whole conversations that takes them out of the list.
+#[derive(Debug, Clone)]
+pub struct ThreadAction {
+    pub kind: ThreadActionKind,
+    /// The conversations by the mailbox they leave.
+    pub groups: Vec<(String, Vec<String>)>,
+}
+
+#[derive(Debug, Clone)]
+pub enum ThreadActionKind {
+    Move { to: String },
+    Junk(bool),
+    Delete,
+}
+
 impl MailView {
     pub(super) fn mailbox_with_role(&self, role: MailboxRole) -> Option<&Mailbox> {
         self.mailboxes.iter().find(|m| m.role == Some(role))
@@ -61,24 +76,14 @@ impl MailView {
         if groups.is_empty() {
             return;
         }
-        self.run_thread_action(thread_ids, cx, move |core, account| async move {
-            for (from, ids) in groups {
-                core.move_threads(&account, &ids, &from, &to).await?;
-            }
-            Ok(())
-        });
+        self.run_thread_action(ThreadAction { kind: ThreadActionKind::Move { to }, groups }, cx);
     }
 
     /// Reports conversations as spam (to the junk folder) or, from the junk
     /// folder, as not spam (back to the inbox). The server learns from it.
     pub fn mark_junk(&mut self, thread_ids: Vec<String>, junk: bool, cx: &mut Context<Self>) {
         let groups = self.by_source(&thread_ids);
-        self.run_thread_action(thread_ids, cx, move |core, account| async move {
-            for (from, ids) in groups {
-                core.mark_junk(&account, &ids, &from, junk).await?;
-            }
-            Ok(())
-        });
+        self.run_thread_action(ThreadAction { kind: ThreadActionKind::Junk(junk), groups }, cx);
     }
 
     /// Whether `mailbox` is the junk folder.
@@ -97,41 +102,21 @@ impl MailView {
     /// Moves conversations to the trash, or deletes them in the trash.
     pub fn delete_threads(&mut self, thread_ids: Vec<String>, cx: &mut Context<Self>) {
         let groups = self.by_source(&thread_ids);
-        self.run_thread_action(thread_ids, cx, move |core, account| async move {
-            for (from, ids) in groups {
-                core.delete_threads(&account, &ids, &from).await?;
-            }
-            Ok(())
-        });
+        self.run_thread_action(ThreadAction { kind: ThreadActionKind::Delete, groups }, cx);
     }
 
-    /// Removes the conversations from the list right away and runs the action.
-    pub(super) fn run_thread_action<F, Fut>(&mut self, thread_ids: Vec<String>, cx: &mut Context<Self>, action: F)
-    where
-        F: FnOnce(std::sync::Arc<kastell_core::service::Kastell>, Account) -> Fut,
-        Fut: std::future::Future<Output = kastell_core::Result<()>> + Send + 'static,
-    {
-        let state = cx.global::<AppState>().clone();
-        let task = state.run(action(state.core.clone(), self.account.clone()));
-        self.listing.retain(|e| !thread_ids.contains(&e.email.thread_id));
-        self.pinned.retain(|e| !thread_ids.contains(&e.email.thread_id));
-        if self.thread.as_ref().is_some_and(|t| thread_ids.contains(&t.thread_id)) {
+    /// Removes the conversations from the list right away. The main window
+    /// runs the action, since the user may open another folder meanwhile.
+    fn run_thread_action(&mut self, action: ThreadAction, cx: &mut Context<Self>) {
+        let leaving: Vec<String> = action.groups.iter().flat_map(|(_, ids)| ids).cloned().collect();
+        self.listing.retain(|e| !leaving.contains(&e.email.thread_id));
+        self.pinned.retain(|e| !leaving.contains(&e.email.thread_id));
+        if self.thread.as_ref().is_some_and(|t| leaving.contains(&t.thread_id)) {
             self.thread = None;
         }
-        self.checked.retain(|id| !thread_ids.iter().any(|gone| gone == id));
+        self.checked.retain(|id| !leaving.iter().any(|gone| gone == id));
         self.choosing_folder = false;
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                if let Err(error) = result {
-                    toast::core_error("mail action", &error, cx);
-                }
-                this.refresh(cx);
-                cx.emit(MailViewEvent::Changed);
-            })
-            .ok();
-        })
-        .detach();
+        cx.emit(MailViewEvent::Act(action));
         cx.notify();
     }
 

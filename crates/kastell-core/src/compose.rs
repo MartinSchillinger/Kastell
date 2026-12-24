@@ -465,9 +465,58 @@ pub fn parse_valid_addresses(input: &str) -> Vec<Address> {
     split_address_list(input).into_iter().filter_map(parse_address).collect()
 }
 
+/// Takes the finished addresses out of an address field: those followed by a
+/// separator, or with `all` also the last one. Returns them and the text that
+/// stays in the field, which is what is still being typed and whatever is no
+/// address. Without a finished address the text stays exactly as it is.
+pub fn take_addresses(input: &str, all: bool) -> (Vec<Address>, String) {
+    let (done, typing) = input.split_at(if all { input.len() } else { last_address_start(input) });
+    let mut taken = Vec::new();
+    let mut rest = Vec::new();
+    for part in split_address_list(done) {
+        match parse_address(part) {
+            Some(address) => taken.push(address),
+            None => rest.push(part),
+        }
+    }
+    if taken.is_empty() {
+        return (taken, input.to_owned());
+    }
+    if !all {
+        // Keeps the separator after what is no address.
+        rest.push(typing.trim_start());
+    }
+    (taken, rest.join(", "))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn takes_finished_addresses_out_of_a_field() {
+        let take = |input: &str, all: bool| {
+            let (taken, rest) = take_addresses(input, all);
+            (taken.iter().map(|a| crate::model::format_addresses(std::slice::from_ref(a))).collect::<Vec<_>>(), rest)
+        };
+        let is =
+            |taken: &[&str], rest: &str| (taken.iter().map(|t| t.to_string()).collect::<Vec<_>>(), rest.to_owned());
+        assert_eq!(take("bob@x.de", false), is(&[], "bob@x.de"), "still being typed");
+        assert_eq!(take("bob@x.de", true), is(&["bob@x.de"], ""));
+        assert_eq!(take("bob@x.de,", false), is(&["bob@x.de"], ""));
+        assert_eq!(take("bob@x.de; Ada <ada@x.de>, Eri", false), is(&["bob@x.de", "Ada <ada@x.de>"], "Eri"));
+        // What is no address is never dropped.
+        assert_eq!(take("kaputt, ", false), is(&[], "kaputt, "));
+        assert_eq!(take("kaputt, bob@x.de, Eri", false), is(&["bob@x.de"], "kaputt, Eri"));
+        assert_eq!(take("kaputt, bob@x.de,", false), is(&["bob@x.de"], "kaputt, "));
+        assert_eq!(take("kaputt, bob@x.de", true), is(&["bob@x.de"], "kaputt"));
+        // A comma inside a name does not end an address.
+        assert_eq!(take("Tews,", false), is(&[], "Tews,"));
+        assert_eq!(take("Tews, Elena <e@x.de>", false), is(&[], "Tews, Elena <e@x.de>"));
+        assert_eq!(take("Tews, Elena <e@x.de>,", false), is(&["\"Tews, Elena\" <e@x.de>"], ""));
+        assert_eq!(take("\"Tews, Elena\" <e@x.de>", true), is(&["\"Tews, Elena\" <e@x.de>"], ""));
+        assert_eq!(take("bob@x.de, Tews, Elena <e@x.de>", false), is(&["bob@x.de"], "Tews, Elena <e@x.de>"));
+    }
 
     #[test]
     fn answers_carry_no_remote_images_of_decrypted_mail() {
