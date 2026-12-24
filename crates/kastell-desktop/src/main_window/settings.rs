@@ -68,6 +68,9 @@ impl MainWindow {
         if page == SettingsPage::Themes && self.themes.is_none() {
             self.themes = Some(cx.new(|_| ThemesView::new()));
         }
+        if page == SettingsPage::DefaultMail {
+            crate::default_mail::refresh(cx);
+        }
         self.leave_compose(cx);
         self.settings_page = Some(page);
         cx.notify();
@@ -358,6 +361,15 @@ impl MainWindow {
                 SettingsPage::Window,
                 cx,
             ))
+            .children(crate::default_mail::is_offered(cx).then(|| {
+                item(
+                    "settings-nav-default-mail".into(),
+                    IconName::MailCheck,
+                    t(cx, "default-mail-title"),
+                    SettingsPage::DefaultMail,
+                    cx,
+                )
+            }))
             .child(item("settings-nav-about".into(), IconName::Info, t(cx, "about-title"), SettingsPage::About, cx));
         let mut accounts = Vec::new();
         for entry in &self.accounts {

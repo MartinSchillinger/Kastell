@@ -9,6 +9,7 @@ use gpui_kit::{ClipboardItem, WeakEntity};
 use kastell_core::source::MessageSource;
 
 use super::*;
+use crate::incoming;
 
 /// The source of a message, as far as it is loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -461,6 +462,12 @@ pub(super) fn message_menu(
         return super::links::link_menu(menu, view, link, selected, cx);
     }
     let mut menu = menu.accessibility_label(t(cx, "message-menu"));
+    if let Some(code) = reader::security_code(&email) {
+        menu = menu
+            .item(item("code-copy", IconName::Copy, cx).on_click(
+                move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| incoming::copy_code(&code, cx),
+            ));
+    }
     menu = menu
         .item(item("menu-copy", IconName::Copy, cx).disabled(selected.is_empty()).on_click(
             move |_: &gpui_kit::ClickEvent, _: &mut Window, cx: &mut App| {

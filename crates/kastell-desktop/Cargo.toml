@@ -47,6 +47,13 @@ notify-rust = "4.19"
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
 tray-icon = "0.28"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+windows-registry = "0.101"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSWorkspace"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSBundle", "NSString", "NSURL"] }
+
 [dev-dependencies]
 base64.workspace = true
 rusqlite.workspace = true
@@ -75,6 +82,54 @@ deep-link-protocols = [{ schemes = ["mailto"], role = "viewer" }]
 installer-mode = "currentUser"
 languages = ["German", "English"]
 display-language-selector = false
+# cargo-packager only writes the class of the `mailto` protocol. Windows offers
+# a program for it in its settings only with the entries below. The names have
+# to match `default_mail.rs`.
+#
+# The uninstaller's part runs last, when Kastell is really gone. It also takes
+# away the class: cargo-packager means to, but compares at the wrong time.
+preinstall-section = '''
+!define MAILPROGID "Kastell.Url.mailto"
+!define MAILCAPABILITIES "${MANUPRODUCTKEY}\Capabilities"
+
+!macro MailProgramsChanged
+  ; SHCNE_ASSOCCHANGED, SHCNF_FLUSH
+  System::Call "shell32::SHChangeNotify(i 0x08000000, i 0x1000, p 0, p 0)"
+!macroend
+
+Section "-MailProgram"
+  ${If} $LANGUAGE == 1031
+    StrCpy $R0 "E-Mail, Kalender und Kontakte"
+  ${Else}
+    StrCpy $R0 "Mail, calendar and contacts"
+  ${EndIf}
+  WriteRegStr SHCTX "Software\Classes\${MAILPROGID}" "" "URL:MailTo"
+  WriteRegStr SHCTX "Software\Classes\${MAILPROGID}" "URL Protocol" ""
+  WriteRegStr SHCTX "Software\Classes\${MAILPROGID}\Application" "ApplicationName" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "Software\Classes\${MAILPROGID}\Application" "ApplicationDescription" "$R0"
+  WriteRegStr SHCTX "Software\Classes\${MAILPROGID}\Application" "ApplicationIcon" "$INSTDIR\${MAINBINARYNAME}.exe,0"
+  WriteRegStr SHCTX "Software\Classes\${MAILPROGID}\DefaultIcon" "" "$INSTDIR\${MAINBINARYNAME}.exe,0"
+  WriteRegStr SHCTX "Software\Classes\${MAILPROGID}\shell\open\command" "" '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+  WriteRegStr SHCTX "${MAILCAPABILITIES}" "ApplicationName" "${PRODUCTNAME}"
+  WriteRegStr SHCTX "${MAILCAPABILITIES}" "ApplicationDescription" "$R0"
+  WriteRegStr SHCTX "${MAILCAPABILITIES}" "ApplicationIcon" "$INSTDIR\${MAINBINARYNAME}.exe,0"
+  WriteRegStr SHCTX "${MAILCAPABILITIES}\UrlAssociations" "mailto" "${MAILPROGID}"
+  WriteRegStr SHCTX "Software\RegisteredApplications" "${PRODUCTNAME}" "${MAILCAPABILITIES}"
+  !insertmacro MailProgramsChanged
+SectionEnd
+
+Function un.onUninstSuccess
+  DeleteRegValue SHCTX "Software\RegisteredApplications" "${PRODUCTNAME}"
+  DeleteRegKey SHCTX "${MAILCAPABILITIES}"
+  DeleteRegKey SHCTX "Software\Classes\${MAILPROGID}"
+  ; Another program may have taken over the class since.
+  ReadRegStr $R0 SHCTX "Software\Classes\mailto\shell\open\command" ""
+  ${If} $R0 == '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
+    DeleteRegKey SHCTX "Software\Classes\mailto"
+  ${EndIf}
+  !insertmacro MailProgramsChanged
+FunctionEnd
+'''
 
 [package.metadata.packager.macos]
 minimum-system-version = "13.0"

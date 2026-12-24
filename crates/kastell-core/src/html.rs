@@ -15,6 +15,7 @@ use url::Url;
 
 use crate::model::{BodyPart, Email};
 
+pub mod codes;
 pub mod images;
 mod layout;
 mod page;

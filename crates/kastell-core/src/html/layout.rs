@@ -21,7 +21,7 @@ const VOID: &[&str] =
     &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
 
 /// Elements that start a block of their own, inside a cell or anywhere.
-const BLOCK: &[&str] = &[
+pub(super) const BLOCK: &[&str] = &[
     "address",
     "article",
     "aside",
@@ -48,24 +48,24 @@ const BLOCK: &[&str] = &[
 ];
 
 #[derive(Debug, Clone)]
-enum Node {
+pub(super) enum Node {
     Element(Element),
     Text(String),
 }
 
 #[derive(Debug, Clone)]
-struct Element {
-    name: String,
-    attrs: Vec<(String, String)>,
-    children: Vec<Node>,
+pub(super) struct Element {
+    pub(super) name: String,
+    pub(super) attrs: Vec<(String, String)>,
+    pub(super) children: Vec<Node>,
 }
 
 impl Element {
-    fn new(name: &str, children: Vec<Node>) -> Self {
+    pub(super) fn new(name: &str, children: Vec<Node>) -> Self {
         Self { name: name.into(), attrs: Vec::new(), children }
     }
 
-    fn is(&self, names: &[&str]) -> bool {
+    pub(super) fn is(&self, names: &[&str]) -> bool {
         names.contains(&self.name.as_str())
     }
 
@@ -86,7 +86,7 @@ pub fn flatten(html: &str) -> String {
     out
 }
 
-fn parse(html: &str) -> Vec<Node> {
+pub(super) fn parse(html: &str) -> Vec<Node> {
     struct Sink(RefCell<Vec<Token>>);
     impl TokenSink for Sink {
         type Handle = ();
@@ -265,7 +265,7 @@ fn table(table: Element) -> Vec<Node> {
     blocks
 }
 
-fn write_nodes(nodes: &[Node], out: &mut String) {
+pub(super) fn write_nodes(nodes: &[Node], out: &mut String) {
     for node in nodes {
         match node {
             Node::Text(text) => escape(text, false, out),

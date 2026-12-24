@@ -228,6 +228,8 @@ menu-copy = Copy
 menu-select-all = Select all
 menu-source = View source
 menu-browser = Open in browser
+code-copy = Copy security code
+code-none = No security code was found in the open message.
 
 link-menu = Link actions
 link-open = Open in browser
@@ -762,6 +764,19 @@ notify-card = Notifications
 notify-card-hint = Kastell announces new mail in the inbox while its window is not in front. If the test does not appear, notifications for Kastell are turned off in the system (on Windows: Settings › System › Notifications).
 notify-test = Send a test notification
 
+default-mail-title = Default program
+default-mail-card = Default program for email
+default-mail-hint = When you click an email address in the browser or another program, the default program opens a new message.
+default-mail-set = Make Kastell the default program for email
+default-mail-is-kastell = Kastell is your default program for email.
+default-mail-is-other = Another program is the default for email at the moment.
+default-mail-windows-hint = Windows lets no program change this itself. Kastell opens the Windows settings instead, where you choose Kastell for "MAILTO".
+default-mail-choose = Choose Kastell for "MAILTO" in the Windows settings.
+default-mail-done = Kastell is now your default program for email.
+default-mail-unchanged = Your system did not accept the change. You can choose Kastell as the default program for email in the system settings.
+default-mail-not-installed = Kastell is not fully installed on this computer, so it cannot become the default program. Install it from the download page and try again.
+default-mail-failed = Kastell could not be made the default program: { $details }
+
 sender-open-contact = Click to open the contact
 sender-create-contact = Not in your contacts. Click to add them
 
@@ -824,6 +839,7 @@ log-export-failed = The bug report could not be saved: { $details }
 crash-last-time = Kastell quit unexpectedly last time. You can export a bug report under Settings › About Kastell.
 toast-sent = Message sent.
 toast-saved = Saved.
+toast-code-copied = Security code copied.
 toast-attachment-saved = Attachment saved: { $name }
 
 tray-open = Open Kastell

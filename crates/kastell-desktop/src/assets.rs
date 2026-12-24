@@ -41,6 +41,7 @@ icon_assets!(
         Lock,
         Funnel,
         Mail,
+        MailCheck,
         MailOpen,
         Monitor,
         Paperclip,

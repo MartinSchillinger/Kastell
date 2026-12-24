@@ -1992,6 +1992,126 @@ fn shows_a_placeholder_while_a_conversation_loads(cx: &mut TestAppContext) {
     .unwrap();
 }
 
+/// A click on the one-time code of a message copies it, and so do the menu
+/// of the message and the shortcut. Other messages offer no code.
+#[gpui_kit::test]
+fn copies_the_code_of_a_message(cx: &mut TestAppContext) {
+    let Some((state, account)) = stalwart_account() else { return };
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let core = state.core.clone();
+    let inbox = futures_block_on(state.run({
+        let (account, tag) = (account.clone(), tag.clone());
+        async move {
+            let inbox = core.mailbox_with_role(&account, kastell_core::model::MailboxRole::Inbox).await.unwrap();
+            let client = core.connect(&account).await.unwrap();
+            let mail = |subject: String, body: &str| {
+                serde_json::json!({
+                    "mailboxIds": {inbox.clone(): true},
+                    "from": [{"name": "Beispieldienst", "email": "login@kastell.test"}],
+                    "subject": subject,
+                    "receivedAt": jiff::Timestamp::now().to_string(),
+                    "bodyStructure": {"type": "text/html", "partId": "1"},
+                    "bodyValues": {"1": {"value": body}}
+                })
+            };
+            let create = serde_json::json!({"accountId": client.mail_account_id().unwrap(), "create": {
+                "code": mail(format!("Anmeldung {tag}"), "<p>482 913</p><p>ist dein Sicherheitscode.</p>"),
+                "order": mail(format!("Bestellung {tag}"), "<p>482913</p><p>ist deine Bestellnummer.</p>")
+            }});
+            let call = kastell_core::jmap::MethodCall("Email/set".into(), create, "c".into());
+            client.call(&["urn:ietf:params:jmap:core", "urn:ietf:params:jmap:mail"], &[call]).await.unwrap();
+            inbox
+        }
+    }));
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{inbox}", account.id)), cx);
+    })
+    .unwrap();
+    let open = |cx: &mut TestAppContext, subject: String| {
+        let thread = std::cell::RefCell::new(String::new());
+        wait_until(cx, |cx| {
+            cx.update(|cx| {
+                let view = mail_view(&main, cx).read(cx);
+                let found = view.listing().iter().find(|e| e.email.subject.as_deref() == Some(subject.as_str()));
+                if let Some(entry) = found {
+                    *thread.borrow_mut() = entry.email.thread_id.clone();
+                }
+                found.is_some()
+            })
+        });
+        let thread = thread.into_inner();
+        // Not with a click on the row: mail of other tests may have pushed
+        // it out of sight.
+        cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread(thread.clone(), cx)));
+        wait_until(cx, |cx| {
+            cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some_and(|t| t.thread_id == thread))
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    let copied = |cx: &mut TestAppContext| {
+        cx.run_until_parked();
+        let text = cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
+        cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("vorher".into()));
+        text
+    };
+    // Clicks into the first line of the message, this far from its left edge.
+    let click_line = |cx: &mut TestAppContext, x: f32| {
+        cx.update_window(window.into(), |_, window, cx| {
+            let body = mail_view(&main, cx).read(cx).body(0).unwrap().read(cx).bounds();
+            let message = window.find("message-0").bounds();
+            let offset = body.origin + gpui_kit::point(px(x), px(10.)) - message.origin;
+            window.click_at("message-0", offset, cx);
+        })
+        .unwrap();
+    };
+    let shortcut = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.press(if cfg!(target_os = "macos") { "cmd-shift-c" } else { "ctrl-shift-c" }, cx);
+        })
+        .unwrap();
+    };
+
+    open(cx, format!("Anmeldung {tag}"));
+    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string("vorher".into()));
+    assert_eq!(copied(cx), "vorher", "nothing is copied without a click");
+    click_line(cx, 15.);
+    assert_eq!(copied(cx), "482913", "a click on the code");
+    // Digits and icon copy, the empty rest of the line does not.
+    let mut spots = Vec::new();
+    for x in (0..160_u8).step_by(4) {
+        click_line(cx, f32::from(x));
+        spots.push(copied(cx) == "482913");
+    }
+    assert!(spots.iter().filter(|hit| **hit).count() >= 12, "digits and icon copy: {spots:?}");
+    assert_eq!(spots.last(), Some(&false), "the rest of the line does not: {spots:?}");
+    shortcut(cx);
+    assert_eq!(copied(cx), "482913", "the shortcut");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.right_click("message-0", cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let item = window.within("popup-menu").find_by_label("Sicherheitscode kopieren");
+        window.click(item.path().last().unwrap().clone(), cx);
+    })
+    .unwrap();
+    assert_eq!(copied(cx), "482913", "the menu of the message");
+
+    open(cx, format!("Bestellung {tag}"));
+    click_line(cx, 15.);
+    shortcut(cx);
+    assert_eq!(copied(cx), "vorher", "an order number is no code");
+}
+
 /// The context menu of a message copies its text, shows its source and
 /// opens it in the browser; "Details" in the header lists every header
 /// field.
