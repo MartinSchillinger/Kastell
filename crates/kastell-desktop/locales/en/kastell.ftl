@@ -228,6 +228,8 @@ menu-copy = Copy
 menu-select-all = Select all
 menu-source = View source
 menu-browser = Open in browser
+code-copy = Copy security code
+code-none = No security code was found in the open message.
 
 details-show = Details
 details-hide = Hide details
@@ -815,6 +817,7 @@ log-export-failed = The bug report could not be saved: { $details }
 crash-last-time = Kastell quit unexpectedly last time. You can export a bug report under Settings › About Kastell.
 toast-sent = Message sent.
 toast-saved = Saved.
+toast-code-copied = Security code copied.
 toast-attachment-saved = Attachment saved: { $name }
 
 tray-open = Open Kastell

@@ -2,6 +2,7 @@
 
 use kastell_core::crypto::SignatureStatus;
 use kastell_core::crypto::pgp_mime::Opened;
+use kastell_core::html::codes;
 use kastell_core::html::{InlineImages, RemoteImages, SafeHtml, sanitize_with, text_to_html};
 use kastell_core::model::{BodyPart, BodyValue, Email, Event, Invitation, Method, Reply};
 
@@ -36,6 +37,15 @@ pub struct MessageView {
 }
 
 impl MessageView {
+    /// Makes the one-time code of the message, if it has one, a link that
+    /// copies it. `color` (such as `#2563eb`) is that of the icon beside it.
+    pub fn mark_code(&mut self, subject: &str, color: &str) {
+        let Body::Html(html) = &mut self.body else { return };
+        if let Some(marked) = codes::mark(&html.html, subject, &copy_icon(color)) {
+            html.html = marked.html;
+        }
+    }
+
     pub fn blocked_images(&self) -> usize {
         match &self.body {
             Body::Html(html) => html.blocked_images,
@@ -50,6 +60,26 @@ impl MessageView {
             Body::Preview(_) => &[],
         }
     }
+}
+
+/// The copy icon as an image that flows with the text. The room on its left
+/// is part of the picture, so that no space ends up in copied text.
+fn copy_icon(color: &str) -> String {
+    let svg = format!(
+        "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"20\" height=\"16\" viewBox=\"-6 0 30 24\" fill=\"none\" \
+         stroke=\"{color}\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\">\
+         <rect width=\"14\" height=\"14\" x=\"8\" y=\"8\" rx=\"2\" ry=\"2\"/>\
+         <path d=\"M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2\"/></svg>"
+    );
+    let source = kastell_core::html::data_url("image/svg+xml", svg.as_bytes());
+    format!("<img src=\"{source}\" width=\"20\" height=\"16\" align=\"middle\">")
+}
+
+/// The one-time code a message was sent for.
+pub fn security_code(email: &Email) -> Option<String> {
+    let Body::Html(html) = message_view(email, RemoteImages::Block).body else { return None };
+    let subject = email.subject.as_deref().unwrap_or_default();
+    codes::mark(&html.html, subject, "").map(|marked| marked.code)
 }
 
 /// Whether the images of a message may load when the user wants to see
@@ -268,6 +298,25 @@ mod tests {
         }));
         let Body::Html(html) = message_view(&e, RemoteImages::Block).body else { panic!() };
         assert!(html.html.contains("&lt;b&gt;"));
+    }
+
+    #[test]
+    fn marks_the_code_of_a_message() {
+        let e = email(serde_json::json!({
+            "id": "1", "subject": "Anmeldung",
+            "textBody": [{"partId": "t", "type": "text/plain"}],
+            "bodyValues": {"t": {"value": "Dein Sicherheitscode: 482 913"}}
+        }));
+        assert_eq!(security_code(&e).as_deref(), Some("482913"));
+        let mut view = message_view(&e, RemoteImages::Block);
+        view.mark_code("Anmeldung", "#2563eb");
+        let Body::Html(html) = view.body else { panic!() };
+        assert!(
+            html.html.contains("<a href=\"kastell-copy:482913\">482 913<img src=\"data:image/svg"),
+            "{}",
+            html.html
+        );
+        assert_eq!(security_code(&email(serde_json::json!({"id": "1", "preview": "Code: 482913"}))), None);
     }
 
     fn opened(encrypted: bool, signature: SignatureStatus) -> Opened {
