@@ -485,6 +485,13 @@ contacts-selection-delete-confirm = { $count ->
     [one] 1 Kontakt auch auf dem Server löschen?
    *[other] { $count } Kontakte auch auf dem Server löschen?
 }
+contacts-delete-question = „{ $name }“ auch auf dem Server löschen?
+contacts-menu = Aktionen für den Kontakt
+contacts-menu-several = Aktionen für die ausgewählten Kontakte
+contacts-menu-write = E-Mail schreiben
+contacts-menu-copy-email = E-Mail-Adresse kopieren
+contacts-menu-copy-emails = E-Mail-Adressen kopieren
+contacts-menu-copy-phone = Telefonnummer kopieren
 compose-suggestions = Vorschläge aus deinen Kontakten
 
 nav-calendar = Kalender
