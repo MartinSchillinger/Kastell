@@ -761,3 +761,89 @@ fn shares_a_calendar_with_another_user(cx: &mut TestAppContext) {
     .unwrap();
     futures_block_on(state.run(async move { core.delete_calendar(&account, &calendar_id).await.unwrap() }));
 }
+
+/// An event of an hour shows its whole title even if it has a location, and
+/// the agenda keeps the names of account and calendar within its card.
+#[gpui_kit::test]
+fn events_are_not_cut_off(cx: &mut TestAppContext) {
+    use kastell_desktop::text_size::{TextSize, set_text_size};
+    let Some((state, account)) = stalwart_account() else { return };
+    let core = state.core.clone();
+    let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
+    let calendar = format!("Projekt mit einem langen Namen für den Kalender {tag}");
+    let (calendar_id, ids) = futures_block_on(state.run({
+        let (core, account) = (core.clone(), account.clone());
+        async move {
+            let calendar_id = core.create_calendar(&account, &calendar, Some("#0f9d8f"), false).await.unwrap();
+            let mut ids = Vec::new();
+            for (hour, end) in [(10, "11:00"), (13, "13:20"), (15, "15:45")] {
+                let draft = kastell_core::model::EventDraft {
+                    title: "Zahnarzt".into(),
+                    calendar_id: calendar_id.clone(),
+                    all_day: false,
+                    start: format!("2027-07-14T{hour}:00:00").parse().unwrap(),
+                    end: format!("2027-07-14T{end}:00").parse().unwrap(),
+                    time_zone: Some(jiff::tz::TimeZone::system().iana_name().unwrap_or("UTC").into()),
+                    location: "Praxis am Markt".into(),
+                    description: String::new(),
+                    description_html: None,
+                    repeat: kastell_core::model::Repeat::Never,
+                };
+                ids.push(core.save_event(&account, None, &draft).await.unwrap().id);
+            }
+            (calendar_id, ids)
+        }
+    }));
+    let (window, main) = open_main_window_sized(cx, state.clone(), size(px(1430.), px(1000.)));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-calendar", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).calendar_view().is_some_and(|v| !v.read(cx).is_loading())));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("calendar-jump", cx);
+        window.input("14.07.2027", cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    let element = |id: &str, part: &str| {
+        gpui_kit::SharedString::from(format!("calendar-event-{}-{id}-2027-07-14{part}", account.id))
+    };
+    wait_until(cx, |cx| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(element(&ids[1], "")).is_some()
+        })
+        .unwrap()
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        // At "small" the grid shrinks, but not its text.
+        for size in [TextSize::Small, TextSize::Large, TextSize::Medium] {
+            set_text_size(size, window, cx);
+            window.render_frame(cx);
+            for id in &ids {
+                let block = window.find(element(id, "")).bounds();
+                let title = window.find(element(id, "-title")).bounds();
+                assert!(
+                    title.top() >= block.top() && title.bottom() <= block.bottom() - px(0.5),
+                    "{size:?}: {title:?} in {block:?}"
+                );
+                assert!(
+                    title.size.height >= px(12.).min(block.size.height - px(4.)),
+                    "{size:?}: {title:?} in {block:?}"
+                );
+            }
+        }
+        window.click("calendar-mode-month", cx);
+        window.render_frame(cx);
+        let agenda = window.find("calendar-agenda").bounds();
+        for index in 0..ids.len() {
+            let label = window.find(gpui_kit::SharedString::from(format!("calendar-agenda-{index}-calendar"))).bounds();
+            assert!(label.right() < agenda.right() - px(8.), "{label:?} in {agenda:?}");
+        }
+    })
+    .unwrap();
+    futures_block_on(state.run(async move { core.delete_calendar(&account, &calendar_id).await.unwrap() }));
+}

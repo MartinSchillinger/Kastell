@@ -1,7 +1,7 @@
 //! The day, week, month, year and agenda views.
 
 use super::*;
-use crate::text_size::sized;
+use crate::text_size::{sized, text_size};
 
 impl CalendarView {
     /// The time an occurrence shows on a day: "Ganztägig", "Fortsetzung"
@@ -67,13 +67,24 @@ impl CalendarView {
         let id = occurrence.key.clone();
         let account = occurrence.account;
         let (top, bottom) = self.minutes_on_day(occurrence, date);
-        let height = ((bottom - top).max(20) as f32) * HOUR_HEIGHT / 60.;
+        // The text stays as it is at "small" while the hours get lower, so
+        // the same event has room for less.
+        let scale = text_size(cx).scale().min(1.);
+        let minutes = ((bottom - top) as f32).max(20. / scale);
+        let height = minutes * HOUR_HEIGHT / 60.;
+        // Only whole lines: time and title share one if there is no room for
+        // two, and the location needs a third. Short events set them closer.
+        let room = minutes * scale;
+        let one_line = room < 45.;
+        let tight = room < 55.;
+        let location = (room >= 80. && !occurrence.location.is_empty()).then(|| occurrence.location.clone());
         let time = self.time_label(occurrence, date, cx);
         let title = Self::title_of(occurrence, cx);
         let width = 1. / columns as f32;
         let color = occurrence.color.unwrap_or(theme.primary);
+        let element_id = event_element_id(occurrence.account, &occurrence.key, date);
         div()
-            .id(event_element_id(occurrence.account, &occurrence.key, date))
+            .id(element_id.clone())
             .pressable(cx)
             .role(Role::ListItem)
             .test_support()
@@ -83,15 +94,18 @@ impl CalendarView {
             .h(sized(height))
             .left(relative(column as f32 * width))
             .w(relative(width))
-            .p_0p5()
+            .px_0p5()
+            .map(|el| if one_line { el.py(px(1.)) } else { el.py_0p5() })
             .child(
                 div()
                     .size_full()
                     .flex()
-                    .flex_col()
+                    .when(one_line, |el| el.items_center().gap_1().line_height(relative(1.2)))
+                    .when(!one_line, |el| el.flex_col())
+                    .when(!one_line && tight, |el| el.line_height(relative(1.3)))
+                    .when(!tight, |el| el.py_0p5())
                     .overflow_hidden()
                     .px_1p5()
-                    .py_0p5()
                     .rounded_md()
                     .border_l_2()
                     .border_color(color)
@@ -99,12 +113,18 @@ impl CalendarView {
                     .hover(|el| el.bg(theme.background.blend(color.opacity(0.35))))
                     .cursor_pointer()
                     .text_smallest(cx)
-                    .child(div().text_color(theme.muted_foreground).child(time))
-                    .child(div().font_weight(FontWeight::MEDIUM).truncate().child(title))
-                    .children(
-                        (!occurrence.location.is_empty())
-                            .then(|| div().truncate().opacity(0.8).child(occurrence.location.clone())),
-                    ),
+                    .child(div().flex_none().whitespace_nowrap().text_color(theme.muted_foreground).child(time))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("{element_id}-title")))
+                            .role(Role::Label)
+                            .test_support()
+                            .font_weight(FontWeight::MEDIUM)
+                            .map(|el| if one_line { el.min_w_0() } else { el.flex_none() })
+                            .truncate()
+                            .child(title),
+                    )
+                    .children(location.map(|location| div().flex_none().truncate().opacity(0.8).child(location))),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.edit(account, &id, window, cx)))
             .into_any_element()
@@ -143,6 +163,7 @@ impl CalendarView {
                 .py_1()
                 .text_smallest(cx)
                 .text_color(theme.muted_foreground)
+                .whitespace_nowrap()
                 .child(t(cx, "calendar-all-day")),
         );
         let mut columns = div().flex_1().flex().relative().h(sized(24. * HOUR_HEIGHT));
@@ -618,6 +639,11 @@ impl CalendarView {
                         el.child(
                             div().flex().child(
                                 div()
+                                    .id(SharedString::from(format!("calendar-agenda-{index}-calendar")))
+                                    .role(Role::Label)
+                                    .test_support()
+                                    .min_w_0()
+                                    .truncate()
                                     .px_1p5()
                                     .py_0p5()
                                     .rounded_md()
