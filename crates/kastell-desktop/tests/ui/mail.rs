@@ -193,7 +193,10 @@ fn reads_a_conversation_and_blocks_remote_images(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("compose").label(), Some(format!("Re: {subject}").as_str()));
-        assert_eq!(window.find("compose-to").value(), Some("Newsletter <news@kastell.test>"));
+        assert_eq!(
+            window.find("compose-to-pill-0").label(),
+            Some("Newsletter <news@kastell.test>, nicht in deinen Kontakten")
+        );
     })
     .unwrap();
     cx.update(|cx| {

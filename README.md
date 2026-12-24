@@ -58,6 +58,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Contacts from the server's address books (JMAP for Contacts): search,
   create, edit and delete them, write to them, and get them suggested while
   typing recipients. Cards keep everything Kastell does not edit.
+- Recipients show as pills that a click on the × or Backspace removes and a
+  double click corrects. People from the contacts have another color than
+  those who are not in them.
 - Choose several mails or contacts like files in Windows Explorer: Shift
   chooses everything in between, Ctrl (Cmd on macOS) adds or takes out one,
   Ctrl+Shift adds a range. While anything is chosen, a click anywhere on a

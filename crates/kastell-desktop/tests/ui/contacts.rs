@@ -110,8 +110,8 @@ fn manages_contacts_and_suggests_them_as_recipients(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("compose-to", cx);
-        window.press("ctrl-a", cx);
-        window.press("cmd-a", cx);
+        // The first Backspace goes to the pill, the second removes it.
+        window.press("backspace", cx);
         window.press("backspace", cx);
         window.input(&format!("hopper {tag}"), cx);
     })
