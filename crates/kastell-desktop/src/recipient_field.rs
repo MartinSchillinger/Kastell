@@ -27,6 +27,7 @@ use kastell_core::model::{Address, format_addresses};
 use crate::a11y::Pressable;
 use crate::i18n::{t, t_args};
 use crate::state::AppState;
+use crate::text_size::sized;
 use crate::toast;
 
 /// How many contacts are suggested while typing a recipient.
@@ -358,7 +359,7 @@ impl RecipientField {
             .flex()
             .items_center()
             .gap_0p5()
-            .h(px(22.))
+            .h(sized(22.))
             .max_w_full()
             .min_w_0()
             .pl_2()
@@ -422,7 +423,7 @@ impl RecipientField {
                 .child(crate::main_window::avatar(
                     if name.is_empty() { &address.email } else { &name },
                     &address.email,
-                    px(24.),
+                    sized(24.),
                     cx,
                 ))
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name))
@@ -462,8 +463,8 @@ impl Render for RecipientField {
         );
         // Next to the first row of pills.
         let name = div()
-            .w(px(80.))
-            .h(px(28.))
+            .w(sized(80.))
+            .h(sized(28.))
             .flex()
             .items_center()
             .flex_none()
@@ -477,9 +478,9 @@ impl Render for RecipientField {
             .aria_label(label)
             .flex_1()
             .min_w_0()
-            .min_h(px(28.))
+            .min_h(sized(28.))
             // A long list scrolls, so that the text below keeps its room.
-            .max_h(px(106.))
+            .max_h(sized(106.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
             .flex()
@@ -505,13 +506,13 @@ impl Render for RecipientField {
                 }
             }))
             .children(pills)
-            .child(div().flex_1().min_w(px(140.)).child(input));
+            .child(div().flex_1().min_w(sized(140.)).child(input));
         div()
             .flex()
             .flex_col()
             .gap_2()
             .child(div().flex().items_start().gap_2().child(name).child(recipients))
-            .children(suggestions.map(|list| div().ml(px(88.)).child(list)))
+            .children(suggestions.map(|list| div().ml(sized(88.)).child(list)))
     }
 }
 

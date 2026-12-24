@@ -4,7 +4,7 @@
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, Global, IntoElement, ParentElement, Role, SharedString, Styled,
-    TestSupportExt, div, prelude::*, px,
+    TestSupportExt, div, prelude::*,
 };
 
 use crate::a11y::Pressable;
@@ -12,6 +12,7 @@ use crate::account_settings::{settings_card, settings_page};
 use crate::i18n::{self, I18n, LANGUAGES, Language, t, t_args};
 use crate::main_window::MainWindow;
 use crate::settings_file::{self, Section, Setting, SettingsFile};
+use crate::text_size::sized;
 use crate::tray;
 
 /// What the user chose.
@@ -125,14 +126,14 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
                 .child(
                     div()
                         .flex_none()
-                        .size(px(16.))
+                        .size(sized(16.))
                         .rounded_full()
                         .border_1()
                         .border_color(if active { theme.primary } else { theme.muted_foreground })
                         .flex()
                         .items_center()
                         .justify_center()
-                        .when(active, |el| el.child(div().size(px(8.)).rounded_full().bg(theme.primary))),
+                        .when(active, |el| el.child(div().size(sized(8.)).rounded_full().bg(theme.primary))),
                 )
                 .child(
                     div()

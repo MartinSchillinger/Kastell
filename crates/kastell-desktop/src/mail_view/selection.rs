@@ -12,8 +12,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, ClickEvent, Context, FontWeight, IntoElement, ParentElement, Pixels, Role, SharedString, Styled,
-    TestSupportExt, div, prelude::*, px,
+    AnyElement, ClickEvent, Context, FontWeight, IntoElement, ParentElement, Rems, Role, SharedString, Styled,
+    TestSupportExt, div, prelude::*,
 };
 
 use kastell_core::model::{Email, keyword};
@@ -21,6 +21,7 @@ use kastell_core::model::{Email, keyword};
 use super::MailView;
 use crate::i18n::{t, t_args};
 use crate::list_selection::{Row, RowClick, check_area};
+use crate::text_size::sized;
 
 /// An action on every chosen conversation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -228,7 +229,7 @@ impl MailView {
         &self,
         email: &Email,
         row_id: &str,
-        width: Pixels,
+        width: Rems,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let (thread_id, email_id) = (email.thread_id.clone(), email.id.clone());
@@ -295,7 +296,7 @@ impl MailView {
             .gap_2()
             .px_4()
             .py_1p5()
-            .min_h(px(41.))
+            .min_h(sized(41.))
             .border_b_1()
             .border_color(theme.border)
             .bg(theme.list_active)

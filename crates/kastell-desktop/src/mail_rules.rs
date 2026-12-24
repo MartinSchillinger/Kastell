@@ -9,7 +9,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, TestSupportExt, Window, div, prelude::*, px,
+    Styled, TestSupportExt, Window, div, prelude::*,
 };
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
@@ -24,6 +24,7 @@ use crate::folder_name::folder_name;
 use crate::i18n::{self, I18n, t, t_args};
 use crate::rich_text::RichTextEditor;
 use crate::state::{AppState, CoreTask};
+use crate::text_size::sized;
 use crate::toast;
 
 /// Where a page stands with the server.
@@ -279,7 +280,7 @@ impl Render for VacationView {
                     .child(
                         div().flex().flex_col().gap_1().child(label(t(cx, "vacation-body"))).child(
                             div()
-                                .h(px(200.))
+                                .h(sized(200.))
                                 .p_2()
                                 .rounded_md()
                                 .border_1()

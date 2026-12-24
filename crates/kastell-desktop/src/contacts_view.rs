@@ -14,7 +14,6 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FocusHandle, Focusable, FontWeight, IntoElement,
     ParentElement, Pixels, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*,
-    px,
 };
 use kastell_core::account::{Account, AccountId};
 use std::collections::HashMap;
@@ -30,6 +29,7 @@ use crate::i18n::{self, t, t_args};
 use crate::list_selection::{ListSelection, ROW_GAP, ROW_PADDING, Row, RowClick, RowMark, check_area};
 use crate::main_window::avatar;
 use crate::state::{AppState, CoreTask};
+use crate::text_size::{SmallestButton as _, SmallestText as _, sized};
 use crate::theme;
 use crate::toast;
 
@@ -767,12 +767,12 @@ impl ContactsView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_1().min_w_0().text_xs().truncate().child(name.clone()))
+                    .child(div().flex_1().min_w_0().text_smallest(cx).truncate().child(name.clone()))
                     .child({
                         let principal = principal.clone();
                         Button::new(SharedString::from(format!("contacts-share-rights-{index}")))
                             .ghost()
-                            .xsmall()
+                            .smallest_button(cx)
                             .label(t(cx, rights_key))
                             .tooltip(t_args(cx, "calendar-share-change", &[("name", &name)]))
                             .disabled(self.busy)
@@ -807,11 +807,15 @@ impl ContactsView {
                     .flex()
                     .items_center()
                     .gap_1()
-                    .child(div().flex_1().min_w_0().text_xs().font_weight(FontWeight::MEDIUM).truncate().child(t_args(
-                        cx,
-                        "contacts-share-book-name",
-                        &[("name", &book_name)],
-                    )))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_smallest(cx)
+                            .font_weight(FontWeight::MEDIUM)
+                            .truncate()
+                            .child(t_args(cx, "contacts-share-book-name", &[("name", &book_name)])),
+                    )
                     .when(own.len() > 1, |el| {
                         el.child(
                             Button::new("contacts-share-next-book")
@@ -832,7 +836,7 @@ impl ContactsView {
                     .child(
                         Button::new("contacts-share-add-read")
                             .outline()
-                            .xsmall()
+                            .smallest_button(cx)
                             .label(t(cx, "calendar-share-add-read"))
                             .disabled(self.busy)
                             .on_click(
@@ -842,7 +846,7 @@ impl ContactsView {
                     .child(
                         Button::new("contacts-share-add-write")
                             .outline()
-                            .xsmall()
+                            .smallest_button(cx)
                             .label(t(cx, "calendar-share-add-write"))
                             .disabled(self.busy)
                             .on_click(
@@ -914,7 +918,7 @@ impl ContactsView {
                     .child({
                         // A click beside the checkbox counts as one on it.
                         let row = id.clone();
-                        check_area(&format!("contact-{id}"), ROW_PADDING + px(16.) + ROW_GAP).on_click(cx.listener(
+                        check_area(&format!("contact-{id}"), ROW_PADDING + sized(16.) + ROW_GAP).on_click(cx.listener(
                             move |this, event: &gpui_kit::ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 this.click_row(row.clone(), RowClick::checkbox(event.modifiers(), cx), cx);
@@ -982,7 +986,7 @@ impl ContactsView {
                                     .px_2()
                                     .rounded_full()
                                     .bg(theme.secondary)
-                                    .text_xs()
+                                    .text_smallest(cx)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.muted_foreground)
                                     .child(count),
@@ -1050,13 +1054,13 @@ impl ContactsView {
                 // Sections share the width side by side and wrap when narrow.
                 div()
                     .flex_1()
-                    .min_w(px(320.))
+                    .min_w(sized(320.))
                     .flex()
                     .flex_col()
                     .gap_2()
                     .child(
                         div()
-                            .text_xs()
+                            .text_smallest(cx)
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground)
                             .child(SharedString::from(label.to_uppercase())),
@@ -1076,7 +1080,9 @@ impl ContactsView {
                     .gap_3()
                     .child(Icon::new(IconName::Mail).small().text_color(theme.muted_foreground))
                     .child(div().flex_1().min_w_0().truncate().child(email.address.clone()))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(t(cx, label_key(email.label))))
+                    .child(
+                        div().text_smallest(cx).text_color(theme.muted_foreground).child(t(cx, label_key(email.label))),
+                    )
                     .child(
                         Button::new(SharedString::from(format!("contact-write-{i}")))
                             .outline()
@@ -1100,7 +1106,9 @@ impl ContactsView {
                     .gap_3()
                     .child(Icon::new(IconName::Phone).small().text_color(theme.muted_foreground))
                     .child(div().flex_1().min_w_0().truncate().child(phone.number))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(t(cx, label_key(phone.label))))
+                    .child(
+                        div().text_smallest(cx).text_color(theme.muted_foreground).child(t(cx, label_key(phone.label))),
+                    )
                     .into_any_element()
             })
             .collect();
@@ -1181,7 +1189,7 @@ impl ContactsView {
                                     .flex()
                                     .items_center()
                                     .gap_4()
-                                    .child(avatar(&display, &contact.id, px(64.), cx))
+                                    .child(avatar(&display, &contact.id, sized(64.), cx))
                                     .child(
                                         div()
                                             .flex_1()
@@ -1263,7 +1271,7 @@ impl ContactsView {
                         Button::new(SharedString::from(format!("contact-{kind}-label-{index}")))
                             .outline()
                             .small()
-                            .w(px(96.))
+                            .w(sized(96.))
                             .label(t(cx, label_key(row.label)))
                             .on_click(cx.listener(move |this, _, _, cx| this.cycle_label(phone, index, cx))),
                     )
@@ -1339,7 +1347,7 @@ impl ContactsView {
                             .gap_1()
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "contacts-note")))
                             .child(
-                                div().h(px(120.)).child(
+                                div().h(sized(120.)).child(
                                     Textarea::new(&editor.note)
                                         .accessibility_id("contact-note")
                                         .aria_label(t(cx, "contacts-note"))
@@ -1377,7 +1385,7 @@ impl ContactsView {
                     .role(Role::Dialog)
                     .test_support()
                     .aria_label(title.clone())
-                    .w(px(640.))
+                    .w(sized(640.))
                     .max_w_full()
                     .max_h_full()
                     .flex()
@@ -1498,7 +1506,7 @@ impl ContactsView {
             .p_8()
             .child(
                 div()
-                    .size(px(56.))
+                    .size(sized(56.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1509,7 +1517,7 @@ impl ContactsView {
             .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child(title))
             .when(!summary.is_empty(), |el| {
                 el.child(
-                    div().max_w(px(520.)).text_sm().text_center().text_color(theme.muted_foreground).child(summary),
+                    div().max_w(sized(520.)).text_sm().text_center().text_color(theme.muted_foreground).child(summary),
                 )
             })
             .child(div().flex().flex_wrap().justify_center().gap_2().child(write).children(select_all).child(delete))

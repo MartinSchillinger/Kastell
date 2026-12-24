@@ -10,7 +10,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, TestSupportExt, Window, div, prelude::*, px, relative,
+    SharedString, Styled, TestSupportExt, Window, div, prelude::*, relative,
 };
 use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
 use kastell_core::compose::parse_addresses;
@@ -26,6 +26,7 @@ use crate::mail_rules::{FiltersView, VacationView};
 use crate::rich_text::RichTextEditor;
 use crate::security_settings::{AccountChanged, SecurityView};
 use crate::state::{AppState, CoreTask};
+use crate::text_size::{SmallestText as _, sized};
 use crate::toast;
 
 #[derive(Debug, Clone)]
@@ -799,7 +800,7 @@ impl AccountSettingsView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(100.)).flex_none().text_sm().text_color(muted).child(name_label.clone()))
+                    .child(div().w(sized(100.)).flex_none().text_sm().text_color(muted).child(name_label.clone()))
                     .child(
                         div().flex_1().child(
                             Input::new(&row.name)
@@ -813,7 +814,7 @@ impl AccountSettingsView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().w(px(100.)).flex_none().text_sm().text_color(muted).child(reply_to_label.clone()))
+                    .child(div().w(sized(100.)).flex_none().text_sm().text_color(muted).child(reply_to_label.clone()))
                     .child(
                         div().flex_1().child(
                             Input::new(&row.reply_to)
@@ -826,14 +827,16 @@ impl AccountSettingsView {
                 div()
                     .flex()
                     .gap_2()
-                    .child(div().w(px(100.)).flex_none().text_sm().text_color(muted).child(t(cx, "settings-signature")))
+                    .child(
+                        div().w(sized(100.)).flex_none().text_sm().text_color(muted).child(t(cx, "settings-signature")),
+                    )
                     .child(
                         div()
                             .id(SharedString::from(format!("identity-signature-{index}")))
                             .test_support()
                             .role(Role::Group)
                             .flex_1()
-                            .h(px(170.))
+                            .h(sized(170.))
                             .p_2()
                             .rounded_md()
                             .border_1()
@@ -911,7 +914,7 @@ pub fn settings_page(
         .child(
             div()
                 .w_full()
-                .max_w(px(760.))
+                .max_w(sized(760.))
                 .flex()
                 .flex_col()
                 .gap_6()
@@ -1030,7 +1033,7 @@ impl AccountSettingsView {
                     .when(quota.limit().is_some(), |this| {
                         this.child(
                             div()
-                                .h(px(8.))
+                                .h(sized(8.))
                                 .w_full()
                                 .rounded_full()
                                 .bg(theme.muted)
@@ -1039,7 +1042,10 @@ impl AccountSettingsView {
                     })
                     .when(quota.types.iter().any(|t| t == "FileNode"), |this| {
                         this.child(
-                            div().text_xs().text_color(theme.muted_foreground).child(t(cx, "storage-mail-and-files")),
+                            div()
+                                .text_smallest(cx)
+                                .text_color(theme.muted_foreground)
+                                .child(t(cx, "storage-mail-and-files")),
                         )
                     })
                     .children(warning)
@@ -1056,7 +1062,7 @@ impl AccountSettingsView {
                 .flex()
                 .gap_4()
                 .text_sm()
-                .child(div().w(px(140.)).flex_none().text_color(theme.muted_foreground).child(label))
+                .child(div().w(sized(140.)).flex_none().text_color(theme.muted_foreground).child(label))
                 .child(div().flex_1().min_w_0().truncate().child(value))
         };
         let sign_in = match &self.account.auth {
@@ -1069,7 +1075,7 @@ impl AccountSettingsView {
             .gap_4()
             .pb_2()
             .text_sm()
-            .child(div().w(px(140.)).flex_none().pt_2().text_color(theme.muted_foreground).child(name_label.clone()))
+            .child(div().w(sized(140.)).flex_none().pt_2().text_color(theme.muted_foreground).child(name_label.clone()))
             .child(
                 div()
                     .flex_1()
@@ -1093,7 +1099,7 @@ impl AccountSettingsView {
                                     .on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))),
                             ),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(t_args(
+                    .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(t_args(
                         cx,
                         "settings-account-name-hint",
                         &[("name", &self.account.default_name())],

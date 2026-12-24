@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
     Animation, AnimationExt, AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight,
     IntoElement, ParentElement, Pixels, Render, Role, ScrollHandle, SharedString, Styled, Subscription, Task,
-    TestSupportExt, Window, div, ease_in_out, prelude::*, px,
+    TestSupportExt, Window, div, ease_in_out, prelude::*,
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use std::collections::{HashMap, HashSet};
@@ -37,6 +37,7 @@ use crate::main_window::avatar;
 use crate::open_files;
 use crate::reader::{self, Body, MessageView};
 use crate::state::{AppState, CoreTask};
+use crate::text_size::{SmallestText as _, sized};
 use crate::theme;
 use crate::toast;
 
@@ -343,7 +344,7 @@ pub(crate) fn drag_card(icon: IconName, label: SharedString, cx: &App) -> gpui_k
         .flex()
         .items_center()
         .gap_2()
-        .max_w(px(280.))
+        .max_w(sized(280.))
         .px_3()
         .py_1p5()
         .rounded(theme.radius)
@@ -427,10 +428,12 @@ fn sender_tooltip(
             .flex()
             .flex_col()
             .gap_0p5()
-            .max_w(px(320.))
+            .max_w(sized(320.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(title.clone()))
             .children(details.iter().map(|line| div().text_sm().child(line.clone())))
-            .children(hint.clone().map(|hint| div().pt_1().text_xs().text_color(theme.muted_foreground).child(hint)))
+            .children(
+                hint.clone().map(|hint| div().pt_1().text_smallest(cx).text_color(theme.muted_foreground).child(hint)),
+            )
     })
     .build(window, cx)
 }
@@ -1324,7 +1327,7 @@ impl MailView {
             .p_8()
             .child(
                 div()
-                    .size(px(56.))
+                    .size(sized(56.))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -1352,7 +1355,7 @@ impl MailView {
                     .flex_col()
                     .items_center()
                     .gap_2()
-                    .max_w(px(520.))
+                    .max_w(sized(520.))
                     .child(div().text_sm().text_color(theme.muted_foreground).child(t(cx, "selection-move")))
                     .child(targets),
             )

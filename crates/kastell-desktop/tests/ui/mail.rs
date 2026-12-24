@@ -1607,7 +1607,8 @@ fn shows_quick_actions_under_the_mouse(cx: &mut TestAppContext) {
         async move { core.mailbox_with_role(&account, MailboxRole::Inbox).await.unwrap() }
     }));
     deliver(&state, &account, &inbox, &subject);
-    let (window, main) = open_main_window_with(cx, state.clone());
+    // Tall enough that the appearance page fits without scrolling.
+    let (window, main) = open_main_window_sized(cx, state.clone(), size(px(1100.), px(1000.)));
 
     // Choose "Reply" in addition to the default star and bin.
     cx.update_window(window.into(), |_, window, cx| {

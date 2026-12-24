@@ -1,6 +1,7 @@
 //! The settings: navigation, pages, the about page and updates.
 
 use super::*;
+use crate::text_size::{TextSize, set_text_size, sized, text_size};
 
 impl MainWindow {
     /// Opens the settings at their first page.
@@ -310,7 +311,7 @@ impl MainWindow {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .h(px(36.))
+                    .h(sized(36.))
                     .px_3()
                     .rounded(theme.radius)
                     .cursor_pointer()
@@ -421,7 +422,7 @@ impl MainWindow {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .h(px(36.))
+                    .h(sized(36.))
                     .px_3()
                     .rounded(theme.radius)
                     .cursor_pointer()
@@ -586,27 +587,9 @@ impl MainWindow {
                 theme::Appearance::Dark => (IconName::Moon, "appearance-dark", "appearance-dark-hint"),
             };
             let active = current == appearance;
-            div()
-                .id(SharedString::from(format!("appearance-option-{}", appearance.as_str())))
-                .pressable(cx)
-                .role(Role::RadioButton)
-                .test_support()
-                .aria_label(t(cx, key))
-                .aria_selected(active)
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .p_4()
-                .rounded(theme.radius_lg)
-                .border_1()
-                .cursor_pointer()
-                .when(active, |el| el.border_color(theme.primary).bg(theme.accent))
-                .when(!active, |el| el.border_color(theme.border).hover(|el| el.bg(theme.secondary)))
-                .child(Icon::new(icon).text_color(if active { theme.primary } else { theme.muted_foreground }))
-                .child(div().font_weight(FontWeight::SEMIBOLD).child(t(cx, key)))
-                .child(div().text_sm().text_color(theme.muted_foreground).child(t(cx, hint)))
+            let id = SharedString::from(format!("appearance-option-{}", appearance.as_str()));
+            let icon = Icon::new(icon).text_color(if active { theme.primary } else { theme.muted_foreground });
+            choice(id, icon, key, hint, active, cx)
                 .on_click(move |_, window, cx| theme::set_appearance(appearance, window, cx))
         });
         let card = settings_card(
@@ -614,6 +597,42 @@ impl MainWindow {
             t(cx, "appearance-card"),
             Some(t(cx, "appearance-hint")),
             div().w_full().flex().gap_3().children(options),
+            cx,
+        );
+        let current = text_size(cx);
+        let medium = theme.font_size / current.scale();
+        let sizes = TextSize::ALL.map(|size| {
+            let (key, hint) = match size {
+                TextSize::Small => ("text-size-small", "text-size-small-hint"),
+                TextSize::Medium => ("text-size-medium", "text-size-medium-hint"),
+                TextSize::Large => ("text-size-large", "text-size-large-hint"),
+            };
+            let active = current == size;
+            // Each choice shows a sample as large as the text would be.
+            let sample = div()
+                .h(sized(24.))
+                .flex()
+                .items_center()
+                .text_size(medium * size.scale())
+                .text_color(if active { theme.primary } else { theme.muted_foreground })
+                .child("Aa");
+            choice(SharedString::from(format!("text-size-{}", size.as_str())), sample, key, hint, active, cx)
+                .on_click(move |_, window, cx| set_text_size(size, window, cx))
+        });
+        let title = t(cx, "text-size-card");
+        let sizes = settings_card(
+            "text-size-settings",
+            title.clone(),
+            Some(t(cx, "text-size-hint")),
+            div()
+                .id("text-size-options")
+                .role(Role::RadioGroup)
+                .test_support()
+                .aria_label(title)
+                .w_full()
+                .flex()
+                .gap_3()
+                .children(sizes),
             cx,
         );
         let chosen = crate::list_settings::list_settings(cx).quick_actions;
@@ -651,10 +670,50 @@ impl MainWindow {
             t(cx, "appearance-label"),
             t(cx, "appearance-label"),
             None,
-            vec![card.into_any_element(), quick.into_any_element(), event_dialog.into_any_element()],
+            vec![
+                card.into_any_element(),
+                sizes.into_any_element(),
+                quick.into_any_element(),
+                event_dialog.into_any_element(),
+            ],
             cx,
         )
     }
+}
+
+/// One of a few choices next to each other: `mark` on top, then its name and
+/// what it means.
+fn choice(
+    id: SharedString,
+    mark: impl IntoElement,
+    label: &'static str,
+    hint: &'static str,
+    active: bool,
+    cx: &App,
+) -> impl StatefulInteractiveElement + IntoElement {
+    let theme = cx.theme();
+    let label = t(cx, label);
+    div()
+        .id(id)
+        .pressable(cx)
+        .role(Role::RadioButton)
+        .test_support()
+        .aria_label(label.clone())
+        .aria_selected(active)
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_4()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .cursor_pointer()
+        .when(active, |el| el.border_color(theme.primary).bg(theme.accent))
+        .when(!active, |el| el.border_color(theme.border).hover(|el| el.bg(theme.secondary)))
+        .child(mark)
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+        .child(div().text_sm().text_color(theme.muted_foreground).child(t(cx, hint)))
 }
 
 /// An account in the settings menu: what it connects with and its name. A
@@ -683,7 +742,7 @@ fn render_account_header(
         .flex()
         .items_center()
         .gap_2()
-        .h(px(36.))
+        .h(sized(36.))
         .px_2()
         .rounded(theme.radius)
         .cursor_pointer()

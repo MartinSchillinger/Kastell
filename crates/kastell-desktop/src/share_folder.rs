@@ -10,13 +10,14 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
     AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
+    SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*,
 };
 use kastell_core::account::Account;
 use kastell_core::model::{Mailbox, MailboxShare};
 
 use crate::i18n::{t, t_args};
 use crate::state::AppState;
+use crate::text_size::sized;
 use crate::toast;
 
 pub enum ShareFolderEvent {
@@ -229,7 +230,7 @@ impl Render for ShareFolderView {
             .role(Role::Dialog)
             .test_support()
             .aria_label(title.clone())
-            .w(px(440.))
+            .w(sized(440.))
             .flex()
             .flex_col()
             .gap_4()

@@ -2,6 +2,7 @@
 
 use super::*;
 use crate::state::CoreTask;
+use crate::text_size::{sized, sized_px};
 use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 
 /// How strongly the calendar's colour shows through a tinted editor.
@@ -350,7 +351,7 @@ impl CalendarView {
                     time: &Entity<InputState>,
                     cx: &App| {
             div().flex().gap_3().child(field(date_id, key, date, cx)).when(!editor.all_day, |el| {
-                el.child(div().w(px(110.)).child(field(time_id, "calendar-time", time, cx)))
+                el.child(div().w(sized(110.)).child(field(time_id, "calendar-time", time, cx)))
             })
         };
         let calendars = self.writable_calendars(None);
@@ -380,7 +381,7 @@ impl CalendarView {
                 .role(Role::Status)
                 .test_support()
                 .aria_label(text.clone())
-                .text_xs()
+                .text_smallest(cx)
                 .text_color(theme.muted_foreground)
                 .child(text)
         });
@@ -408,7 +409,7 @@ impl CalendarView {
             let can_choose = entries.len() > 1 && !read_only;
             let weak = cx.entity().downgrade();
             let menu_label = t(cx, "calendar-calendar-menu");
-            let dot = |color: Hsla| div().size(px(10.)).flex_none().rounded_full().bg(color);
+            let dot = |color: Hsla| div().size(sized(10.)).flex_none().rounded_full().bg(color);
             let button = Button::new("calendar-calendar")
                 .outline()
                 .w_full()
@@ -429,8 +430,8 @@ impl CalendarView {
                 .flex_col()
                 .gap_1()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-calendar")))
-                .child(button.dropdown_menu(move |mut menu, _, _| {
-                    menu = menu.accessibility_label(menu_label.clone()).scrollable(true).max_h(px(360.));
+                .child(button.dropdown_menu(move |mut menu, _, cx| {
+                    menu = menu.accessibility_label(menu_label.clone()).scrollable(true).max_h(sized_px(360., cx));
                     for entry in &entries {
                         if let Some(header) = &entry.header {
                             menu = menu.label(header.clone());
@@ -572,7 +573,7 @@ impl CalendarView {
                             .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-description")))
                             .child(
                                 div()
-                                    .h(px(200.))
+                                    .h(sized(200.))
                                     .p_2()
                                     .rounded_md()
                                     .border_1()
@@ -615,7 +616,7 @@ impl CalendarView {
                     .role(Role::Dialog)
                     .test_support()
                     .aria_label(title.clone())
-                    .w(px(640.))
+                    .w(sized(640.))
                     .max_w_full()
                     .max_h_full()
                     .flex()

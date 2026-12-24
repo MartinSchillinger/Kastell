@@ -51,6 +51,7 @@ pub mod share_folder;
 pub mod sidebar_settings;
 pub mod startup_error;
 pub mod state;
+pub mod text_size;
 pub mod theme;
 pub mod theme_settings;
 pub mod themes;
@@ -82,6 +83,7 @@ pub fn init(cx: &mut App, state: state::AppState, settings: &SettingsFile) {
     }
     cx.set_global(settings.clone());
     cx.set_global(settings.load::<theme::AppearanceSetting>());
+    cx.set_global(settings.load::<text_size::TextSizeSetting>());
     cx.set_global(themes::ThemeLibrary::load(themes::ThemeLibrary::default_dir(), settings));
     cx.set_global(settings.load::<list_settings::ListSettings>());
     cx.set_global(settings.load::<layout::PaneWidths>());

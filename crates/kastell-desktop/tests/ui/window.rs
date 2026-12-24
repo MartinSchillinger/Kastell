@@ -1424,4 +1424,136 @@ fn says_why_kastell_cannot_start(cx: &mut TestAppContext) {
     assert!(text.contains("neueren Version von Kastell") && download, "{text}");
     let (text, download) = open(Error::Io(std::io::Error::other("disk on fire")));
     assert!(text.contains("disk on fire") && !download, "{text}");
+    // It uses the text size chosen in the settings as well.
+    cx.update(|cx| {
+        use gpui_kit::component::ActiveTheme;
+        use kastell_desktop::text_size::{TextSize, TextSizeSetting};
+        assert_eq!(cx.theme().font_size, px(14.));
+        cx.set_global(TextSizeSetting { size: TextSize::Large });
+    });
+    let window = cx.open_window(size(px(650.), px(325.)), |window: &mut Window, cx: &mut Context<Root>| {
+        let error = Error::Io(std::io::Error::other("disk on fire"));
+        let view = cx.new(|cx| StartupError::new(&error, window, cx));
+        Root::new(view, window, cx)
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        use gpui_kit::component::ActiveTheme;
+        window.render_frame(cx);
+        assert_eq!(cx.theme().font_size, px(17.5));
+        assert!(window.find("startup-error-quit").visible());
+    })
+    .unwrap();
+}
+
+/// The settings change the text size at once and remember it. Rows and
+/// buttons grow with the text, whatever theme is picked afterwards.
+#[gpui_kit::test]
+fn the_text_size_is_chosen_in_the_settings(cx: &mut TestAppContext) {
+    use gpui_kit::component::ActiveTheme;
+    use kastell_desktop::settings_file::SettingsFile;
+    use kastell_desktop::text_size::{TextSize, TextSizeSetting, text_size};
+    use kastell_desktop::{theme, themes};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| {
+        cx.set_global(themes::ThemeLibrary::load(dir.path().join("themes"), &SettingsFile::open(path.clone())));
+    });
+    let (window, _) = open_main_window_sized(cx, AppState::in_memory(), size(px(1600.), px(900.)));
+    cx.update(|cx| cx.set_global(SettingsFile::open(path.clone())));
+    let font_size = |cx: &mut TestAppContext| cx.update(|cx| cx.theme().font_size);
+    let choose = |id: &'static str, cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.click(id, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find(id).selected(), Some(true), "{id}");
+        })
+        .unwrap();
+    };
+    let heights = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            ["settings-nav-appearance", "nav-settings", "text-size-options"]
+                .map(|id| f32::from(window.find(id).bounds().size.height))
+        })
+        .unwrap()
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("nav-settings", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("text-size-options").label(), Some("Schriftgröße"));
+        assert_eq!(window.find("text-size-large").label(), Some("Groß"));
+        assert_eq!(window.find("text-size-medium").selected(), Some(true), "the size of the theme is the default");
+    })
+    .unwrap();
+    assert_eq!(font_size(cx), px(14.));
+    let medium = heights(cx);
+
+    choose("text-size-large", cx);
+    assert_eq!(font_size(cx), px(17.5));
+    for (large, medium) in heights(cx).into_iter().zip(medium) {
+        assert!(large > medium * 1.15, "{large} is not much more than {medium}");
+    }
+    assert_eq!(SettingsFile::open(path.clone()).load::<TextSizeSetting>().size, TextSize::Large);
+
+    // It holds in both modes, and for themes with a font size of their own
+    // or none, in any order.
+    let sizes = r##"{"name": "Sizes", "themes": [
+        {"name": "Big", "mode": "light", "font.size": 16, "colors": {}},
+        {"name": "Silent", "mode": "light", "colors": {}}
+    ]}"##;
+    let ids = cx.update(|cx| cx.global_mut::<themes::ThemeLibrary>().import(sizes).unwrap());
+    let pick = |id: &str, cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| theme::pick_theme(id, window, cx).unwrap()).unwrap();
+        font_size(cx)
+    };
+    choose("appearance-option-dark", cx);
+    assert_eq!(font_size(cx), px(17.5));
+    choose("appearance-option-light", cx);
+    assert_eq!(font_size(cx), px(17.5));
+    assert_eq!(pick(&ids[0], cx), px(20.));
+    let silent = pick(&ids[1], cx);
+    assert_eq!(pick(&ids[1], cx), silent, "the size does not grow each time");
+    assert_eq!(pick("kastell-light", cx), px(17.5));
+
+    choose("text-size-small", cx);
+    assert_eq!(font_size(cx), px(14.) * 0.9);
+    choose("text-size-medium", cx);
+    assert_eq!(font_size(cx), px(14.));
+    assert_eq!(heights(cx), medium, "medium is as before");
+    assert_eq!(cx.update(|cx| text_size(cx)), TextSize::Medium);
+}
+
+/// Column widths are remembered as they are at the medium size, so that they
+/// stay in proportion when the text size changes.
+#[gpui_kit::test]
+fn columns_keep_their_proportion_with_large_text(cx: &mut TestAppContext) {
+    use gpui_kit::point;
+    use kastell_desktop::layout::{PaneWidths, SIDEBAR_DEFAULT};
+    use kastell_desktop::text_size::{TextSize, set_text_size};
+    let (window, _) = open_main_window_sized(cx, AppState::in_memory(), size(px(1800.), px(1000.)));
+    let button = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.within("new-button").find("popup").bounds()
+        })
+        .unwrap()
+    };
+    let resize = |size: TextSize, cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| set_text_size(size, window, cx)).unwrap();
+    };
+    let medium = button(cx).right();
+    resize(TextSize::Large, cx);
+    let large = button(cx);
+    assert!((large.right() - medium * 1.25).abs() < px(3.), "{:?} for {medium:?}", large.right());
+    cx.update_window(window.into(), |_, window, cx| {
+        let edge = point(large.right() + px(12.5), large.center().y);
+        window.drag(edge, point(edge.x + px(50.), edge.y), cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    let grown = button(cx).right() - large.right();
+    assert!(grown > px(46.) && grown < px(54.), "the edge follows the pointer: {grown:?}");
+    let saved = cx.update(|cx| cx.global::<PaneWidths>().sidebar) - SIDEBAR_DEFAULT;
+    assert!(saved > px(36.) && saved < px(44.), "saved as {saved:?} more");
 }

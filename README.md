@@ -163,6 +163,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   notice counts them and brings them back with "Undo" for ten seconds.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
+- Text size: small, medium or large (Settings › Appearance), for all of Kastell
+  including opened messages
 - Themes like in a code editor: Kastell and Stalwart (in the colors of stalw.art) in light and dark, One Dark Pro, Monokai, Dracula, Nord, GitHub, Solarized and One Light built in; import, export and customize themes as JSON files (format of Zed and GPUI).
 - German and English user interface.
 - AI assistants such as Claude can use your mail, calendars, contacts and files through MCP (see below).

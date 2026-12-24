@@ -10,6 +10,7 @@ use kastell_core::source::MessageSource;
 
 use super::*;
 use crate::incoming;
+use crate::text_size::sized;
 
 /// The source of a message, as far as it is loaded.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -298,7 +299,7 @@ impl MailView {
                 .gap_3()
                 .text_sm()
                 .min_w_0()
-                .child(div().w(px(150.)).flex_none().text_color(theme.muted_foreground).child(label))
+                .child(div().w(sized(150.)).flex_none().text_color(theme.muted_foreground).child(label))
                 .child(
                     div()
                         .flex_1()

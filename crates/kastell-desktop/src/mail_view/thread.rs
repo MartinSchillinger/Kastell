@@ -5,7 +5,9 @@ use kastell_core::crypto::SignatureStatus;
 
 use super::*;
 use crate::state::CoreTask;
+use crate::text_size::sized;
 use crate::{incoming, remote_images};
+use gpui_kit::px;
 
 impl MailView {
     pub(super) fn render_toolbar(&self, thread: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
@@ -38,7 +40,7 @@ impl MailView {
             .tooltip(flag_label)
             .toggled(flagged)
             .on_click(cx.listener(move |this, _, _, cx| this.set_open_thread_keyword(keyword::FLAGGED, !flagged, cx)));
-        let separator = || div().w(px(1.)).h(px(20.)).mx_1().bg(theme.border);
+        let separator = || div().w(px(1.)).h(sized(20.)).mx_1().bg(theme.border);
         let row = div()
             .id("thread-toolbar")
             .role(Role::Toolbar)
@@ -47,7 +49,7 @@ impl MailView {
             .flex()
             .items_center()
             .gap_1()
-            .h(px(super::bar::BAR_HEIGHT))
+            .h(super::bar::BAR_HEIGHT)
             .flex_none()
             .px_4()
             .border_b_1()
@@ -507,14 +509,14 @@ impl MailView {
                     .flex()
                     .items_center()
                     .gap_3()
-                    .w(px(300.))
+                    .w(sized(300.))
                     .p_3()
                     .rounded(theme.radius_lg)
                     .border_1()
                     .border_color(theme.border)
                     .child(
                         div()
-                            .size(px(36.))
+                            .size(sized(36.))
                             .flex_none()
                             .flex()
                             .items_center()
@@ -536,7 +538,9 @@ impl MailView {
                                     .child(attachment.name.clone()),
                             )
                             .flex_1()
-                            .children(size.map(|size| div().text_xs().text_color(theme.muted_foreground).child(size))),
+                            .children(
+                                size.map(|size| div().text_smallest(cx).text_color(theme.muted_foreground).child(size)),
+                            ),
                     )
                     .child(
                         Button::new(SharedString::from(format!("attachment-open-{index}-{i}")))
@@ -624,7 +628,7 @@ impl MailView {
                         .flex()
                         .items_center()
                         .gap_1()
-                        .text_xs()
+                        .text_smallest(cx)
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted_foreground)
                         .child(Icon::new(IconName::Paperclip).xsmall())
@@ -741,7 +745,7 @@ impl MailView {
                     .flex()
                     .gap_2()
                     .text_sm()
-                    .child(div().w(px(90.)).flex_none().text_color(theme.muted_foreground).child(label))
+                    .child(div().w(sized(90.)).flex_none().text_color(theme.muted_foreground).child(label))
                     .child(div().min_w_0().child(value))
             })
         };
@@ -828,7 +832,7 @@ impl MailView {
             .aria_label(details_label.clone())
             .aria_expanded(details_open)
             .flex_none()
-            .text_xs()
+            .text_smallest(cx)
             .text_color(theme.link)
             .cursor_pointer()
             .hover(|el| el.underline())
@@ -860,7 +864,7 @@ impl MailView {
                     .pb_4()
                     .border_b_1()
                     .border_color(theme.border)
-                    .child(avatar(&sender, &sender_email, px(40.), cx))
+                    .child(avatar(&sender, &sender_email, sized(40.), cx))
                     .child(
                         div()
                             .flex_1()
@@ -892,6 +896,9 @@ impl MailView {
                                             .pressable(cx)
                                             .aria_label(SharedString::from(sender.clone()))
                                             .font_weight(FontWeight::SEMIBOLD)
+                                            // Where room is short, the address gives way first.
+                                            .flex_shrink_0()
+                                            .max_w_full()
                                             .truncate()
                                             .cursor_pointer()
                                             .hover(|el| el.underline())
@@ -924,7 +931,7 @@ impl MailView {
                             .flex_col()
                             .items_end()
                             .gap_1()
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(format::long_date(
+                            .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(format::long_date(
                                 &view.received_at,
                                 language,
                                 &TimeZone::system(),

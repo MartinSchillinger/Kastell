@@ -7,6 +7,7 @@ use kastell_core::{Error, NotAllowed};
 
 use super::*;
 use crate::state::CoreTask;
+use gpui_kit::px;
 
 /// How long a dragged folder has to stay on another one until that opens.
 pub const OPEN_AFTER: Duration = Duration::from_millis(600);

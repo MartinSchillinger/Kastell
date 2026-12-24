@@ -14,7 +14,7 @@ use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, TestSupportExt, Window, div, prelude::*, px,
+    Styled, TestSupportExt, Window, div, prelude::*,
 };
 use kastell_core::account::{
     Account, AuthMethod, DavServers, Endpoint, ExtraServers, ImapServers, POLL_CHOICES, Security, Server, SyncSettings,
@@ -28,6 +28,7 @@ use crate::account_settings::settings_card;
 use crate::i18n::{self, t, t_args};
 use crate::security_settings::AccountChanged;
 use crate::state::AppState;
+use crate::text_size::sized;
 use crate::toast;
 
 /// Where saving stands.
@@ -412,7 +413,7 @@ impl ConnectionView {
                     .items_center()
                     .gap_2()
                     .child(div().flex_1().min_w_0().child(Input::new(&server.host).id(id).aria_label(label)))
-                    .child(div().w(px(80.)).child(Input::new(&server.port).id(port_id).aria_label(port_label)))
+                    .child(div().w(sized(80.)).child(Input::new(&server.port).id(port_id).aria_label(port_label)))
                     .children(security),
             )
             .into_any_element()

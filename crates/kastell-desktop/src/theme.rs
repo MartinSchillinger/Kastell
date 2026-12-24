@@ -11,18 +11,19 @@
 use std::sync::{Arc, LazyLock};
 
 use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeSet};
-use gpui_kit::{App, Global, Hsla, Image, ImageFormat, Pixels, Subscription, Window, WindowAppearance, px};
+use gpui_kit::{App, Global, Hsla, Image, ImageFormat, Pixels, Rems, Subscription, Window, WindowAppearance, px};
 
 use crate::settings_file::{self, Section, Setting};
+use crate::text_size::{self, sized};
 
 /// Width of the navigation bar on the far left.
-pub const RAIL_WIDTH: Pixels = px(56.);
+pub const RAIL_WIDTH: Rems = sized(56.);
 /// Diameter of the sender avatars in the message list and reader.
-pub const AVATAR_SIZE: Pixels = px(36.);
+pub const AVATAR_SIZE: Rems = sized(36.);
 /// Width of the accent stripe in front of the open row of a list.
 pub const OPEN_STRIPE: Pixels = px(3.);
 /// Diameter of the dot in front of an unread conversation.
-pub const UNREAD_DOT: Pixels = px(8.);
+pub const UNREAD_DOT: Rems = sized(8.);
 /// Opacity of the sender avatar of a conversation that was read.
 pub const READ_AVATAR_OPACITY: f32 = 0.6;
 
@@ -148,6 +149,9 @@ fn install(cx: &mut App) {
 fn apply(window: &mut Window, cx: &mut App) {
     let mode = appearance(cx).mode(window.appearance());
     Theme::change(mode, Some(window), cx);
+    let theme = Theme::global(cx);
+    let config = if mode.is_dark() { theme.dark_theme.clone() } else { theme.light_theme.clone() };
+    text_size::scale_theme(&config, cx);
 }
 
 /// Applies the Kastell theme in the chosen appearance and keeps following

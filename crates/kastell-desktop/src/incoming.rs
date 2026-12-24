@@ -6,11 +6,12 @@ use std::path::Path;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::{App, ClipboardItem, ParentElement, SharedString, Styled, div, px};
+use gpui_kit::{App, ClipboardItem, ParentElement, SharedString, Styled, div};
 use kastell_core::html::codes::copied_code;
 use kastell_core::html::safe_link;
 
 use crate::i18n::t;
+use crate::text_size::{SmallestText as _, sized};
 use crate::toast;
 
 /// File types that run a program or change the system when opened, on any
@@ -198,7 +199,11 @@ pub fn with_safe_links(
         }
         let target = safe_link(link).map_or_else(|| link.to_string(), |url| url.to_string());
         Tooltip::element(move |_, cx| {
-            div().max_w(px(480.)).text_xs().text_color(cx.theme().popover_foreground).child(shortened(&target))
+            div()
+                .max_w(sized(480.))
+                .text_smallest(cx)
+                .text_color(cx.theme().popover_foreground)
+                .child(shortened(&target))
         })
         .build(window, cx)
     })

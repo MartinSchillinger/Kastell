@@ -31,6 +31,7 @@ use gpui_kit::{
 use kastell_core::richtext::{BlockKind, Document, Mark, Pos, Style, TouchedLinks};
 
 use crate::i18n::t;
+use crate::text_size::{SmallestText as _, sized};
 
 actions!(
     rich_text,
@@ -1021,7 +1022,7 @@ impl RichTextEditor {
                 line = div()
                     .flex()
                     .items_start()
-                    .child(div().flex_none().w(px(24.)).pr_1p5().text_right().text_color(muted).child(marker))
+                    .child(div().flex_none().w(sized(24.)).pr_1p5().text_right().text_color(muted).child(marker))
                     .child(div().flex_1().min_w_0().child(line))
                     .into_any_element();
             }
@@ -1070,7 +1071,7 @@ impl RichTextEditor {
                 }))
         };
         let rule = cx.theme().border;
-        let separator = move || div().flex_none().w(px(1.)).h(px(18.)).mx_1().bg(rule);
+        let separator = move || div().flex_none().w(px(1.)).h(sized(18.)).mx_1().bg(rule);
         let heading_entity = entity.clone();
         let heading = Button::new(id("heading"))
             .ghost()
@@ -1164,7 +1165,7 @@ impl RichTextEditor {
                     .test_support()
                     .aria_label(hint.clone())
                     .ml_2()
-                    .text_xs()
+                    .text_smallest(cx)
                     .text_color(cx.theme().muted_foreground)
                     .child(hint.clone()),
             );

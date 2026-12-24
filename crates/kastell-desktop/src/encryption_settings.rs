@@ -25,6 +25,7 @@ use crate::account_settings::settings_card;
 use crate::i18n::{t, t_args};
 use crate::reader::format_fingerprint;
 use crate::state::{AppState, CoreTask};
+use crate::text_size::SmallestText as _;
 use crate::toast;
 
 /// What the page reports after an action.
@@ -563,11 +564,11 @@ impl EncryptionView {
                             .child(
                                 div()
                                     .font_family("monospace")
-                                    .text_xs()
+                                    .text_smallest(cx)
                                     .text_color(theme.muted_foreground)
                                     .child(format_fingerprint(&fingerprint)),
                             )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(source)),
+                            .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(source)),
                     )
                     .child(
                         Button::new(SharedString::from(format!("certificate-remove-{i}")))
@@ -685,7 +686,7 @@ impl EncryptionView {
                                     .child(
                                         div()
                                             .font_family("monospace")
-                                            .text_xs()
+                                            .text_smallest(cx)
                                             .text_color(theme.muted_foreground)
                                             .child(fingerprint),
                                     ),
@@ -737,8 +738,8 @@ impl EncryptionView {
                             .flex_col()
                             .min_w_0()
                             .child(div().truncate().child(label))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(issuer))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(source)),
+                            .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(issuer))
+                            .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(source)),
                     )
                     .child(
                         Button::new(SharedString::from(format!("smime-certificate-remove-{i}")))

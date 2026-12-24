@@ -1,6 +1,7 @@
 //! The day, week, month, year and agenda views.
 
 use super::*;
+use crate::text_size::sized;
 
 impl CalendarView {
     /// The time an occurrence shows on a day: "Ganztägig", "Fortsetzung"
@@ -47,7 +48,7 @@ impl CalendarView {
             .when(!occurrence.all_day, |el| el.bg(color.opacity(0.16)))
             .hover(|el| el.bg(color.opacity(0.4)))
             .cursor_pointer()
-            .text_xs()
+            .text_smallest(cx)
             .when(!occurrence.all_day, |el| el.child(div().flex_none().opacity(0.8).child(time)))
             .child(div().font_weight(FontWeight::MEDIUM).truncate().child(title))
             .on_click(cx.listener(move |this, _, window, cx| this.edit(account, &id, window, cx)))
@@ -78,8 +79,8 @@ impl CalendarView {
             .test_support()
             .aria_label(SharedString::from(format!("{time} {title}")))
             .absolute()
-            .top(px(top as f32 * HOUR_HEIGHT / 60.))
-            .h(px(height))
+            .top(sized(top as f32 * HOUR_HEIGHT / 60.))
+            .h(sized(height))
             .left(relative(column as f32 * width))
             .w(relative(width))
             .p_0p5()
@@ -97,7 +98,7 @@ impl CalendarView {
                     .bg(theme.background.blend(color.opacity(0.15)))
                     .hover(|el| el.bg(theme.background.blend(color.opacity(0.35))))
                     .cursor_pointer()
-                    .text_xs()
+                    .text_smallest(cx)
                     .child(div().text_color(theme.muted_foreground).child(time))
                     .child(div().font_weight(FontWeight::MEDIUM).truncate().child(title))
                     .children(
@@ -133,18 +134,18 @@ impl CalendarView {
         let multiple = days.len() > 1;
 
         let mut heads =
-            div().flex().border_b_1().border_color(theme.border).child(div().flex_none().w(px(HOURS_WIDTH)));
+            div().flex().border_b_1().border_color(theme.border).child(div().flex_none().w(sized(HOURS_WIDTH)));
         let mut all_day = div().flex().border_b_1().border_color(theme.border).child(
             div()
                 .flex_none()
-                .w(px(HOURS_WIDTH))
+                .w(sized(HOURS_WIDTH))
                 .px_1()
                 .py_1()
-                .text_xs()
+                .text_smallest(cx)
                 .text_color(theme.muted_foreground)
                 .child(t(cx, "calendar-all-day")),
         );
-        let mut columns = div().flex_1().flex().relative().h(px(24. * HOUR_HEIGHT));
+        let mut columns = div().flex_1().flex().relative().h(sized(24. * HOUR_HEIGHT));
         for (index, date) in days.iter().copied().enumerate() {
             let weekday = WEEKDAYS[date.weekday().to_monday_zero_offset() as usize];
             let is_today = date == today;
@@ -194,7 +195,7 @@ impl CalendarView {
                 .flex_col()
                 .gap_0p5()
                 .p_0p5()
-                .min_h(px(24.))
+                .min_h(sized(24.))
                 .when(index > 0, |el| el.border_l_1())
                 .border_color(theme.border);
             for occurrence in on_day.iter().filter(|o| o.all_day) {
@@ -221,8 +222,8 @@ impl CalendarView {
                 column = column.child(
                     div()
                         .absolute()
-                        .top(px(f32::from(hour) * HOUR_HEIGHT))
-                        .h(px(HOUR_HEIGHT))
+                        .top(sized(f32::from(hour) * HOUR_HEIGHT))
+                        .h(sized(HOUR_HEIGHT))
                         .w_full()
                         .when(hour > 0, |el| el.border_t_1())
                         .border_color(theme.border.opacity(0.5))
@@ -242,20 +243,21 @@ impl CalendarView {
             if is_today {
                 let now = ZonedDateTime::now().with_time_zone(self.zone.clone());
                 let minutes = f32::from(now.hour()) * 60. + f32::from(now.minute());
-                column = column
-                    .child(div().absolute().top(px(minutes * HOUR_HEIGHT / 60.)).w_full().h(px(2.)).bg(theme.danger));
+                column = column.child(
+                    div().absolute().top(sized(minutes * HOUR_HEIGHT / 60.)).w_full().h(px(2.)).bg(theme.danger),
+                );
             }
             columns = columns.child(column);
         }
 
-        let mut hours = div().flex_none().w(px(HOURS_WIDTH)).relative().h(px(24. * HOUR_HEIGHT));
+        let mut hours = div().flex_none().w(sized(HOURS_WIDTH)).relative().h(sized(24. * HOUR_HEIGHT));
         for hour in 1..24 {
             hours = hours.child(
                 div()
                     .absolute()
-                    .top(px(hour as f32 * HOUR_HEIGHT - 8.))
-                    .right(px(6.))
-                    .text_xs()
+                    .top(sized(hour as f32 * HOUR_HEIGHT - 8.))
+                    .right(sized(6.))
+                    .text_smallest(cx)
                     .text_color(theme.muted_foreground)
                     .child(format!("{hour:02}:00")),
             );
@@ -300,7 +302,7 @@ impl CalendarView {
                     .flex_1()
                     .px_3()
                     .py_2()
-                    .text_xs()
+                    .text_smallest(cx)
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.muted_foreground)
                     .child(t(cx, key).to_uppercase()),
@@ -308,7 +310,7 @@ impl CalendarView {
         }
         let mut grid = div().flex_1().min_h_0().flex().flex_col();
         for week in &weeks {
-            let mut row = div().flex_1().min_h(px(84.)).flex().border_b_1().border_color(theme.border);
+            let mut row = div().flex_1().min_h(sized(84.)).flex().border_b_1().border_color(theme.border);
             for (index, date) in week.iter().copied().enumerate() {
                 let on_day = self.on_day(&occurrences, date);
                 let in_month = date.month() == month;
@@ -349,7 +351,7 @@ impl CalendarView {
                                 .role(Role::Button)
                                 .test_support()
                                 .aria_label(SharedString::from(label))
-                                .size(px(26.))
+                                .size(sized(26.))
                                 .flex()
                                 .items_center()
                                 .justify_center()
@@ -377,7 +379,7 @@ impl CalendarView {
                             .test_support()
                             .aria_label(text.clone())
                             .px_1p5()
-                            .text_xs()
+                            .text_smallest(cx)
                             .cursor_pointer()
                             .text_color(theme.muted_foreground)
                             .hover(|el| el.text_color(theme.foreground))
@@ -447,7 +449,12 @@ impl CalendarView {
             let mut heads = div().flex();
             for key in WEEKDAYS {
                 heads = heads.child(
-                    div().w(px(26.)).text_center().text_xs().text_color(theme.muted_foreground).child(t(cx, key)),
+                    div()
+                        .w(sized(26.))
+                        .text_center()
+                        .text_smallest(cx)
+                        .text_color(theme.muted_foreground)
+                        .child(t(cx, key)),
                 );
             }
             table = table.child(heads);
@@ -455,7 +462,7 @@ impl CalendarView {
                 let mut row = div().flex();
                 for day in week {
                     if day.month() != month {
-                        row = row.child(div().w(px(26.)).h(px(24.)));
+                        row = row.child(div().w(sized(26.)).h(sized(24.)));
                         continue;
                     }
                     let count = busy.get(&day).copied().unwrap_or_default();
@@ -463,20 +470,20 @@ impl CalendarView {
                     row = row.child(
                         div()
                             .id(SharedString::from(format!("calendar-year-day-{day}")))
-                            .w(px(26.))
-                            .h(px(24.))
+                            .w(sized(26.))
+                            .h(sized(24.))
                             .flex()
                             .flex_col()
                             .items_center()
                             .justify_center()
                             .rounded_md()
                             .cursor_pointer()
-                            .text_xs()
+                            .text_smallest(cx)
                             .when(is_today, |el| el.bg(theme.primary).text_color(theme.primary_foreground))
                             .when(!is_today, |el| el.hover(|el| el.bg(theme.list_hover)))
                             .when(count > 0, |el| el.font_weight(FontWeight::BOLD))
                             .child(day.day().to_string())
-                            .child(div().size(px(4.)).rounded_full().when(count > 0, |el| {
+                            .child(div().size(sized(4.)).rounded_full().when(count > 0, |el| {
                                 el.bg(if is_today { theme.primary_foreground } else { theme.primary })
                             }))
                             .on_click(cx.listener(move |this, _, _, cx| this.open(CalendarMode::Day, day, cx))),
@@ -567,7 +574,7 @@ impl CalendarView {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(div().flex_none().size(px(10.)).rounded_full().bg(color))
+                            .child(div().flex_none().size(sized(10.)).rounded_full().bg(color))
                             .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(title)),
                     )
                     .child(
@@ -576,7 +583,7 @@ impl CalendarView {
                             .flex_wrap()
                             .items_center()
                             .gap_3()
-                            .text_xs()
+                            .text_smallest(cx)
                             .text_color(theme.muted_foreground)
                             .child(
                                 div().flex().items_center().gap_1().child(Icon::new(IconName::Clock).xsmall()).child(
@@ -617,7 +624,7 @@ impl CalendarView {
                                     .border_1()
                                     .border_color(color.opacity(0.45))
                                     .bg(color.opacity(0.14))
-                                    .text_xs()
+                                    .text_smallest(cx)
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(tag),
                             ),
@@ -632,7 +639,7 @@ impl CalendarView {
             .test_support()
             .aria_label(t_args(cx, "calendar-agenda-of", &[("date", &heading)]))
             .flex_none()
-            .w(px(320.))
+            .w(sized(320.))
             .h_full()
             .flex()
             .flex_col()
@@ -655,7 +662,7 @@ impl CalendarView {
                             .gap_0p5()
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_smallest(cx)
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.muted_foreground)
                                     .child(t(cx, "calendar-agenda").to_uppercase()),
