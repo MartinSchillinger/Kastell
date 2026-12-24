@@ -60,8 +60,8 @@ const REPEATS: [Repeat; 5] = [Repeat::Never, Repeat::Daily, Repeat::Weekly, Repe
 
 /// The height of one hour in the day and week views.
 const HOUR_HEIGHT: f32 = 44.;
-/// The width of the column with the hours.
-const HOURS_WIDTH: f32 = 52.;
+/// The width of the column with the hours, wide enough for "Ganztägig".
+const HOURS_WIDTH: f32 = 68.;
 /// The hour the day and week views scroll to first.
 const FIRST_HOUR: f32 = 7.;
 /// The events a day of the month view lists before "+N more".

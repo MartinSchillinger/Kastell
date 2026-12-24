@@ -17,12 +17,18 @@ icon_assets!(
         CalendarPlus,
         ArrowLeft,
         Check,
+        Clock,
         CodeXml,
         Copy,
+        CornerLeftUp,
         Download,
         ExternalLink,
+        FileArchive,
         FileBraces,
         FileDown,
+        FileImage,
+        FileMusic,
+        FilePlay,
         FileUp,
         FolderOpen,
         FolderInput,
@@ -40,9 +46,11 @@ icon_assets!(
         ListOrdered,
         Lock,
         Funnel,
+        LockOpen,
         Mail,
         MailCheck,
         MailOpen,
+        MapPin,
         Monitor,
         Paperclip,
         Pencil,
@@ -67,6 +75,7 @@ icon_assets!(
         Trash,
         TreePalm,
         Underline,
+        Upload,
         UserCog,
         UserPlus,
         Users,
@@ -107,85 +116,41 @@ impl AssetSource for KastellAssets {
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::assets::IconName;
-
     use super::*;
+
+    /// The names after `IconName::` in Kastell's source, in the spelling of
+    /// their files: `Share2` is `share-2`.
+    fn used_icons(dir: &std::path::Path, icons: &mut std::collections::BTreeSet<String>) {
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                used_icons(&path, icons);
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).unwrap();
+            for rest in source.split("IconName::").skip(1) {
+                let name = rest.split(|c: char| !c.is_ascii_alphanumeric()).next().unwrap_or_default();
+                let mut file = String::new();
+                for c in name.chars() {
+                    if !file.is_empty() && !c.is_ascii_lowercase() {
+                        file.push('-');
+                    }
+                    file.push(c.to_ascii_lowercase());
+                }
+                if !file.is_empty() {
+                    icons.insert(file);
+                }
+            }
+        }
+    }
 
     #[test]
     fn every_icon_kastell_uses_is_embedded() {
-        for icon in [
-            IconName::Archive,
-            IconName::FolderInput,
-            IconName::Forward,
-            IconName::Mail,
-            IconName::MailOpen,
-            IconName::Monitor,
-            IconName::Paperclip,
-            IconName::Reply,
-            IconName::ReplyAll,
-            IconName::Send,
-            IconName::ShieldAlert,
-            IconName::SquarePen,
-            IconName::Trash,
-            IconName::UserPlus,
-            IconName::Signature,
-            IconName::UserCog,
-            IconName::Users,
-            IconName::Pencil,
-            IconName::Phone,
-            IconName::Bell,
-            IconName::Share2,
-            IconName::CalendarPlus,
-            IconName::CalendarDays,
-            IconName::SwatchBook,
-            IconName::Languages,
-            IconName::FileDown,
-            IconName::FileUp,
-            IconName::FileBraces,
-            IconName::FolderOpen,
-            IconName::RefreshCw,
-            IconName::ArrowLeft,
-            IconName::Copy,
-            IconName::Bold,
-            IconName::Italic,
-            IconName::Underline,
-            IconName::Strikethrough,
-            IconName::Heading,
-            IconName::List,
-            IconName::ListOrdered,
-            IconName::TextQuote,
-            IconName::Link,
-            IconName::RemoveFormatting,
-            IconName::Pin,
-            IconName::PinOff,
-            // From the default set.
-            IconName::Calendar,
-            IconName::ChevronLeft,
-            IconName::ChevronRight,
-            IconName::Close,
-            IconName::Bot,
-            IconName::Palette,
-            IconName::Inbox,
-            IconName::File,
-            IconName::FileText,
-            IconName::Folder,
-            IconName::Star,
-            IconName::StarFill,
-            IconName::Search,
-            IconName::ChevronsUpDown,
-            IconName::Settings,
-            IconName::Sun,
-            IconName::Moon,
-            IconName::Plus,
-            IconName::SlidersHorizontal,
-            IconName::Check,
-            IconName::FolderPlus,
-            IconName::FolderTree,
-            IconName::Download,
-            IconName::ExternalLink,
-        ] {
-            let path = icon.path();
-            assert!(KastellAssets.load(&path).unwrap().is_some(), "{path} is missing");
-        }
+        let mut icons = std::collections::BTreeSet::new();
+        used_icons(std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src")), &mut icons);
+        assert!(icons.contains("share-2") && icons.contains("inbox"), "{icons:?}");
+        let missing: Vec<_> =
+            icons.into_iter().filter(|icon| KastellAssets.load(&format!("icons/{icon}.svg")).is_err()).collect();
+        assert!(missing.is_empty(), "missing in icon_assets!: {missing:?}");
     }
 }
