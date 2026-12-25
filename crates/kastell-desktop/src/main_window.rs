@@ -7,7 +7,9 @@ use gpui_kit::component::command::{Command, CommandState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashMap};
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::Disableable;
@@ -26,7 +28,7 @@ use kastell_core::sync::{SyncEvent, SyncPart};
 
 use crate::a11y::Pressable;
 use crate::access_keys::{self, AccessKeys as _, AccessTarget};
-use crate::account_settings::{AccountPage, AccountSettingsView, SettingsEvent, settings_card, settings_page};
+use crate::account_settings::{AccountPage, AccountSettingsView, SettingsEvent, settings_card, settings_section};
 use crate::add_account::{AddAccountEvent, AddAccountView};
 use crate::background;
 use crate::calendar_view::{CalendarMode, CalendarView};
@@ -42,6 +44,7 @@ use crate::layout::{self, Pane};
 use crate::logging;
 use crate::mail_view::{DraggedThreads, MailView, MailViewEvent, ReplyKind};
 use crate::notifications;
+use crate::page_scroll::PageScroll;
 use crate::share_folder::{ShareFolderEvent, ShareFolderView};
 use crate::shortcut_settings::ShortcutsView;
 use crate::sidebar_settings::{sidebar_settings, update_sidebar_settings};
@@ -59,6 +62,7 @@ mod current_place;
 mod deleting;
 pub mod folder_moves;
 mod front;
+mod general_settings;
 mod global_search;
 mod hidden_folders;
 mod move_dialog;
@@ -197,9 +201,15 @@ pub struct MainWindow {
     revealed_folders: BTreeSet<AccountId>,
     /// The themes page, kept while the settings are open so the editor
     /// stays where the user left it.
-    themes: Option<Entity<ThemesView>>,
-    /// The shortcuts page, once it was opened.
-    shortcuts: Option<Entity<ShortcutsView>>,
+    themes: Option<(Entity<ThemesView>, Subscription)>,
+    /// Whether the theme editor was open when last looked at.
+    edits_theme: bool,
+    /// Where the general settings are scrolled to.
+    general_scroll: PageScroll<SettingsPage>,
+    /// The marked entry of the settings menu has to come into sight.
+    menu_follows: Rc<Cell<bool>>,
+    /// The list of shortcuts, while it is open.
+    shortcuts: Option<(Entity<ShortcutsView>, Subscription)>,
     section: Section,
     contacts: Option<(Entity<ContactsView>, Subscription)>,
     files: Option<Entity<FilesView>>,
@@ -372,6 +382,9 @@ impl MainWindow {
             unfolded_accounts: BTreeSet::new(),
             revealed_folders: BTreeSet::new(),
             themes: None,
+            edits_theme: false,
+            general_scroll: PageScroll::default(),
+            menu_follows: Rc::default(),
             section: Section::Mail,
             contacts: None,
             calendar: None,
@@ -503,14 +516,14 @@ impl MainWindow {
         self.account_settings.get(&id).map(|(view, _)| view)
     }
 
-    /// The themes page, once it was opened.
+    /// The themes and their editor, once the settings were opened.
     pub fn themes_view(&self) -> Option<&Entity<ThemesView>> {
-        self.themes.as_ref()
+        self.themes.as_ref().map(|(view, _)| view)
     }
 
-    /// The shortcuts page, once it was opened.
+    /// The list of shortcuts, while it is open.
     pub fn shortcuts_view(&self) -> Option<&Entity<ShortcutsView>> {
-        self.shortcuts.as_ref()
+        self.shortcuts.as_ref().map(|(view, _)| view)
     }
 
     /// The settings page shown, if the settings are open.
@@ -1107,26 +1120,12 @@ impl MainWindow {
 
     fn render_content(&self, cx: &mut Context<Self>) -> AnyElement {
         match self.settings_page {
-            Some(SettingsPage::Appearance) => return Self::render_appearance_page(cx),
-            Some(SettingsPage::About) => return self.render_about_page(cx),
-            Some(SettingsPage::Language) => return crate::language_settings::render_page(cx),
-            Some(SettingsPage::Window) => return crate::closing::render_page(cx),
-            Some(SettingsPage::DefaultMail) => return crate::default_mail::render_page(cx),
-            Some(SettingsPage::Shortcuts) => {
-                if let Some(view) = &self.shortcuts {
-                    return view.clone().into_any_element();
-                }
-            }
-            Some(SettingsPage::Themes) => {
-                if let Some(view) = &self.themes {
-                    return view.clone().into_any_element();
-                }
-            }
             Some(SettingsPage::Account(..)) => {
                 if let Some(view) = self.settings_view() {
                     return view.clone().into_any_element();
                 }
             }
+            Some(_) => return self.render_general_settings(cx),
             None => {}
         }
         let theme = cx.theme();

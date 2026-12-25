@@ -72,7 +72,7 @@ impl MainWindow {
     /// Takes back the change the notice is about.
     pub fn undo_setting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         // A theme that is still being edited belongs to what is undone.
-        if let Some(change) = self.themes.clone().and_then(|themes| themes.update(cx, ThemesView::finish)) {
+        if let Some(change) = self.themes_view().cloned().and_then(|themes| themes.update(cx, ThemesView::finish)) {
             self.show_setting_saved(change, cx);
         }
         let Some(SettingNotice { control, text, undo: Some(undo), .. }) =
@@ -88,7 +88,7 @@ impl MainWindow {
         });
         let of_theme = matches!(undo, Undo::Theme(_));
         let undone = undo.run(window, cx);
-        if let Some(themes) = self.themes.clone().filter(|_| of_theme) {
+        if let Some(themes) = self.themes_view().cloned().filter(|_| of_theme) {
             themes.update(cx, |themes, cx| themes.show_again(window, cx));
         }
         cx.spawn(async move |this, cx| {

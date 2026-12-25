@@ -34,6 +34,9 @@ impl MainWindow {
         if page.is_some() {
             self.unsaved_notice = None;
         }
+        if !page.is_some_and(SettingsPage::is_general) {
+            self.close_settings_detail(cx);
+        }
         let closed = before.is_some() && page.is_none();
         if left.is_none() && !closed {
             return;

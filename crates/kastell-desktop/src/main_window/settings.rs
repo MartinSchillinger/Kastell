@@ -10,6 +10,15 @@ use crate::settings_change::{show_again, track};
 use crate::text_size::{TextSize, TextSizeSetting, set_text_size, sized, text_size};
 use gpui_kit::DragMoveEvent;
 
+/// An entry of the settings menu.
+pub(super) struct SettingsPart {
+    pub page: SettingsPage,
+    pub id: &'static str,
+    pub icon: IconName,
+    /// The key of its name.
+    pub name: &'static str,
+}
+
 /// The height of an account's own row in the settings menu.
 const ACCOUNT_ROW: f32 = 36.;
 
@@ -27,7 +36,7 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Shows a settings page: the settings menu takes the place of the
+    /// Shows a settings page or a section of the general one: the menu takes the place of the
     /// sidebar and the page fills the rest of the window.
     pub fn show_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         if let SettingsPage::Account(account_id, account_page) = page {
@@ -59,11 +68,8 @@ impl MainWindow {
             // However the page was reached, the menu shows where it is.
             self.unfolded_accounts.insert(account_id);
         }
-        if page == SettingsPage::Themes && self.themes.is_none() {
-            self.themes = Some(cx.new(|_| ThemesView::new()));
-        }
-        if page == SettingsPage::Shortcuts && self.shortcuts.is_none() {
-            self.shortcuts = Some(cx.new(ShortcutsView::new));
+        if page.is_general() {
+            self.show_general_section(page, window, cx);
         }
         self.leave_compose(cx);
         self.set_settings_page(Some(page), cx);
@@ -104,10 +110,9 @@ impl MainWindow {
 
     /// Finds out again what the page shows of the system's own settings.
     pub(super) fn ask_system(&self, cx: &mut Context<Self>) {
-        match self.settings_page {
-            Some(SettingsPage::DefaultMail) => crate::default_mail::refresh(cx),
-            Some(SettingsPage::Window) => crate::autostart::refresh(cx),
-            _ => {}
+        if self.settings_page.is_some_and(SettingsPage::is_general) {
+            crate::default_mail::refresh(cx);
+            crate::autostart::refresh(cx);
         }
     }
 
@@ -344,7 +349,7 @@ impl MainWindow {
                 let unsaved = unsaved.iter().any(|(id, own)| page == SettingsPage::Account(*id, *own));
                 div()
                     .id(id)
-                    .role(Role::Tab)
+                    .role(Role::Link)
                     .pressable(cx)
                     .test_support()
                     .aria_label(if unsaved {
@@ -373,58 +378,18 @@ impl MainWindow {
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .children(unsaved.then(|| unsaved_dot(cx)))
-                    .on_click(cx.listener(move |this, _, window, cx| this.show_settings(page, window, cx)))
+                    .relative()
+                    .children(active.then(|| self.menu_mark_keeper(cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_settings(page, window, cx);
+                        this.focus_general_section(page, window, cx);
+                    }))
             };
-        let general = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(section_label(t(cx, "settings-general"), cx))
-            .child(item(
-                "settings-nav-appearance".into(),
-                IconName::Palette,
-                t(cx, "appearance-label"),
-                SettingsPage::Appearance,
-                cx,
-            ))
-            .child(item(
-                "settings-nav-themes".into(),
-                IconName::SwatchBook,
-                t(cx, "themes-title"),
-                SettingsPage::Themes,
-                cx,
-            ))
-            .child(item(
-                "settings-nav-language".into(),
-                IconName::Languages,
-                t(cx, "language-title"),
-                SettingsPage::Language,
-                cx,
-            ))
-            .child(item(
-                "settings-nav-window".into(),
-                IconName::Bell,
-                t(cx, "window-settings-title"),
-                SettingsPage::Window,
-                cx,
-            ))
-            .child(item(
-                "settings-nav-shortcuts".into(),
-                IconName::Keyboard,
-                t(cx, "shortcuts-title"),
-                SettingsPage::Shortcuts,
-                cx,
-            ))
-            .children(crate::default_mail::is_offered(cx).then(|| {
-                item(
-                    "settings-nav-default-mail".into(),
-                    IconName::MailCheck,
-                    t(cx, "default-mail-title"),
-                    SettingsPage::DefaultMail,
-                    cx,
-                )
-            }))
-            .child(item("settings-nav-about".into(), IconName::Info, t(cx, "about-title"), SettingsPage::About, cx));
+        let general = div().flex().flex_col().gap_1().child(section_label(t(cx, "settings-general"), cx)).children(
+            SettingsPage::general(cx)
+                .into_iter()
+                .map(|part| item(part.id.into(), part.icon, t(cx, part.name), part.page, cx)),
+        );
         let dragging = self.is_dragging_account(cx);
         let mut accounts = Vec::new();
         for entry in &self.accounts {
@@ -489,7 +454,7 @@ impl MainWindow {
             );
         div()
             .id("settings-nav")
-            .role(Role::TabList)
+            .role(Role::Navigation)
             .test_support()
             .aria_label(t(cx, "settings-heading"))
             .w(width)
@@ -594,7 +559,7 @@ impl MainWindow {
         let card = settings_card("about-settings", t(cx, "about-card"), Some(t(cx, "about-hint")), content, cx)
             .into_any_element();
         let log_card = Self::render_log_card(cx);
-        settings_page("about-page", t(cx, "about-title"), t(cx, "about-title"), None, vec![card, log_card], cx)
+        settings_section("about-page", t(cx, "about-title"), None, vec![card, log_card], cx)
     }
 
     /// The log level and a way to the log files, to send along with a bug report.
@@ -740,9 +705,8 @@ impl MainWindow {
             ),
             cx,
         );
-        settings_page(
+        settings_section(
             "appearance-page",
-            t(cx, "appearance-label"),
             t(cx, "appearance-label"),
             None,
             vec![

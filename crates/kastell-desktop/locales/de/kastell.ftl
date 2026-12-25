@@ -914,6 +914,7 @@ leave-keep = Entwurf behalten
 
 shortcuts-title = Tastenkürzel
 shortcuts-access-keys = Drückst du nur { $keys }, erscheint an jedem Knopf und jeder Zeile die Taste dafür.
+shortcuts-card = Tasten für die Befehle
 shortcuts-hint = Gib jedem Befehl die Tasten, die du gewohnt bist. In Textfeldern behalten Tasten wie Delete und Ctrl+Z ihre übliche Bedeutung.
 shortcuts-command = { $command }: { $keys }
 shortcuts-command-none = { $command }: kein Tastenkürzel

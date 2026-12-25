@@ -317,6 +317,7 @@ fn themes_can_be_picked_customized_imported_and_exported(cx: &mut TestAppContext
     use kastell_desktop::theme::{self, Appearance};
     use kastell_desktop::themes;
     // Tall enough that both galleries fit without scrolling.
+    without_motion(cx);
     let (window, main) = open_main_window_sized(cx, AppState::in_memory(), size(px(1280.), px(1600.)));
     cx.update_window(window.into(), |_, window, cx| {
         theme::set_appearance(Appearance::Dark, window, cx);
@@ -1216,6 +1217,7 @@ fn the_language_is_chosen_in_the_settings(cx: &mut TestAppContext) {
     use kastell_desktop::settings_file::SettingsFile;
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("settings.json");
+    without_motion(cx);
     let (window, main) = open_main_window(cx);
     cx.update(|cx| cx.set_global(SettingsFile::open(path.clone())));
     cx.update_window(window.into(), |_, window, cx| {

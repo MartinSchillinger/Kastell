@@ -9,16 +9,18 @@ use std::collections::HashMap;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Div, FocusHandle, Global, IntoElement, Keystroke, NoAction, OperatingSystem,
-    ParentElement, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*,
+    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Global, IntoElement, Keystroke, NoAction,
+    OperatingSystem, ParentElement, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div,
+    prelude::*,
 };
 use serde_json::{Map, Value};
 
 use crate::account_settings::{settings_card, settings_page};
 use crate::commands::{self, COMMANDS, CommandInfo, Group};
 use crate::i18n::{t, t_args};
+use crate::page_scroll::{FocusArea, PageScroll};
 use crate::settings_change::track;
 use crate::settings_file::{self, Section, Setting};
 
@@ -223,7 +225,7 @@ struct Question {
     text: SharedString,
 }
 
-/// The settings page.
+/// The list of all commands with their shortcuts.
 pub struct ShortcutsView {
     recording: Option<Recording>,
     question: Option<Question>,
@@ -231,12 +233,18 @@ pub struct ShortcutsView {
     refused: Option<(&'static CommandInfo, SharedString)>,
     /// The "add" button of every command, to return to.
     add_buttons: HashMap<&'static str, FocusHandle>,
+    scroll: PageScroll<()>,
 }
+
+/// The user is done with the list.
+pub struct ShortcutsDone;
+
+impl EventEmitter<ShortcutsDone> for ShortcutsView {}
 
 impl ShortcutsView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let add_buttons = COMMANDS.iter().map(|command| (command.id, cx.focus_handle())).collect();
-        Self { recording: None, question: None, refused: None, add_buttons }
+        Self { recording: None, question: None, refused: None, add_buttons, scroll: PageScroll::default() }
     }
 
     /// The id of the command a combination is recorded for.
@@ -501,14 +509,19 @@ impl ShortcutsView {
             Change::ResetAll => false,
         });
         let question = asked.map(|q| self.render_question(q.text.clone(), t(cx, "shortcuts-take"), cx));
-        div().flex().flex_col().gap_1().child(row).children(refused).children(question).into_any_element()
+        let row = div().flex().flex_col().gap_1().child(row).children(refused).children(question);
+        FocusArea::new(id("row"), row).into_any_element()
     }
 }
 
 impl Render for ShortcutsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = settings_file::get::<ShortcutSettings>(cx);
-        let mut cards = Vec::new();
+        let back = Button::new("shortcuts-done")
+            .icon(Icon::new(IconName::ArrowLeft))
+            .label(t(cx, "settings-go-back"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ShortcutsDone)));
+        let mut cards = vec![div().flex().child(back).into_any_element()];
         for (index, group) in Group::ALL.into_iter().enumerate() {
             let rows: Vec<AnyElement> =
                 group.commands().map(|command| self.render_command(command, &settings, cx)).collect();
@@ -540,7 +553,15 @@ impl Render for ShortcutsView {
         };
         cards.push(reset.into_any_element());
         let title = t(cx, "shortcuts-title");
-        settings_page("shortcuts-page", title.clone(), title, Some(t(cx, "shortcuts-hint")), cards, cx)
+        settings_page(
+            &self.scroll.clone(),
+            "shortcut-list-page",
+            title.clone(),
+            title,
+            Some(t(cx, "shortcuts-hint")),
+            cards,
+            cx,
+        )
     }
 }
 

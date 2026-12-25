@@ -17,7 +17,7 @@ use gpui_kit::{
     prelude::*,
 };
 
-use crate::account_settings::{settings_card, settings_page};
+use crate::account_settings::{settings_card, settings_section};
 use crate::i18n::{t, t_args};
 use crate::main_window::MainWindow;
 use crate::state::AppState;
@@ -201,7 +201,7 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
         div().flex().flex_col().gap_4().children(line).children(button),
         cx,
     );
-    settings_page("default-mail-page", title.clone(), title, None, vec![card.into_any_element()], cx)
+    settings_section("default-mail-page", title, None, vec![card.into_any_element()], cx)
 }
 
 /// The names under which the Windows setup registers Kastell.

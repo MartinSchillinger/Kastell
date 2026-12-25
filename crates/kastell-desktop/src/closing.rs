@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::a11y::Pressable;
 use crate::access_keys::AccessKeys;
-use crate::account_settings::{settings_card, settings_page};
+use crate::account_settings::{settings_card, settings_section};
 use crate::i18n::{t, t_args};
 use crate::list_settings::{QuickAction, QuickActions};
 use crate::main_window::{MainWindow, folder_moves};
@@ -500,8 +500,7 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
     );
     cards.extend([closing.into_any_element(), test.into_any_element()]);
     cards.extend(render_notification_actions(cx));
-    let label = t(cx, "window-settings-title");
-    settings_page("window-settings-page", label.clone(), label, None, cards, cx)
+    settings_section("window-settings-page", t(cx, "window-settings-title"), None, cards, cx)
 }
 
 #[cfg(test)]

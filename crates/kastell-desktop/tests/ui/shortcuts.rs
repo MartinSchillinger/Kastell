@@ -460,19 +460,22 @@ fn shows_all_shortcuts(cx: &mut TestAppContext) {
     click(cx, window, "shortcuts-change");
     assert!(!is_shown(cx, window, "shortcuts-dialog"));
     assert_eq!(cx.update(|cx| main.read(cx).settings_page()), Some(SettingsPage::Shortcuts));
+    assert!(is_shown(cx, window, "shortcut-list-page"), "the list itself, not only its section");
 }
 
 /// Opens the page with a settings file in a folder of its own.
 fn open_page(
     cx: &mut TestAppContext,
 ) -> (tempfile::TempDir, WindowHandle<Root>, Entity<MainWindow>, Entity<ShortcutsView>) {
+    without_motion(cx);
     let dir = tempfile::tempdir().unwrap();
     // Tall enough for the whole list.
     let (window, main) = open_main_window_sized(cx, offline_contacts().0, size(px(1100.), px(3000.)));
     cx.update(|cx| cx.set_global(SettingsFile::open(dir.path().join("settings.json"))));
     click(cx, window, "nav-settings");
     click(cx, window, "settings-nav-shortcuts");
-    assert_eq!(label(cx, window, "shortcuts-page").as_deref(), Some("Tastenkürzel"));
+    click(cx, window, "shortcuts-open-list");
+    assert_eq!(label(cx, window, "shortcut-list-page").as_deref(), Some("Tastenkürzel"));
     let view = cx.update(|cx| main.read(cx).shortcuts_view().unwrap().clone());
     (dir, window, main, view)
 }
@@ -541,6 +544,7 @@ fn a_taken_shortcut_is_a_question(cx: &mut TestAppContext) {
 
     click(cx, window, "nav-settings");
     click(cx, window, "settings-nav-shortcuts");
+    click(cx, window, "shortcuts-open-list");
     click(cx, window, "shortcut-reset-show-contacts");
     assert!(is_shown(cx, window, "shortcut-question"), "the calendar would lose it");
     click(cx, window, "shortcut-question-yes");

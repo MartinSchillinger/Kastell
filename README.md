@@ -217,6 +217,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Light and dark appearance that follows the operating system.
 - Text size: small, medium or large (Settings › Appearance), for all of Kastell
   including opened messages
+- The general settings are one page. The menu beside it leads to a section and
+  marks the one on screen; the theme editor and the list of keyboard shortcuts
+  open in its place.
 - Most settings apply at once. A short notice says that a change is saved, and
   "Undo" takes it back for ten seconds, also for senders, the absence reply
   and filters on the server. What is typed and not saved yet stays until

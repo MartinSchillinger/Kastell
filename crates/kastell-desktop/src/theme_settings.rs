@@ -22,8 +22,9 @@ use gpui_kit::{
 };
 
 use crate::a11y::Pressable;
-use crate::account_settings::{settings_card, settings_page};
+use crate::account_settings::{settings_card, settings_page, settings_section};
 use crate::i18n::{t, t_args};
+use crate::page_scroll::{FocusArea, PageScroll};
 use crate::settings_change::{SettingChange, ThemeSnapshot, announce, withdraw};
 use crate::text_size::{SmallestText as _, sized};
 use crate::theme;
@@ -35,6 +36,7 @@ struct Editor {
     id: SharedString,
     name: Entity<InputState>,
     colors: Vec<(&'static str, Entity<ColorPickerState>)>,
+    scroll: PageScroll<()>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -224,7 +226,7 @@ impl ThemesView {
                 colors.push((*key, state));
             }
         }
-        self.editor = Some(Editor { id, name, colors, _subscriptions: subscriptions });
+        self.editor = Some(Editor { id, name, colors, scroll: PageScroll::default(), _subscriptions: subscriptions });
         self.confirm_remove = None;
         cx.notify();
     }
@@ -474,7 +476,7 @@ impl ThemesView {
             });
         }
         let subtitle = if entry.built_in { t(cx, "theme-built-in") } else { t(cx, "theme-own") };
-        div()
+        let tile = div()
             .w(sized(204.))
             .flex()
             .flex_col()
@@ -515,8 +517,8 @@ impl ThemesView {
                     .justify_between()
                     .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(subtitle))
                     .child(actions),
-            )
-            .into_any_element()
+            );
+        FocusArea::new(SharedString::from(format!("theme-tile-{id}")), tile).into_any_element()
     }
 
     fn gallery(&self, mode: ThemeMode, cx: &mut Context<Self>) -> AnyElement {
@@ -572,14 +574,7 @@ impl ThemesView {
 
     fn render_gallery(&self, cx: &mut Context<Self>) -> AnyElement {
         let cards = vec![self.gallery(ThemeMode::Dark, cx), self.gallery(ThemeMode::Light, cx), Self::files_card(cx)];
-        settings_page(
-            "themes-page",
-            t(cx, "themes-title"),
-            t(cx, "themes-title"),
-            Some(t(cx, "themes-hint")),
-            cards,
-            cx,
-        )
+        settings_section("themes-page", t(cx, "themes-title"), Some(t(cx, "themes-hint")), cards, cx)
     }
 
     fn render_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
@@ -717,7 +712,7 @@ impl ThemesView {
             settings_card("theme-editor-file", t(cx, "theme-file-card"), Some(file_hint), file, cx).into_any_element(),
         );
         let title = t_args(cx, "theme-editor-title", &[("name", entry.name())]);
-        settings_page("theme-editor", title.clone(), title, Some(t(cx, "theme-editor-hint")), cards, cx)
+        settings_page(&editor.scroll, "theme-editor", title.clone(), title, Some(t(cx, "theme-editor-hint")), cards, cx)
     }
 }
 

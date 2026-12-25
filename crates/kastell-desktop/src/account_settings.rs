@@ -28,6 +28,7 @@ use crate::connection_settings::{self, ConnectionView};
 use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
 use crate::mail_rules::{FiltersView, NotSaved, Status, VacationView, changed_elsewhere, unsaved_label};
+use crate::page_scroll::{FocusArea, PageScroll, part_sections};
 use crate::rich_text::RichTextEditor;
 use crate::security_settings::{AccountChanged, SecurityView};
 use crate::settings_change::{SettingChange, Undo, announce, with_account_settings, withdraw};
@@ -151,6 +152,7 @@ pub struct AccountSettingsView {
     mcp_access: Access,
     config_copied: bool,
     page: AccountPage,
+    scroll: PageScroll<()>,
     vacation: Option<(Entity<VacationView>, Subscription)>,
     filters: Option<(Entity<FiltersView>, Subscription)>,
     encryption: Option<(Entity<EncryptionView>, Subscription)>,
@@ -204,6 +206,7 @@ impl AccountSettingsView {
             mcp_access,
             config_copied: false,
             page,
+            scroll: PageScroll::default(),
             vacation: None,
             filters: None,
             encryption: None,
@@ -366,6 +369,7 @@ impl AccountSettingsView {
 
     pub fn set_page(&mut self, page: AccountPage, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
+        self.scroll.go_to((), false, cx);
         self.confirm_remove = false;
         self.open_page(window, cx);
         cx.notify();
@@ -1143,7 +1147,7 @@ pub fn settings_card(
     cx: &App,
 ) -> impl IntoElement {
     let theme = cx.theme();
-    div()
+    let card = div()
         .id(id)
         .role(Role::Group)
         .test_support()
@@ -1166,13 +1170,13 @@ pub fn settings_card(
                 .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
                 .children(description.map(|d| div().text_sm().text_color(theme.muted_foreground).child(d))),
         )
-        .child(div().flex().flex_col().gap_4().p_5().child(content))
+        .child(div().flex().flex_col().gap_4().p_5().child(content));
+    FocusArea::new(SharedString::from(format!("{id}-area")), card)
 }
 
-/// The frame of a settings page: a large title, a subtitle and the cards.
-pub fn settings_page(
+/// A part of the settings under a heading of its own.
+pub fn settings_section(
     id: &'static str,
-    label: SharedString,
     title: SharedString,
     subtitle: Option<SharedString>,
     cards: Vec<AnyElement>,
@@ -1183,30 +1187,45 @@ pub fn settings_page(
         .id(id)
         .role(Role::Group)
         .test_support()
-        .aria_label(label)
-        .size_full()
-        .overflow_y_scroll()
-        .bg(theme.sidebar)
+        .aria_label(title.clone())
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap_6()
         .child(
             div()
-                .w_full()
-                .max_w(sized(760.))
                 .flex()
                 .flex_col()
-                .gap_6()
-                .px_10()
-                .py_8()
+                .gap_1()
                 .child(
                     div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(div().text_2xl().font_weight(FontWeight::BOLD).child(title))
-                        .children(subtitle.map(|s| div().text_color(theme.muted_foreground).child(s))),
+                        .id("heading")
+                        .role(Role::Heading)
+                        .aria_level(1)
+                        .aria_label(title.clone())
+                        .text_2xl()
+                        .font_weight(FontWeight::BOLD)
+                        .child(title),
                 )
-                .children(cards),
+                .children(subtitle.map(|s| div().text_color(theme.muted_foreground).child(s))),
         )
+        .children(cards)
         .into_any_element()
+}
+
+/// A settings page with a single section, scrolled to where `scroll` says.
+pub fn settings_page(
+    scroll: &PageScroll<()>,
+    id: &'static str,
+    label: SharedString,
+    title: SharedString,
+    subtitle: Option<SharedString>,
+    cards: Vec<AnyElement>,
+    cx: &mut App,
+) -> AnyElement {
+    let section = settings_section("settings-section", title, subtitle, cards, cx);
+    let section = part_sections(true, section, cx);
+    scroll.render(id, label, vec![((), section)], |(), _| {}, cx)
 }
 
 impl AccountSettingsView {
@@ -1490,7 +1509,7 @@ impl Render for AccountSettingsView {
         } else {
             format!("{} · {email}", self.account.display_name)
         };
-        settings_page("account-settings", label, title, Some(subtitle.into()), cards, cx)
+        settings_page(&self.scroll.clone(), "account-settings", label, title, Some(subtitle.into()), cards, cx)
     }
 }
 
