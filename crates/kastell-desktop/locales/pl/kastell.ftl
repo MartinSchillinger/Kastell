@@ -356,6 +356,15 @@ deleted-for-good = { $count ->
     [few] Trwale usunięto { $count } e-maile.
    *[many] Trwale usunięto { $count } e-maili.
 }
+delete-for-good = Usuń trwale
+delete-for-good-subject = Trwale usunąć „{ $subject }”?
+delete-for-good-count = { $count ->
+    [one] Trwale usunąć { $count } konwersację?
+    [few] Trwale usunąć { $count } konwersacje?
+   *[many] Trwale usunąć { $count } konwersacji?
+}
+delete-for-good-text = Tego nie można cofnąć.
+delete-for-good-others = Tego nie można cofnąć. Pozostałe trafią do kosza.
 undo-delete = Cofnij
 restoring-deleted = Przywracanie…
 deleted-restored = { $count ->

@@ -212,7 +212,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   buttons in place of the time (by default star and delete; reply, reply
   all, read/unread, archive and spam can be added under Appearance).
 - Deleted messages leave the list at once, so many can be deleted quickly. A
-  notice counts them and brings them back with "Undo" for ten seconds.
+  notice counts them and brings them back with "Undo" for ten seconds. In
+  the trash, Kastell asks before it deletes for good.
 - Passwords and tokens are kept in the system keychain.
 - Light and dark appearance that follows the operating system.
 - Text size: small, medium or large (Settings › Appearance), for all of Kastell

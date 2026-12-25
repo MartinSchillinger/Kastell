@@ -348,6 +348,14 @@ deleted-for-good = { $count ->
     [one] E-mail excluído definitivamente.
    *[other] { $count } e-mails excluídos definitivamente.
 }
+delete-for-good = Excluir definitivamente
+delete-for-good-subject = Excluir “{ $subject }” definitivamente?
+delete-for-good-count = { $count ->
+    [one] Excluir { $count } conversa definitivamente?
+   *[other] Excluir { $count } conversas definitivamente?
+}
+delete-for-good-text = Isso não pode ser desfeito.
+delete-for-good-others = Isso não pode ser desfeito. As outras vão para a lixeira.
 undo-delete = Desfazer
 restoring-deleted = Restaurando…
 deleted-restored = { $count ->

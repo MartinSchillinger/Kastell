@@ -243,6 +243,11 @@ impl ShownFolder {
         self.mailbox_with_role(MailboxRole::Junk).is_some_and(|m| m.id == mailbox)
     }
 
+    /// Whether `mailbox` is the trash.
+    pub fn is_trash(&self, mailbox: &str) -> bool {
+        self.mailbox_with_role(MailboxRole::Trash).is_some_and(|m| m.id == mailbox)
+    }
+
     /// The name of one of the account's folders as the user sees it.
     pub fn name_of(&self, mailbox: &Mailbox, cx: &App) -> SharedString {
         folder_name(mailbox, &self.mailboxes, cx)
