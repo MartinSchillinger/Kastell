@@ -9,26 +9,55 @@
 use std::sync::Arc;
 
 use gpui_kit::Context;
+use kastell_core::account::Account;
 use kastell_core::html::{content_id, data_url, inline_image_parts};
+use kastell_core::model::Email;
+use kastell_core::service::Kastell;
 
-use super::MailView;
+use super::{MailView, OpenThread};
 use crate::state::CoreTask;
+
+/// An embedded image on the server.
+pub(super) struct ImagePart {
+    /// Its [`content_id`].
+    cid: String,
+    blob: String,
+    media_type: String,
+    name: String,
+}
+
+/// The embedded images of some messages of a conversation that are not
+/// loaded yet.
+pub(super) fn missing(thread: &OpenThread, emails: &[Email]) -> Vec<ImagePart> {
+    emails
+        .iter()
+        .flat_map(inline_image_parts)
+        .filter_map(|part| {
+            let cid = content_id(part.cid.as_deref()?);
+            let name = part.name.clone().unwrap_or_else(|| cid.clone());
+            Some(ImagePart { cid, blob: part.blob_id.clone()?, media_type: part.media_type.clone(), name })
+        })
+        .filter(|part| !thread.inline_images.contains_key(&part.cid))
+        .collect()
+}
+
+/// Downloads embedded images one after the other into `images`, as `data:`
+/// URLs by their [`content_id`].
+pub(super) async fn load(core: &Kastell, account: &Account, parts: Vec<ImagePart>, images: &mut Vec<(String, String)>) {
+    for ImagePart { cid, blob, media_type, name } in parts {
+        match core.download_attachment(account, &blob, &media_type, &name).await {
+            Ok(bytes) => images.push((cid, data_url(&media_type, &bytes))),
+            // The image stays a placeholder; the part is still an attachment.
+            Err(error) => tracing::warn!(%error, "could not load an embedded image"),
+        }
+    }
+}
 
 impl MailView {
     /// Downloads the embedded images of the open conversation in the background.
     pub(super) fn load_inline_images(&mut self, cx: &mut Context<Self>) {
         let Some(thread) = &self.thread else { return };
-        let parts: Vec<(String, String, String, String)> = thread
-            .emails
-            .iter()
-            .flat_map(inline_image_parts)
-            .filter_map(|part| {
-                let cid = content_id(part.cid.as_deref()?);
-                let name = part.name.clone().unwrap_or_else(|| cid.clone());
-                Some((cid, part.blob_id.clone()?, part.media_type.clone(), name))
-            })
-            .filter(|(cid, ..)| !thread.inline_images.contains_key(cid))
-            .collect();
+        let parts = missing(thread, &thread.emails);
         if parts.is_empty() {
             return;
         }
@@ -37,13 +66,7 @@ impl MailView {
         cx.core_task(
             move |core| async move {
                 let mut images = Vec::new();
-                for (cid, blob, media_type, name) in parts {
-                    match core.download_attachment(&account, &blob, &media_type, &name).await {
-                        Ok(bytes) => images.push((cid, data_url(&media_type, &bytes))),
-                        // The image stays a placeholder; the part is still an attachment.
-                        Err(error) => tracing::warn!(%error, "could not load an embedded image"),
-                    }
-                }
+                load(&core, &account, parts, &mut images).await;
                 images
             },
             move |this, images, cx| {

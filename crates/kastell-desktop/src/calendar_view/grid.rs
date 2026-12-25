@@ -425,12 +425,8 @@ impl CalendarView {
             .into_any_element()
     }
 
-    /// The year view: twelve small months; days with events are marked.
-    pub(super) fn render_year(&self, cx: &mut Context<Self>) -> AnyElement {
-        let theme = cx.theme().clone();
-        let today = self.today();
-        let first = self.focus.first_of_year();
-        let end = first.checked_add(1.year()).unwrap_or(first);
+    /// How many events each day from `first` to before `end` has.
+    pub(super) fn events_per_day(&self, first: Date, end: Date) -> HashMap<Date, usize> {
         let mut busy: HashMap<Date, usize> = HashMap::new();
         for occurrence in self.occurrences_between(first, end) {
             let start = occurrence.start.to_zoned_datetime(self.zone.clone()).date();
@@ -448,6 +444,15 @@ impl CalendarView {
                 day = next;
             }
         }
+        busy
+    }
+
+    /// The year view: twelve small months; days with events are marked.
+    pub(super) fn render_year(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let today = self.today();
+        let first = self.focus.first_of_year();
+        let busy = self.events_per_day(first, first.checked_add(1.year()).unwrap_or(first));
         let mut months = div().flex().flex_wrap().gap_6().p_4();
         for month in 1..=12i8 {
             let Ok(date) = Date::new(first.year(), month, 1) else { continue };

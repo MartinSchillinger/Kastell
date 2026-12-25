@@ -231,6 +231,17 @@ menu-browser = Open in browser
 code-copy = Copy security code
 code-none = No security code was found in the open message.
 
+print = Print
+print-none = There is nothing to print here. You can print mail, the calendar and contacts.
+print-mail-none = First open the conversation you want to print.
+print-contacts-none = First pick a contact.
+print-still-opening = The message is still being decrypted. Try again in a moment.
+print-preparing = Preparing the pages …
+print-failed = Printing did not work: { $details }
+print-not-fetched = Kastell prints through your web browser, but it did not respond. Check that a default browser is chosen in the system settings, then try again.
+print-title-protected = Encrypted message
+print-date = Date
+
 link-menu = Link actions
 link-open = Open in browser
 link-copy = Copy link

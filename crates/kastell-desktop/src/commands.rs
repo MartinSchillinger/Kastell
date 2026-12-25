@@ -54,6 +54,8 @@ actions!(
         PreviousConversation,
         Search,
         Refresh,
+        /// Prints what the window shows.
+        Print,
         ShowMail,
         CheckForUpdates,
         ShowContacts,
@@ -308,6 +310,15 @@ pub static COMMANDS: &[CommandInfo] = &[
         ShowFiles,
         [primary("cmd-4", "ctrl-4")],
         ["dokumente", "documents", "ablage"]
+    ),
+    command!(
+        Go,
+        "print",
+        "print",
+        Printer,
+        Print,
+        [primary("cmd-p", "ctrl-p")],
+        ["drucken", "print", "pdf", "papier", "paper"]
     ),
     command!(
         Go,

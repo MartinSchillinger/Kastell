@@ -38,6 +38,8 @@ mod mail;
 mod mail_list;
 #[path = "ui/notifications.rs"]
 mod notifications;
+#[path = "ui/printing.rs"]
+mod printing;
 #[path = "ui/recipients.rs"]
 mod recipients;
 #[path = "ui/rich_text.rs"]

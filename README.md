@@ -120,6 +120,12 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   top and asks before it closes something unsaved, Ctrl+Enter sends or saves,
   Ctrl+S saves the draft, Delete, Ctrl+Shift+V and Ctrl+Shift+J delete, move
   and report mail, Ctrl+Z brings deleted mail back, and Ctrl+Q quits.
+- Print with Ctrl+P (Cmd+P on macOS): the open conversation or one message of
+  it, the calendar as it is shown, a single event, and contacts. Kastell opens
+  the pages in the web browser, whose print dialog also saves them as a PDF.
+  They go there over a one-time address on your own computer, are not written
+  to a file, and load nothing from the internet: images that Kastell blocks
+  stay blocked on paper too.
 - Works with screen readers and the keyboard alone: every control has an
   accessible name and role, Tab reaches lists and navigation, and Enter or
   Space presses them. A UI test checks every view for this.

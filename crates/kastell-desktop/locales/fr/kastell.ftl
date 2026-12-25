@@ -243,6 +243,17 @@ menu-browser = Ouvrir dans le navigateur
 code-copy = Copier le code de sécurité
 code-none = Aucun code de sécurité trouvé dans le message ouvert.
 
+print = Imprimer
+print-none = Il n'y a rien à imprimer ici. Vous pouvez imprimer des messages, le calendrier et des contacts.
+print-mail-none = Ouvrez d'abord la conversation à imprimer.
+print-contacts-none = Choisissez d'abord un contact.
+print-still-opening = Le message est encore en cours de déchiffrement. Réessayez dans un instant.
+print-preparing = Préparation des pages…
+print-failed = L'impression a échoué : { $details }
+print-not-fetched = Kastell imprime avec votre navigateur, mais celui-ci n'a pas répondu. Vérifiez qu'un navigateur par défaut est choisi dans les réglages du système, puis réessayez.
+print-title-protected = Message chiffré
+print-date = Date
+
 link-menu = Actions sur le lien
 link-open = Ouvrir dans le navigateur
 link-copy = Copier le lien

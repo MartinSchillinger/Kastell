@@ -18,7 +18,7 @@ use crate::model::{BodyPart, Email};
 pub mod codes;
 pub mod images;
 mod layout;
-mod page;
+pub(crate) mod page;
 
 /// Whether images from the internet may load.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -258,6 +258,25 @@ pub fn browser_page(html: &str, title: &str, remote_images: RemoteImages, inline
          <meta name=\"referrer\" content=\"no-referrer\">\n<title>{title}</title>\n{}",
         replace_cids(&page::passive(html), inline)
     )
+}
+
+/// The remote images of a message as `data:` URLs, by the address they were
+/// loaded from.
+pub type RemoteCopies = HashMap<Url, String>;
+
+/// A message's HTML as part of a page Kastell makes, with the sender's
+/// layout and styles as in [`browser_page`]. It loads nothing: only the
+/// images given here are left, embedded.
+pub(crate) fn page_fragment(html: &str, inline: &InlineImages, remote: &Arc<RemoteCopies>) -> String {
+    let (known, copies) = (inline.clone(), remote.clone());
+    let image = move |source: &str| match image_source(source) {
+        ImageSource::Inline(id) => known.get(&id).cloned(),
+        ImageSource::Data => Some(source.trim().to_owned()),
+        ImageSource::Remote(url) => copies.get(&url).cloned(),
+        ImageSource::Other => None,
+    };
+    // Styles and backgrounds name embedded images too.
+    replace_cids(&page::fragment(html, Box::new(image)), inline)
 }
 
 /// Swaps the `cid:` URLs whose image is known for its `data:` URL.

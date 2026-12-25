@@ -231,6 +231,17 @@ menu-browser = Im Browser öffnen
 code-copy = Sicherheitscode kopieren
 code-none = In der geöffneten E-Mail wurde kein Sicherheitscode gefunden.
 
+print = Drucken
+print-none = Hier gibt es nichts zu drucken. Drucken kannst du E-Mails, den Kalender und Kontakte.
+print-mail-none = Öffne zuerst die Unterhaltung, die du drucken möchtest.
+print-contacts-none = Wähle zuerst einen Kontakt aus.
+print-still-opening = Die Nachricht wird noch entschlüsselt. Versuche es gleich noch einmal.
+print-preparing = Die Druckansicht wird vorbereitet …
+print-failed = Das Drucken hat nicht geklappt: { $details }
+print-not-fetched = Kastell druckt über deinen Webbrowser, aber der hat sich nicht gemeldet. Prüfe, ob in den Systemeinstellungen ein Standardbrowser gewählt ist, und versuche es noch einmal.
+print-title-protected = Verschlüsselte Nachricht
+print-date = Datum
+
 link-menu = Aktionen für den Link
 link-open = Im Browser öffnen
 link-copy = Link kopieren

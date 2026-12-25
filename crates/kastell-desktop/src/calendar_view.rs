@@ -40,6 +40,7 @@ use crate::toast;
 mod editor;
 mod grid;
 mod manage;
+mod printing;
 
 /// The weekday keys, Monday first.
 const WEEKDAYS: [&str; 7] =
@@ -819,6 +820,15 @@ impl CalendarView {
                             .children(modes),
                     )
                     .children(jump)
+                    .child(
+                        Button::new("calendar-print")
+                            .ghost()
+                            .small()
+                            .icon(Icon::new(IconName::Printer))
+                            .accessibility_label(t(cx, "print"))
+                            .tooltip(t(cx, "print"))
+                            .on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+                    )
                     .child(
                         Button::new("calendar-new")
                             .primary()

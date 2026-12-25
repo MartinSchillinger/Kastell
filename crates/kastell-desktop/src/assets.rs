@@ -64,6 +64,7 @@ icon_assets!(
         Phone,
         Pin,
         PinOff,
+        Printer,
         RefreshCw,
         RemoveFormatting,
         Reply,
