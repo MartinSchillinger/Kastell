@@ -339,7 +339,7 @@ fn undo_does_not_reach_what_lies_below_the_notice(cx: &mut TestAppContext) {
     // The window ends where "Undo" comes to lie on that choice.
     let gap = px(720.) - center(cx, "undo-setting").y;
     let height = center(cx, "autostart-window").y + gap;
-    let mut visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    let visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
     visual.simulate_resize(size(px(1100.), height));
     let below = cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
