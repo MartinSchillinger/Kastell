@@ -9,6 +9,8 @@ use gpui_kit::component::WindowExt;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, SharedString};
 
+use kastell_core::account::Account;
+
 use crate::i18n::{t, t_args};
 
 /// Groups equal messages, so the same error is shown once.
@@ -25,6 +27,16 @@ pub fn error(text: impl Into<SharedString>, cx: &mut App) {
 pub fn core_error(context: &str, error: &kastell_core::Error, cx: &mut App) {
     tracing::warn!(%error, ?error, context, "operation failed");
     let text = error_text(error, cx);
+    push(Notification::error(text.clone()).id1::<ToastKey>(text).autohide(false), cx);
+}
+
+/// Like [`core_error`], and says which account it happened in where the user
+/// may not know.
+pub fn account_error(context: &str, account: Option<&Account>, error: &kastell_core::Error, cx: &mut App) {
+    let Some(account) = account else { return core_error(context, error, cx) };
+    tracing::warn!(%error, ?error, context, "operation failed");
+    let details = error_text(error, cx);
+    let text = t_args(cx, "error-account", &[("account", &account.display_name), ("details", &details)]);
     push(Notification::error(text.clone()).id1::<ToastKey>(text).autohide(false), cx);
 }
 

@@ -1,4 +1,4 @@
-//! Message list and reader for one mailbox.
+//! Message list and reader for one mailbox, or for the inboxes of all accounts.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -48,10 +48,12 @@ mod links;
 mod list;
 mod printing;
 mod selection;
+mod shown;
 mod source;
 mod thread;
-pub use actions::{ThreadAction, ThreadActionKind};
+pub use actions::{MoveChoice, ThreadAction, ThreadActionKind};
 pub use selection::BulkAction;
+use shown::{ListRow, ShownFolder};
 pub use source::{SourceDialog, SourceState, SourceTab};
 
 /// How many conversations are loaded per mailbox, and how many more each
@@ -74,6 +76,10 @@ pub enum Older {
 
 /// An open conversation.
 pub struct OpenThread {
+    /// The account whose conversation it is.
+    pub account: Account,
+    /// What the list knows it by, see [`MailView::key`].
+    key: String,
     pub thread_id: String,
     pub emails: Vec<Email>,
     pub remote_images: RemoteImages,
@@ -103,8 +109,10 @@ pub enum Protected {
 }
 
 impl OpenThread {
-    pub fn new(thread_id: String, emails: Vec<Email>) -> Self {
+    fn new(account: Account, key: String, thread_id: String, emails: Vec<Email>) -> Self {
         Self {
+            account,
+            key,
             thread_id,
             emails,
             remote_images: RemoteImages::Block,
@@ -134,57 +142,21 @@ impl OpenThread {
 /// Requests for the main window.
 #[derive(Debug, Clone)]
 pub enum MailViewEvent {
-    Compose(ComposeMode),
-    /// Move, delete or report conversations. The list no longer shows them.
-    Act(ThreadAction),
-    /// Messages were marked; unread counts may differ.
-    Changed,
-    /// Show the contact of this address, or start one.
-    ShowContact(Address),
-    /// An invitation was answered: the calendar changed.
-    CalendarChanged,
+    /// Write a message from this account.
+    Compose(Account, ComposeMode),
+    /// Move, delete or report conversations of an account. The list no
+    /// longer shows them.
+    Act(Account, ThreadAction),
+    /// Messages of this account were marked; unread counts may differ.
+    Changed(AccountId),
+    /// Show the contact of this address in the account, or start one.
+    ShowContact(AccountId, Address),
+    /// An invitation was answered: the calendar of the account changed.
+    CalendarChanged(AccountId),
     /// Search another account for the same text.
-    SearchIn {
-        account: AccountId,
-        text: String,
-    },
+    SearchIn { account: AccountId, text: String },
     /// Pick a folder of the file storage to save an attachment in.
-    SaveToFiles {
-        message: usize,
-        index: usize,
-    },
-}
-
-/// The cached list of a mailbox in the view shown, for showing something
-/// right away while the server is asked.
-fn cached_listing(
-    core: &kastell_core::service::Kastell,
-    account: &Account,
-    mailbox_id: &str,
-    options: ListOptions,
-    limit: usize,
-    cx: &mut App,
-) -> Vec<ListingEntry> {
-    let mut list = toast::stored(core.cached_view(account.id, mailbox_id, options, limit), cx).unwrap_or_default();
-    // The cache keeps pages one after the other: see `MailView::sort_older`.
-    newest_first(&mut list);
-    core.without_leaving(account.id, Some(mailbox_id), Instant::now(), list)
-}
-
-fn newest_first(list: &mut [ListingEntry]) {
-    list.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
-}
-
-/// The cached pinned conversations of a mailbox, like [`cached_listing`].
-fn cached_pinned(
-    core: &kastell_core::service::Kastell,
-    account: &Account,
-    mailbox_id: &str,
-    options: ListOptions,
-    cx: &mut App,
-) -> Vec<ListingEntry> {
-    let list = toast::stored(core.cached_pinned(account.id, mailbox_id, options.grouped), cx).unwrap_or_default();
-    core.without_leaving(account.id, Some(mailbox_id), Instant::now(), list)
+    SaveToFiles { account: Account, message: usize, index: usize },
 }
 
 /// Whether two loads of a conversation hold the same messages.
@@ -202,7 +174,8 @@ pub enum ReplyKind {
 
 /// An answer that waits until its conversation is loaded.
 struct PendingReply {
-    thread_id: String,
+    /// The key of the conversation.
+    thread: String,
     /// The message to answer; `None` for the latest one.
     email_id: Option<String>,
     kind: ReplyKind,
@@ -216,28 +189,22 @@ type MenuAction = Box<dyn Fn(&mut MailView, &mut Context<MailView>)>;
 fn list_menu(
     menu: PopupMenu,
     view: &gpui_kit::WeakEntity<MailView>,
-    thread_id: &str,
+    thread: &str,
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
     let Some(entity) = view.upgrade() else { return menu };
     let this = entity.read(cx);
-    let targets = this.menu_targets(thread_id);
+    let targets = this.menu_targets(thread);
+    let rows = this.list_rows();
     let entries: Vec<&ListingEntry> =
-        this.rows().into_iter().map(|(e, _)| e).filter(|e| targets.contains(&e.email.thread_id)).collect();
+        rows.iter().filter(|row| targets.contains(&this.thread_key(row))).map(|row| row.entry).collect();
     let any_unread = entries.iter().any(|e| e.email.is_unread());
     let all_flagged = !entries.is_empty() && entries.iter().all(|e| e.email.is_flagged());
-    let all_pinned = !targets.is_empty() && targets.iter().all(|id| this.is_pinned(id));
-    let source = if this.searching.is_none() { Some(this.mailbox_id.clone()) } else { None };
-    let archive =
-        this.mailbox_with_role(MailboxRole::Archive).filter(|m| Some(&m.id) != source.as_ref()).map(|m| m.id.clone());
-    let in_junk = source.as_ref().is_some_and(|s| this.is_junk(s));
-    let folders: Vec<(String, SharedString, Option<MailboxRole>)> = this
-        .mailboxes
-        .iter()
-        .filter(|m| Some(&m.id) != source.as_ref())
-        .map(|m| (m.id.clone(), folder_name(m, &this.mailboxes, cx), m.role))
-        .collect();
+    let all_pinned = !targets.is_empty() && targets.iter().all(|key| this.is_pinned(key));
+    let can_archive = this.can_archive(&targets);
+    let in_junk = this.in_junk();
+    let folders = this.move_choices(&targets, cx);
     let item = |key: &str, icon: IconName, cx: &App| PopupMenuItem::new(t(cx, key)).icon(Icon::new(icon));
     let act = {
         let view = view.clone();
@@ -255,7 +222,7 @@ fn list_menu(
             ("reader-reply-all", IconName::ReplyAll, ReplyKind::ReplyAll),
             ("reader-forward", IconName::Forward, ReplyKind::Forward),
         ] {
-            let id = thread_id.to_owned();
+            let id = thread.to_owned();
             menu = menu.item(
                 item(key, icon, cx).on_click(act(Box::new(move |this, cx| this.answer_thread(id.clone(), kind, cx)))),
             );
@@ -288,23 +255,23 @@ fn list_menu(
         window,
         cx,
         move |mut submenu, _, cx| {
-            for (id, name, role) in &folders {
-                let (to, ids) = (id.clone(), move_ids.clone());
+            for choice in &folders {
+                let (to, ids) = (choice.to.clone(), move_ids.clone());
                 submenu = submenu.item(
-                    PopupMenuItem::new(name.clone())
-                        .icon(Icon::new(crate::main_window::mailbox_icon(*role)))
-                        .on_click(move_act(Box::new(move |this, cx| this.move_threads(ids.clone(), to.clone(), cx)))),
+                    PopupMenuItem::new(choice.name.clone())
+                        .icon(Icon::new(crate::main_window::mailbox_icon(choice.role)))
+                        .on_click(move_act(Box::new(move |this, cx| this.move_to(&ids, &to, cx)))),
                 );
             }
             let _ = cx;
             submenu
         },
     );
-    if let Some(to) = archive {
+    if can_archive {
         let ids = targets.clone();
         menu = menu.item(
             item("action-archive", IconName::Archive, cx)
-                .on_click(act(Box::new(move |this, cx| this.move_threads(ids.clone(), to.clone(), cx)))),
+                .on_click(act(Box::new(move |this, cx| this.archive_threads(&ids, cx)))),
         );
     }
     let ids = targets.clone();
@@ -327,8 +294,11 @@ fn list_menu(
 /// Conversations dragged from the list onto a folder.
 #[derive(Debug, Clone)]
 pub struct DraggedThreads {
-    pub account: kastell_core::account::AccountId,
-    pub thread_ids: Vec<String>,
+    /// The account they are in. `None` if they are in several, which no
+    /// folder can take.
+    pub account: Option<AccountId>,
+    /// Their keys in the list.
+    pub threads: Vec<String>,
     /// What the drag shows: the subject, or how many are dragged.
     pub label: SharedString,
 }
@@ -443,27 +413,15 @@ fn sender_tooltip(
 }
 
 pub struct MailView {
-    account: Account,
-    /// Whether the account keeps files on the server to save attachments in.
-    files: bool,
-    mailbox_id: String,
-    mailboxes: Vec<Mailbox>,
-    listing: Vec<ListingEntry>,
-    /// The pinned conversations of the mailbox (or pinned messages, when
-    /// the list shows every message on its own), shown above all others.
-    pinned: Vec<ListingEntry>,
-    loading: bool,
-    /// How many conversations the list asks for: a page more each time it
-    /// is scrolled to its end.
-    limit: usize,
-    older: Older,
-    /// Counts pages added at the end, so that a refresh that started
-    /// before one of them does not cut the list back.
-    older_pages: u64,
+    /// The folders whose messages the list shows, at most one per account.
+    folders: Vec<ShownFolder>,
+    /// The list shows the inboxes of several accounts, not one folder.
+    unified: bool,
+    /// Why a conversation could not be opened.
     error: Option<String>,
     thread: Option<OpenThread>,
-    /// The conversation being loaded from the server; the reader shows a
-    /// placeholder until it arrives.
+    /// The key of the conversation being loaded from the server; the reader
+    /// shows a placeholder until it arrives.
     opening: Option<String>,
     search: Entity<InputState>,
     /// The search shown instead of the mailbox, if any.
@@ -472,19 +430,18 @@ pub struct MailView {
     /// account, its name, conversations found.
     elsewhere: Vec<(AccountId, String, usize)>,
     choosing_folder: bool,
-    /// The account's contacts, for the details over a sender.
-    contacts: Vec<Contact>,
     /// Quick filter and grouping of the list, as last chosen.
     options: ListOptions,
     density: Density,
     view_menu_open: bool,
-    /// The message chosen in the list when it shows every message on its own.
+    /// The key of the message chosen in the list when it shows every message
+    /// on its own.
     selected_email: Option<String>,
     last_attachment: Option<std::path::PathBuf>,
     /// The attachment that could start a program and is only opened after
     /// another click: email id, attachment index.
     risky_attachment: Option<(String, usize)>,
-    /// The conversations chosen for an action on all of them.
+    /// The conversations chosen for an action on all of them, by their keys.
     checked: ListSelection,
     /// An answer asked for from the context menu, written once the
     /// conversation is loaded.
@@ -524,13 +481,27 @@ fn local_day(cx: &App) -> Date {
 }
 
 impl MailView {
+    /// A folder of an account.
     pub fn new(account: Account, mailbox_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let core = cx.global::<AppState>().core.clone();
+        Self::with_folders(vec![(account, Some(mailbox_id))], false, window, cx)
+    }
+
+    /// The inboxes of several accounts in one list.
+    pub fn unified(accounts: Vec<Account>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_folders(accounts.into_iter().map(|account| (account, None)).collect(), true, window, cx)
+    }
+
+    fn with_folders(
+        folders: Vec<(Account, Option<String>)>,
+        unified: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let settings = list_settings(cx);
-        let listing = cached_listing(&core, &account, &mailbox_id, settings.options, PAGE_SIZE, cx);
-        let pinned = cached_pinned(&core, &account, &mailbox_id, settings.options, cx);
-        let mailboxes = toast::stored(core.cached_mailboxes(account.id), cx).unwrap_or_default();
-        let contacts = toast::stored(core.cached_contacts(account.id), cx).unwrap_or_default();
+        let folders = folders
+            .into_iter()
+            .map(|(account, mailbox_id)| ShownFolder::new(account, mailbox_id, settings.options, cx))
+            .collect();
         let search = cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "search-placeholder", window, cx));
         let subscription = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
             if let InputEvent::PressEnter { .. } = event {
@@ -538,15 +509,8 @@ impl MailView {
             }
         });
         let mut this = Self {
-            account,
-            mailbox_id,
-            mailboxes,
-            loading: listing.is_empty(),
-            older: if listing.len() >= PAGE_SIZE { Older::Maybe } else { Older::None },
-            listing,
-            pinned,
-            limit: PAGE_SIZE,
-            older_pages: 0,
+            folders,
+            unified,
             error: None,
             thread: None,
             opening: None,
@@ -554,14 +518,12 @@ impl MailView {
             searching: None,
             elsewhere: Vec::new(),
             choosing_folder: false,
-            contacts,
             options: settings.options,
             density: settings.density,
             view_menu_open: false,
             selected_email: None,
             last_attachment: None,
             risky_attachment: None,
-            files: false,
             checked: ListSelection::default(),
             pending_reply: None,
             hovered_row: None,
@@ -619,49 +581,32 @@ impl MailView {
     }
 
     /// Runs a quick action of a row on that row's conversation.
-    pub fn run_quick_action(&mut self, action: QuickAction, thread_id: String, cx: &mut Context<Self>) {
-        let entries: Vec<&ListingEntry> =
-            self.rows().into_iter().map(|(e, _)| e).filter(|e| e.email.thread_id == thread_id).collect();
-        let unread = entries.iter().any(|e| e.email.is_unread());
-        let flagged = !entries.is_empty() && entries.iter().all(|e| e.email.is_flagged());
-        let pinned = self.is_pinned(&thread_id);
-        let ids = vec![thread_id.clone()];
+    pub fn run_quick_action(&mut self, action: QuickAction, thread: String, cx: &mut Context<Self>) {
+        let rows = self.list_rows();
+        let emails: Vec<&Email> =
+            rows.iter().filter(|row| self.thread_key(row) == thread).map(|row| &row.entry.email).collect();
+        let unread = emails.iter().any(|email| email.is_unread());
+        let flagged = !emails.is_empty() && emails.iter().all(|email| email.is_flagged());
+        let pinned = self.is_pinned(&thread);
+        let threads = vec![thread.clone()];
         match action {
-            QuickAction::Reply => self.answer_thread(thread_id, ReplyKind::Reply, cx),
-            QuickAction::ReplyAll => self.answer_thread(thread_id, ReplyKind::ReplyAll, cx),
-            QuickAction::Read => self.set_threads_keyword(ids, keyword::SEEN, unread, cx),
-            QuickAction::Flag => self.set_threads_keyword(ids, keyword::FLAGGED, !flagged, cx),
-            QuickAction::Pin => self.set_threads_keyword(ids, keyword::PINNED, !pinned, cx),
-            QuickAction::Archive => {
-                if let Some(archive) = self.quick_archive() {
-                    self.move_threads(ids, archive, cx);
-                }
-            }
-            QuickAction::Junk => {
-                let in_junk = self.searching.is_none() && self.is_junk(&self.mailbox_id);
-                self.mark_junk(ids, !in_junk, cx);
-            }
-            QuickAction::Delete => self.delete_threads(ids, cx),
+            QuickAction::Reply => self.answer_thread(thread, ReplyKind::Reply, cx),
+            QuickAction::ReplyAll => self.answer_thread(thread, ReplyKind::ReplyAll, cx),
+            QuickAction::Read => self.set_threads_keyword(threads, keyword::SEEN, unread, cx),
+            QuickAction::Flag => self.set_threads_keyword(threads, keyword::FLAGGED, !flagged, cx),
+            QuickAction::Pin => self.set_threads_keyword(threads, keyword::PINNED, !pinned, cx),
+            QuickAction::Archive => self.archive_threads(&threads, cx),
+            QuickAction::Junk => self.mark_junk(threads, !self.in_junk(), cx),
+            QuickAction::Delete => self.delete_threads(threads, cx),
         }
-    }
-
-    /// Where the archive quick action moves to: the archive, unless the list
-    /// already shows it.
-    fn quick_archive(&self) -> Option<String> {
-        let source = if self.searching.is_none() { Some(&self.mailbox_id) } else { None };
-        self.mailbox_with_role(MailboxRole::Archive).filter(|m| Some(&m.id) != source).map(|m| m.id.clone())
-    }
-
-    pub fn is_loading(&self) -> bool {
-        self.loading
     }
 
     pub fn is_searching(&self) -> bool {
         self.searching.is_some()
     }
 
-    /// Searches the account for the text in the search field: the local
-    /// index answers at once, the server completes it.
+    /// Searches the accounts of the list for the text in the search field:
+    /// the local index answers at once, the servers complete it.
     pub fn run_search(&mut self, cx: &mut Context<Self>) {
         let text = self.search.read(cx).value().trim().to_owned();
         if text.is_empty() {
@@ -673,49 +618,57 @@ impl MailView {
         if self.searching.as_deref() != Some(text.as_str()) {
             self.checked.clear();
         }
-        self.searching = Some(text.clone());
-        self.loading = true;
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
-        let found = core.search_local(self.account.id, &text, PAGE_SIZE);
-        let asked = Instant::now();
-        let found = toast::stored(found, cx).unwrap_or_default();
-        self.listing = core.without_leaving(self.account.id, None, asked, found);
+        let core = cx.global::<AppState>().core.clone();
         let names: Vec<(AccountId, String)> = toast::stored(core.accounts(), cx)
             .unwrap_or_default()
             .into_iter()
             .map(|a| (a.id, a.display_name))
             .collect();
-        self.elsewhere = toast::stored(core.search_elsewhere(self.account.id, &text), cx)
+        let searched: Vec<AccountId> = self.accounts().map(|account| account.id).collect();
+        self.elsewhere = toast::stored(core.search_elsewhere(&searched, &text), cx)
             .unwrap_or_default()
             .into_iter()
             .filter_map(|(id, count)| names.iter().find(|(n, _)| *n == id).map(|(_, name)| (id, name.clone(), count)))
             .collect();
-        let account = self.account.clone();
+        self.searching = Some(text);
+        for account in searched {
+            self.search_account(account, cx);
+        }
+        cx.notify();
+    }
+
+    /// Runs the search of the list in one of its accounts.
+    fn search_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
+        let Some(text) = self.searching.clone() else { return };
+        let core = cx.global::<AppState>().core.clone();
+        let asked = Instant::now();
+        let found = toast::stored(core.search_local(id, &text, PAGE_SIZE), cx).unwrap_or_default();
+        let Some(folder) = self.folder_mut(id) else { return };
+        folder.loading = true;
+        folder.listing = core.without_leaving(id, None, asked, found);
+        let account = folder.account.clone();
         let query = text.clone();
-        let task = state.run(async move { core.search(&account, &query, PAGE_SIZE).await });
-        cx.spawn(async move |this, cx| {
-            let result = task.await;
-            this.update(cx, |this, cx| {
+        cx.core_task(
+            move |core| async move { core.search(&account, &query, PAGE_SIZE).await },
+            move |this, result, cx| {
                 // Ignore results of a search that was replaced meanwhile.
                 if this.searching.as_deref() != Some(text.as_str()) {
                     return;
                 }
-                this.loading = false;
+                let Some(folder) = this.folder_mut(id) else { return };
+                folder.loading = false;
                 match result {
                     Ok(listing) => {
                         let core = &cx.global::<AppState>().core;
-                        this.listing = core.without_leaving(this.account.id, None, asked, listing);
+                        folder.listing = core.without_leaving(id, None, asked, listing);
+                        folder.error = None;
                         this.error = None;
                     }
-                    Err(error) => this.error = Some(load_error("search", &error, cx)),
+                    Err(error) => folder.error = Some(load_error("search", &error, cx)),
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-        cx.notify();
+            },
+        );
     }
 
     /// Puts `text` into the search field and searches for it.
@@ -739,11 +692,16 @@ impl MailView {
             self.checked.clear();
         }
         self.elsewhere.clear();
-        let core = cx.global::<AppState>().core.clone();
-        self.limit = PAGE_SIZE;
-        self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options, self.limit, cx);
-        self.pinned = cached_pinned(&core, &self.account, &self.mailbox_id, self.options, cx);
+        self.read_cache(cx);
         self.refresh(cx);
+    }
+
+    /// Starts the list over with what the cache has.
+    fn read_cache(&mut self, cx: &mut Context<Self>) {
+        for folder in &mut self.folders {
+            folder.limit = PAGE_SIZE;
+            folder.read_cache(self.options, cx);
+        }
     }
 
     pub fn options(&self) -> ListOptions {
@@ -773,11 +731,8 @@ impl MailView {
         self.checked.clear();
         update_list_settings(cx, |settings| settings.options = options);
         if self.searching.is_none() {
-            let core = cx.global::<AppState>().core.clone();
-            self.limit = PAGE_SIZE;
-            self.listing = cached_listing(&core, &self.account, &self.mailbox_id, options, self.limit, cx);
-            self.pinned = cached_pinned(&core, &self.account, &self.mailbox_id, options, cx);
-            self.loading = true;
+            self.read_cache(cx);
+            self.folders.iter_mut().for_each(|folder| folder.loading = true);
             self.refresh(cx);
         }
         cx.notify();
@@ -789,51 +744,9 @@ impl MailView {
         cx.notify();
     }
 
-    /// The shown folder may have a new id, after it or one above it was
-    /// moved or renamed.
-    pub fn follow_mailbox(&mut self, ids: &kastell_core::model::RenamedMailboxes, cx: &mut Context<Self>) {
-        if let Some(new) = ids.get(&self.mailbox_id) {
-            self.mailbox_id.clone_from(new);
-            // The messages have new ids, too.
-            self.refresh(cx);
-        }
-    }
-
-    /// New folder data from a sync, for the unread count and move targets.
-    pub fn set_mailboxes(&mut self, mailboxes: Vec<Mailbox>, cx: &mut Context<Self>) {
-        self.mailboxes = mailboxes;
-        cx.notify();
-    }
-
-    pub fn account(&self) -> &Account {
-        &self.account
-    }
-
-    pub fn mailbox_id(&self) -> &str {
-        &self.mailbox_id
-    }
-
-    /// The folders of the account.
-    pub fn mailboxes(&self) -> &[Mailbox] {
-        &self.mailboxes
-    }
-
-    pub fn listing(&self) -> &[ListingEntry] {
-        &self.listing
-    }
-
-    /// The rows of the list in the order shown, each with whether it is
-    /// pinned: pinned ones first, unless the list shows a search.
-    pub fn rows(&self) -> Vec<(&ListingEntry, bool)> {
-        if self.searching.is_some() {
-            return self.listing.iter().map(|e| (e, false)).collect();
-        }
-        kastell_core::list_view::pinned_first(&self.pinned, &self.listing, self.options)
-    }
-
     /// Whether a conversation is pinned (any of its messages).
-    pub fn is_pinned(&self, thread_id: &str) -> bool {
-        self.pinned.iter().any(|e| e.email.thread_id == thread_id)
+    pub fn is_pinned(&self, thread: &str) -> bool {
+        self.resolve(thread).is_some_and(|(folder, id)| folder.pinned.iter().any(|e| e.email.thread_id == id))
     }
 
     pub fn open_thread(&self) -> Option<&OpenThread> {
@@ -865,6 +778,7 @@ impl MailView {
 
     /// Asks for the compose pane, with a message as the reader shows it.
     fn compose(&mut self, mut mode: ComposeMode, cx: &mut Context<Self>) {
+        let Some(account) = self.thread.as_ref().map(|thread| thread.account.clone()) else { return };
         let is_draft = matches!(mode, ComposeMode::SavedDraft(..));
         if let ComposeMode::SavedDraft(email, files) | ComposeMode::Forward(email, files) = &mut mode {
             match self.thread.as_ref().and_then(|thread| thread.protected.get(&email.id)) {
@@ -884,7 +798,7 @@ impl MailView {
                 _ => {}
             }
         }
-        cx.emit(MailViewEvent::Compose(mode));
+        cx.emit(MailViewEvent::Compose(account, mode));
     }
 
     /// Answers the open conversation (keyboard and command palette).
@@ -902,15 +816,8 @@ impl MailView {
 
     /// Moves the open conversation to the archive, if there is one.
     pub fn archive_open_thread(&mut self, cx: &mut Context<Self>) {
-        if !self.checked.is_empty() {
-            return self.run_bulk_action(BulkAction::Archive, cx);
-        }
-        let Some(thread) = &self.thread else { return };
-        let source = self.source_mailbox(thread);
-        if let Some(archive) = self.mailbox_with_role(MailboxRole::Archive).filter(|m| m.id != source) {
-            let id = archive.id.clone();
-            self.move_open_thread(id, cx);
-        }
+        let threads = self.command_targets();
+        self.archive_threads(&threads, cx);
     }
 
     /// Stars the open conversation, or takes the star away.
@@ -926,19 +833,20 @@ impl MailView {
 
     /// Opens the next (`1`) or previous (`-1`) conversation of the list.
     pub fn select_adjacent(&mut self, step: isize, cx: &mut Context<Self>) {
-        let open = self.thread.as_ref().map(|t| t.thread_id.as_str());
-        let rows: Vec<&ListingEntry> = self.rows().into_iter().map(|(e, _)| e).collect();
-        let position = match (self.single_messages(), &self.selected_email) {
-            (true, Some(email)) => rows.iter().position(|e| &e.email.id == email),
-            _ => open.and_then(|id| rows.iter().position(|e| e.email.thread_id == id)),
+        let rows = self.list_rows();
+        let position = match (self.single_messages(), &self.selected_email, &self.thread) {
+            (true, Some(email), _) => rows.iter().position(|row| self.row_key(row) == *email),
+            (_, _, Some(open)) => rows.iter().position(|row| self.thread_key(row) == open.key),
+            _ => None,
         };
         let next = match position {
             Some(index) => index.checked_add_signed(step),
             None if step > 0 => Some(0),
             None => rows.len().checked_sub(1),
         };
-        if let Some(entry) = next.and_then(|index| rows.get(index)) {
-            let (thread, email) = (entry.email.thread_id.clone(), entry.email.id.clone());
+        if let Some(row) = next.and_then(|index| rows.get(index)) {
+            let email = self.key(row.folder.account.id, &row.entry.email.id);
+            let thread = self.thread_key(row);
             self.selected_email = Some(email);
             self.select_thread(thread, cx);
         }
@@ -950,213 +858,48 @@ impl MailView {
         window.focus(&handle, cx);
     }
 
-    /// Shows the list as the cache has it, for conversations that did not
-    /// leave the folder after all, and loads it again.
-    pub fn bring_back(&mut self, cx: &mut Context<Self>) {
-        if self.searching.is_none() {
-            let core = cx.global::<AppState>().core.clone();
-            self.listing = cached_listing(&core, &self.account, &self.mailbox_id, self.options, self.limit, cx);
-            self.pinned = cached_pinned(&core, &self.account, &self.mailbox_id, self.options, cx);
-        }
-        self.refresh(cx);
-    }
-
-    /// Fetches the newest conversations from the server.
-    pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        let contacts = cx.global::<AppState>().core.cached_contacts(self.account.id);
-        if let Some(contacts) = toast::stored(contacts, cx) {
-            self.contacts = contacts;
-        }
-        if self.searching.is_some() {
-            self.run_search(cx);
-            return;
-        }
-        self.refresh_pinned(cx);
-        let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
-        let options = self.options;
-        let limit = self.limit.min(MAX_REFRESH);
-        let older_pages = self.older_pages;
-        let asked = Instant::now();
-        // One more than shown tells whether older ones follow. Those that are
-        // leaving the folder may still be among them.
-        let leaving = cx.global::<AppState>().core.leaving_count(account.id, &mailbox);
-        cx.core_task(
-            move |core| async move { core.list_mailbox(&account, &mailbox, options, limit + 1 + leaving).await },
-            move |this, result, cx| {
-                // Ignore a listing for a search or for other options, or one
-                // older than the last page loaded at the end.
-                if this.searching.is_some() || this.options != options || this.older_pages != older_pages {
-                    return;
-                }
-                this.loading = false;
-                match result {
-                    Ok(listing) => {
-                        let core = &cx.global::<AppState>().core;
-                        if options.filter == QuickFilter::All {
-                            core.note_gone(this.account.id, &this.mailbox_id, asked, &listing);
-                        }
-                        let mut listing = core.without_leaving(this.account.id, Some(&this.mailbox_id), asked, listing);
-                        let more = listing.len() > limit;
-                        listing.truncate(limit);
-                        // A page loading at the end goes on and is added
-                        // below this listing when it comes.
-                        if this.older != Older::Loading {
-                            this.older = if more { Older::Maybe } else { Older::None };
-                        }
-                        this.limit = limit.max(PAGE_SIZE);
-                        this.listing = listing;
-                        this.error = None;
-                    }
-                    Err(error) => this.error = Some(load_error("mail list", &error, cx)),
-                }
-                cx.notify();
-            },
-        );
-    }
-
-    /// Asks the server for the pinned conversations of the mailbox,
-    /// however old they are.
-    fn refresh_pinned(&mut self, cx: &mut Context<Self>) {
-        let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
-        let grouped = self.options.grouped;
-        let asked = Instant::now();
-        cx.core_task(
-            move |core| async move { core.list_pinned(&account, &mailbox, grouped).await },
-            move |this, result, cx| {
-                if this.searching.is_some() || this.options.grouped != grouped {
-                    return;
-                }
-                match result {
-                    Ok(pinned) => {
-                        let core = &cx.global::<AppState>().core;
-                        this.pinned = core.without_leaving(this.account.id, Some(&this.mailbox_id), asked, pinned);
-                    }
-                    // The list itself reports what fails; the pinned ones
-                    // stay as the cache had them.
-                    Err(error) => tracing::debug!(%error, "could not list the pinned conversations"),
-                }
-                cx.notify();
-            },
-        );
-    }
-
-    /// Whether older conversations can be loaded below the list.
-    pub fn older(&self) -> Older {
-        self.older
-    }
-
-    /// Loads the next page of older conversations below the list, once
-    /// it is scrolled to its end.
-    pub fn load_older(&mut self, cx: &mut Context<Self>) {
-        if self.older != Older::Maybe || self.loading || self.searching.is_some() {
-            return;
-        }
-        self.older = Older::Loading;
-        cx.notify();
-        let (account, mailbox) = (self.account.clone(), self.mailbox_id.clone());
-        let (options, position) = (self.options, self.listing.len());
-        let asked = Instant::now();
-        cx.core_task(
-            move |core| async move { core.list_more(&account, &mailbox, options, position, PAGE_SIZE).await },
-            move |this, result, cx| {
-                // The list changed meanwhile (search, other options, refresh).
-                if this.older != Older::Loading || this.options != options || this.searching.is_some() {
-                    return;
-                }
-                match result {
-                    Ok(page) => {
-                        this.older = if page.len() >= PAGE_SIZE { Older::Maybe } else { Older::None };
-                        let single = !options.grouped;
-                        let core = &cx.global::<AppState>().core;
-                        let page = core.without_leaving(this.account.id, Some(&this.mailbox_id), asked, page);
-                        // Pinned ones are at the top of the list.
-                        let last = this.listing.iter().rev().find(|e| !this.is_pinned(&e.email.thread_id));
-                        let last = last.map(|e| e.email.id.clone());
-                        for entry in page {
-                            let known = this.listing.iter().any(|e| {
-                                if single {
-                                    e.email.id == entry.email.id
-                                } else {
-                                    e.email.thread_id == entry.email.thread_id
-                                }
-                            });
-                            if !known {
-                                this.listing.push(entry);
-                            }
-                        }
-                        this.sort_older(last.as_deref());
-                        this.limit = this.listing.len().max(PAGE_SIZE);
-                        this.older_pages += 1;
-                    }
-                    Err(error) => {
-                        this.older = Older::Maybe;
-                        this.error = Some(load_error("mail list", &error, cx));
-                    }
-                }
-                cx.notify();
-            },
-        );
-    }
-
-    /// Brings the list in order after a page was added at its end. An IMAP
-    /// server lists what was moved to the folder last first, so the page may
-    /// have messages that are newer than some above it. `last` is the id of
-    /// the message the list ended with, which stays where it is on screen.
-    fn sort_older(&mut self, last: Option<&str>) {
-        let position = |list: &[ListingEntry]| list.iter().position(|e| Some(e.email.id.as_str()) == last);
-        let before = position(&self.listing);
-        newest_first(&mut self.listing);
-        if let Some(at) = position(&self.listing).filter(|at| Some(*at) != before)
-            && let Some(rows) = self.list_scroll.bounds_for_item(0)
-        {
-            let email = &self.listing[at].email;
-            let row = if self.single_messages() { &email.id } else { &email.thread_id };
-            self.keep_place = Some((row.clone(), rows.size.height));
-        }
-    }
-
     /// Opens a conversation and marks its unread messages as read. A
     /// conversation whose messages are all cached shows at once and is
     /// brought up to date from the server afterwards.
-    pub fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
+    pub fn select_thread(&mut self, key: String, cx: &mut Context<Self>) {
+        let Some((folder, thread_id)) = self.resolve(&key) else { return };
+        let (account, thread_id) = (folder.account.clone(), thread_id.to_owned());
         // Reloading the open conversation keeps it on screen.
-        let reopening = self.thread.as_ref().is_some_and(|t| t.thread_id == thread_id);
+        let reopening = self.thread.as_ref().is_some_and(|t| t.key == key);
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         // The server is asked for the conversation in any case, and an error
         // of its own shows if that fails too.
         let cached =
-            if reopening { Vec::new() } else { core.cached_thread(self.account.id, &thread_id).unwrap_or_default() };
-        self.opening = (!reopening && cached.is_empty()).then(|| thread_id.clone());
+            if reopening { Vec::new() } else { core.cached_thread(account.id, &thread_id).unwrap_or_default() };
+        self.opening = (!reopening && cached.is_empty()).then(|| key.clone());
         let from_cache = !cached.is_empty();
         if from_cache {
-            self.thread = Some(OpenThread::new(thread_id.clone(), cached));
-            self.open_protected(cx);
-            self.read_invitations(cx);
-            self.load_inline_images(cx);
+            self.show_thread(OpenThread::new(account.clone(), key.clone(), thread_id.clone(), cached), cx);
             self.error = None;
         }
         cx.notify();
-        let account = self.account.clone();
-        let id = thread_id.clone();
-        let task = state.run(async move {
-            let emails: Vec<Email> = core.open_thread(&account, &id).await?;
-            let unread: Vec<String> = emails.iter().filter(|e| e.is_unread()).map(|e| e.id.clone()).collect();
-            if !unread.is_empty() {
-                // A failure here only means the message stays unread.
-                if let Err(error) = core.set_read(&account, &unread, true).await {
-                    tracing::warn!(%error, "could not mark as read");
+        let task = state.run({
+            let (account, thread_id) = (account.clone(), thread_id.clone());
+            async move {
+                let emails: Vec<Email> = core.open_thread(&account, &thread_id).await?;
+                let unread: Vec<String> = emails.iter().filter(|e| e.is_unread()).map(|e| e.id.clone()).collect();
+                if !unread.is_empty() {
+                    // A failure here only means the message stays unread.
+                    if let Err(error) = core.set_read(&account, &unread, true).await {
+                        tracing::warn!(%error, "could not mark as read");
+                    }
                 }
+                Ok((emails, unread))
             }
-            Ok((emails, unread))
         });
         cx.spawn(async move |this, cx| {
             let result: kastell_core::Result<(Vec<Email>, Vec<String>)> = task.await;
             this.update(cx, |this, cx| {
                 // Another conversation was chosen in the meantime.
                 let current = match &this.opening {
-                    Some(opening) => *opening == thread_id,
-                    None => this.thread.as_ref().is_some_and(|t| t.thread_id == thread_id),
+                    Some(opening) => *opening == key,
+                    None => this.thread.as_ref().is_some_and(|t| t.key == key),
                 };
                 if !current {
                     return;
@@ -1167,22 +910,18 @@ impl MailView {
                         for email in emails.iter_mut().filter(|e| unread.contains(&e.id)) {
                             email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
                         }
-                        for entry in
-                            this.listing.iter_mut().chain(&mut this.pinned).filter(|e| unread.contains(&e.email.id))
-                        {
-                            entry.email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
+                        if let Some(folder) = this.folder_mut(account.id) {
+                            let entries = folder.listing.iter_mut().chain(&mut folder.pinned);
+                            for entry in entries.filter(|e| unread.contains(&e.email.id)) {
+                                entry.email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
+                            }
                         }
-                        let pending = this.pending_reply.take_if(|pending| pending.thread_id == thread_id);
-                        match this.thread.as_mut().filter(|t| t.thread_id == thread_id) {
+                        let pending = this.pending_reply.take_if(|pending| pending.thread == key);
+                        match this.thread.as_mut().filter(|t| t.key == key) {
                             // Shown from the cache with the same messages: what
                             // was opened (decrypted, invitations) stays.
                             Some(shown) if from_cache && same_messages(&shown.emails, &emails) => shown.emails = emails,
-                            _ => {
-                                this.thread = Some(OpenThread::new(thread_id, emails));
-                                this.open_protected(cx);
-                                this.read_invitations(cx);
-                                this.load_inline_images(cx);
-                            }
+                            _ => this.show_thread(OpenThread::new(account, key, thread_id, emails), cx),
                         }
                         match pending {
                             Some(PendingReply { email_id: Some(id), kind, .. }) => {
@@ -1208,6 +947,15 @@ impl MailView {
         .detach();
     }
 
+    /// Shows a conversation in the reader, and loads what its messages need
+    /// besides their text.
+    fn show_thread(&mut self, thread: OpenThread, cx: &mut Context<Self>) {
+        self.thread = Some(thread);
+        self.open_protected(cx);
+        self.read_invitations(cx);
+        self.load_inline_images(cx);
+    }
+
     /// The conversation being loaded, while the reader shows its placeholder.
     pub fn opening(&self) -> Option<&str> {
         self.opening.as_deref()
@@ -1230,26 +978,26 @@ impl MailView {
 
     /// Replies to or forwards a conversation of the list, opening it first
     /// if it is not open yet.
-    pub fn answer_thread(&mut self, thread_id: String, kind: ReplyKind, cx: &mut Context<Self>) {
-        if self.thread.as_ref().is_some_and(|t| t.thread_id == thread_id) {
+    pub fn answer_thread(&mut self, thread: String, kind: ReplyKind, cx: &mut Context<Self>) {
+        if self.thread.as_ref().is_some_and(|t| t.key == thread) {
             self.answer(kind, cx);
             return;
         }
         self.checked.clear();
-        self.pending_reply = Some(PendingReply { thread_id: thread_id.clone(), email_id: None, kind });
-        self.select_thread(thread_id, cx);
+        self.pending_reply = Some(PendingReply { thread: thread.clone(), email_id: None, kind });
+        self.select_thread(thread, cx);
     }
 
     /// Replies to or forwards one message of a conversation, once the
     /// conversation is loaded.
-    pub fn answer_message(&mut self, thread_id: String, email_id: String, kind: ReplyKind, cx: &mut Context<Self>) {
-        let open = self.thread.as_ref().is_some_and(|t| t.thread_id == thread_id);
+    pub fn answer_message(&mut self, thread: String, email_id: String, kind: ReplyKind, cx: &mut Context<Self>) {
+        let open = self.thread.as_ref().is_some_and(|t| t.key == thread);
         if open && self.answer_shown(&email_id, kind, cx) {
             return;
         }
-        self.pending_reply = Some(PendingReply { thread_id: thread_id.clone(), email_id: Some(email_id), kind });
-        if self.opening.as_ref() != Some(&thread_id) {
-            self.select_thread(thread_id, cx);
+        self.pending_reply = Some(PendingReply { thread: thread.clone(), email_id: Some(email_id), kind });
+        if self.opening.as_ref() != Some(&thread) {
+            self.select_thread(thread, cx);
         }
     }
 
@@ -1270,8 +1018,8 @@ impl MailView {
 
     /// What an action from the context menu of a row works on: the whole
     /// selection if the row is part of it, else that row's conversation.
-    pub fn menu_targets(&self, thread_id: &str) -> Vec<String> {
-        if self.checked.contains(thread_id) { self.checked.ids().to_vec() } else { vec![thread_id.to_owned()] }
+    pub fn menu_targets(&self, thread: &str) -> Vec<String> {
+        if self.checked.contains(thread) { self.checked.ids().to_vec() } else { vec![thread.to_owned()] }
     }
 
     /// The conversations chosen for an action on several at once.
@@ -1289,10 +1037,10 @@ impl MailView {
         let action = |id: &'static str, icon: IconName, key: &str, cx: &mut Context<Self>| {
             Button::new(id).outline().icon(Icon::new(icon)).label(t(cx, key))
         };
-        let archive = self.mailbox_with_role(MailboxRole::Archive).filter(|m| m.id != self.mailbox_id).map(|m| {
-            let (to, ids) = (m.id.clone(), ids.clone());
+        let archive = self.can_archive(&ids).then(|| {
+            let ids = ids.clone();
             action("selection-archive", IconName::Archive, "action-archive", cx)
-                .on_click(cx.listener(move |this, _, _, cx| this.move_threads(ids.clone(), to.clone(), cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.archive_threads(&ids, cx)))
         });
         let keyword_action =
             |id: &'static str, icon: IconName, key: &str, word: &'static str, value: bool, cx: &mut Context<Self>| {
@@ -1304,7 +1052,7 @@ impl MailView {
         let unread = keyword_action("selection-unread", IconName::MailOpen, "action-unread", keyword::SEEN, false, cx);
         let flag = keyword_action("selection-flag", IconName::Star, "action-flag", keyword::FLAGGED, true, cx);
         let junk = {
-            let (ids, in_junk) = (ids.clone(), self.searching.is_none() && self.is_junk(&self.mailbox_id));
+            let (ids, in_junk) = (ids.clone(), self.in_junk());
             let (id, icon, key) = if in_junk {
                 ("selection-not-junk", IconName::ShieldCheck, "action-not-junk")
             } else {
@@ -1327,15 +1075,15 @@ impl MailView {
             .flex_wrap()
             .justify_center()
             .gap_1();
-        for mailbox in self.mailboxes.iter().filter(|m| m.id != self.mailbox_id) {
-            let (to, ids) = (mailbox.id.clone(), ids.clone());
+        for choice in self.move_choices(&ids, cx) {
+            let ids = ids.clone();
             targets = targets.child(
-                Button::new(SharedString::from(format!("selection-move-to-{}", mailbox.id)))
+                Button::new(SharedString::from(format!("selection-move-to-{}", choice.id)))
                     .ghost()
                     .small()
-                    .icon(Icon::new(crate::main_window::mailbox_icon(mailbox.role)))
-                    .label(folder_name(mailbox, &self.mailboxes, cx))
-                    .on_click(cx.listener(move |this, _, _, cx| this.move_threads(ids.clone(), to.clone(), cx))),
+                    .icon(Icon::new(crate::main_window::mailbox_icon(choice.role)))
+                    .label(choice.name)
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_to(&ids, &choice.to, cx))),
             );
         }
         div()
@@ -1405,18 +1153,21 @@ impl Render for MailView {
         let list_width = crate::layout::list_width(window, cx);
         let theme = cx.theme();
         let (border, danger, sidebar) = (theme.border, theme.danger, theme.background);
-        let error = self.error.clone().map(|details| {
-            let text = t_args(cx, "error-load", &[("details", &details)]);
+        let problems = self.problems(cx);
+        let error = (!problems.is_empty()).then(|| {
             div()
                 .id("load-error")
                 .role(Role::Alert)
                 .test_support()
-                .aria_label(text.clone())
+                .aria_label(SharedString::from(problems.join("\n")))
+                .flex()
+                .flex_col()
+                .gap_1()
                 .px_4()
                 .py_2()
                 .text_sm()
                 .text_color(danger)
-                .child(text)
+                .children(problems)
         });
         let source = self.render_source_dialog(window, cx);
         div()

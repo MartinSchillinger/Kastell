@@ -1,172 +1,18 @@
 //! Deleting several conversations quickly, and bringing them back.
 
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use kastell_core::account::{Account, EmailAddress};
-use kastell_core::microsoft::MicrosoftOAuth;
-use kastell_core::oauth::Tokens;
-use serde_json::{Value, json};
-use wiremock::matchers::{method, path, path_regex};
-use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+use kastell_core::account::Account;
 
+use super::microsoft::{INBOX, TRASH, microsoft};
 use super::*;
 
-pub(crate) const INBOX: &str = "inbox-id";
-pub(crate) const TRASH: &str = "trash-id";
-
-/// A message on the stand-in for Microsoft Graph.
-pub(crate) struct Message {
-    pub(crate) id: &'static str,
-    pub(crate) folder: String,
-    /// Where it is going, and when it gets there.
-    moving: Option<(String, Instant)>,
-}
-
-#[derive(Default)]
-pub(crate) struct Mailbox {
-    pub(crate) messages: Vec<Message>,
-    /// How long moving this message takes.
-    slow: Option<(&'static str, Duration)>,
-    /// Everything fails, as if the server had trouble.
-    pub(crate) broken: bool,
-    /// Messages cannot be moved.
-    pub(crate) refused: bool,
-}
-
-impl Mailbox {
-    pub(crate) fn arrive(&mut self) {
-        for message in &mut self.messages {
-            if let Some((to, _)) = message.moving.take_if(|(_, at)| *at <= Instant::now()) {
-                message.folder = to;
-            }
-        }
-    }
-
-    fn list(&self, wanted: impl Fn(&Message) -> bool) -> Value {
-        let list = self.messages.iter().enumerate().filter(|(_, m)| wanted(m)).map(|(i, m)| {
-            json!({"id": m.id, "conversationId": m.id, "parentFolderId": m.folder, "isRead": true,
-                   "receivedDateTime": format!("2026-12-24T1{}:00:00Z", 9 - i), "subject": m.id})
-        });
-        json!({"value": list.collect::<Vec<_>>()})
-    }
-
-    /// Answers one request of a batch, and how long that takes.
-    fn answer(&mut self, request: &Value) -> (u16, Value, Duration) {
-        let url = request["url"].as_str().unwrap();
-        let folder = match url {
-            "/me/mailFolders/inbox?$select=id" => Some(INBOX),
-            "/me/mailFolders/deleteditems?$select=id" => Some(TRASH),
-            _ => None,
-        };
-        if let Some(folder) = folder {
-            return (200, json!({"id": folder}), Duration::ZERO);
-        }
-        if self.refused {
-            return (403, json!({"error": {"code": "ErrorAccessDenied"}}), Duration::ZERO);
-        }
-        if request["method"] == "DELETE" {
-            let id = url.strip_prefix("/me/messages/");
-            self.messages.retain(|m| Some(m.id) != id);
-            return (204, Value::Null, Duration::ZERO);
-        }
-        let id = url.strip_prefix("/me/messages/").and_then(|rest| rest.strip_suffix("/move"));
-        let Some(message) = self.messages.iter_mut().find(|m| Some(m.id) == id) else {
-            return (404, json!({"error": {"code": "ErrorItemNotFound"}}), Duration::ZERO);
-        };
-        let time = self.slow.filter(|(id, _)| *id == message.id).map_or(Duration::ZERO, |(_, time)| time);
-        let to = request["body"]["destinationId"].as_str().unwrap();
-        message.moving = Some((to.to_owned(), Instant::now() + time));
-        (201, json!({}), time)
-    }
-}
-
-/// A Microsoft account with the messages `ids` in the inbox, and its server.
-pub(crate) fn microsoft(ids: &[&'static str]) -> (AppState, Account, Arc<Mutex<Mailbox>>, MockServer) {
-    let state = AppState::in_memory();
-    let messages = ids.iter().map(|id| Message { id, folder: INBOX.into(), moving: None }).collect();
-    let mailbox = Arc::new(Mutex::new(Mailbox { messages, ..Mailbox::default() }));
-    let core = state.core.clone();
-    let (account, server) = futures_block_on(state.run({
-        let mailbox = mailbox.clone();
-        async move {
-            let server = MockServer::start().await;
-            let respond = |answer: fn(&mut Mailbox, &Request) -> (Value, Duration)| {
-                let mailbox = mailbox.clone();
-                move |request: &Request| {
-                    let mut mailbox = mailbox.lock().unwrap();
-                    if mailbox.broken {
-                        return ResponseTemplate::new(500);
-                    }
-                    mailbox.arrive();
-                    let (body, time) = answer(&mut mailbox, request);
-                    ResponseTemplate::new(200).set_body_json(body).set_delay(time)
-                }
-            };
-            Mock::given(path("/v1.0/me"))
-                .respond_with(respond(|_, _| (json!({}), Duration::ZERO)))
-                .mount(&server)
-                .await;
-            Mock::given(path("/v1.0/me/mailFolders"))
-                .respond_with(respond(|_, _| {
-                    let folders = json!([{"id": INBOX, "displayName": "Posteingang", "parentFolderId": "root"},
-                                         {"id": TRASH, "displayName": "Papierkorb", "parentFolderId": "root"}]);
-                    (json!({"value": folders}), Duration::ZERO)
-                }))
-                .mount(&server)
-                .await;
-            Mock::given(method("GET"))
-                .and(path_regex("^/v1.0/me/mailFolders/[^/]+/messages$"))
-                .respond_with(respond(|mailbox, request| {
-                    let folder = request.url.path().split('/').nth(4).unwrap().to_owned();
-                    let pinned = request.url.query_pairs().any(|(k, v)| k == "$filter" && v.contains("categories"));
-                    (mailbox.list(|m| m.folder == folder && !pinned), Duration::ZERO)
-                }))
-                .mount(&server)
-                .await;
-            // The messages of one conversation.
-            Mock::given(path("/v1.0/me/messages"))
-                .respond_with(respond(|mailbox, request| {
-                    let filter = request.url.query_pairs().find(|(k, _)| k == "$filter").unwrap().1;
-                    (mailbox.list(|m| filter == format!("conversationId eq '{}'", m.id)), Duration::ZERO)
-                }))
-                .mount(&server)
-                .await;
-            Mock::given(path("/v1.0/$batch"))
-                .respond_with(respond(|mailbox, request| {
-                    let body: Value = request.body_json().unwrap();
-                    let mut longest = Duration::ZERO;
-                    let answers: Vec<Value> = body["requests"]
-                        .as_array()
-                        .unwrap()
-                        .iter()
-                        .map(|request| {
-                            let (status, body, time) = mailbox.answer(request);
-                            longest = longest.max(time);
-                            json!({"id": request["id"], "status": status, "body": body})
-                        })
-                        .collect();
-                    (json!({"responses": answers}), longest)
-                }))
-                .mount(&server)
-                .await;
-            let base = url::Url::parse(&server.uri()).unwrap();
-            let microsoft = MicrosoftOAuth { graph: base.join("/v1.0/").unwrap(), ..MicrosoftOAuth::new("app-1") };
-            let tokens = Tokens { access_token: "at-1".into(), refresh_token: None, expires_at: None };
-            let email = EmailAddress::parse("ada@outlook.com").unwrap();
-            let account = core.finish_microsoft_account(email, &microsoft, tokens).await.unwrap();
-            (account, server)
-        }
-    }));
-    (state, account, mailbox, server)
-}
-
-pub(crate) fn shown(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> Vec<String> {
+pub fn shown(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> Vec<String> {
     cx.update(|cx| mail_view(main, cx).read(cx).listing().iter().map(|e| e.email.id.clone()).collect())
 }
 
 /// Opens the inbox and waits until it shows `count` messages.
-pub(crate) fn open_inbox(
+pub fn open_inbox(
     cx: &mut TestAppContext,
     state: &AppState,
     account: &Account,
@@ -178,7 +24,7 @@ pub(crate) fn open_inbox(
     (window, main)
 }
 
-pub(crate) fn open_folder(cx: &mut TestAppContext, window: WindowHandle<Root>, account: &Account, folder: &str) {
+pub fn open_folder(cx: &mut TestAppContext, window: WindowHandle<Root>, account: &Account, folder: &str) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{folder}", account.id)), cx);
@@ -187,7 +33,7 @@ pub(crate) fn open_folder(cx: &mut TestAppContext, window: WindowHandle<Root>, a
 }
 
 /// Deletes a message with the quick action of its row.
-fn delete(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) {
+pub fn delete(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.hover(gpui_kit::SharedString::from(format!("thread-{id}")), cx);
@@ -197,7 +43,7 @@ fn delete(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) {
     .unwrap();
 }
 
-fn undo(cx: &mut TestAppContext, window: WindowHandle<Root>) {
+pub fn undo(cx: &mut TestAppContext, window: WindowHandle<Root>) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("undo-delete", cx);
@@ -206,7 +52,7 @@ fn undo(cx: &mut TestAppContext, window: WindowHandle<Root>) {
 }
 
 /// What the notice at the bottom says, and whether it has a button.
-pub(crate) fn notice(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Option<(String, bool)> {
+pub fn notice(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Option<(String, bool)> {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         let text = window.try_find("deleted-notice")?.label().unwrap_or_default().to_string();
@@ -215,14 +61,14 @@ pub(crate) fn notice(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Opt
     .unwrap()
 }
 
-pub(crate) fn wait_for_notice(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &str, button: bool) {
+pub fn wait_for_notice(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &str, button: bool) {
     let expected = Some((text.to_owned(), button));
     if !wait_for(cx, Duration::from_secs(20), |cx| notice(cx, window) == expected) {
         panic!("{:?} instead of {expected:?}", notice(cx, window));
     }
 }
 
-pub(crate) fn toasts(cx: &mut TestAppContext, window: WindowHandle<Root>) -> usize {
+pub fn toasts(cx: &mut TestAppContext, window: WindowHandle<Root>) -> usize {
     use gpui_kit::component::WindowExt;
     cx.update_window(window.into(), |_, window, cx| window.notifications(cx).len()).unwrap()
 }

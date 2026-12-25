@@ -42,6 +42,8 @@ impl MainWindow {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let ThreadAction { kind, groups } = action;
+        // One of several accounts may fail while the others are done.
+        let named = self.shows_all_inboxes(cx).then(|| account.clone());
         // Noted before anything else can load the list again.
         let groups: Vec<(LeavingFolder, String, Vec<String>)> =
             groups.into_iter().map(|(from, ids)| (core.begin_leaving(account.id, &from, &ids), from, ids)).collect();
@@ -71,7 +73,7 @@ impl MainWindow {
             let failed = error.is_some();
             // The user hears about it even if the window is gone by now.
             if let Some(error) = error {
-                cx.update(|cx| toast::core_error("mail action", &error, cx));
+                cx.update(|cx| toast::account_error("mail action", named.as_ref(), &error, cx));
             }
             this.update(cx, |this, cx| {
                 this.show_deleted(&account, deleted, cx);
@@ -89,8 +91,13 @@ impl MainWindow {
     /// Loads the mail list again if it shows this account. What it hid comes
     /// back at once if the action failed, even without a connection.
     fn refresh_mail_of(&self, account: AccountId, failed: bool, cx: &mut Context<Self>) {
-        if let Some((view, _)) = self.mail_view.as_ref().filter(|(view, _)| view.read(cx).account().id == account) {
-            view.update(cx, |view, cx| if failed { view.bring_back(cx) } else { view.refresh(cx) });
+        if let Some((view, _)) = &self.mail_view {
+            view.update(
+                cx,
+                |view, cx| {
+                    if failed { view.bring_back(account, cx) } else { view.refresh_account(account, cx) }
+                },
+            );
         }
     }
 

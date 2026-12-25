@@ -8,6 +8,7 @@ use std::time::{Duration, SystemTime};
 use super::*;
 use crate::text_size::sized;
 use gpui_kit::Rems;
+use kastell_core::sync::SyncStatus;
 
 /// The height of the bar on both sides.
 pub const BAR_HEIGHT: Rems = sized(52.);
@@ -45,18 +46,25 @@ impl MailView {
             .into_any_element()
     }
 
-    /// Syncs the account now: the push connection starts over too.
+    /// Syncs the accounts of the list now: the push connections start over too.
     pub fn sync_now(&mut self, cx: &mut Context<Self>) {
-        cx.global::<AppState>().sync.sync_now(self.account.id);
+        let sync = cx.global::<AppState>().sync.clone();
+        for account in self.accounts() {
+            sync.sync_now(account.id);
+        }
+        self.retry(cx);
         cx.notify();
     }
 
     /// The "Sync now" button, turning while a round runs.
     pub(super) fn render_sync_button(&self, cx: &mut Context<Self>) -> AnyElement {
-        let status = cx.global::<AppState>().sync.status(self.account.id);
+        let sync = &cx.global::<AppState>().sync;
+        let accounts: Vec<(&str, SyncStatus)> =
+            self.accounts().map(|account| (account.display_name.as_str(), sync.status(account.id))).collect();
+        let running = accounts.iter().any(|(_, status)| status.running);
+        let failed = !running && accounts.iter().any(|(_, status)| status.error.is_some());
         let label = t(cx, "sync-now");
-        let tooltip = sync_tooltip(&status, SystemTime::now(), cx);
-        let failed = status.error.is_some() && !status.running;
+        let tooltip = sync_tooltip(&accounts, SystemTime::now(), cx);
         let theme = cx.theme();
         Button::new("sync-now")
             .ghost()
@@ -65,7 +73,7 @@ impl MailView {
                 Icon::new(if failed { IconName::TriangleAlert } else { IconName::RefreshCw })
                     .when(failed, |icon| icon.text_color(theme.danger)),
             )
-            .loading(status.running)
+            .loading(running)
             .accessibility_label(label)
             .tooltip(tooltip)
             .on_click(cx.listener(|this, _, _, cx| this.sync_now(cx)))
@@ -74,16 +82,29 @@ impl MailView {
 }
 
 /// What the button says when the mouse rests on it: what it does, and
-/// when the last sync ended or why it failed.
-fn sync_tooltip(status: &kastell_core::sync::SyncStatus, now: SystemTime, cx: &App) -> SharedString {
+/// when the last sync ended or why it failed. With several accounts it names
+/// those that failed, and the one that was synced longest ago counts.
+fn sync_tooltip(accounts: &[(&str, SyncStatus)], now: SystemTime, cx: &App) -> SharedString {
     let action = t(cx, "sync-now");
-    let detail = if status.running {
-        t(cx, "sync-running")
-    } else if let Some(error) = &status.error {
-        t_args(cx, "sync-failed", &[("details", &toast::error_text(error, cx))])
-    } else if let Some(at) = status.last_synced {
+    let failed: Vec<SharedString> = accounts
+        .iter()
+        .filter_map(|(name, status)| {
+            let details = toast::error_text(status.error.as_ref()?, cx);
+            Some(match accounts.len() {
+                1 => t_args(cx, "sync-failed", &[("details", &details)]),
+                _ => t_args(cx, "error-account", &[("account", name), ("details", &details)]),
+            })
+        })
+        .collect();
+    // One that was never synced says nothing about when.
+    let last: Option<Vec<SystemTime>> = accounts.iter().map(|(_, status)| status.last_synced).collect();
+    let detail = if accounts.iter().any(|(_, status)| status.running) {
+        t(cx, "sync-running").to_string()
+    } else if !failed.is_empty() {
+        failed.join("\n")
+    } else if let Some(at) = last.and_then(|last| last.into_iter().min()) {
         let minutes = now.duration_since(at).unwrap_or(Duration::ZERO).as_secs() / 60;
-        t_args(cx, "sync-last", &[("count", &minutes.to_string())])
+        t_args(cx, "sync-last", &[("count", &minutes.to_string())]).to_string()
     } else {
         return action;
     };

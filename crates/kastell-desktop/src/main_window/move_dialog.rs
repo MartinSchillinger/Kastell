@@ -2,14 +2,16 @@
 //! keyboard: typing narrows the list down, Enter moves.
 
 use super::*;
+use crate::mail_view::MoveChoice;
 use gpui_kit::component::command::CommandItem;
 
 pub(super) struct MoveDialog {
     /// The list the conversations are in.
     view: Entity<MailView>,
-    thread_ids: Vec<String>,
-    /// The folders in the order shown, with their ids.
-    folders: Vec<(String, SharedString, Option<MailboxRole>)>,
+    /// Their keys in the list.
+    threads: Vec<String>,
+    /// The folders in the order shown.
+    folders: Vec<MoveChoice>,
     state: Entity<CommandState>,
 }
 
@@ -37,22 +39,18 @@ impl MainWindow {
             return;
         };
         let mail = view.read(cx);
-        let thread_ids = mail.command_targets();
-        if thread_ids.is_empty() {
+        let threads = mail.command_targets();
+        if threads.is_empty() {
             return;
         }
-        let folders = mail
-            .move_targets(&thread_ids)
-            .into_iter()
-            .map(|mailbox| (mailbox.id.clone(), full_name(mailbox, mail.mailboxes(), cx), mailbox.role))
-            .collect();
+        let folders = mail.move_choices_named(&threads, |mailbox, all| full_name(mailbox, all, cx));
         let state = cx.new(|cx| CommandState::new(window, cx));
         // After the palette, which hands the focus back when it closes.
         window.defer(cx, {
             let state = state.clone();
             move |window, cx| state.update(cx, |state, cx| state.focus(window, cx))
         });
-        self.move_dialog = Some(MoveDialog { view, thread_ids, folders, state });
+        self.move_dialog = Some(MoveDialog { view, threads, folders, state });
         cx.notify();
     }
 
@@ -68,13 +66,13 @@ impl MainWindow {
     }
 
     fn move_to(&mut self, row: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(MoveDialog { view, thread_ids, folders, .. }) = self.move_dialog.take() else { return };
+        let Some(MoveDialog { view, threads, folders, .. }) = self.move_dialog.take() else { return };
         window.focus(&self.focus_handle, cx);
         cx.notify();
         // Something else may have opened another list meanwhile.
         let shown = self.mail_view.as_ref().is_some_and(|(shown, _)| *shown == view);
-        if let Some((folder, ..)) = folders.into_iter().nth(row).filter(|_| shown) {
-            view.update(cx, |view, cx| view.move_threads(thread_ids, folder, cx));
+        if let Some(folder) = folders.into_iter().nth(row).filter(|_| shown) {
+            view.update(cx, |view, cx| view.move_to(&threads, &folder.to, cx));
         }
     }
 
@@ -86,7 +84,7 @@ impl MainWindow {
         let items = dialog
             .folders
             .iter()
-            .map(|(_, name, role)| CommandItem::new().label(name.clone()).icon(Icon::new(mailbox_icon(*role))));
+            .map(|folder| CommandItem::new().label(folder.name.clone()).icon(Icon::new(mailbox_icon(folder.role))));
         let list = Command::new(&dialog.state)
             .items(items)
             .placeholder(t(cx, "move-placeholder"))

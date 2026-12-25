@@ -437,6 +437,7 @@ update-failed = La actualización no ha funcionado: { $details }
 update-retry = Reintentar
 
 sidebar-folders-of = Carpetas de { $account }
+sidebar-all-inboxes = Todas las bandejas de entrada
 sidebar-favorites = Favoritos
 sidebar-favorites-empty = Pasa el ratón por una carpeta y haz clic en su estrella para mostrarla aquí.
 sidebar-favorite-add = Añadir { $folder } a favoritos

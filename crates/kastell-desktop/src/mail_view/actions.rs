@@ -18,150 +18,302 @@ pub enum ThreadActionKind {
     Delete,
 }
 
-impl MailView {
-    pub(super) fn mailbox_with_role(&self, role: MailboxRole) -> Option<&Mailbox> {
-        self.mailboxes.iter().find(|m| m.role == Some(role))
-    }
+/// Where conversations can be moved.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MoveTo {
+    /// A folder of their account.
+    Folder(String),
+    /// The folder with this role in the account of each conversation.
+    Role(MailboxRole),
+}
 
-    /// The mailbox the open conversation is shown from: the current one, or
-    /// for search results the mailbox of its newest message.
-    pub(super) fn source_mailbox(&self, thread: &OpenThread) -> String {
+/// An entry of "Move to".
+pub struct MoveChoice {
+    pub to: MoveTo,
+    /// Tells the entries apart, for their elements.
+    pub id: String,
+    pub name: SharedString,
+    pub role: Option<MailboxRole>,
+}
+
+/// The standard folders "Move to" offers for conversations of several
+/// accounts. The other folders exist in one account only, and drafts and
+/// sent messages do not move.
+const SHARED_ROLES: [MailboxRole; 4] =
+    [MailboxRole::Inbox, MailboxRole::Archive, MailboxRole::Junk, MailboxRole::Trash];
+
+/// The conversations of one account that an action works on.
+pub(super) struct Targets<'a> {
+    pub folder: &'a ShownFolder,
+    /// The ids of the conversations by the mailbox they leave.
+    pub groups: Vec<(String, Vec<String>)>,
+}
+
+impl Targets<'_> {
+    /// Whether the action moves anything if it moves to this mailbox.
+    fn can_move_to(&self, mailbox: &Mailbox) -> bool {
+        self.groups.iter().any(|(from, _)| *from != mailbox.id)
+    }
+}
+
+impl MailView {
+    /// The mailbox the open conversation is shown from: the folder of the
+    /// list, or for search results the mailbox of its newest message.
+    fn source_mailbox(&self, thread: &OpenThread) -> String {
         if self.searching.is_none() {
-            return self.mailbox_id.clone();
+            return self.folder(thread.account.id).map(|folder| folder.mailbox_id.clone()).unwrap_or_default();
         }
         thread.emails.last().and_then(|e| e.mailbox_ids.keys().next().cloned()).unwrap_or_default()
     }
 
-    /// Moves the open conversation to another mailbox.
+    /// The conversations by their account, and by the mailbox they are shown
+    /// from: the folder of the list, or for search results the mailbox of
+    /// their message.
+    pub(super) fn targets(&self, threads: &[String]) -> Vec<Targets<'_>> {
+        let mut targets: Vec<Targets> = Vec::new();
+        for (account, ids) in self.by_account(threads) {
+            let Some(folder) = self.folder(account.id) else { continue };
+            let found: HashMap<&str, &Email> = match self.searching {
+                Some(_) => folder.listing.iter().map(|e| (e.email.thread_id.as_str(), &e.email)).collect(),
+                None => HashMap::new(),
+            };
+            let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+            for id in ids {
+                let source = match (&self.searching, &self.thread) {
+                    (None, _) => folder.mailbox_id.clone(),
+                    (Some(_), Some(open)) if open.thread_id == id && open.account.id == account.id => {
+                        self.source_mailbox(open)
+                    }
+                    (Some(_), _) => found
+                        .get(id.as_str())
+                        .and_then(|email| email.mailbox_ids.keys().next().cloned())
+                        .unwrap_or_default(),
+                };
+                match groups.iter_mut().find(|(from, _)| *from == source) {
+                    Some((_, ids)) => ids.push(id),
+                    None => groups.push((source, vec![id])),
+                }
+            }
+            targets.push(Targets { folder, groups });
+        }
+        targets
+    }
+
+    /// What "Move to" offers for these conversations: the folders of their
+    /// account, or the standard folders that all of their accounts have.
+    pub(super) fn move_choices(&self, threads: &[String], cx: &App) -> Vec<MoveChoice> {
+        self.move_choices_named(threads, |mailbox, all| folder_name(mailbox, all, cx))
+    }
+
+    /// The choices of "Move to", with names from `name`. It gets a folder
+    /// and all folders of the account.
+    pub fn move_choices_named(
+        &self,
+        threads: &[String],
+        name: impl Fn(&Mailbox, &[Mailbox]) -> SharedString,
+    ) -> Vec<MoveChoice> {
+        let targets = self.targets(threads);
+        if let [only] = targets.as_slice() {
+            let folder = only.folder;
+            let choice = |mailbox: &Mailbox| MoveChoice {
+                to: MoveTo::Folder(mailbox.id.clone()),
+                id: mailbox.id.clone(),
+                name: name(mailbox, &folder.mailboxes),
+                role: mailbox.role,
+            };
+            return folder.mailboxes.iter().filter(|mailbox| only.can_move_to(mailbox)).map(choice).collect();
+        }
+        let choice = |role: MailboxRole| {
+            let mailboxes: Option<Vec<&Mailbox>> =
+                targets.iter().map(|target| target.folder.mailbox_with_role(role)).collect();
+            let mailboxes = mailboxes?;
+            if !targets.iter().zip(&mailboxes).any(|(target, mailbox)| target.can_move_to(mailbox)) {
+                return None;
+            }
+            Some(MoveChoice {
+                to: MoveTo::Role(role),
+                id: format!("{role:?}").to_lowercase(),
+                name: name(mailboxes.first()?, &targets.first()?.folder.mailboxes),
+                role: Some(role),
+            })
+        };
+        SHARED_ROLES.into_iter().filter_map(choice).collect()
+    }
+
+    /// Moves conversations to a choice of "Move to".
+    pub fn move_to(&mut self, threads: &[String], to: &MoveTo, cx: &mut Context<Self>) {
+        self.run_thread_action(threads, cx, |target| {
+            let to = match to {
+                MoveTo::Folder(id) => id.clone(),
+                MoveTo::Role(role) => target.folder.mailbox_with_role(*role)?.id.clone(),
+            };
+            target.groups.retain(|(from, _)| *from != to);
+            Some(ThreadActionKind::Move { to })
+        });
+    }
+
+    /// Whether every one of the accounts has an archive, and any of the
+    /// conversations is not there yet.
+    pub(super) fn can_archive(&self, threads: &[String]) -> bool {
+        let targets = self.targets(threads);
+        let archives: Option<Vec<&Mailbox>> =
+            targets.iter().map(|target| target.folder.mailbox_with_role(MailboxRole::Archive)).collect();
+        archives.is_some_and(|archives| targets.iter().zip(archives).any(|(target, to)| target.can_move_to(to)))
+    }
+
+    /// Moves conversations to the archive of their account.
+    pub(super) fn archive_threads(&mut self, threads: &[String], cx: &mut Context<Self>) {
+        if self.can_archive(threads) {
+            self.move_to(threads, &MoveTo::Role(MailboxRole::Archive), cx);
+        }
+    }
+
+    /// Moves the open conversation to another mailbox of its account.
     pub fn move_open_thread(&mut self, to: String, cx: &mut Context<Self>) {
         let Some(thread) = &self.thread else { return };
-        let ids = vec![thread.thread_id.clone()];
-        self.move_threads(ids, to, cx);
+        let threads = vec![thread.key.clone()];
+        self.move_threads(threads, to, cx);
     }
 
     /// Moves the open conversation to the trash, or deletes it in the trash.
     pub fn delete_open_thread(&mut self, cx: &mut Context<Self>) {
-        let ids = self.command_targets();
-        if !ids.is_empty() {
-            self.delete_threads(ids, cx);
+        let threads = self.command_targets();
+        if !threads.is_empty() {
+            self.delete_threads(threads, cx);
         }
     }
 
-    /// The conversations grouped by the mailbox they are shown from: the
-    /// current one, or for search results the mailbox of their message.
-    pub(super) fn by_source(&self, thread_ids: &[String]) -> Vec<(String, Vec<String>)> {
-        let mut groups: Vec<(String, Vec<String>)> = Vec::new();
-        for id in thread_ids {
-            let source = match (&self.searching, &self.thread) {
-                (None, _) => self.mailbox_id.clone(),
-                (Some(_), Some(open)) if open.thread_id == *id => self.source_mailbox(open),
-                (Some(_), _) => self
-                    .listing
-                    .iter()
-                    .find(|e| e.email.thread_id == *id)
-                    .and_then(|e| e.email.mailbox_ids.keys().next().cloned())
-                    .unwrap_or_default(),
-            };
-            match groups.iter_mut().find(|(from, _)| *from == source) {
-                Some((_, ids)) => ids.push(id.clone()),
-                None => groups.push((source, vec![id.clone()])),
-            }
-        }
-        groups
-    }
-
-    /// Moves conversations to another mailbox (toolbar, selection, dragging).
-    pub fn move_threads(&mut self, thread_ids: Vec<String>, to: String, cx: &mut Context<Self>) {
-        let groups: Vec<_> = self.by_source(&thread_ids).into_iter().filter(|(from, _)| *from != to).collect();
-        if groups.is_empty() {
-            return;
-        }
-        self.run_thread_action(ThreadAction { kind: ThreadActionKind::Move { to }, groups }, cx);
+    /// Moves conversations to another mailbox of their account, such as the
+    /// one they were dropped on.
+    pub fn move_threads(&mut self, threads: Vec<String>, to: String, cx: &mut Context<Self>) {
+        self.move_to(&threads, &MoveTo::Folder(to), cx);
     }
 
     /// Reports conversations as spam (to the junk folder) or, from the junk
     /// folder, as not spam (back to the inbox). The server learns from it.
-    pub fn mark_junk(&mut self, thread_ids: Vec<String>, junk: bool, cx: &mut Context<Self>) {
-        let groups = self.by_source(&thread_ids);
-        self.run_thread_action(ThreadAction { kind: ThreadActionKind::Junk(junk), groups }, cx);
+    pub fn mark_junk(&mut self, threads: Vec<String>, junk: bool, cx: &mut Context<Self>) {
+        self.run_thread_action(&threads, cx, |_| Some(ThreadActionKind::Junk(junk)));
     }
 
-    /// Whether `mailbox` is the junk folder.
-    pub(super) fn is_junk(&self, mailbox: &str) -> bool {
-        self.mailbox_with_role(MailboxRole::Junk).is_some_and(|m| m.id == mailbox)
+    /// Whether the list shows a junk folder.
+    pub(super) fn in_junk(&self) -> bool {
+        self.searching.is_none() && self.folders.iter().any(|folder| folder.is_junk(&folder.mailbox_id))
+    }
+
+    /// Whether the open conversation is shown from a junk folder.
+    pub(super) fn is_open_thread_junk(&self) -> bool {
+        let Some(thread) = &self.thread else { return false };
+        self.folder(thread.account.id).is_some_and(|folder| folder.is_junk(&self.source_mailbox(thread)))
     }
 
     /// Reports the open conversation as spam, or as not spam in the junk folder.
     pub fn toggle_open_thread_junk(&mut self, cx: &mut Context<Self>) {
         let Some(thread) = &self.thread else { return };
-        let junk = !self.is_junk(&self.source_mailbox(thread));
-        let ids = vec![thread.thread_id.clone()];
-        self.mark_junk(ids, junk, cx);
+        let threads = vec![thread.key.clone()];
+        let junk = !self.is_open_thread_junk();
+        self.mark_junk(threads, junk, cx);
     }
 
     /// Moves conversations to the trash, or deletes them in the trash.
-    pub fn delete_threads(&mut self, thread_ids: Vec<String>, cx: &mut Context<Self>) {
-        let groups = self.by_source(&thread_ids);
-        self.run_thread_action(ThreadAction { kind: ThreadActionKind::Delete, groups }, cx);
+    pub fn delete_threads(&mut self, threads: Vec<String>, cx: &mut Context<Self>) {
+        self.run_thread_action(&threads, cx, |_| Some(ThreadActionKind::Delete));
     }
 
     /// Removes the conversations from the list right away. The main window
-    /// runs the action, since the user may open another folder meanwhile.
-    fn run_thread_action(&mut self, action: ThreadAction, cx: &mut Context<Self>) {
-        let leaving: Vec<String> = action.groups.iter().flat_map(|(_, ids)| ids).cloned().collect();
-        self.listing.retain(|e| !leaving.contains(&e.email.thread_id));
-        self.pinned.retain(|e| !leaving.contains(&e.email.thread_id));
-        if self.thread.as_ref().is_some_and(|t| leaving.contains(&t.thread_id)) {
-            self.thread = None;
+    /// runs the action in each account, since the user may open another
+    /// folder meanwhile. `kind` says what to do with those of an account.
+    fn run_thread_action(
+        &mut self,
+        threads: &[String],
+        cx: &mut Context<Self>,
+        kind: impl Fn(&mut Targets) -> Option<ThreadActionKind>,
+    ) {
+        let actions: Vec<(Account, ThreadAction)> = self
+            .targets(threads)
+            .into_iter()
+            .filter_map(|mut target| {
+                let kind = kind(&mut target)?;
+                let account = target.folder.account.clone();
+                (!target.groups.is_empty()).then_some((account, ThreadAction { kind, groups: target.groups }))
+            })
+            .collect();
+        if actions.is_empty() {
+            return;
         }
-        self.checked.retain(|id| !leaving.iter().any(|gone| gone == id));
+        for (account, action) in actions {
+            let leaving: HashSet<&String> = action.groups.iter().flat_map(|(_, ids)| ids).collect();
+            if let Some(folder) = self.folder_mut(account.id) {
+                folder.listing.retain(|e| !leaving.contains(&e.email.thread_id));
+                folder.pinned.retain(|e| !leaving.contains(&e.email.thread_id));
+            }
+            let keys: HashSet<String> = leaving.iter().map(|id| self.key(account.id, id)).collect();
+            if self.thread.as_ref().is_some_and(|open| keys.contains(&open.key)) {
+                self.thread = None;
+            }
+            self.checked.retain(|key| !keys.contains(key));
+            cx.emit(MailViewEvent::Act(account, action));
+        }
         self.choosing_folder = false;
-        cx.emit(MailViewEvent::Act(action));
         cx.notify();
     }
 
     /// Sets or clears a keyword on the open conversation, such as unread or flagged.
     pub fn set_open_thread_keyword(&mut self, keyword: &'static str, value: bool, cx: &mut Context<Self>) {
-        let ids = self.command_targets();
-        if !ids.is_empty() {
-            self.set_threads_keyword(ids, keyword, value, cx);
+        let threads = self.command_targets();
+        if !threads.is_empty() {
+            self.set_threads_keyword(threads, keyword, value, cx);
         }
     }
 
-    /// Moves conversations to the top of the list once pinned, and back to
-    /// their place once no longer pinned.
-    fn update_pinned(&mut self, thread_ids: &[String], pinned: bool) {
+    /// Moves conversations of an account to the top of the list once pinned,
+    /// and back to their place once no longer pinned.
+    fn update_pinned(&mut self, account: AccountId, thread_ids: &[String], pinned: bool) {
+        let grouped = self.options.grouped;
+        let Some(folder) = self.folder_mut(account) else { return };
         if !pinned {
-            self.pinned.retain(|e| !thread_ids.contains(&e.email.thread_id));
+            folder.pinned.retain(|e| !thread_ids.contains(&e.email.thread_id));
             return;
         }
-        let grouped = self.options.grouped;
-        let shown: Vec<ListingEntry> =
-            self.listing
-                .iter()
-                .filter(|e| thread_ids.contains(&e.email.thread_id))
-                .filter(|e| {
-                    !self.pinned.iter().any(|p| {
-                        if grouped { p.email.thread_id == e.email.thread_id } else { p.email.id == e.email.id }
-                    })
-                })
-                .cloned()
-                .collect();
-        self.pinned.extend(shown);
+        let shown: Vec<ListingEntry> = folder
+            .listing
+            .iter()
+            .filter(|e| thread_ids.contains(&e.email.thread_id))
+            .filter(|e| {
+                !folder
+                    .pinned
+                    .iter()
+                    .any(|p| if grouped { p.email.thread_id == e.email.thread_id } else { p.email.id == e.email.id })
+            })
+            .cloned()
+            .collect();
+        folder.pinned.extend(shown);
     }
 
     /// Sets or clears a keyword on every message of conversations.
     pub fn set_threads_keyword(
         &mut self,
+        threads: Vec<String>,
+        keyword: &'static str,
+        value: bool,
+        cx: &mut Context<Self>,
+    ) {
+        for (account, ids) in self.by_account(&threads) {
+            self.set_keyword_in(account, ids, keyword, value, cx);
+        }
+    }
+
+    fn set_keyword_in(
+        &mut self,
+        account: Account,
         thread_ids: Vec<String>,
         keyword: &'static str,
         value: bool,
         cx: &mut Context<Self>,
     ) {
-        let account = self.account.clone();
         let ids = thread_ids.clone();
+        let of = account.clone();
         cx.core_task(
-            move |core| async move { core.set_threads_keyword(&account, &ids, keyword, value).await },
+            move |core| async move { core.set_threads_keyword(&of, &ids, keyword, value).await },
             move |this, result, cx| {
                 match result {
                     Ok(changed) => {
@@ -174,26 +326,31 @@ impl MailView {
                                 }
                             }
                         };
-                        let open = this.thread.as_ref().is_some_and(|t| thread_ids.contains(&t.thread_id));
+                        let open = this
+                            .thread
+                            .as_ref()
+                            .is_some_and(|t| t.account.id == account.id && thread_ids.contains(&t.thread_id));
                         if let Some(thread) = this.thread.as_mut().filter(|_| open) {
                             thread.emails.iter_mut().for_each(apply);
                         }
-                        this.listing.iter_mut().chain(&mut this.pinned).for_each(|e| apply(&mut e.email));
+                        if let Some(folder) = this.folder_mut(account.id) {
+                            folder.listing.iter_mut().chain(&mut folder.pinned).for_each(|e| apply(&mut e.email));
+                        }
                         if keyword == keyword::PINNED {
-                            this.update_pinned(&thread_ids, value);
+                            this.update_pinned(account.id, &thread_ids, value);
                         }
                         // Marking unread closes the conversation, like in other mail apps.
                         if open && keyword == keyword::SEEN && !value {
                             this.thread = None;
                         }
-                        cx.emit(MailViewEvent::Changed);
+                        cx.emit(MailViewEvent::Changed(account.id));
                     }
                     Err(error) => {
-                        toast::core_error("set keyword", &error, cx);
+                        toast::account_error("set keyword", this.unified.then_some(&account), &error, cx);
                         // The messages have new ids now, or some did change.
                         use kastell_core::Error::{FolderRecreated, PartlyDone};
                         if matches!(error, FolderRecreated(_) | PartlyDone { .. }) {
-                            this.refresh(cx);
+                            this.refresh_account(account.id, cx);
                         }
                     }
                 }

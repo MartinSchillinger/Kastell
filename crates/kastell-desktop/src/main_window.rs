@@ -52,6 +52,7 @@ use crate::tray;
 use crate::update::{self, Available, InstallKind};
 
 mod account_moves;
+mod all_inboxes;
 mod current_place;
 mod deleting;
 pub mod folder_moves;
@@ -366,9 +367,11 @@ impl MainWindow {
             _activation: activation,
         };
         this.load_cached(cx);
-        // Start in the inbox of the first account, like the mockup; with
-        // only calendar and contact accounts, in the calendar.
-        if let Some(first) = this.first_mail_account() {
+        // Start in the inbox of the first account, like the mockup, or in
+        // all inboxes if the user last had them open; with only calendar and contact accounts, in the calendar.
+        if this.has_all_inboxes() && crate::sidebar_settings::sidebar_settings(cx).all_inboxes {
+            this.open_all_inboxes(window, cx);
+        } else if let Some(first) = this.first_mail_account() {
             this.switch_account(first, window, cx);
         } else if !this.accounts.is_empty() {
             this.show_calendar(cx);
@@ -739,15 +742,19 @@ impl MainWindow {
         let account = entry.account.clone();
         self.selected = Some((account_id, mailbox_id.clone()));
         self.opened_by_favorite = false;
-        let files = self.file_accounts.contains(&account_id);
-        let view = cx.new(|cx| {
-            let mut view = MailView::new(account.clone(), mailbox_id, window, cx);
-            view.set_files(files, cx);
-            view
+        let view = cx.new(|cx| MailView::new(account, mailbox_id, window, cx));
+        self.show_mail_view(view, window, cx);
+    }
+
+    fn show_mail_view(&mut self, view: Entity<MailView>, window: &mut Window, cx: &mut Context<Self>) {
+        view.update(cx, |view, cx| {
+            for account in &self.file_accounts {
+                view.set_files(*account, true, cx);
+            }
         });
         let subscription =
-            cx.subscribe_in(&view, window, move |this, view, event: &MailViewEvent, window, cx| match event {
-                MailViewEvent::SaveToFiles { message, index } => {
+            cx.subscribe_in(&view, window, |this, view, event: &MailViewEvent, window, cx| match event {
+                MailViewEvent::SaveToFiles { account, message, index } => {
                     let (message, index, mail) = (*message, *index, view.downgrade());
                     this.open_file_picker(account.clone(), PickFor::Save, cx, move |_, event, cx| {
                         if let FilePickerEvent::Folder(parent) = event {
@@ -758,11 +765,14 @@ impl MainWindow {
                         }
                     });
                 }
-                MailViewEvent::Compose(mode) => this.compose(mode.clone(), window, cx),
-                MailViewEvent::Act(action) => this.run_thread_action(account.clone(), action.clone(), cx),
-                MailViewEvent::Changed => this.request_sync(account.id, SyncPart::Mail, cx),
-                MailViewEvent::CalendarChanged => this.request_sync(account.id, SyncPart::Calendars, cx),
-                MailViewEvent::ShowContact(address) => {
+                MailViewEvent::Compose(account, mode) => this.compose_from(account.clone(), mode.clone(), window, cx),
+                MailViewEvent::Act(account, action) => this.run_thread_action(account.clone(), action.clone(), cx),
+                MailViewEvent::Changed(account) => this.request_sync(*account, SyncPart::Mail, cx),
+                MailViewEvent::CalendarChanged(account) => this.request_sync(*account, SyncPart::Calendars, cx),
+                MailViewEvent::ShowContact(account, address) => {
+                    if let Some((selected, _)) = this.selected.as_mut().filter(|(selected, _)| selected != account) {
+                        *selected = *account;
+                    }
                     this.show_contacts(window, cx);
                     if let Some((view, _)) = &this.contacts {
                         view.update(cx, |view, cx| view.show_address(address, window, cx));
@@ -804,6 +814,7 @@ impl MainWindow {
             })
             .collect();
         self.count_unread(cx);
+        self.follow_inboxes(cx);
     }
 
     /// Tells the tray icon about the unread mail of every account.
@@ -1005,13 +1016,18 @@ impl MainWindow {
 
     /// The mail section always shows a folder: when none is open (at the
     /// start before the first sync, after adding or removing an account),
-    /// the inbox of the current account is opened as soon as it is known.
+    /// the inbox of the current account is opened as soon as it is known, or
+    /// all inboxes if the user had them open.
     fn ensure_mailbox(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.section != Section::Mail
             || self.settings_page.is_some()
             || self.compose.is_some()
             || self.mail_view.is_some()
         {
+            return;
+        }
+        if self.has_all_inboxes() && crate::sidebar_settings::sidebar_settings(cx).all_inboxes {
+            self.open_all_inboxes(window, cx);
             return;
         }
         let current = self.current_entry().filter(|e| e.account.has_mail()).map(|e| e.account.id);

@@ -396,12 +396,14 @@ impl MainWindow {
             .children(unread)
             .drag_over::<DraggedThreads>(
                 move |style, dragged, _, _| {
-                    if dragged.account == account_id { style.bg(drop_bg) } else { style }
+                    if dragged.account == Some(account_id) { style.bg(drop_bg) } else { style }
                 },
             )
             .on_drop(cx.listener({
                 let mailbox_id = mailbox.id.clone();
-                move |this, dragged: &DraggedThreads, _, cx| this.drop_threads(dragged, mailbox_id.clone(), cx)
+                move |this, dragged: &DraggedThreads, _, cx| {
+                    this.drop_threads(dragged, account_id, mailbox_id.clone(), cx)
+                }
             }))
             // Among the favorites and the hidden ones the folders have no
             // place in the tree.
@@ -421,6 +423,7 @@ impl MainWindow {
                 if readable {
                     this.select_mailbox(account_id, mailbox_id.clone(), window, cx);
                     this.opened_by_favorite = in_favorites;
+                    this.prefer_all_inboxes(false, cx);
                 }
             }))
             .context_menu(move |menu, window, cx| folder_menu(menu, &weak, account_id, &menu_mailbox, window, cx))
@@ -616,11 +619,9 @@ impl MainWindow {
 
     /// New folder data for an account, from a folder change.
     pub(super) fn mailboxes_changed(&mut self, account: AccountId, mailboxes: Vec<Mailbox>, cx: &mut Context<Self>) {
-        if let Some((view, _)) = &self.mail_view
-            && view.read(cx).account().id == account
-        {
+        if let Some((view, _)) = &self.mail_view {
             let mailboxes = mailboxes.clone();
-            view.update(cx, |view, cx| view.set_mailboxes(mailboxes, cx));
+            view.update(cx, |view, cx| view.set_mailboxes(account, mailboxes, cx));
         }
         if let Some(entry) = self.accounts.iter_mut().find(|e| e.account.id == account) {
             entry.mailboxes = mailboxes;
@@ -644,8 +645,8 @@ impl MainWindow {
                 toast::core_error("mark folder as read", &error, cx);
             }
             this.request_sync(account.id, SyncPart::Mail, cx);
-            if this.selected.as_ref().is_some_and(|(selected, _)| *selected == account.id) {
-                this.refresh_mail_view(cx);
+            if let Some((view, _)) = &this.mail_view {
+                view.update(cx, |view, cx| view.refresh_account(account.id, cx));
             }
         });
     }
@@ -726,14 +727,14 @@ impl MainWindow {
         )
     }
 
-    /// Conversations dropped on a folder move there.
-    pub fn drop_threads(&mut self, dragged: &DraggedThreads, to: String, cx: &mut Context<Self>) {
-        let Some((view, _)) = &self.mail_view else { return };
-        if view.read(cx).account().id != dragged.account {
+    /// Conversations dropped on a folder of their account move there.
+    pub fn drop_threads(&mut self, dragged: &DraggedThreads, account: AccountId, to: String, cx: &mut Context<Self>) {
+        if dragged.account != Some(account) {
             return;
         }
-        let ids = dragged.thread_ids.clone();
-        view.update(cx, |view, cx| view.move_threads(ids, to, cx));
+        let Some((view, _)) = &self.mail_view else { return };
+        let threads = dragged.threads.clone();
+        view.update(cx, |view, cx| view.move_threads(threads, to, cx));
     }
 
     pub(super) fn render_appearance(cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -969,6 +970,9 @@ impl MainWindow {
 
     /// The one entry of the sidebar that is highlighted.
     fn current_place(&self, cx: &App) -> Option<CurrentPlace> {
+        if self.shows_all_inboxes(cx) {
+            return Some(CurrentPlace::AllInboxes);
+        }
         let (account, mailbox) = self.selected.as_ref()?;
         let entry = self.accounts.iter().find(|e| e.account.id == *account)?;
         let mailboxes = self.shown_mailboxes(entry);
@@ -976,12 +980,13 @@ impl MainWindow {
         current_place(*account, mailbox, self.opened_by_favorite, revealed, &mailboxes, &sidebar_settings(cx))
     }
 
-    /// The mail sidebar: "New", the favorite folders, and every account
-    /// with its folders.
+    /// The mail sidebar: "New", all inboxes, the favorite folders, and every
+    /// account with its folders.
     pub(super) fn render_sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let has_mail = self.first_mail_account().is_some();
         let current = self.current_place(cx);
         let current = current.as_ref();
+        let all_inboxes = self.render_all_inboxes(current, cx);
         let favorites = has_mail.then(|| self.render_favorites(current, cx));
         let accounts = has_mail.then(|| self.render_accounts(current, cx));
         let appearance = Self::render_appearance(cx);
@@ -1018,6 +1023,7 @@ impl MainWindow {
                     .flex()
                     .flex_col()
                     .gap_5()
+                    .children(all_inboxes)
                     .children(favorites)
                     .children(accounts),
             )

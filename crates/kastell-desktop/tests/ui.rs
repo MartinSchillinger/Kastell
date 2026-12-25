@@ -16,6 +16,8 @@ use kastell_desktop::state::AppState;
 mod account_order;
 #[path = "ui/accounts.rs"]
 mod accounts;
+#[path = "ui/all_inboxes.rs"]
+mod all_inboxes;
 #[path = "ui/assistants.rs"]
 mod assistants;
 #[path = "ui/autostart.rs"]
@@ -36,6 +38,8 @@ mod folders;
 mod mail;
 #[path = "ui/mail_list.rs"]
 mod mail_list;
+#[path = "ui/microsoft.rs"]
+mod microsoft;
 #[path = "ui/notifications.rs"]
 mod notifications;
 #[path = "ui/printing.rs"]

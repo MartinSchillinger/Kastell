@@ -111,11 +111,11 @@ impl MailView {
             return;
         }
         thread.sources.insert(email.id.clone(), SourceState::Loading);
-        let (account, thread_id) = (self.account.clone(), thread.thread_id.clone());
+        let (account, key) = (thread.account.clone(), thread.key.clone());
         cx.core_task(
             move |core| async move { core.message_source(&account, &email).await.map(|s| (email.id, s)) },
             move |this, result, cx| {
-                let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) else { return };
+                let Some(thread) = this.thread.as_mut().filter(|t| t.key == key) else { return };
                 match result {
                     Ok((id, source)) => {
                         thread.sources.insert(id, SourceState::Loaded(Arc::new(source)));
@@ -275,12 +275,14 @@ impl MailView {
         let ids = |list: Option<&Vec<String>>| {
             list.map(|ids| ids.iter().map(|id| format!("<{id}>")).collect::<Vec<_>>().join(" ")).unwrap_or_default()
         };
+        let account = self.thread.as_ref().and_then(|thread| self.folder(thread.account.id));
+        let mailboxes = account.map(|folder| folder.mailboxes.as_slice()).unwrap_or_default();
         let folders = email
             .mailbox_ids
             .iter()
             .filter(|(_, on)| **on)
-            .map(|(id, _)| match self.mailboxes.iter().find(|m| &m.id == id) {
-                Some(mailbox) => folder_name(mailbox, &self.mailboxes, cx),
+            .map(|(id, _)| match mailboxes.iter().find(|m| &m.id == id) {
+                Some(mailbox) => folder_name(mailbox, mailboxes, cx),
                 None => id.clone().into(),
             })
             .collect::<Vec<_>>()

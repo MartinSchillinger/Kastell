@@ -48,6 +48,8 @@ pub struct SidebarSettings {
     /// The folders the user does not want to see. Their subfolders are hidden
     /// with them. Only on this device: other mail programs still show them.
     pub hidden: BTreeSet<(Uuid, String)>,
+    /// The user last had the inboxes of all accounts open, not a folder.
+    pub all_inboxes: bool,
 }
 
 impl Global for SidebarSettings {}
@@ -66,6 +68,7 @@ impl Setting for SidebarSettings {
         let collapsed = section.list("collapsed").unwrap_or_default();
         settings.collapsed = collapsed.into_iter().filter_map(|id| Uuid::parse_str(id).ok()).collect();
         settings.expanded = folders("expanded").map(|folder| (folder.account.0, folder.mailbox)).collect();
+        settings.all_inboxes = section.flag("all-inboxes").unwrap_or_default();
         settings.hidden = folders("hidden").map(|folder| (folder.account.0, folder.mailbox)).collect();
         settings
     }
@@ -79,6 +82,7 @@ impl Setting for SidebarSettings {
         section.set("collapsed", self.collapsed.iter().map(Uuid::to_string).collect::<Vec<_>>());
         section.set("expanded", texts(&self.expanded));
         section.set("hidden", texts(&self.hidden));
+        section.set("all-inboxes", self.all_inboxes);
     }
 }
 
@@ -205,9 +209,11 @@ mod tests {
         settings.toggle_collapsed(b);
         settings.toggle_expanded(a, "INBOX/Projekte");
         settings.set_hidden(b, "Sync Issues/Conflicts", true);
+        settings.all_inboxes = true;
         let mut section = Section::default();
         settings.write(&mut section);
         let read = SidebarSettings::read(&section);
+        assert!(read.all_inboxes && !SidebarSettings::read(&Section::default()).all_inboxes);
         assert_eq!(read.favorites, settings.favorites);
         assert!(read.is_expanded(a, "INBOX/Projekte") && !read.is_expanded(b, "INBOX/Projekte"));
         assert!(read.is_favorite(b, "INBOX/Projekte/Kastell"), "slashes in folder ids survive");

@@ -8,9 +8,8 @@ use kastell_desktop::shortcut_settings::{ShortcutSettings, ShortcutsView};
 
 use super::compose::{hold_core, is_editing, write_offline};
 use super::contacts::offline_contacts;
-use super::deleting::{
-    INBOX, TRASH, microsoft, notice, open_folder, open_inbox, shown as shown_mail, toasts, wait_for_notice,
-};
+use super::deleting::{notice, open_folder, open_inbox, shown as shown_mail, toasts, wait_for_notice};
+use super::microsoft::{INBOX, TRASH, microsoft};
 use super::*;
 
 /// "cmd" on macOS, "ctrl" elsewhere.

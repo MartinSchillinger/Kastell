@@ -440,6 +440,7 @@ update-failed = La mise à jour a échoué : { $details }
 update-retry = Réessayer
 
 sidebar-folders-of = Dossiers de { $account }
+sidebar-all-inboxes = Toutes les boîtes de réception
 sidebar-favorites = Favoris
 sidebar-favorites-empty = Survolez un dossier et cliquez sur son étoile pour l'afficher ici.
 sidebar-favorite-add = Ajouter { $folder } aux favoris
