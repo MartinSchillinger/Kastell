@@ -1,6 +1,7 @@
 //! Reading messages.
 
 use kastell_core::model::{Email, EmailPage, Mailbox};
+use kastell_desktop::mail_view::MailView;
 use serde_json::json;
 
 use super::*;
@@ -35,10 +36,7 @@ fn with_messages(bodies: &[&str]) -> AppState {
     })
 }
 
-fn open_conversation(
-    cx: &mut TestAppContext,
-    state: AppState,
-) -> (WindowHandle<Root>, Entity<kastell_desktop::mail_view::MailView>) {
+fn open_conversation(cx: &mut TestAppContext, state: AppState) -> (WindowHandle<Root>, Entity<MailView>) {
     let (window, main) = open_main_window_with(cx, state);
     cx.run_until_parked();
     let view = cx.update(|cx| main.read(cx).mail_view().unwrap().clone());
@@ -57,4 +55,39 @@ fn a_deeply_nested_message_opens(cx: &mut TestAppContext) {
         let (window, _) = open_conversation(cx, with_messages(&[&html]));
         cx.update_window(window.into(), |_, window, cx| window.render_frame(cx)).unwrap();
     }
+}
+
+fn search_for(cx: &mut TestAppContext, window: WindowHandle<Root>, view: &Entity<MailView>, text: &str) {
+    cx.update_window(window.into(), |_, window, cx| view.update(cx, |view, cx| view.search_for(text, window, cx)))
+        .unwrap();
+}
+
+/// A large mailbox takes a while to search, and the window goes on
+/// meanwhile. What another search has replaced does not come back.
+#[gpui_kit::test]
+fn the_window_does_not_wait_for_a_search(cx: &mut TestAppContext) {
+    let (window, view) = open_conversation(cx, with_messages(&["<p>Winter coat</p>"]));
+    let found = |cx: &mut TestAppContext| cx.update(|cx| view.read(cx).listing().len());
+    assert_eq!(found(cx), 1);
+    search_for(cx, window, &view, "nowhere");
+    assert_eq!(found(cx), 1, "the list waits for the results");
+    search_for(cx, window, &view, "coat");
+    let done = |cx: &mut TestAppContext| cx.update(|cx| !view.read(cx).is_loading());
+    wait_until(cx, done);
+    assert_eq!(found(cx), 1);
+    search_for(cx, window, &view, "nowhere");
+    wait_until(cx, done);
+    assert_eq!(found(cx), 0);
+}
+
+/// Conversations chosen while the results are on their way are not in the
+/// list any more afterwards, so they must not stay chosen.
+#[gpui_kit::test]
+fn results_of_a_search_take_the_choice_with_them(cx: &mut TestAppContext) {
+    let (window, view) = open_conversation(cx, with_messages(&["<p>Winter coat</p>"]));
+    search_for(cx, window, &view, "nowhere");
+    cx.update(|cx| view.update(cx, |view, cx| view.select_all(cx)));
+    assert_eq!(cx.update(|cx| view.read(cx).checked().len()), 1);
+    wait_until(cx, |cx| cx.update(|cx| !view.read(cx).is_loading()));
+    assert_eq!(cx.update(|cx| view.read(cx).checked().len()), 0);
 }

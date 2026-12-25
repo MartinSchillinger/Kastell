@@ -1,4 +1,7 @@
-//! Prepares a conversation for display. Pure functions, no UI.
+//! Prepares a conversation for display, without any UI.
+
+use std::collections::HashMap;
+use std::sync::Arc;
 
 use kastell_core::crypto::SignatureStatus;
 use kastell_core::crypto::pgp_mime::Opened;
@@ -10,7 +13,7 @@ use kastell_core::model::{BodyPart, BodyValue, Email, Event, Invitation, Method,
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Body {
     /// Sanitised HTML.
-    Html(SafeHtml),
+    Html(Arc<SafeHtml>),
     /// Neither HTML nor text: show the preview.
     Preview(String),
 }
@@ -42,7 +45,7 @@ impl MessageView {
     pub fn mark_code(&mut self, subject: &str, color: &str) {
         let Body::Html(html) = &mut self.body else { return };
         if let Some(marked) = codes::mark(&html.html, subject, &copy_icon(color)) {
-            html.html = marked.html;
+            Arc::make_mut(html).html = marked.html;
         }
     }
 
@@ -96,11 +99,97 @@ pub fn message_view(email: &Email, remote_images: RemoteImages) -> MessageView {
 /// Like [`message_view`], with the embedded images loaded so far.
 pub fn message_view_with(email: &Email, remote_images: RemoteImages, inline: &InlineImages) -> MessageView {
     let remote_images = remote_images_of(email, remote_images);
-    let body = match (email.html(), email.text()) {
-        (Some(html), _) => Body::Html(sanitize_with(&html, remote_images, inline)),
-        (None, Some(text)) => Body::Html(SafeHtml { html: text_to_html(&text), ..SafeHtml::default() }),
-        (None, None) => Body::Preview(email.preview.clone()),
+    let body = match Content::of(email) {
+        Content::Html(html) => Body::Html(Arc::new(sanitize_with(&html, remote_images, inline))),
+        Content::Text(text) => Body::Html(Arc::new(SafeHtml { html: text_to_html(&text), ..SafeHtml::default() })),
+        Content::Preview(preview) => Body::Preview(preview),
     };
+    with_body(email, body)
+}
+
+/// What a message has to show.
+#[derive(Debug, PartialEq, Eq)]
+enum Content {
+    Html(String),
+    Text(String),
+    Preview(String),
+}
+
+impl Content {
+    fn of(email: &Email) -> Self {
+        match (email.html(), email.text()) {
+            (Some(html), _) => Self::Html(html),
+            (None, Some(text)) => Self::Text(text),
+            (None, None) => Self::Preview(email.preview.clone()),
+        }
+    }
+}
+
+/// The messages of the open conversation as they were drawn last. Preparing
+/// a long newsletter takes longer than there is for a frame, so that happens
+/// only again when something about it is different.
+#[derive(Debug, Default)]
+pub struct Prepared(HashMap<String, (Source, Body)>);
+
+/// All that the body of a message is made from.
+#[derive(Debug)]
+struct Source {
+    content: Content,
+    subject: Option<String>,
+    remote_images: RemoteImages,
+    inline: InlineImages,
+    icon_color: String,
+}
+
+impl PartialEq for Source {
+    fn eq(&self, other: &Self) -> bool {
+        self.content == other.content
+            && self.subject == other.subject
+            && self.remote_images == other.remote_images
+            && Arc::ptr_eq(&self.inline, &other.inline)
+            && self.icon_color == other.icon_color
+    }
+}
+
+impl Prepared {
+    /// Like [`message_view_with`], with the one-time code marked (see
+    /// [`MessageView::mark_code`]).
+    pub fn view(
+        &mut self,
+        email: &Email,
+        remote_images: RemoteImages,
+        inline: &InlineImages,
+        icon_color: &str,
+    ) -> MessageView {
+        let source = Source {
+            content: Content::of(email),
+            subject: email.subject.clone(),
+            remote_images: remote_images_of(email, remote_images),
+            inline: inline.clone(),
+            icon_color: icon_color.to_owned(),
+        };
+        if let Some((known, body)) = self.0.get(&email.id)
+            && *known == source
+        {
+            return with_body(email, body.clone());
+        }
+        let mut view = message_view_with(email, remote_images, inline);
+        view.mark_code(email.subject.as_deref().unwrap_or_default(), icon_color);
+        self.0.insert(email.id.clone(), (source, view.body.clone()));
+        view
+    }
+
+    /// Forgets the messages that are no longer shown.
+    pub fn keep_only(&mut self, shown: &[MessageView]) {
+        self.0.retain(|id, _| shown.iter().any(|view| view.id == *id));
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+fn with_body(email: &Email, body: Body) -> MessageView {
     MessageView {
         id: email.id.clone(),
         from: crate::format::address_list(email.from.as_ref()),
@@ -320,6 +409,44 @@ mod tests {
             html.html
         );
         assert_eq!(security_code(&email(serde_json::json!({"id": "1", "preview": "Code: 482913"}))), None);
+    }
+
+    #[test]
+    fn a_message_is_prepared_again_only_when_something_changed() {
+        let html = |body: &str| {
+            email(serde_json::json!({
+                "id": "1", "subject": "Anmeldung", "htmlBody": [{"partId": "h", "type": "text/html"}],
+                "bodyValues": {"h": {"value": body}}
+            }))
+        };
+        let mut message = html("<p>Dein Sicherheitscode: 482 913</p><img src='https://t.example/p.gif'>");
+        let (block, allow) = (RemoteImages::Block, RemoteImages::Allow);
+        let mut inline = InlineImages::default();
+        let mut prepared = Prepared::default();
+        let mut body = |email: &Email, images, inline: &InlineImages, color: &str| {
+            let view = prepared.view(email, images, inline, color);
+            let mut fresh = message_view_with(email, images, inline);
+            fresh.mark_code("Anmeldung", color);
+            assert_eq!(view, fresh);
+            let Body::Html(html) = view.body else { panic!() };
+            html
+        };
+        let first = body(&message, block, &inline, "#2563eb");
+        message.keywords.insert("$seen".into(), true);
+        assert!(Arc::ptr_eq(&first, &body(&message, block, &inline, "#2563eb")), "nothing to do again");
+
+        let mut last = first;
+        let mut changed = |next: Arc<SafeHtml>, what: &str| {
+            assert!(!Arc::ptr_eq(&last, &next), "{what}");
+            last = next;
+        };
+        changed(body(&message, allow, &inline, "#2563eb"), "images are loaded");
+        changed(body(&message, allow, &inline, "#ffffff"), "another theme");
+        Arc::make_mut(&mut inline).insert("logo".into(), "data:image/png;base64,AA".into());
+        changed(body(&message, allow, &inline, "#ffffff"), "an embedded image arrived");
+        changed(body(&html("<p>Neu</p>"), allow, &inline, "#ffffff"), "another text");
+        message.keywords.insert(DECRYPTED.into(), true);
+        changed(body(&message, allow, &inline, "#ffffff"), "decrypted: images stay blocked");
     }
 
     fn opened(encrypted: bool, signature: SignatureStatus) -> Opened {

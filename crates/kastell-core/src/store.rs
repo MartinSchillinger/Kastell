@@ -4,6 +4,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
 use crate::account::{Account, AccountId};
@@ -1081,6 +1082,39 @@ pub struct SearchHit {
     pub email: Email,
 }
 
+/// The condition for emails that match `query` in the `accounts`, or in all
+/// of them, and its values. `None` if nothing can match.
+fn matching(query: &crate::search::Query, accounts: Option<&[AccountId]>) -> Option<(String, Vec<Value>)> {
+    if query.is_empty() || accounts.is_some_and(<[_]>::is_empty) {
+        return None;
+    }
+    let mut conditions = Vec::new();
+    let mut values: Vec<Value> = Vec::new();
+    if let Some(fts) = query.fts() {
+        values.push(Value::Text(fts));
+        conditions.push(format!("email_search MATCH ?{}", values.len()));
+    }
+    for term in query.short_terms() {
+        values.push(Value::Text(term.like_pattern()));
+        let n = values.len();
+        let fields = match term.field {
+            Some(field) => vec![field],
+            None => crate::search::Field::ALL.to_vec(),
+        };
+        let any: Vec<String> = fields.iter().map(|f| format!("s.{} LIKE ?{n} ESCAPE '\\'", f.column())).collect();
+        conditions.push(format!("({})", any.join(" OR ")));
+    }
+    if let Some(accounts) = accounts {
+        let mut list = Vec::new();
+        for account in accounts {
+            values.push(Value::Text(account.to_string()));
+            list.push(format!("?{}", values.len()));
+        }
+        conditions.push(format!("e.account_id IN ({})", list.join(", ")));
+    }
+    Some((conditions.join(" AND "), values))
+}
+
 /// The full-text index.
 impl Store {
     /// Cached emails that match `query`, newest first, at most `limit`.
@@ -1091,45 +1125,13 @@ impl Store {
         accounts: Option<&[AccountId]>,
         limit: usize,
     ) -> Result<Vec<SearchHit>> {
-        use rusqlite::types::Value;
-        if query.is_empty() {
-            return Ok(Vec::new());
-        }
-        let mut conditions = Vec::new();
-        let mut values: Vec<Value> = Vec::new();
-        if let Some(fts) = query.fts() {
-            values.push(Value::Text(fts));
-            conditions.push(format!("email_search MATCH ?{}", values.len()));
-        }
-        for term in query.short_terms() {
-            values.push(Value::Text(term.like_pattern()));
-            let n = values.len();
-            let fields = match term.field {
-                Some(field) => vec![field],
-                None => crate::search::Field::ALL.to_vec(),
-            };
-            let any: Vec<String> = fields.iter().map(|f| format!("s.{} LIKE ?{n} ESCAPE '\\'", f.column())).collect();
-            conditions.push(format!("({})", any.join(" OR ")));
-        }
-        if let Some(accounts) = accounts {
-            if accounts.is_empty() {
-                return Ok(Vec::new());
-            }
-            let mut list = Vec::new();
-            for account in accounts {
-                values.push(Value::Text(account.to_string()));
-                list.push(format!("?{}", values.len()));
-            }
-            conditions.push(format!("e.account_id IN ({})", list.join(", ")));
-        }
+        let Some((conditions, mut values)) = matching(query, accounts) else { return Ok(Vec::new()) };
         values.push(Value::Integer(i64::try_from(limit).unwrap_or(i64::MAX)));
-        let sql = format!(
+        let mut stmt = self.conn.prepare(&format!(
             "SELECT e.account_id, e.id, e.data FROM email_search s JOIN emails e ON e.rowid = s.rowid
-             WHERE {} ORDER BY e.received_at DESC, e.rowid DESC LIMIT ?{}",
-            conditions.join(" AND "),
+             WHERE {conditions} ORDER BY e.received_at DESC, e.rowid DESC LIMIT ?{}",
             values.len()
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
+        ))?;
         let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
             Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, unreadable::data(row, 2)))
         })?;
@@ -1142,6 +1144,31 @@ impl Store {
             }
         }
         Ok(hits)
+    }
+
+    /// How many cached conversations of each of the `accounts` have an email
+    /// that matches `query`. Accounts without one are left out.
+    pub fn count_matches(
+        &self,
+        query: &crate::search::Query,
+        accounts: &[AccountId],
+    ) -> Result<BTreeMap<AccountId, usize>> {
+        let Some((conditions, values)) = matching(query, Some(accounts)) else { return Ok(BTreeMap::new()) };
+        let mut stmt = self.conn.prepare(&format!(
+            "SELECT e.account_id, COUNT(DISTINCT e.thread_id) FROM email_search s JOIN emails e ON e.rowid = s.rowid
+             WHERE {conditions} GROUP BY e.account_id"
+        ))?;
+        let rows = stmt.query_map(rusqlite::params_from_iter(values), |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })?;
+        let mut counts = BTreeMap::new();
+        for row in rows {
+            let (account, count) = row?;
+            if let Ok(uuid) = account.parse() {
+                counts.insert(AccountId(uuid), usize::try_from(count).unwrap_or_default());
+            }
+        }
+        Ok(counts)
     }
 
     /// Ids of cached emails received at or after `since` (RFC 3339) that

@@ -1025,6 +1025,7 @@ impl MailView {
         let theme = cx.theme().clone();
         if self.thread.is_none() {
             self.bodies.clear();
+            self.prepared.clear();
             return div()
                 .size_full()
                 .flex()
@@ -1042,16 +1043,13 @@ impl MailView {
         let link_color = format!("#{:06x}", u32::from(theme.link.to_rgb()) >> 8);
         let views: Vec<MessageView> = shown
             .iter()
-            .map(|e| {
-                let mut view = reader::message_view_with(e, thread.remote_images, &thread.inline_images);
-                view.mark_code(e.subject.as_deref().unwrap_or_default(), &link_color);
-                view
-            })
+            .map(|email| self.prepared.view(email, thread.remote_images, &thread.inline_images, &link_color))
             .collect();
         for view in &views {
             remote_images::permit(view.remote_images(), cx);
         }
         self.bodies.retain(|id, _| views.iter().any(|v| &v.id == id));
+        self.prepared.keep_only(&views);
         let bodies: Vec<Option<Entity<TextViewState>>> = views
             .iter()
             .map(|view| match &view.body {

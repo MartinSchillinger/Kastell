@@ -376,4 +376,44 @@ mod tests {
         let found = kastell.search_completely(&account, "nirgends", 10).await.unwrap();
         assert!(found.entries.is_empty() && found.incomplete.is_some());
     }
+
+    /// What the server found is shown even if it then stops answering, when
+    /// it is asked about messages that only this device found.
+    #[tokio::test]
+    async fn results_of_the_server_survive_a_failed_check() {
+        use wiremock::matchers::{body_string_contains, method};
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let server = MockServer::start().await;
+        let respond = |body: Value| ResponseTemplate::new(200).set_body_json(body);
+        let session = json!({
+            "capabilities": {"urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}},
+            "accounts": {"b": {"name": "a@example.org", "isPersonal": true}},
+            "primaryAccounts": {"urn:ietf:params:jmap:mail": "b"},
+            "username": "a", "apiUrl": "/jmap/", "state": "1"
+        });
+        Mock::given(method("GET")).respond_with(respond(session)).mount(&server).await;
+        let message = |id: &str, day: u8| json!({"id": id, "threadId": id, "subject": "Hallo", "receivedAt": format!("2026-12-0{day}T00:00:00Z")});
+        let found = json!({"methodResponses": [
+            ["Email/query", {"accountId": "b", "queryState": "q", "position": 0, "total": 1, "ids": ["new"]}, "q"],
+            ["Email/get", {"accountId": "b", "state": "s", "notFound": [], "list": [message("new", 2)]}, "g"],
+            ["Thread/get", {"accountId": "b", "state": "s", "notFound": [], "list": []}, "t"]
+        ], "sessionState": "1"});
+        let query = Mock::given(method("POST")).and(body_string_contains("Email/query"));
+        query.respond_with(respond(found)).mount(&server).await;
+        Mock::given(method("POST")).respond_with(ResponseTemplate::new(400)).with_priority(9).mount(&server).await;
+
+        let secrets = Arc::new(MemoryStore::default());
+        let store = Store::open_in_memory().unwrap();
+        let mut account = account("a@example.org");
+        let Server::Jmap { session_url, .. } = &mut account.server else { unreachable!() };
+        *session_url = Url::parse(&format!("{}/jmap/session", server.uri())).unwrap();
+        store.save_account(&account).unwrap();
+        store.save_emails(account.id, &[read::<Email>(message("cached", 1))], false).unwrap();
+        secrets.set(account.id, SecretKind::Password, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let kastell = Kastell::new(reqwest::Client::new(), store, secrets);
+        let found = kastell.search_completely(&account, "hallo", 10).await.unwrap();
+        let ids: Vec<&str> = found.entries.iter().map(|e| e.email.id.as_str()).collect();
+        assert_eq!(ids, ["new", "cached"]);
+        assert!(found.incomplete.is_some());
+    }
 }
