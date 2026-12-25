@@ -25,6 +25,7 @@ impl MainWindow {
             open_settings,
             cx,
         );
+        let search = cx.listener(|this, _, window, cx| this.open_global_search(window, cx));
         let show_mail = cx.listener(|this, _, _, cx| this.show_mail(cx));
         let show_contacts = cx.listener(|this, _, window, cx| this.show_contacts(window, cx));
         let show_calendar = cx.listener(|this, _, _, cx| this.show_calendar(cx));
@@ -56,6 +57,8 @@ impl MainWindow {
             .border_r_1()
             .border_color(theme.sidebar_border)
             .child(div().pb_2().child(img(theme::logo_mark(theme.mode)).size(sized(32.))))
+            // Opens a dialog over whatever is shown.
+            .child(rail_item("nav-search".into(), IconName::Search, t(cx, "nav-search"), false, search, cx))
             .child(rail_item(
                 "nav-mail".into(),
                 IconName::Mail,

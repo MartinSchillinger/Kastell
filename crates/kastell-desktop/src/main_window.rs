@@ -35,6 +35,7 @@ use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::file_picker::{FilePickerEvent, FilePickerView, PickFor};
 use crate::files_view::FilesView;
 use crate::folder_name::folder_name;
+use crate::global_search::GlobalSearchView;
 use crate::i18n::{t, t_args};
 use crate::layout::{self, Pane};
 use crate::logging;
@@ -53,6 +54,7 @@ use crate::update::{self, Available, InstallKind};
 mod current_place;
 mod deleting;
 pub mod folder_moves;
+mod global_search;
 mod palette;
 mod settings;
 mod sidebar;
@@ -203,6 +205,8 @@ pub struct MainWindow {
     /// Where keyboard shortcuts arrive when no field has the focus.
     focus_handle: FocusHandle,
     palette: Option<(Entity<CommandState>, FocusHandle)>,
+    /// The dialog that searches everything.
+    global_search: Option<(Entity<GlobalSearchView>, Subscription)>,
     _focus_lost: Subscription,
     /// The question whether to quit or keep running in the tray.
     pub close_prompt: Option<crate::closing::ClosePrompt>,
@@ -296,6 +300,7 @@ impl MainWindow {
             _focus_lost: focus_lost,
             close_prompt: None,
             palette: None,
+            global_search: None,
             window: window.window_handle(),
             accounts: Vec::new(),
             selected: None,
@@ -1146,8 +1151,22 @@ impl Render for MainWindow {
                 .children(deleted)
                 .children(toast)
         });
+        let global_search = self.global_search.as_ref().map(|(view, _)| {
+            crate::modal::backdrop(cx)
+                .p_6()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_global_search(window, cx)),
+                )
+                .child(view.clone())
+        });
         let palette = self.render_palette(cx);
-        let root = div().id("main-window").track_focus(&self.focus_handle).key_context(commands::CONTEXT);
+        let root = div()
+            .id("main-window")
+            .track_focus(&self.focus_handle)
+            // While something is searched, the shortcuts must not archive or
+            // delete the message behind the dialog.
+            .when(self.global_search.is_none(), |root| root.key_context(commands::CONTEXT));
         let title_bar = crate::title_bar::render(window, cx);
         let body = div()
             .relative()
@@ -1184,6 +1203,7 @@ impl Render for MainWindow {
             .children(folder_dialog)
             .children(share_folder)
             .children(file_picker)
+            .children(global_search)
             .children(palette)
             .children(close_prompt)
             // On top, since undoing only works for a few seconds.

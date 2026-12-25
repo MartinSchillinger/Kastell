@@ -688,7 +688,8 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
 
     // Tab walks the rail from the top and Enter presses the focused entry.
     let mut sections = Vec::new();
-    for presses in 1..=3 {
+    // The search comes first; it opens a dialog.
+    for presses in 2..=4 {
         cx.update_window(window.into(), |_, window, cx| {
             main.update(cx, |main, cx| main.show_mail(cx));
             window.render_frame(cx);
@@ -707,6 +708,16 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     use kastell_desktop::main_window::Section;
     assert_eq!(sections, [Section::Mail, Section::Contacts, Section::Calendar]);
     cx.update(|cx| main.update(cx, |main, cx| main.show_mail(cx)));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.open_global_search(window, cx));
+    })
+    .unwrap();
+    audit(cx, "search");
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.close_global_search(window, cx));
+    })
+    .unwrap();
 
     audit(cx, "mail");
     // List items are operable only where Kastell makes them so, like the

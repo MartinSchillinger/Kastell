@@ -71,6 +71,7 @@ pgp = { version = "0.22", default-features = false }
 mail-builder = "2"
 mail-parser = "1"
 rand08 = { package = "rand", version = "0.8" }
+unicode-normalization = "0.1"
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
 wiremock = "0.6"

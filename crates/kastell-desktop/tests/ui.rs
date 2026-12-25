@@ -28,6 +28,8 @@ mod default_mail;
 mod deleting;
 #[path = "ui/folders.rs"]
 mod folders;
+#[path = "ui/global_search.rs"]
+mod global_search;
 #[path = "ui/mail.rs"]
 mod mail;
 #[path = "ui/mail_list.rs"]

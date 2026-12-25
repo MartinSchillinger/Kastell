@@ -105,6 +105,12 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   it on Linux and macOS (which asks first), and opens the right page of the
   settings on Windows, where only the user may choose. Mail links open a new
   message, also when Kastell is already running.
+- Search everything from one dialog: the magnifier at the top of the icon bar,
+  or Ctrl+Shift+F (Cmd+Shift+F on macOS), looks through mail, contacts,
+  calendars and files. The results are grouped by kind and can be narrowed to
+  one. It starts in the selected account and can cover all accounts. What is
+  on the device is found while typing, also offline; the mail and file
+  servers add what only they know, and Kastell says when one does not answer.
 - Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on
   macOS) that lists every command with its shortcut.
 - Works with screen readers and the keyboard alone: every control has an

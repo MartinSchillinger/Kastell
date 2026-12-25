@@ -133,6 +133,22 @@ impl CalendarView {
         self.open_editor(account, event.owner.clone(), draft, Some(event), window, cx);
     }
 
+    /// Shows the day of an event and opens the event. Returns whether it is
+    /// there.
+    pub fn show_event(
+        &mut self,
+        account: AccountId,
+        key: &str,
+        date: Date,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.focus = date;
+        self.edit(account, key, window, cx);
+        cx.notify();
+        self.editor.is_some()
+    }
+
     pub fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         self.editor = None;
         self.error = None;

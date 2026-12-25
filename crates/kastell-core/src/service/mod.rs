@@ -204,6 +204,7 @@ mod deleting;
 mod drafts;
 mod files;
 mod filters;
+mod global_search;
 mod graph;
 mod leaving;
 mod mail;
@@ -217,7 +218,8 @@ mod sieve;
 mod sign_in;
 
 pub use drafts::KeptDraft;
-pub use mail::ChangedMailboxes;
+pub use global_search::{Found, FoundContact, FoundEvent, FoundFile, FoundMail};
+pub use mail::{ChangedMailboxes, MailSearch};
 pub use outbox::Outbox;
 
 use database::Database;

@@ -221,6 +221,14 @@ impl FilesView {
         cx.notify();
     }
 
+    /// Shows a file or folder in the folder it is in, whatever the list was
+    /// searched for.
+    pub fn show_file(&mut self, file: &FileNode, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.update(cx, |state, cx| state.set_value("", window, cx));
+        self.open_folder(file.parent_id.clone(), cx);
+        self.select(&file.id, cx);
+    }
+
     pub fn select(&mut self, id: &str, cx: &mut Context<Self>) {
         self.selected = Some(id.to_owned());
         cx.notify();

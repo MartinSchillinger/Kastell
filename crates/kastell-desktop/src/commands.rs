@@ -32,6 +32,8 @@ actions!(
         NextConversation,
         PreviousConversation,
         Search,
+        /// Searches mail, contacts, events and files.
+        SearchEverywhere,
         Refresh,
         ShowMail,
         CheckForUpdates,
@@ -81,6 +83,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("alt-down", NextConversation, context),
         KeyBinding::new("alt-up", PreviousConversation, context),
         KeyBinding::new(primary("cmd-f", "ctrl-f"), Search, context),
+        KeyBinding::new(primary("cmd-shift-f", "ctrl-shift-f"), SearchEverywhere, context),
         KeyBinding::new("f5", Refresh, context),
         KeyBinding::new(primary("cmd-1", "ctrl-1"), ShowMail, context),
         KeyBinding::new(primary("cmd-2", "ctrl-2"), ShowContacts, context),
@@ -122,6 +125,7 @@ pub fn palette_groups(cx: &App) -> Vec<CommandGroup> {
             item("cmd-refresh", IconName::Mail, Refresh, &["abrufen", "sync", "aktualisieren"], cx),
         ]),
         CommandGroup::new().label(t(cx, "cmd-go")).items([
+            item("everywhere-title", IconName::Search, SearchEverywhere, &["suchen", "global", "find"], cx),
             item("nav-mail", IconName::Mail, ShowMail, &["posteingang", "inbox"], cx),
             item("nav-contacts", IconName::Users, ShowContacts, &["adressbuch", "address"], cx),
             item("nav-calendar", IconName::Calendar, ShowCalendar, &["termine", "events"], cx),
