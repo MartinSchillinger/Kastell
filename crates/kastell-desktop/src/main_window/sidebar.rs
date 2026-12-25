@@ -1,91 +1,108 @@
 //! The left side of the window: the rail, accounts, folders and
 //! favorites, and the folder dialogs.
 
+use super::account_moves::DraggedAccount;
 use super::current_place::{CurrentPlace, current_place};
-use super::folder_moves::{DraggedFolder, FolderCard, RowPart, WorkingGuard};
+use super::folder_moves::{DraggedFolder, RowPart, SidebarCard, WorkingGuard};
 use super::*;
 use crate::commands::NewMessage;
+use crate::layout::{navigation_bar, toggle_navigation_bar};
 use crate::state::CoreTask;
 use crate::text_size::sized;
 use gpui_kit::component::button::DropdownButton;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{DragMoveEvent, px};
 use kastell_core::service::ChangedMailboxes;
 
+/// The height of an account's own row.
+const ACCOUNT_ROW: f32 = 30.;
+
 impl MainWindow {
     /// The narrow bar on the far left: the app's sections and the settings.
+    /// Open, it shows their names next to the icons.
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
+        let bar = navigation_bar(cx);
         let in_settings = self.settings_page.is_some();
-        let open_settings = cx.listener(|this, _, window, cx| this.open_settings(window, cx));
-        let settings = rail_item(
-            "nav-settings".into(),
-            IconName::Settings,
-            t(cx, "settings-heading"),
-            in_settings,
-            open_settings,
-            cx,
-        );
-        let search = cx.listener(|this, _, window, cx| this.open_global_search(window, cx));
-        let show_mail = cx.listener(|this, _, _, cx| this.show_mail(cx));
-        let show_contacts = cx.listener(|this, _, window, cx| this.show_contacts(window, cx));
-        let show_calendar = cx.listener(|this, _, _, cx| this.show_calendar(cx));
-        let files = self.current_account().filter(|a| self.has_files(a.id)).map(|_| {
-            let show_files = cx.listener(|this, _, window, cx| this.show_files(window, cx));
-            rail_item(
-                "nav-files".into(),
-                IconName::FolderOpen,
-                t(cx, "nav-files"),
-                !in_settings && self.section == Section::Files,
-                show_files,
-                cx,
-            )
-        });
+        let active = |section| !in_settings && self.section == section;
+        let entry = |id, icon, label| RailItem { id, icon, label: t(cx, label), text: None, active: false };
+        let search = entry("nav-search", IconName::Search, "nav-search");
+        let mail = RailItem { active: active(Section::Mail), ..entry("nav-mail", IconName::Mail, "nav-mail") };
+        let contacts =
+            RailItem { active: active(Section::Contacts), ..entry("nav-contacts", IconName::Users, "nav-contacts") };
+        let calendar =
+            RailItem { active: active(Section::Calendar), ..entry("nav-calendar", IconName::Calendar, "nav-calendar") };
+        let files =
+            RailItem { active: active(Section::Files), ..entry("nav-files", IconName::FolderOpen, "nav-files") };
+        let settings =
+            RailItem { active: in_settings, ..entry("nav-settings", IconName::Settings, "settings-heading") };
+        let toggle = if bar.open {
+            let text = Some(t(cx, "nav-close-short"));
+            RailItem { text, ..entry("nav-toggle", IconName::PanelLeftClose, "nav-close") }
+        } else {
+            entry("nav-toggle", IconName::PanelLeftOpen, "nav-open")
+        };
+        let toggle_name = toggle.label.clone();
+        let has_files = self.current_account().is_some_and(|a| self.has_files(a.id));
         div()
             .id("navigation")
             .role(Role::Navigation)
             .test_support()
             .aria_label(t(cx, "nav-label"))
-            .w(theme::RAIL_WIDTH)
+            .w(bar.width())
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
             .items_center()
+            .when(bar.open, |el| el.items_stretch().px(sized(8.)))
             .gap_2()
             .py_3()
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(div().pb_2().child(img(theme::logo_mark(theme.mode)).size(sized(32.))))
-            // Opens a dialog over whatever is shown.
-            .child(rail_item("nav-search".into(), IconName::Search, t(cx, "nav-search"), false, search, cx))
-            .child(rail_item(
-                "nav-mail".into(),
-                IconName::Mail,
-                t(cx, "nav-mail"),
-                !in_settings && self.section == Section::Mail,
-                show_mail,
-                cx,
-            ))
-            .child(rail_item(
-                "nav-contacts".into(),
-                IconName::Users,
-                t(cx, "nav-contacts"),
-                !in_settings && self.section == Section::Contacts,
-                show_contacts,
-                cx,
-            ))
-            .child(rail_item(
-                "nav-calendar".into(),
-                IconName::Calendar,
-                t(cx, "nav-calendar"),
-                !in_settings && self.section == Section::Calendar,
-                show_calendar,
-                cx,
-            ))
-            .children(files)
+            .child(
+                div()
+                    .pb_2()
+                    .flex()
+                    .items_center()
+                    .gap(sized(10.))
+                    .when(bar.open, |el| el.pl(sized(4.)))
+                    .child(img(theme::logo_mark(theme.mode)).flex_none().size(sized(32.)))
+                    .when(bar.open, |el| el.child(div().font_weight(FontWeight::SEMIBOLD).child("Kastell"))),
+            )
+            .child(search.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
+                this.open_global_search(window, cx);
+            })))
+            .child(mail.render(bar.open, cx).on_click(cx.listener(|this, _, _, cx| this.show_mail(cx))))
+            .child(contacts.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
+                this.show_contacts(window, cx);
+            })))
+            .child(calendar.render(bar.open, cx).on_click(cx.listener(|this, _, _, cx| this.show_calendar(cx))))
+            .when(has_files, |el| {
+                el.child(files.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
+                    this.show_files(window, cx);
+                })))
+            })
             .child(div().flex_1())
-            .child(settings)
+            .child(
+                toggle
+                    .render(bar.open, cx)
+                    .aria_expanded(bar.open)
+                    .when(!bar.open, |el| {
+                        el.tooltip(move |window, cx| Tooltip::new(toggle_name.clone()).build(window, cx))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_navigation(cx))),
+            )
+            .child(settings.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
+                this.open_settings(window, cx);
+            })))
+    }
+
+    /// Shows the names in the navigation bar, or only the icons again.
+    pub(super) fn toggle_navigation(&mut self, cx: &mut Context<Self>) {
+        toggle_navigation_bar(cx);
+        cx.notify();
     }
 
     /// The folders of one account as a tree, under the account's heading.
@@ -384,7 +401,7 @@ impl MainWindow {
                 let row = mailbox.id.clone();
                 el.on_drag(dragged_folder, |dragged, grabbed, _, cx| {
                     let name = dragged.name.clone();
-                    cx.new(|_| FolderCard { name, grabbed })
+                    cx.new(|_| SidebarCard { icon: IconName::Folder, name, grabbed })
                 })
                 .on_drag_move(cx.listener(
                     move |this, event: &DragMoveEvent<DraggedFolder>, _, cx| {
@@ -751,7 +768,7 @@ impl MainWindow {
     }
 
     /// Every account with its folders below it. A click on the account folds
-    /// its folders away or shows them again.
+    /// its folders away or shows them again, and dragging it changes the order.
     pub(super) fn render_accounts(
         &self,
         current: Option<&CurrentPlace>,
@@ -759,16 +776,16 @@ impl MainWindow {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let settings = sidebar_settings(cx);
-        let mut list = div()
+        // Accounts with only calendars and contacts have no folders.
+        let entries: Vec<&AccountEntry> = self.accounts.iter().filter(|e| e.account.has_mail()).collect();
+        let dragging = self.is_dragging_account(cx);
+        let mut list = self
+            .account_list(ACCOUNT_ROW, cx)
             .id("accounts")
             .role(Role::List)
             .test_support()
-            .aria_label(t(cx, "sidebar-accounts"))
-            .flex()
-            .flex_col()
-            .gap_1();
-        // Accounts with only calendars and contacts have no folders.
-        for entry in self.accounts.iter().filter(|e| e.account.has_mail()) {
+            .aria_label(t(cx, "sidebar-accounts"));
+        for entry in entries {
             let id = entry.account.id;
             let email = account_label(&entry.account, cx).to_string();
             // Screen readers hear the address too when the user gave the
@@ -778,7 +795,8 @@ impl MainWindow {
             } else {
                 format!("{}, {email}", entry.account.display_name)
             };
-            let expanded = !settings.is_collapsed(id);
+            // While one is dragged, the names alone keep the list short.
+            let expanded = !dragging && !settings.is_collapsed(id);
             // Folded away, the account shows the unread mail of its inbox.
             let unread = (!expanded)
                 .then(|| entry.mailboxes.iter().find(|m| m.role == Some(MailboxRole::Inbox)))
@@ -799,7 +817,7 @@ impl MainWindow {
                 .flex()
                 .items_center()
                 .gap_2()
-                .h(sized(30.))
+                .h(sized(ACCOUNT_ROW))
                 .px_2()
                 .rounded(theme.radius)
                 .cursor_pointer()
@@ -816,11 +834,28 @@ impl MainWindow {
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(email.clone()).build(window, cx)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_account_folders(id, cx)));
-            let storage = self.render_storage_meter(id, cx);
+            let header = self.movable_account(header, &entry.account, cx);
+            let storage = (!dragging).then(|| self.render_storage_meter(id, cx)).flatten();
             let folders = expanded.then(|| self.render_folders(entry, current, cx));
-            list = list.child(div().flex().flex_col().gap_0p5().child(header).children(storage).children(folders));
+            list = list.child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(self.account_drop_part(id, cx).map(|part| drop_line(part, 8., cx)))
+                    .child(header)
+                    .children(storage)
+                    .children(folders),
+            );
         }
-        div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(list)
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt(self.room_above_accounts(cx))
+            .child(section_label(t(cx, "sidebar-accounts"), cx))
+            .child(list)
     }
 
     /// A thin bar under the account's name once its storage is 80 % full.
@@ -963,6 +998,10 @@ impl MainWindow {
                     .on_drag_move(
                         cx.listener(|this, event: &DragMoveEvent<DraggedFolder>, _, cx| this.drag_folder(event, cx)),
                     )
+                    .on_drag_move(
+                        cx.listener(|this, event: &DragMoveEvent<DraggedAccount>, _, cx| this.drag_account(event, cx)),
+                    )
+                    .on_drop(cx.listener(|this, dragged: &DraggedAccount, _, cx| this.drop_account(dragged, cx)))
                     .flex()
                     .flex_col()
                     .gap_5()
@@ -986,8 +1025,8 @@ fn drop_frame(cx: &App) -> impl IntoElement + use<> {
         .bg(theme.primary.opacity(0.08))
 }
 
-/// The line between two folders where the dragged one would go.
-fn drop_line(part: RowPart, indent: f32, cx: &App) -> impl IntoElement + use<> {
+/// The line between two folders or accounts where the dragged one would go.
+pub(super) fn drop_line(part: RowPart, indent: f32, cx: &App) -> impl IntoElement + use<> {
     div()
         .absolute()
         .left(sized(indent))
@@ -997,4 +1036,40 @@ fn drop_line(part: RowPart, indent: f32, cx: &App) -> impl IntoElement + use<> {
         .when(part == RowPart::Below, |el| el.bottom(px(-2.)))
         .rounded_full()
         .bg(cx.theme().primary)
+}
+
+/// A button of the navigation bar: an icon on a tinted square when active.
+struct RailItem {
+    id: &'static str,
+    icon: IconName,
+    /// Its name, which the open bar shows unless there is a shorter `text`.
+    label: SharedString,
+    text: Option<SharedString>,
+    active: bool,
+}
+
+impl RailItem {
+    fn render(self, open: bool, cx: &App) -> impl StatefulInteractiveElement + IntoElement + use<> {
+        let theme = cx.theme();
+        let text = self.text.unwrap_or_else(|| self.label.clone());
+        div()
+            .id(self.id)
+            .role(Role::Button)
+            .pressable(cx)
+            .test_support()
+            .aria_label(self.label)
+            .aria_selected(self.active)
+            .h(sized(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .rounded(theme.radius_lg)
+            .cursor_pointer()
+            .when(self.active, |el| el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
+            .when(!self.active, |el| el.text_color(theme.muted_foreground).hover(|el| el.bg(theme.secondary)))
+            .when(!open, |el| el.w(sized(40.)).justify_center())
+            .when(open, |el| el.px(sized(12.)).gap(sized(10.)))
+            .child(Icon::new(self.icon).flex_none())
+            .when(open, |el| el.child(div().flex_1().min_w_0().truncate().child(text)))
+    }
 }

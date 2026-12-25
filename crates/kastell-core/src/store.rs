@@ -405,6 +405,38 @@ impl Store {
         Ok(Some(account))
     }
 
+    /// Moves an account in the order of [`Self::accounts`]: in front of
+    /// `before`, or to the end. Returns `false` and changes nothing if one
+    /// of the two is gone.
+    pub fn move_account(&self, id: AccountId, before: Option<AccountId>) -> Result<bool> {
+        let tx = self.write()?;
+        // Only the ids: an account that cannot be read keeps its place, too.
+        let mut ids = tx
+            .prepare("SELECT id FROM accounts ORDER BY position, rowid")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let find = |ids: &[String], id: AccountId| ids.iter().position(|other| *other == id.to_string());
+        let Some(from) = find(&ids, id) else { return Ok(false) };
+        if before == Some(id) {
+            return Ok(true);
+        }
+        let moved = ids.remove(from);
+        let to = match before {
+            Some(before) => match find(&ids, before) {
+                Some(to) => to,
+                None => return Ok(false),
+            },
+            None => ids.len(),
+        };
+        ids.insert(to, moved);
+        for (position, id) in ids.iter().enumerate() {
+            let position = i64::try_from(position).unwrap_or(i64::MAX);
+            tx.execute("UPDATE accounts SET position = ?2 WHERE id = ?1", params![id, position])?;
+        }
+        tx.commit()?;
+        Ok(true)
+    }
+
     fn put_account(tx: &Transaction<'_>, account: &Account) -> Result<()> {
         let data = serde_json::to_string(account)?;
         tx.execute(
@@ -1659,6 +1691,38 @@ mod tests {
         store.delete_account(old.id).unwrap();
         assert_eq!(store.rename_account(old.id, "Arbeit").unwrap(), None, "a removed account stays removed");
         assert!(store.accounts().unwrap().is_empty());
+    }
+
+    #[test]
+    fn accounts_can_be_put_in_another_order() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kastell.db");
+        let store = Store::open(&path).unwrap();
+        let [a, b, c] = ["a@example.org", "b@example.org", "c@example.org"].map(|address| {
+            let account = account(address);
+            store.save_account(&account).unwrap();
+            account.id
+        });
+        let order = |store: &Store| store.accounts().unwrap().iter().map(|a| a.id).collect::<Vec<_>>();
+        assert!(store.move_account(c, Some(a)).unwrap());
+        assert_eq!(order(&store), [c, a, b]);
+        assert!(store.move_account(c, Some(b)).unwrap());
+        assert_eq!(order(&store), [a, c, b]);
+        assert!(store.move_account(a, None).unwrap());
+        assert_eq!(order(&store), [c, b, a]);
+        assert!(store.move_account(b, Some(b)).unwrap());
+        assert_eq!(order(&store), [c, b, a], "in front of itself is where it is");
+
+        // Changes of an account leave it at its place, new ones go last.
+        store.rename_account(b, "Arbeit").unwrap();
+        let new = account("new@example.org");
+        store.save_account(&new).unwrap();
+        assert_eq!(order(&Store::open(&path).unwrap()), [c, b, a, new.id], "after a restart, too");
+
+        store.delete_account(b).unwrap();
+        assert!(!store.move_account(b, None).unwrap(), "a removed account stays removed");
+        assert!(!store.move_account(c, Some(b)).unwrap());
+        assert_eq!(order(&store), [c, a, new.id]);
     }
 
     #[test]

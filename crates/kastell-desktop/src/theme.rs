@@ -18,6 +18,8 @@ use crate::text_size::{self, sized};
 
 /// Width of the navigation bar on the far left.
 pub const RAIL_WIDTH: Rems = sized(56.);
+/// Its width while it also shows the names of its entries.
+pub const RAIL_WIDTH_OPEN: Rems = sized(160.);
 /// Diameter of the sender avatars in the message list and reader.
 pub const AVATAR_SIZE: Rems = sized(36.);
 /// Width of the accent stripe in front of the open row of a list.
@@ -375,6 +377,7 @@ mod tests {
                 ("a plain", theme.background),
                 ("a hovered", theme.background.blend(theme.list_hover)),
                 ("an unread", theme.background.blend(unread_tint(&theme))),
+                ("a suggested", theme.background.blend(theme.popover)),
             ];
             for (what, other) in others {
                 let contrast = contrast(open, other);

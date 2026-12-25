@@ -150,6 +150,91 @@ fn enter_finishes_an_address(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, _| assert!(window.try_find("suggestions").is_none())).unwrap();
 }
 
+/// The email address of the suggestion that Enter would take.
+fn highlighted(window: WindowHandle<Root>, cx: &mut TestAppContext) -> Vec<String> {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        (0..)
+            .map_while(|index| window.try_find(gpui_kit::SharedString::from(format!("suggestion-{index}"))))
+            .filter(|row| row.selected() == Some(true))
+            .map(|row| row.label().unwrap_or_default().to_owned())
+            .collect()
+    })
+    .unwrap()
+}
+
+const ADA_ROW: &str = "Ada Lovelace <Ada@kastell.test>";
+const BOB_ROW: &str = "Annabob Muster <annabob@kastell.test>";
+
+/// The arrow keys choose among the suggestions, round and round, while the
+/// focus stays in the field.
+#[gpui_kit::test]
+fn arrow_keys_choose_a_suggestion(cx: &mut TestAppContext) {
+    let (window, main) = compose(cx);
+    type_in("compose-to", "kastell", window, cx);
+    assert_eq!(highlighted(window, cx), [ADA_ROW], "Enter takes the best one");
+    press("down", window, cx);
+    assert_eq!(highlighted(window, cx), [BOB_ROW]);
+    press("down", window, cx);
+    assert_eq!(highlighted(window, cx), [ADA_ROW]);
+    press("up", window, cx);
+    assert_eq!(highlighted(window, cx), [BOB_ROW]);
+    assert_eq!(text("compose-to", window, cx), "kastell");
+    press("enter", window, cx);
+    assert_eq!(to(&main, cx), ["annabob@kastell.test"]);
+    assert_eq!(text("compose-to", window, cx), "");
+
+    // Typing goes on where it was, and starts at the best match again.
+    cx.update_window(window.into(), |_, window, cx| window.input("ada", cx)).unwrap();
+    assert_eq!(highlighted(window, cx), [ADA_ROW]);
+    press("enter", window, cx);
+    assert_eq!(to(&main, cx), ["annabob@kastell.test", "Ada@kastell.test"]);
+}
+
+/// An address typed in full gives way to a contact only when the arrow keys
+/// chose that contact.
+#[gpui_kit::test]
+fn arrow_keys_reach_suggestions_for_a_full_address(cx: &mut TestAppContext) {
+    let (window, main) = compose(cx);
+    type_in("compose-to", "bob@kastell.test", window, cx);
+    assert!(highlighted(window, cx).is_empty(), "Enter takes what was typed");
+    press("down", window, cx);
+    assert_eq!(highlighted(window, cx), [BOB_ROW]);
+    // Typing on forgets the choice.
+    cx.update_window(window.into(), |_, window, cx| window.input("x", cx)).unwrap();
+    press("backspace", window, cx);
+    assert!(highlighted(window, cx).is_empty());
+    press("up", window, cx);
+    press("enter", window, cx);
+    assert_eq!(to(&main, cx), ["annabob@kastell.test"]);
+}
+
+/// Escape closes the suggestions and keeps the text; Tab goes past them to
+/// the next field.
+#[gpui_kit::test]
+fn suggestions_can_be_left(cx: &mut TestAppContext) {
+    let (window, main) = compose(cx);
+    let open = |window: WindowHandle<Root>, cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, _| window.try_find("suggestions").is_some()).unwrap()
+    };
+    type_in("compose-to", "bob@kastell.test", window, cx);
+    press("down", window, cx);
+    assert!(open(window, cx));
+    press("escape", window, cx);
+    assert!(!open(window, cx));
+    assert_eq!(text("compose-to", window, cx), "bob@kastell.test");
+    press("enter", window, cx);
+    assert_eq!(to(&main, cx), ["bob@kastell.test"]);
+
+    cx.update_window(window.into(), |_, window, cx| window.click("compose-show-cc", cx)).unwrap();
+    type_in("compose-to", "love", window, cx);
+    assert!(open(window, cx));
+    press("tab", window, cx);
+    cx.update_window(window.into(), |_, window, cx| window.input("eve", cx)).unwrap();
+    assert_eq!(text("compose-to", window, cx), "love");
+    assert_eq!(text("compose-cc", window, cx), "eve");
+}
+
 /// A pill goes with its × or from the keyboard.
 #[gpui_kit::test]
 fn pills_can_be_removed(cx: &mut TestAppContext) {

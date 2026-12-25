@@ -1,7 +1,13 @@
 //! The settings: navigation, pages, the about page and updates.
 
+use super::account_moves::{DraggedAccount, MovableRow};
+use super::sidebar::drop_line;
 use super::*;
 use crate::text_size::{TextSize, set_text_size, sized, text_size};
+use gpui_kit::DragMoveEvent;
+
+/// The height of an account's own row in the settings menu.
+const ACCOUNT_ROW: f32 = 36.;
 
 impl MainWindow {
     /// Opens the settings at their first page.
@@ -372,15 +378,24 @@ impl MainWindow {
                 )
             }))
             .child(item("settings-nav-about".into(), IconName::Info, t(cx, "about-title"), SettingsPage::About, cx));
+        let dragging = self.is_dragging_account(cx);
         let mut accounts = Vec::new();
         for entry in &self.accounts {
             let id = entry.account.id;
-            let unfolded = self.unfolded_accounts.contains(&id);
+            // While one is dragged, the names alone keep the list short.
+            let unfolded = !dragging && self.unfolded_accounts.contains(&id);
             let shows_page = matches!(current, Some(SettingsPage::Account(shown, _)) if shown == id);
             let toggle = cx.listener(move |this, _, _, cx| this.toggle_account_settings(id, cx));
             let header = render_account_header(&entry.account, unfolded, shows_page, toggle, cx);
+            let block = div()
+                .relative()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .children(self.account_drop_part(id, cx).map(|part| drop_line(part, 8., cx)))
+                .child(self.movable_account(header, &entry.account, cx));
             if !unfolded {
-                accounts.push(header);
+                accounts.push(block);
                 continue;
             }
             let mut pages = div().flex().flex_col().gap_1().pl_4();
@@ -403,15 +418,16 @@ impl MainWindow {
                     cx,
                 ));
             }
-            accounts.push(div().flex().flex_col().gap_1().child(header).child(pages).into_any_element());
+            accounts.push(block.child(pages));
         }
         let add_label = t(cx, "sidebar-add-account");
         let accounts = div()
             .flex()
             .flex_col()
             .gap_1()
+            .pt(self.room_above_accounts(cx))
             .child(section_label(t(cx, "sidebar-accounts"), cx))
-            .children(accounts)
+            .children((!accounts.is_empty()).then(|| self.account_list(ACCOUNT_ROW, cx).children(accounts)))
             .child(
                 div()
                     .id("add-account-button")
@@ -454,6 +470,11 @@ impl MainWindow {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&self.account_moves.settings_scroll)
+                    .on_drag_move(
+                        cx.listener(|this, event: &DragMoveEvent<DraggedAccount>, _, cx| this.drag_account(event, cx)),
+                    )
+                    .on_drop(cx.listener(|this, dragged: &DraggedAccount, _, cx| this.drop_account(dragged, cx)))
                     .flex()
                     .flex_col()
                     .gap_5()
@@ -719,13 +740,13 @@ fn choice(
 /// An account in the settings menu: what it connects with and its name. A
 /// click shows its pages or folds them away. Folded, it stands in for the
 /// page that is open.
-fn render_account_header(
+fn render_account_header<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
     account: &Account,
     unfolded: bool,
     shows_page: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    on_click: F,
     cx: &App,
-) -> AnyElement {
+) -> impl MovableRow + use<F> {
     let theme = cx.theme();
     let (icon, kind) = connection_icon(account);
     let kind = t(cx, kind);
@@ -742,7 +763,7 @@ fn render_account_header(
         .flex()
         .items_center()
         .gap_2()
-        .h(sized(36.))
+        .h(sized(ACCOUNT_ROW))
         .px_2()
         .rounded(theme.radius)
         .cursor_pointer()
@@ -756,7 +777,6 @@ fn render_account_header(
         .child(div().flex_1().min_w_0().truncate().child(account.display_name.clone()))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(window, cx))
         .on_click(on_click)
-        .into_any_element()
 }
 
 /// The icon for how an account connects, and the key of its name.

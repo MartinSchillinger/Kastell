@@ -12,6 +12,8 @@ use kastell_desktop::i18n::I18n;
 use kastell_desktop::main_window::MainWindow;
 use kastell_desktop::state::AppState;
 
+#[path = "ui/account_order.rs"]
+mod account_order;
 #[path = "ui/accounts.rs"]
 mod accounts;
 #[path = "ui/assistants.rs"]

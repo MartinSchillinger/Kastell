@@ -47,7 +47,6 @@ fn offers_a_newer_version(cx: &mut TestAppContext) {
     drop(server);
 }
 
-/// Light or dark can be pinned in the sidebar; "system" follows the OS again.
 /// The sidebar is dragged wider at its right edge, and a double click on
 /// the edge puts it back.
 #[gpui_kit::test]
@@ -105,6 +104,74 @@ fn sidebar_width_can_be_dragged(cx: &mut TestAppContext) {
     assert_eq!(compose_width(cx), start);
 }
 
+/// The navigation bar opens to show the names of its entries, by mouse,
+/// keyboard and command palette; the columns make room, and the choice is saved.
+#[gpui_kit::test]
+fn the_navigation_bar_opens_and_closes(cx: &mut TestAppContext) {
+    use kastell_desktop::commands::ToggleNavigation;
+    use kastell_desktop::layout::{MIN_WINDOW, NavigationBar};
+    use kastell_desktop::settings_file::SettingsFile;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let state = AppState::in_memory_with_accounts(&[offline_gmail_account()]);
+    let (window, main) = open_main_window_sized(cx, state, MIN_WINDOW);
+    cx.update(|cx| cx.set_global(SettingsFile::open(path.clone())));
+    let saved = || SettingsFile::open(path.clone()).load::<NavigationBar>().open;
+    let edges = |window: &Window| {
+        let compose = window.find("compose-button").bounds();
+        (window.find("navigation").bounds().right(), compose.left(), compose.size.width)
+    };
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        let toggle = window.find("nav-toggle");
+        assert_eq!((toggle.label(), toggle.role()), (Some("Menü ausklappen"), Some(Role::Button)));
+        assert_eq!(window.find("nav-mail").bounds().size.width, px(40.));
+        let closed = edges(window);
+
+        window.click("nav-toggle", cx);
+        window.render_frame(cx);
+        assert!(saved());
+        assert_eq!(window.find("nav-toggle").label(), Some("Menü einklappen"));
+        for entry in ["nav-search", "nav-mail", "nav-contacts", "nav-calendar", "nav-toggle", "nav-settings"] {
+            assert!(window.find(entry).bounds().size.width > px(130.), "{entry} has room for its name");
+        }
+        assert_eq!(window.find("nav-mail").label(), Some("E-Mail"));
+        // The sidebar moves over and keeps its width, even in the smallest window.
+        let open = edges(window);
+        assert_eq!(open.0 - closed.0, px(104.));
+        assert_eq!((open.1 - closed.1, open.2), (px(104.), closed.2));
+
+        // The entries work as before, and the bar stays open.
+        window.click("nav-contacts", cx);
+        window.render_frame(cx);
+        assert_eq!(main.read(cx).section(), kastell_desktop::main_window::Section::Contacts);
+        assert_eq!(window.find("navigation").bounds().right(), open.0);
+        window.click("nav-mail", cx);
+        window.render_frame(cx);
+
+        // Tab: search, mail, contacts, calendar, then the button that closes the bar.
+        let root = gpui_kit::Focusable::focus_handle(main.read(cx), cx);
+        window.focus(&root, cx);
+        window.render_frame(cx);
+        for _ in 0..5 {
+            window.press("tab", cx);
+        }
+        window.press("enter", cx);
+        window.render_frame(cx);
+        assert_eq!(edges(window), closed);
+        assert!(!saved());
+
+        // What the palette runs.
+        window.focus(&root, cx);
+        window.render_frame(cx);
+        window.dispatch_action(Box::new(ToggleNavigation), cx);
+    })
+    .unwrap();
+    cx.run_until_parked();
+    assert!(saved());
+}
+
+/// Light or dark can be pinned in the sidebar; "system" follows the OS again.
 #[gpui_kit::test]
 fn appearance_can_be_pinned(cx: &mut TestAppContext) {
     use gpui_kit::component::ActiveTheme;
@@ -720,6 +787,9 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     .unwrap();
 
     audit(cx, "mail");
+    cx.update_window(window.into(), |_, window, cx| window.click("nav-toggle", cx)).unwrap();
+    audit(cx, "open navigation bar");
+    cx.update_window(window.into(), |_, window, cx| window.click("nav-toggle", cx)).unwrap();
     // List items are operable only where Kastell makes them so, like the
     // conversations; an attachment card in the reader is not.
     cx.update_window(window.into(), |_, window, _cx| {
