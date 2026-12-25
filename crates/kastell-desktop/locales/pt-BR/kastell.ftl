@@ -435,6 +435,16 @@ sidebar-favorite-remove = Remover { $folder } dos favoritos
 sidebar-favorite-label = { $folder } ({ $account })
 sidebar-subfolders-show = Mostrar as subpastas de { $folder }
 sidebar-subfolders-hide = Ocultar as subpastas de { $folder }
+sidebar-hidden-folders = { $count ->
+    [one] { $count } pasta oculta
+   *[other] { $count } pastas ocultas
+}
+sidebar-hidden-folders-short = { $count ->
+    [one] { $count } oculta
+   *[other] { $count } ocultas
+}
+sidebar-hidden-folders-of = Pastas ocultas de { $account }
+sidebar-folder-unhide = Mostrar { $folder } novamente
 appearance-label = Aparência
 appearance-system = Igual ao sistema
 appearance-light = Claro
@@ -938,6 +948,8 @@ folder-rename = Renomear
 folder-rename-confirm = Renomear
 folder-favorite-add = Adicionar aos favoritos
 folder-favorite-remove = Remover dos favoritos
+folder-hide = Ocultar pasta
+folder-unhide = Mostrar a pasta novamente
 folder-move-up = Mover para cima
 folder-move-down = Mover para baixo
 folder-move-into = Mover para uma pasta

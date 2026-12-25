@@ -432,6 +432,16 @@ sidebar-favorite-remove = Quitar { $folder } de favoritos
 sidebar-favorite-label = { $folder } ({ $account })
 sidebar-subfolders-show = Mostrar las subcarpetas de { $folder }
 sidebar-subfolders-hide = Ocultar las subcarpetas de { $folder }
+sidebar-hidden-folders = { $count ->
+    [one] { $count } carpeta oculta
+   *[other] { $count } carpetas ocultas
+}
+sidebar-hidden-folders-short = { $count ->
+    [one] { $count } oculta
+   *[other] { $count } ocultas
+}
+sidebar-hidden-folders-of = Carpetas ocultas de { $account }
+sidebar-folder-unhide = Volver a mostrar { $folder }
 appearance-label = Apariencia
 appearance-system = Como el sistema
 appearance-light = Claro
@@ -935,6 +945,8 @@ folder-rename = Renombrar
 folder-rename-confirm = Renombrar
 folder-favorite-add = Añadir a favoritos
 folder-favorite-remove = Quitar de favoritos
+folder-hide = Ocultar carpeta
+folder-unhide = Volver a mostrar la carpeta
 folder-move-up = Subir
 folder-move-down = Bajar
 folder-move-into = Mover a una carpeta
