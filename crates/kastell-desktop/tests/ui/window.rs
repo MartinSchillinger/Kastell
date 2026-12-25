@@ -427,6 +427,7 @@ fn settings_menu_lists_the_pages_of_each_account(cx: &mut TestAppContext) {
     use kastell_desktop::account_settings::AccountPage;
     use kastell_desktop::main_window::SettingsPage;
     let Some((state, account)) = stalwart_account() else { return };
+    without_motion(cx);
     let (window, main) = open_main_window_with(cx, state);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -961,13 +962,18 @@ fn shows_the_storage_quota(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let status = window.find("security-storage-status").label().unwrap().to_owned();
         assert!(status.contains("verschlüsselt"), "{status}");
-        window.click("security-storage-open", cx);
+        click_on_page(window, "security-storage-open", cx);
         window.render_frame(cx);
     })
     .unwrap();
     cx.update(|cx| {
         let page = main.read(cx).settings_view().unwrap().read(cx).page();
         assert_eq!(page, kastell_desktop::account_settings::AccountPage::Encryption, "the button leads there");
+        let marked = main.read(cx).settings_page();
+        assert!(
+            matches!(marked, Some(kastell_desktop::main_window::SettingsPage::Account(_, own)) if own == page),
+            "the menu follows: {marked:?}"
+        );
     });
 }
 

@@ -196,10 +196,7 @@ fn imports_an_smime_certificate_and_sends_encrypted_mail(cx: &mut TestAppContext
         show_account_page(window, &account, "encryption", cx);
         window.render_frame(cx);
         assert!(window.try_find("smime-subject").is_none());
-        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
-        window.scroll("account-settings", down, cx);
-        window.render_frame(cx);
-        window.click("smime-password", cx);
+        click_on_page(window, "smime-password", cx);
         window.input("martin-pw", cx);
     })
     .unwrap();
@@ -314,7 +311,7 @@ fn encrypts_stored_mail_with_the_own_key(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("storage-encryption").is_some());
         assert!(window.try_find("storage-enable-openpgp").is_none(), "needs a key first");
-        window.click("crypto-create-key", cx);
+        click_on_page(window, "crypto-create-key", cx);
     })
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| encryption(&main, cx).read(cx).key().is_some()));
@@ -322,13 +319,10 @@ fn encrypts_stored_mail_with_the_own_key(cx: &mut TestAppContext) {
     assert!(cx.update(|cx| encryption(&main, cx).read(cx).suggests_storage()), "a new key suggests encrypting");
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.)));
-        window.scroll("account-settings", down, cx);
-        window.render_frame(cx);
-        window.click("storage-enable-openpgp", cx);
+        click_on_page(window, "storage-enable-openpgp", cx);
         window.render_frame(cx);
         assert!(window.find("storage-confirm-text").visible(), "asks about a backup first");
-        window.click("storage-confirm", cx);
+        click_on_page(window, "storage-confirm", cx);
     })
     .unwrap();
     wait_until(cx, |cx| {
@@ -344,7 +338,7 @@ fn encrypts_stored_mail_with_the_own_key(cx: &mut TestAppContext) {
         let status = window.find("storage-status").label().unwrap().replace(' ', "");
         assert!(status.contains(&fingerprint), "{status}");
         assert!(window.try_find("storage-foreign-key").is_none(), "Kastell holds the key");
-        window.click("storage-disable", cx);
+        click_on_page(window, "storage-disable", cx);
     })
     .unwrap();
     wait_until(cx, |cx| storage(cx) == Some(StorageEncryption::Disabled));
@@ -374,7 +368,7 @@ fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
         })
     };
     let replace = |window: &mut Window, cx: &mut gpui_kit::App, id: &'static str, text: &str| {
-        window.click(id, cx);
+        click_on_page(window, id, cx);
         window.press("ctrl-a", cx);
         window.press("cmd-a", cx);
         window.press("backspace", cx);
@@ -390,7 +384,7 @@ fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert!(window.try_find("security-sign-in").is_some(), "a password account can replace its password");
-        window.click("two-factor-setup", cx);
+        click_on_page(window, "two-factor-setup", cx);
         window.render_frame(cx);
         assert!(window.try_find("two-factor-qr").is_some());
     })
@@ -399,12 +393,9 @@ fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("two-factor-secret").label(), Some(secret.grouped().as_str()));
-        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.)));
-        window.scroll("account-settings", down, cx);
-        window.render_frame(cx);
         replace(window, cx, "two-factor-password", &password);
         replace(window, cx, "two-factor-code", &secret.code_at(now()));
-        window.click("two-factor-enable", cx);
+        click_on_page(window, "two-factor-enable", cx);
     })
     .unwrap();
     wait_until(cx, |cx| two_factor(cx) == Some(TwoFactor::On));
@@ -418,7 +409,7 @@ fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(window.try_find("two-factor-on").is_some());
         replace(window, cx, "app-password-description", "Handy");
-        window.click("app-password-create", cx);
+        click_on_page(window, "app-password-create", cx);
     })
     .unwrap();
     wait_until(cx, |cx| {
@@ -438,9 +429,9 @@ fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
             window.try_find(gpui_kit::SharedString::from(format!("app-password-delete-{own}"))).is_none(),
             "Kastell's own cannot be revoked here"
         );
-        window.click("app-password-done", cx);
+        click_on_page(window, "app-password-done", cx);
         window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("app-password-delete-{phone}")), cx);
+        click_on_page(window, gpui_kit::SharedString::from(format!("app-password-delete-{phone}")), cx);
     })
     .unwrap();
     wait_until(cx, |cx| {
@@ -455,7 +446,7 @@ fn sets_up_two_factor_sign_in_and_app_passwords(cx: &mut TestAppContext) {
         window.render_frame(cx);
         replace(window, cx, "two-factor-password", &password);
         replace(window, cx, "two-factor-code", &secret.code_at(now() + 30));
-        window.click("two-factor-disable", cx);
+        click_on_page(window, "two-factor-disable", cx);
     })
     .unwrap();
     wait_until(cx, |cx| two_factor(cx) == Some(TwoFactor::Off));

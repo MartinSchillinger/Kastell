@@ -32,6 +32,14 @@ pub struct Settings {
     pub refuses: bool,
     /// How long the server takes for each answer.
     pub delay: Duration,
+    /// It answers nothing until this is over.
+    pub held: bool,
+    /// The kind of object it takes that long for, if not all.
+    pub slow: Option<&'static str>,
+    /// The kind of object it has trouble with, if not all.
+    pub fails: Option<&'static str>,
+    /// The methods called so far.
+    pub asked: Vec<String>,
     /// Another device changes this right before the next change arrives.
     pub race: Option<fn(&mut Settings)>,
 }
@@ -44,6 +52,10 @@ impl Settings {
 
     fn answer(&mut self, method: &str, args: &Value) -> (String, Value) {
         let (kind, action) = method.split_once('/').unwrap();
+        self.asked.push(method.to_owned());
+        if self.fails == Some(kind) {
+            return ("error".into(), json!({"type": "serverFail"}));
+        }
         if action == "set" {
             if let Some(race) = self.race.take() {
                 self.change(race);
@@ -127,6 +139,10 @@ pub fn account_with_rules() -> (AppState, Account, Shared, MockServer) {
         broken: false,
         refuses: false,
         delay: Duration::ZERO,
+        held: false,
+        slow: None,
+        fails: None,
+        asked: Vec::new(),
         race: None,
     }));
     let (account, server) = futures_block_on(state.run({
@@ -168,18 +184,23 @@ pub fn account_with_rules() -> (AppState, Account, Shared, MockServer) {
                 .await;
             Mock::given(path("/api"))
                 .respond_with(move |request: &Request| {
+                    while settings.lock().unwrap().held {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
                     let mut settings = settings.lock().unwrap();
                     if settings.broken {
                         return ResponseTemplate::new(500);
                     }
                     let body: Value = request.body_json().unwrap();
+                    let calls = body["methodCalls"].to_string();
+                    let slow = settings.slow.is_none_or(|kind| calls.contains(&format!("\"{kind}/")));
                     let answers = body["methodCalls"].as_array().unwrap().iter().map(|call| {
                         let (name, args) = settings.answer(call[0].as_str().unwrap(), &call[1]);
                         json!([name, args, call[2]])
                     });
                     let answers: Vec<Value> = answers.collect();
                     ResponseTemplate::new(200)
-                        .set_delay(settings.delay)
+                        .set_delay(if slow { settings.delay } else { Duration::ZERO })
                         .set_body_json(json!({"methodResponses": answers, "sessionState": "1"}))
                 })
                 .mount(&server)
@@ -213,21 +234,19 @@ pub fn has(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str
     .unwrap()
 }
 
-/// Clicks a control, after scrolling to it if the window is too small.
+/// Clicks a control, after scrolling to it if it is out of view.
 pub fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
+    scroll_to(cx, window, id);
     cx.update_window(window.into(), |_, window, cx| {
-        window.render_frame(cx);
-        for way in [-10_000., 10_000.] {
-            let page = window.find("account-settings").bounds();
-            if !page.contains(&window.find(id).bounds().center()) {
-                window.scroll("account-settings", gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(way))), cx);
-                window.render_frame(cx);
-            }
-        }
         window.click(id, cx);
         window.render_frame(cx);
     })
     .unwrap();
+}
+
+/// Turns the wheel until a control of the account's page is in view.
+pub fn scroll_to(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
+    cx.update_window(window.into(), |_, window, cx| reveal(window, id, cx)).unwrap();
 }
 
 /// Replaces what a field holds.

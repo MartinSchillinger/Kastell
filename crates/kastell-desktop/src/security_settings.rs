@@ -17,8 +17,10 @@ use kastell_core::account::{Account, AuthMethod};
 use kastell_core::jmap::AppPassword;
 use kastell_core::totp::Secret;
 
+use crate::access_keys::AccessKeys as _;
 use crate::account_settings::settings_card;
 use crate::i18n::{self, t, t_args};
+use crate::mail_rules::load_failed;
 use crate::settings_change::{SettingChange, announce};
 use crate::state::{AppState, CoreTask};
 use crate::text_size::{SmallestText as _, sized};
@@ -31,6 +33,8 @@ pub struct AccountChanged(pub Account);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TwoFactor {
     Loading,
+    /// The server did not answer.
+    Failed(SharedString),
     /// The server cannot do it, or not for Kastell.
     Unsupported,
     Off,
@@ -136,10 +140,11 @@ impl SecurityView {
                         }
                         this.app_passwords = passwords;
                     }
-                    Err(error) => {
-                        this.two_factor = TwoFactor::Unsupported;
+                    // What is typed for a new device stays.
+                    Err(error) if matches!(this.two_factor, TwoFactor::SettingUp(_)) => {
                         this.error = Some(toast::load_failed(&error, cx));
                     }
+                    Err(error) => this.two_factor = TwoFactor::Failed(toast::load_failed(&error, cx)),
                 }
                 cx.notify();
             },
@@ -328,12 +333,21 @@ impl SecurityView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().child(Input::new(&self.replacement).id("security-replace").aria_label(label)))
+                    .child(
+                        div().flex_1().child(
+                            Input::new(&self.replacement)
+                                .id("security-replace")
+                                .aria_label(label.clone())
+                                .access_field(label),
+                        ),
+                    )
                     .child(
                         Button::new("security-replace-save")
                             .label(t(cx, "security-replace"))
                             .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.replace_password(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.replace_password(window, cx)))
+                            .access_key(t(cx, "security-replace"))
+                            .available(!self.busy),
                     ),
             );
         Some(
@@ -359,10 +373,18 @@ impl SecurityView {
                 .items_center()
                 .gap_2()
                 .child(div().w(sized(160.)).flex_none().text_sm().child(label.clone()))
-                .child(div().flex_1().child(Input::new(input).id(id).aria_label(label)))
+                .child(div().flex_1().child(Input::new(input).id(id).aria_label(label.clone()).access_field(label)))
         };
         let content = match &self.two_factor {
             TwoFactor::Loading => muted(t(cx, "compose-loading")).into_any_element(),
+            TwoFactor::Failed(why) => {
+                let retry = Button::new("two-factor-retry").on_click(cx.listener(|this, _, _, cx| {
+                    this.two_factor = TwoFactor::Loading;
+                    this.reload(cx);
+                    cx.notify();
+                }));
+                load_failed("two-factor-error", Some(why), retry, cx)
+            }
             TwoFactor::Unsupported => muted(t(cx, "security-unsupported")).into_any_element(),
             TwoFactor::Off => div()
                 .flex()
@@ -375,7 +397,8 @@ impl SecurityView {
                         .primary()
                         .icon(Icon::new(IconName::ShieldCheck))
                         .label(t(cx, "security-two-factor-setup"))
-                        .on_click(cx.listener(|this, _, _, cx| this.start_setup(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.start_setup(cx)))
+                        .access_key(t(cx, "security-two-factor-setup")),
                 )
                 .into_any_element(),
             TwoFactor::SettingUp(secret) => {
@@ -433,14 +456,18 @@ impl SecurityView {
                                 Button::new("two-factor-cancel")
                                     .ghost()
                                     .label(t(cx, "add-account-cancel"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_setup(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_setup(cx)))
+                                    .access_key(t(cx, "add-account-cancel"))
+                                    .minor(),
                             )
                             .child(
                                 Button::new("two-factor-enable")
                                     .primary()
                                     .label(t(cx, "security-two-factor-enable"))
                                     .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, window, cx| this.enable(window, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| this.enable(window, cx)))
+                                    .access_key(t(cx, "security-two-factor-enable"))
+                                    .available(!self.busy),
                             ),
                     )
                     .into_any_element()
@@ -470,7 +497,9 @@ impl SecurityView {
                             .outline()
                             .label(t(cx, "security-two-factor-disable"))
                             .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.disable(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.disable(window, cx)))
+                            .access_key(t(cx, "security-two-factor-disable"))
+                            .available(!self.busy),
                     ),
                 )
                 .into_any_element(),
@@ -481,6 +510,10 @@ impl SecurityView {
 
     fn render_app_passwords(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if matches!(self.two_factor, TwoFactor::Loading | TwoFactor::Unsupported) {
+            return None;
+        }
+        let failed = matches!(self.two_factor, TwoFactor::Failed(_));
+        if failed && self.new_secret.is_none() {
             return None;
         }
         let theme = cx.theme().clone();
@@ -515,6 +548,9 @@ impl SecurityView {
                     .label(t(cx, "security-app-delete"))
                     .disabled(self.busy)
                     .on_click(cx.listener(move |this, _, window, cx| this.delete_app_password(id.clone(), window, cx)))
+                    .access_key(t(cx, "security-app-delete"))
+                    .minor()
+                    .available(!self.busy)
             });
             list = list.child(
                 div()
@@ -561,19 +597,28 @@ impl SecurityView {
                         .items_center()
                         .gap_2()
                         .child(div().flex_1().font_family("monospace").child(secret.clone()))
-                        .child(Button::new("app-password-copy").outline().label(copy_label).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                cx.write_to_clipboard(ClipboardItem::new_string(secret.clone()));
-                                this.copied = true;
-                                cx.notify();
-                            },
-                        )))
-                        .child(Button::new("app-password-done").ghost().label(t(cx, "security-app-done")).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.new_secret = None;
-                                cx.notify();
-                            }),
-                        )),
+                        .child(
+                            Button::new("app-password-copy")
+                                .outline()
+                                .label(copy_label.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(secret.clone()));
+                                    this.copied = true;
+                                    cx.notify();
+                                }))
+                                .access_key(copy_label),
+                        )
+                        .child(
+                            Button::new("app-password-done")
+                                .ghost()
+                                .label(t(cx, "security-app-done"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.new_secret = None;
+                                    cx.notify();
+                                }))
+                                .access_key(t(cx, "security-app-done"))
+                                .minor(),
+                        ),
                 )
         });
         let label = t(cx, "security-app-description");
@@ -584,15 +629,27 @@ impl SecurityView {
             .pt_4()
             .border_t_1()
             .border_color(theme.border)
-            .child(div().flex_1().child(Input::new(&self.description).id("app-password-description").aria_label(label)))
+            .child(
+                div().flex_1().child(
+                    Input::new(&self.description)
+                        .id("app-password-description")
+                        .aria_label(label.clone())
+                        .access_field(label),
+                ),
+            )
             .child(
                 Button::new("app-password-create")
                     .icon(Icon::new(IconName::Plus))
                     .label(t(cx, "security-app-create"))
                     .disabled(self.busy)
-                    .on_click(cx.listener(|this, _, window, cx| this.create_app_password(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.create_app_password(window, cx)))
+                    .access_key(t(cx, "security-app-create"))
+                    .available(!self.busy),
             );
-        let content = div().flex().flex_col().gap_3().children(new_secret).child(list).child(add);
+        // Which ones there are is not known then, but a new one is shown only
+        // this once.
+        let rest = (!failed).then(|| div().flex().flex_col().gap_3().child(list).child(add));
+        let content = div().flex().flex_col().gap_3().children(new_secret).children(rest);
         Some(
             settings_card("app-passwords-card", t(cx, "security-app"), Some(t(cx, "security-app-hint")), content, cx)
                 .into_any_element(),

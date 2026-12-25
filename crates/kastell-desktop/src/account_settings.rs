@@ -1,6 +1,7 @@
-//! Settings of one account, one page at a time: sender identities with their
+//! Settings of one account on one page: sender identities with their
 //! signatures, the vacation reply and filters, what AI assistants may do
-//! through MCP, and the account itself.
+//! through MCP, and the account itself. What is on the server loads when its
+//! section comes into view.
 //! Also the card and page frames that every settings page uses.
 
 use std::sync::Arc;
@@ -12,7 +13,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, relative,
+    SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, relative,
 };
 use kastell_core::Error;
 use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
@@ -24,13 +25,14 @@ use kastell_core::model::{Identity, format_addresses};
 use kastell_core::richtext::Document;
 use kastell_core::service::Kastell;
 
+use crate::access_keys::AccessKeys as _;
 use crate::connection_settings::{self, ConnectionView};
 use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
-use crate::mail_rules::{FiltersView, NotSaved, Status, VacationView, changed_elsewhere, unsaved_label};
-use crate::page_scroll::{FocusArea, PageScroll, part_sections};
+use crate::mail_rules::{FiltersView, NotSaved, Status, VacationView, changed_elsewhere, load_failed, unsaved_label};
+use crate::page_scroll::{FocusArea, NearView, PageEvent, PageScroll, part_sections};
 use crate::rich_text::RichTextEditor;
-use crate::security_settings::{AccountChanged, SecurityView};
+use crate::security_settings::{AccountChanged, SecurityView, TwoFactor};
 use crate::settings_change::{SettingChange, Undo, announce, with_account_settings, withdraw};
 use crate::state::{AppState, CoreTask};
 use crate::text_size::{SmallestText as _, sized};
@@ -41,11 +43,13 @@ pub enum SettingsEvent {
     RemoveAccount(AccountId),
     /// The account was changed and saved, for example its sign-in.
     AccountChanged(Box<Account>),
-    /// Something was not saved, and only its page says why.
+    /// Something was not saved, and only its section says why.
     NotSaved(AccountPage, SharedString),
+    /// The user scrolled to another section, or a button led there.
+    Read(AccountPage),
 }
 
-/// The pages of an account's settings, as the settings menu lists them.
+/// The sections of an account's settings, as the settings menu lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AccountPage {
     /// Sender addresses and signatures.
@@ -111,6 +115,18 @@ impl AccountPage {
             AccountPage::Account => "account",
         }
     }
+
+    /// About how high the section gets once it is loaded, at the usual text
+    /// size, so that little moves when it is.
+    fn usual_height(self) -> f32 {
+        match self {
+            AccountPage::Identities => 470.,
+            AccountPage::Security => 480.,
+            AccountPage::Vacation => 560.,
+            AccountPage::Filters => 280.,
+            _ => 0.,
+        }
+    }
 }
 
 struct IdentityRow {
@@ -145,28 +161,48 @@ pub struct AccountSettingsView {
     /// The account's name as typed.
     name: Entity<InputState>,
     rows: Vec<IdentityRow>,
-    loading: bool,
+    identities: Asked,
+    /// The server is creating a sender.
+    adding: bool,
+    /// Why a change of a sender was refused.
     error: Option<SharedString>,
     new_email: Entity<InputState>,
     confirm_remove: bool,
     mcp_access: Access,
     config_copied: bool,
+    /// The section the user is at.
     page: AccountPage,
-    scroll: PageScroll<()>,
+    scroll: PageScroll<AccountPage>,
     vacation: Option<(Entity<VacationView>, Subscription)>,
     filters: Option<(Entity<FiltersView>, Subscription)>,
     encryption: Option<(Entity<EncryptionView>, Subscription)>,
     security: Option<(Entity<SecurityView>, Subscription)>,
     connection: Option<(Entity<ConnectionView>, [Subscription; 2])>,
     /// The account's storage limits; `None` while loading or if the
-    /// server could not tell.
+    /// server has none to tell.
     quotas: Option<Vec<Quota>>,
-    /// Whether the server encrypts stored mail, for the security page.
+    quotas_asked: Asked,
+    _quotas: Task<()>,
+    /// Whether the server encrypts stored mail, for the security section.
     storage_encryption: Option<StorageEncryption>,
+    storage_asked: Asked,
+    _storage: Task<()>,
+    _identities: Task<()>,
     /// The sign-in to Google for calendars and contacts, while it runs or
     /// after it failed.
     google: GoogleSignIn,
     _rename: Subscription,
+}
+
+/// Where a question to the server stands.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+enum Asked {
+    /// Nobody looked at the answer yet.
+    #[default]
+    Not,
+    Waiting,
+    Answered,
+    Failed(SharedString),
 }
 
 /// Where the sign-in to Google for calendars and contacts stands.
@@ -199,7 +235,8 @@ impl AccountSettingsView {
             account,
             name,
             rows: Vec::new(),
-            loading: true,
+            identities: Asked::Not,
+            adding: false,
             error: None,
             new_email,
             confirm_remove: false,
@@ -213,13 +250,18 @@ impl AccountSettingsView {
             security: None,
             connection: None,
             quotas: None,
+            quotas_asked: Asked::Not,
+            _quotas: Task::ready(()),
             storage_encryption: None,
+            storage_asked: Asked::Not,
+            _storage: Task::ready(()),
+            _identities: Task::ready(()),
             google: GoogleSignIn::Idle,
             _rename: rename,
         };
-        this.load(window, cx);
-        this.load_quotas(window, cx);
-        this.open_page(window, cx);
+        this.scroll.go_to(page, false, cx);
+        this.open_connection(window, cx);
+        this.load_section(page, window, cx);
         this
     }
 
@@ -346,7 +388,11 @@ impl AccountSettingsView {
             _ => GoogleSignIn::Idle,
         };
         self.config_copied = false;
-        self.set_page(page, window, cx);
+        self.confirm_remove = false;
+        self.page = page;
+        self.scroll.go_to(page, false, cx);
+        self.load_section(page, window, cx);
+        cx.notify();
     }
 
     fn load_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -361,48 +407,66 @@ impl AccountSettingsView {
         });
         if !keeps(AccountPage::Identities) && !self.is_busy() {
             self.error = None;
-            self.loading = true;
-            self.load(window, cx);
+            self.identities = Asked::Not;
         }
-        self.load_quotas(window, cx);
+        self.quotas_asked = Asked::Not;
+        self.storage_asked = Asked::Not;
+        self.open_connection(window, cx);
+        self.scroll.look_again();
     }
 
+    /// Leads to a section of the page.
     pub fn set_page(&mut self, page: AccountPage, window: &mut Window, cx: &mut Context<Self>) {
         self.page = page;
-        self.scroll.go_to((), false, cx);
+        self.scroll.go_to(page, true, cx);
         self.confirm_remove = false;
-        self.open_page(window, cx);
+        self.load_section(page, window, cx);
         cx.notify();
     }
 
-    /// Pages that talk to the server load when they are first shown.
-    fn open_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The keyboard goes on in a section, at its first control.
+    pub fn focus_section(&self, page: AccountPage, window: &mut Window, cx: &mut Context<Self>) {
+        let handle = self.scroll.focus_handle(page, cx);
+        window.focus(&handle, cx);
+    }
+
+    /// Whether some of the section is on screen.
+    pub fn is_in_view(&self, page: AccountPage) -> bool {
+        self.scroll.is_in_view(page)
+    }
+
+    fn scrolled(&mut self, event: PageEvent<AccountPage>, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            PageEvent::Read(page) => {
+                self.page = page;
+                cx.emit(SettingsEvent::Read(page));
+            }
+            PageEvent::InView(pages) => {
+                for page in pages {
+                    self.load_section(page, window, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Loads what a section shows, unless that happened already.
+    fn load_section(&mut self, page: AccountPage, window: &mut Window, cx: &mut Context<Self>) {
         let account = self.account.clone();
-        match self.page {
+        match page {
+            AccountPage::Identities if self.identities == Asked::Not => self.load(window, cx),
+            AccountPage::Account if self.quotas_asked == Asked::Not => self.load_quotas(window, cx),
             AccountPage::Vacation if self.vacation.is_none() => {
                 let view = cx.new(|cx| VacationView::new(account, window, cx));
-                self.vacation = Some((view.clone(), Self::on_not_saved(&view, self.page, cx)));
+                self.vacation = Some((view.clone(), Self::on_not_saved(&view, page, cx)));
             }
             AccountPage::Filters if self.filters.is_none() => {
                 let view = cx.new(|cx| FiltersView::new(account, window, cx));
-                self.filters = Some((view.clone(), Self::on_not_saved(&view, self.page, cx)));
+                self.filters = Some((view.clone(), Self::on_not_saved(&view, page, cx)));
             }
             AccountPage::Encryption if self.encryption.is_none() => {
                 let view = cx.new(|cx| EncryptionView::new(account, window, cx));
-                self.encryption = Some((view.clone(), Self::on_not_saved(&view, self.page, cx)));
-            }
-            AccountPage::Connection if self.connection.is_none() => {
-                let view = cx.new(|cx| ConnectionView::new(account, window, cx));
-                let changed = cx.subscribe_in(&view, window, |this, _, AccountChanged(account), window, cx| {
-                    let switched =
-                        std::mem::discriminant(&account.server) != std::mem::discriminant(&this.account.server);
-                    this.set_account(account, cx);
-                    if switched {
-                        this.protocol_switched(window, cx);
-                    }
-                    cx.emit(SettingsEvent::AccountChanged(Box::new(account.clone())));
-                });
-                self.connection = Some((view.clone(), [changed, Self::on_not_saved(&view, self.page, cx)]));
+                self.encryption = Some((view.clone(), Self::on_not_saved(&view, page, cx)));
             }
             AccountPage::Security if self.security.is_none() => {
                 let view = cx.new(|cx| SecurityView::new(account, window, cx));
@@ -411,10 +475,30 @@ impl AccountSettingsView {
                     cx.emit(SettingsEvent::AccountChanged(Box::new(account.clone())));
                 });
                 self.security = Some((view, subscription));
-                self.load_storage_encryption(window, cx);
             }
             _ => {}
         }
+        if page == AccountPage::Security && self.storage_asked == Asked::Not {
+            self.load_storage_encryption(window, cx);
+        }
+    }
+
+    /// The servers are known on this device.
+    fn open_connection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.connection.is_some() {
+            return;
+        }
+        let account = self.account.clone();
+        let view = cx.new(|cx| ConnectionView::new(account, window, cx));
+        let changed = cx.subscribe_in(&view, window, |this, _, AccountChanged(account), window, cx| {
+            let switched = std::mem::discriminant(&account.server) != std::mem::discriminant(&this.account.server);
+            this.set_account(account, cx);
+            if switched {
+                this.protocol_switched(window, cx);
+            }
+            cx.emit(SettingsEvent::AccountChanged(Box::new(account.clone())));
+        });
+        self.connection = Some((view.clone(), [changed, Self::on_not_saved(&view, AccountPage::Connection, cx)]));
     }
 
     fn on_not_saved<V: EventEmitter<NotSaved>>(
@@ -425,17 +509,22 @@ impl AccountSettingsView {
         cx.subscribe(view, move |_, _, NotSaved(why), cx| cx.emit(SettingsEvent::NotSaved(page, why.clone())))
     }
 
-    /// The account moved to another protocol: the pages ask the new server.
+    /// The account moved to another protocol: the sections ask the new server.
     /// Something that is not saved stays; the server refuses it if it no
     /// longer fits.
     fn protocol_switched(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.quotas = None;
         self.storage_encryption = None;
+        // What the old server still answers no longer counts.
+        for task in [&mut self._quotas, &mut self._storage] {
+            *task = Task::ready(());
+        }
         if !self.is_unsaved(AccountPage::Identities, cx) {
             self.rows.clear();
+            self.identities = Asked::Not;
+            self._identities = Task::ready(());
         }
         self.load_again(window, cx);
-        self.open_page(window, cx);
         cx.notify();
     }
 
@@ -505,6 +594,7 @@ impl AccountSettingsView {
                 .toggled(self.mcp_access == access)
                 .when(self.mcp_access == access, |b| b.primary())
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mcp_access(access, cx)))
+                .access_key(t(cx, &key))
         });
         let description = t(cx, &format!("mcp-access-{}-hint", self.mcp_access.as_str()));
         let setup = (self.mcp_access != Access::Off).then(|| {
@@ -533,13 +623,16 @@ impl AccountSettingsView {
                         .flex()
                         .items_center()
                         .gap_2()
-                        .child(Button::new("mcp-copy-config").label(t(cx, "mcp-copy")).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(config.clone()));
-                                this.config_copied = true;
-                                cx.notify();
-                            },
-                        )))
+                        .child(
+                            Button::new("mcp-copy-config")
+                                .label(t(cx, "mcp-copy"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(config.clone()));
+                                    this.config_copied = true;
+                                    cx.notify();
+                                }))
+                                .access_key(t(cx, "mcp-copy")),
+                        )
                         .children(copied),
                 )
         });
@@ -646,14 +739,16 @@ impl AccountSettingsView {
                 .label(t(cx, "google-dav-disconnect"))
                 .disabled(self.google == GoogleSignIn::Waiting)
                 .on_click(cx.listener(|this, _, _, cx| this.disconnect_google(cx)))
-                .into_any_element()
+                .access_key(t(cx, "google-dav-disconnect"))
+                .available(self.google != GoogleSignIn::Waiting)
         } else {
             Button::new("google-dav-connect")
                 .primary()
                 .label(t(cx, "google-dav-connect"))
                 .disabled(self.google == GoogleSignIn::Waiting || GoogleOAuth::configured().is_none())
                 .on_click(cx.listener(|this, _, _, cx| this.connect_google(cx)))
-                .into_any_element()
+                .access_key(t(cx, "google-dav-connect"))
+                .available(self.google != GoogleSignIn::Waiting && GoogleOAuth::configured().is_some())
         };
         let error = match &self.google {
             GoogleSignIn::Failed(text) => Some(
@@ -699,27 +794,32 @@ impl AccountSettingsView {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.loading || self.rows.iter().any(|r| r.busy)
+        self.adding || self.identities == Asked::Waiting || self.rows.iter().any(|r| r.busy)
     }
 
+    /// Asks for the senders. An answer to an earlier question no longer counts.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let account = self.account.clone();
-        cx.core_task_in(
-            window,
-            move |core| async move { core.identities(&account).await },
-            move |this, result, window, cx| {
-                this.loading = false;
+        self.identities = Asked::Waiting;
+        cx.notify();
+        let state = cx.global::<AppState>().clone();
+        let (core, account) = (state.core.clone(), self.account.clone());
+        let task = state.run(async move { core.identities(&account).await });
+        self._identities = cx.spawn_in(window, async move |this, cx| {
+            let result = task.await;
+            this.update_in(cx, |this, window, cx| {
+                this.identities = Asked::Answered;
                 match result {
                     // The user began to type while they were read again.
                     Ok(_) if this.rows.iter().any(|row| row.busy || row.is_unsaved(cx)) => {}
                     Ok(identities) => {
                         this.rows = identities.into_iter().map(|i| Self::row(i, window, cx)).collect();
                     }
-                    Err(error) => this.error = Some(toast::load_failed(&error, cx)),
+                    Err(error) => this.identities = Asked::Failed(toast::load_failed(&error, cx)),
                 }
                 cx.notify();
-            },
-        );
+            })
+            .ok(); // other settings are shown
+        });
     }
 
     pub fn storage_encryption(&self) -> Option<&StorageEncryption> {
@@ -727,27 +827,38 @@ impl AccountSettingsView {
     }
 
     fn load_storage_encryption(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.storage_asked = Asked::Waiting;
+        cx.notify();
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
         let task = state.run(async move { core.storage_encryption(&account).await });
-        cx.spawn_in(window, async move |this, cx| {
+        self._storage = cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                this.storage_asked = Asked::Answered;
                 match result {
                     Ok(storage) => this.storage_encryption = Some(storage),
-                    Err(error) => tracing::debug!(%error, "could not read the storage encryption"),
+                    // Only JMAP servers can do it.
+                    Err(Error::MissingCapability(_)) => this.storage_encryption = None,
+                    Err(error) => this.storage_asked = Asked::Failed(toast::load_failed(&error, cx)),
                 }
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
     }
 
-    /// On the security page: whether the server encrypts stored mail, with
+    /// In the security section: whether the server encrypts stored mail, with
     /// a way to the card that sets it up.
     fn render_storage_encryption_status(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Asked::Failed(error) = &self.storage_asked {
+            let retry = Button::new("security-storage-retry")
+                .on_click(cx.listener(|this, _, window, cx| this.load_storage_encryption(window, cx)));
+            let content = load_failed("security-storage-error", Some(error), retry, cx);
+            let card = settings_card("security-storage", t(cx, "storage-encryption-card"), None, content, cx);
+            return Some(card.into_any_element());
+        }
         let theme = cx.theme().clone();
         let (key, icon, color) = match self.storage_encryption.as_ref()? {
             StorageEncryption::Unsupported => return None,
@@ -777,7 +888,12 @@ impl AccountSettingsView {
             .child(
                 Button::new("security-storage-open")
                     .label(t(cx, "security-storage-open"))
-                    .on_click(cx.listener(|this, _, window, cx| this.set_page(AccountPage::Encryption, window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.set_page(AccountPage::Encryption, window, cx);
+                        this.focus_section(AccountPage::Encryption, window, cx);
+                        cx.emit(SettingsEvent::Read(AccountPage::Encryption));
+                    }))
+                    .access_key(t(cx, "security-storage-open")),
             );
         Some(settings_card("security-storage", t(cx, "storage-encryption-card"), None, content, cx).into_any_element())
     }
@@ -788,22 +904,24 @@ impl AccountSettingsView {
 
     /// Asks the server how much space the account uses.
     fn load_quotas(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.quotas_asked = Asked::Waiting;
+        cx.notify();
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
         let task = state.run(async move { core.quotas(&account).await });
-        cx.spawn_in(window, async move |this, cx| {
+        self._quotas = cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
+                this.quotas_asked = Asked::Answered;
                 match result {
                     Ok(quotas) => this.quotas = quotas,
-                    Err(error) => tracing::warn!(%error, "could not load the storage quota"),
+                    Err(error) => this.quotas_asked = Asked::Failed(toast::load_failed(&error, cx)),
                 }
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
     }
 
     fn row(identity: Identity, window: &mut Window, cx: &mut Context<Self>) -> IdentityRow {
@@ -813,7 +931,7 @@ impl AccountSettingsView {
         let text = identity.text_signature.clone().unwrap_or_default();
         let reply_to = format_addresses(identity.reply_to.as_deref().unwrap_or_default());
         let signature = cx.new(|cx| {
-            let mut editor = RichTextEditor::new(index, "settings-signature", window, cx);
+            let mut editor = RichTextEditor::new(index, "settings-signature", window, cx).on_page();
             match &html {
                 Some(html) => editor.set_html(html, cx),
                 None => editor.set_text(&text, cx),
@@ -959,7 +1077,7 @@ impl AccountSettingsView {
             html_signature: None,
             may_delete: true,
         };
-        self.loading = true;
+        self.adding = true;
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
@@ -967,7 +1085,7 @@ impl AccountSettingsView {
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
-                this.loading = false;
+                this.adding = false;
                 match result {
                     Ok(identity) => {
                         this.rows.push(Self::row(identity, window, cx));
@@ -1047,6 +1165,10 @@ impl AccountSettingsView {
         let (muted, row_bg, theme_radius) = (theme.muted_foreground, theme.sidebar, theme.radius_lg);
         let name_label = t(cx, "settings-name");
         let reply_to_label = t(cx, "settings-reply-to");
+        // Ten senders would be slow to scroll otherwise.
+        let editor = row.signature.clone();
+        let has_keyboard = move |window: &Window, cx: &App| editor.read(cx).has_keyboard(window, cx);
+        let signature = NearView::new(has_keyboard, row.signature.clone());
         let unsaved = row.is_unsaved(cx) && !row.busy;
         let hint = unsaved_label(SharedString::from(format!("identity-unsaved-{index}")), unsaved, cx);
         let conflict = row.conflict.then(|| {
@@ -1061,6 +1183,9 @@ impl AccountSettingsView {
                 .label(t(cx, "settings-delete-identity"))
                 .disabled(row.busy || self.rows.len() < 2)
                 .on_click(cx.listener(move |this, _, _, cx| this.delete_identity(index, cx)))
+                .access_key(t(cx, "settings-delete-identity"))
+                .minor()
+                .available(!row.busy && self.rows.len() > 1)
         });
         div()
             .id(SharedString::from(format!("identity-{index}")))
@@ -1084,7 +1209,8 @@ impl AccountSettingsView {
                         div().flex_1().child(
                             Input::new(&row.name)
                                 .id(SharedString::from(format!("identity-name-{index}")))
-                                .aria_label(name_label),
+                                .aria_label(name_label.clone())
+                                .access_field(name_label),
                         ),
                     ),
             )
@@ -1098,7 +1224,8 @@ impl AccountSettingsView {
                         div().flex_1().child(
                             Input::new(&row.reply_to)
                                 .id(SharedString::from(format!("identity-reply-to-{index}")))
-                                .aria_label(reply_to_label),
+                                .aria_label(reply_to_label.clone())
+                                .access_field(reply_to_label),
                         ),
                     ),
             )
@@ -1120,7 +1247,7 @@ impl AccountSettingsView {
                             .rounded_md()
                             .border_1()
                             .border_color(cx.theme().input)
-                            .child(row.signature.clone()),
+                            .child(signature),
                     ),
             )
             .children(conflict)
@@ -1130,7 +1257,9 @@ impl AccountSettingsView {
                         .primary()
                         .label(t(cx, "settings-save"))
                         .disabled(!unsaved)
-                        .on_click(cx.listener(move |this, _, _, cx| this.save(index, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.save(index, cx)))
+                        .access_key(t(cx, "settings-save"))
+                        .available(unsaved),
                 ),
             )
             .into_any_element()
@@ -1225,33 +1354,59 @@ pub fn settings_page(
 ) -> AnyElement {
     let section = settings_section("settings-section", title, subtitle, cards, cx);
     let section = part_sections(true, section, cx);
-    scroll.render(id, label, vec![((), section)], |(), _| {}, cx)
+    scroll.render(id, label, None, vec![((), section)], |_, _, _| {}, cx)
 }
 
 impl AccountSettingsView {
     fn render_identities(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let rows: Vec<AnyElement> = (0..self.rows.len()).map(|i| self.render_row(i, &self.rows[i], cx)).collect();
-        let loading = (self.loading && self.rows.is_empty())
+        let loading = (matches!(self.identities, Asked::Not | Asked::Waiting) && self.rows.is_empty())
             .then(|| div().text_sm().text_color(theme.muted_foreground).child(t(cx, "compose-loading")));
-        let add =
+        let add = div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .pt_4()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
+                div().flex_1().child(
+                    Input::new(&self.new_email)
+                        .id("new-identity-email")
+                        .aria_label(t(cx, "settings-new-identity"))
+                        .access_field(t(cx, "settings-new-identity")),
+                ),
+            )
+            .child(
+                Button::new("add-identity")
+                    .icon(Icon::new(IconName::Plus))
+                    .label(t(cx, "settings-add-identity"))
+                    .disabled(self.adding)
+                    .on_click(cx.listener(|this, _, window, cx| this.add_identity(window, cx)))
+                    .access_key(t(cx, "settings-add-identity"))
+                    .available(!self.adding),
+            );
+        let error = self.error.clone().map(|text| {
             div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .pt_4()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(div().flex_1().child(
-                    Input::new(&self.new_email).id("new-identity-email").aria_label(t(cx, "settings-new-identity")),
-                ))
-                .child(
-                    Button::new("add-identity")
-                        .icon(Icon::new(IconName::Plus))
-                        .label(t(cx, "settings-add-identity"))
-                        .disabled(self.loading)
-                        .on_click(cx.listener(|this, _, window, cx| this.add_identity(window, cx))),
-                );
+                .id("settings-error")
+                .role(Role::Alert)
+                .test_support()
+                .aria_label(text.clone())
+                .text_sm()
+                .text_color(theme.danger)
+                .child(text)
+        });
+        // Without the server's senders there is nothing to add to.
+        let failed = match &self.identities {
+            Asked::Failed(why) => {
+                let retry =
+                    Button::new("identities-retry").on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
+                Some(load_failed("identities-error", Some(why), retry, cx))
+            }
+            _ => None,
+        };
+        let add = failed.is_none().then_some(add);
         settings_card(
             "identities",
             t(cx, "settings-identities-card"),
@@ -1263,7 +1418,15 @@ impl AccountSettingsView {
                     "settings-identities-hint-local"
                 },
             )),
-            div().flex().flex_col().gap_4().children(loading).children(rows).child(add),
+            div()
+                .flex()
+                .flex_col()
+                .gap_4()
+                .children(failed)
+                .children(loading)
+                .children(rows)
+                .children(error)
+                .children(add),
             cx,
         )
         .into_any_element()
@@ -1272,6 +1435,12 @@ impl AccountSettingsView {
     /// How much of the server's space the account uses, with a warning
     /// from 90 % on.
     fn render_storage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Asked::Failed(error) = &self.quotas_asked {
+            let retry =
+                Button::new("storage-retry").on_click(cx.listener(|this, _, window, cx| this.load_quotas(window, cx)));
+            let content = load_failed("storage-error", Some(error), retry, cx);
+            return Some(settings_card("storage", t(cx, "storage-card"), None, content, cx).into_any_element());
+        }
         let quotas = self.quotas.as_ref()?;
         let theme = cx.theme().clone();
         let language = cx.global::<crate::i18n::I18n>().language().to_owned();
@@ -1378,7 +1547,12 @@ impl AccountSettingsView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(Input::new(&self.name).id("account-name").aria_label(name_label))
+                    .child(
+                        Input::new(&self.name)
+                            .id("account-name")
+                            .aria_label(name_label.clone())
+                            .access_field(name_label),
+                    )
                     .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(t_args(
                         cx,
                         "settings-account-name-hint",
@@ -1417,15 +1591,19 @@ impl AccountSettingsView {
                                     cx.listener(|this, _, _, cx| {
                                         cx.emit(SettingsEvent::RemoveAccount(this.account.id))
                                     }),
-                                ),
+                                )
+                                .access_key(t(cx, "settings-remove-confirm")),
                         )
                         .child(
-                            Button::new("remove-account-cancel").ghost().label(t(cx, "add-account-cancel")).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            Button::new("remove-account-cancel")
+                                .ghost()
+                                .label(t(cx, "add-account-cancel"))
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.confirm_remove = false;
                                     cx.notify();
-                                }),
-                            ),
+                                }))
+                                .access_key(t(cx, "add-account-cancel"))
+                                .minor(),
                         ),
                 )
                 .into_any_element()
@@ -1451,7 +1629,8 @@ impl AccountSettingsView {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_remove = true;
                             cx.notify();
-                        })),
+                        }))
+                        .access_key(t(cx, "settings-remove-account")),
                 )
                 .into_any_element()
         };
@@ -1467,49 +1646,110 @@ impl AccountSettingsView {
     }
 }
 
+impl AccountSettingsView {
+    fn render_section(&self, page: AccountPage, cx: &mut Context<Self>) -> AnyElement {
+        let (id, title) = match page {
+            AccountPage::Identities => ("identities-section", "settings-identities"),
+            AccountPage::Connection => ("connection-section", "connection-title"),
+            AccountPage::Security => ("security-section", "security-title"),
+            AccountPage::Vacation => ("vacation-section", "vacation-title"),
+            AccountPage::Filters => ("filters-section", "filters-title"),
+            AccountPage::Encryption => ("encryption-section", "crypto-title"),
+            AccountPage::Assistants => ("assistants-section", "mcp-title"),
+            AccountPage::Account => ("account-section", "settings-account"),
+        };
+        let content = match page {
+            AccountPage::Identities => self.render_identities(cx),
+            AccountPage::Connection => shown(self.connection_view()),
+            AccountPage::Security => div()
+                .flex()
+                .flex_col()
+                .gap_6()
+                .children(self.render_storage_encryption_status(cx))
+                .children(self.security_view().cloned())
+                .into_any_element(),
+            AccountPage::Vacation => shown(self.vacation_view()),
+            AccountPage::Filters => shown(self.filters_view()),
+            AccountPage::Encryption => shown(self.encryption_view()),
+            AccountPage::Assistants => self.render_mcp(cx),
+            AccountPage::Account => self.render_account_details(cx),
+        };
+        // It takes the room it will need. Until it is asked for, it says so.
+        let height = self.is_loading(page, cx).then(|| sized(page.usual_height()));
+        let waiting = (!self.is_opened(page)).then(|| {
+            let text = t(cx, "rules-loading");
+            div().text_sm().text_color(cx.theme().muted_foreground).child(text)
+        });
+        let content = div().when_some(height, |el, height| el.min_h(height)).children(waiting).child(content);
+        settings_section(id, t(cx, title), None, vec![content.into_any_element()], cx)
+    }
+
+    /// Whether the section has a view of its own that is there.
+    fn is_opened(&self, page: AccountPage) -> bool {
+        match page {
+            AccountPage::Security => self.security.is_some(),
+            AccountPage::Vacation => self.vacation.is_some(),
+            AccountPage::Filters => self.filters.is_some(),
+            AccountPage::Encryption => self.encryption.is_some(),
+            _ => true,
+        }
+    }
+
+    fn is_loading(&self, page: AccountPage, cx: &App) -> bool {
+        match page {
+            AccountPage::Identities => self.rows.is_empty() && matches!(self.identities, Asked::Not | Asked::Waiting),
+            AccountPage::Security => {
+                self.security_view().is_none_or(|view| *view.read(cx).two_factor() == TwoFactor::Loading)
+            }
+            AccountPage::Vacation => self.vacation_view().is_none_or(|view| *view.read(cx).status() == Status::Loading),
+            AccountPage::Filters => self.filters_view().is_none_or(|view| *view.read(cx).status() == Status::Loading),
+            _ => false,
+        }
+    }
+
+    /// Whose settings these are. Stays while the sections scroll.
+    fn render_header(&self, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let email = self.account.email.to_string();
+        // Named accounts show their name first, as in the menu.
+        let name = SharedString::from(self.account.display_name.clone());
+        let address = (self.account.display_name != email)
+            .then(|| div().min_w_0().truncate().text_color(theme.muted_foreground).child(email));
+        div()
+            .id("account-heading")
+            .role(Role::Heading)
+            .aria_level(1)
+            .test_support()
+            .aria_label(name.clone())
+            .w_full()
+            .flex_none()
+            .flex()
+            .items_baseline()
+            .gap_3()
+            .px_10()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(div().min_w_0().truncate().text_lg().font_weight(FontWeight::SEMIBOLD).child(name))
+            .children(address)
+            .into_any_element()
+    }
+}
+
 impl Render for AccountSettingsView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let danger = cx.theme().danger;
         let label = t_args(cx, "settings-title", &[("account", &self.account.email.to_string())]);
-        let error = self.error.clone().map(|text| {
-            div()
-                .id("settings-error")
-                .role(Role::Alert)
-                .test_support()
-                .aria_label(text.clone())
-                .text_sm()
-                .text_color(danger)
-                .child(text)
-                .into_any_element()
-        });
-        let (title, card) = match self.page {
-            AccountPage::Identities => (t(cx, "settings-identities"), self.render_identities(cx)),
-            AccountPage::Connection => (t(cx, "connection-title"), shown(self.connection_view())),
-            AccountPage::Security => (
-                t(cx, "security-title"),
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_6()
-                    .children(self.render_storage_encryption_status(cx))
-                    .children(self.security.as_ref().map(|(v, _)| v.clone()))
-                    .into_any_element(),
-            ),
-            AccountPage::Vacation => (t(cx, "vacation-title"), shown(self.vacation_view())),
-            AccountPage::Filters => (t(cx, "filters-title"), shown(self.filters_view())),
-            AccountPage::Encryption => (t(cx, "crypto-title"), shown(self.encryption_view())),
-            AccountPage::Assistants => (t(cx, "mcp-title"), self.render_mcp(cx)),
-            AccountPage::Account => (t(cx, "settings-account"), self.render_account_details(cx)),
+        let mut sections = Vec::new();
+        for page in AccountPage::of(&self.account) {
+            let section = self.render_section(page, cx);
+            sections.push((page, part_sections(sections.is_empty(), section, cx)));
+        }
+        let this = cx.weak_entity();
+        let scrolled = move |event, window: &mut Window, cx: &mut App| {
+            this.update(cx, |this, cx| this.scrolled(event, window, cx)).ok(); // other settings are shown
         };
-        let cards = error.into_iter().chain(Some(card)).collect();
-        // Named accounts show their name first, as in the menu.
-        let email = self.account.email.to_string();
-        let subtitle = if self.account.display_name == email {
-            email
-        } else {
-            format!("{} · {email}", self.account.display_name)
-        };
-        settings_page(&self.scroll.clone(), "account-settings", label, title, Some(subtitle.into()), cards, cx)
+        let header = self.render_header(cx);
+        self.scroll.render("account-settings", label, Some(header), sections, scrolled, cx)
     }
 }
 

@@ -597,7 +597,7 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
     let (window, main) = open_main_window_with(cx, state);
     let settings = |main: &Entity<MainWindow>, cx: &gpui_kit::App| main.read(cx).settings_view().cloned().unwrap();
     let replace = |window: &mut Window, cx: &mut gpui_kit::App, id: gpui_kit::SharedString, text: &str| {
-        window.click(id, cx);
+        click_on_page(window, id, cx);
         window.press("ctrl-a", cx);
         window.press("cmd-a", cx);
         window.press("backspace", cx);
@@ -619,17 +619,17 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("vacation").label(), Some("Abwesenheit"));
-        window.click("vacation-enabled", cx);
+        click_on_page(window, "vacation-enabled", cx);
         // Turned on without a text: not saved.
         body.update(cx, |body, cx| body.set_text("", cx));
-        window.click("vacation-save", cx);
+        click_on_page(window, "vacation-save", cx);
         window.render_frame(cx);
         assert_eq!(window.find("vacation-error").label(), Some("Bitte gib einen Text für die Antwort ein."));
         replace(window, cx, "vacation-from".into(), "01.01.2099");
         replace(window, cx, "vacation-to".into(), "15.01.2099");
         replace(window, cx, "vacation-subject".into(), &format!("Weg {tag}"));
         body.update(cx, |body, cx| body.set_text("Bin im Urlaub.", cx));
-        window.click("vacation-save", cx);
+        click_on_page(window, "vacation-save", cx);
     })
     .unwrap();
     wait_until(cx, |cx| {
@@ -660,18 +660,18 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("filters").label(), Some("Filter"));
-        window.click("filter-add", cx);
+        click_on_page(window, "filter-add", cx);
         window.render_frame(cx);
         replace(window, cx, format!("filter-value-{new}").into(), &format!("ui-{tag}"));
-        window.click("filters-save", cx);
+        click_on_page(window, "filters-save", cx);
         window.render_frame(cx);
         assert!(window.find("filters-error").label().unwrap().starts_with("Jede Regel braucht"));
         assert_eq!(window.find(gpui_kit::SharedString::from(format!("filter-field-{new}"))).label(), Some("Absender"));
-        window.click(gpui_kit::SharedString::from(format!("filter-field-{new}")), cx);
-        window.click(gpui_kit::SharedString::from(format!("filter-field-{new}")), cx);
+        click_on_page(window, gpui_kit::SharedString::from(format!("filter-field-{new}")), cx);
+        click_on_page(window, gpui_kit::SharedString::from(format!("filter-field-{new}")), cx);
         window.render_frame(cx);
         assert_eq!(window.find(gpui_kit::SharedString::from(format!("filter-field-{new}"))).label(), Some("Betreff"));
-        window.click(gpui_kit::SharedString::from(format!("filter-move-{new}")), cx);
+        click_on_page(window, gpui_kit::SharedString::from(format!("filter-move-{new}")), cx);
         window.render_frame(cx);
         assert_eq!(window.find(gpui_kit::SharedString::from(format!("filter-folders-{new}"))).role(), Some(Role::List));
     })
@@ -681,14 +681,14 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
         entry.mailboxes.iter().find(|m| m.role == Some(kastell_core::model::MailboxRole::Trash)).unwrap().clone()
     });
     cx.update_window(window.into(), |_, window, cx| {
-        window.click(gpui_kit::SharedString::from(format!("filter-folder-{new}-{}", trash.id)), cx);
-        window.click(gpui_kit::SharedString::from(format!("filter-read-{new}")), cx);
+        click_on_page(window, gpui_kit::SharedString::from(format!("filter-folder-{new}-{}", trash.id)), cx);
+        click_on_page(window, gpui_kit::SharedString::from(format!("filter-read-{new}")), cx);
         window.render_frame(cx);
         assert_eq!(
             window.find(gpui_kit::SharedString::from(format!("filter-move-{new}"))).label(),
             Some("In „Papierkorb“ verschieben")
         );
-        window.click("filters-save", cx);
+        click_on_page(window, "filters-save", cx);
     })
     .unwrap();
     wait_until(cx, |cx| {

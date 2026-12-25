@@ -44,12 +44,12 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   signing in and after a refused sign-in, with a link to the provider's
   own help page. Every server, port, security setting and user name can
   be typed in by hand, when adding the account and later on its
-  "Connection" settings page, together with push and how often all folders
+  "Connection" settings, together with push and how often all folders
   are checked.
 - Several accounts side by side, mailboxes cached locally in SQLite. Each
   can have a name of its own, which only you see; without one it goes by
   its email address. The settings list the accounts under "Accounts", with
-  an icon for how each connects, and fold their pages away. Drag an account
+  an icon for how each connects, and fold their sections away. Drag an account
   in the sidebar or in the settings to change the order; meanwhile all are
   folded. The context menu does the same for the keyboard.
 - All inboxes in one list: with several accounts, "All inboxes" at the top
@@ -151,8 +151,7 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   Ctrl+Q quits.
 - Access keys: Alt (Option on macOS) pressed on its own shows a letter on every
   button and a number on every folder, message or other entry. Typing it does
-  what a click there does; Esc or Alt again hides them. The settings of
-  an account do not have them yet.
+  what a click there does; Esc or Alt again hides them.
 - Print with Ctrl+P (Cmd+P on macOS): the open conversation or one message of
   it, the calendar as it is shown, a single event, and contacts. Kastell opens
   the pages in the web browser, whose print dialog also saves them as a PDF.
@@ -217,9 +216,10 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Light and dark appearance that follows the operating system.
 - Text size: small, medium or large (Settings › Appearance), for all of Kastell
   including opened messages
-- The general settings are one page. The menu beside it leads to a section and
-  marks the one on screen; the theme editor and the list of keyboard shortcuts
-  open in its place.
+- The general settings are one page, and so are those of each account. The menu
+  beside it leads to a section and marks the one on screen; the theme editor
+  and the list of keyboard shortcuts open in its place. What an account keeps
+  on its server loads when its section comes into view.
 - Most settings apply at once. A short notice says that a change is saved, and
   "Undo" takes it back for ten seconds, also for senders, the absence reply
   and filters on the server. What is typed and not saved yet stays until

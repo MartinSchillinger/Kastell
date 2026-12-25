@@ -179,6 +179,8 @@ pub struct RichTextEditor {
     reveal: bool,
     link: Option<LinkBar>,
     disabled: bool,
+    /// It is part of a page that scrolls (see [`RichTextEditor::on_page`]).
+    on_page: bool,
     /// Only plain text is kept, and the translation key of why (see [`RichTextEditor::set_plain_only`]).
     plain_only: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
@@ -223,9 +225,23 @@ impl RichTextEditor {
             reveal: false,
             link: None,
             disabled: false,
+            on_page: false,
             plain_only: None,
             _subscriptions: Vec::new(),
         }
+    }
+
+    /// For an editor in the middle of a page that scrolls: the wheel turns
+    /// the page, and the text only once the user is writing in it.
+    pub fn on_page(mut self) -> Self {
+        self.on_page = true;
+        self
+    }
+
+    /// Whether the user writes in it, or in the field for a link's address.
+    pub fn has_keyboard(&self, window: &Window, cx: &App) -> bool {
+        let in_link = |bar: &LinkBar| bar.input.focus_handle(cx).contains_focused(window, cx);
+        self.focus_handle.contains_focused(window, cx) || self.link.as_ref().is_some_and(in_link)
     }
 
     /// Shows HTML; the editor counts as unchanged afterwards.
@@ -1252,6 +1268,7 @@ impl Render for RichTextEditor {
         let content =
             element::Content::new(cx.entity(), div().w_full().flex().flex_col().children(lines).into_any_element());
         let theme = cx.theme();
+        let takes_wheel = !self.on_page || self.focus_handle.is_focused(window);
         div().size_full().flex().flex_col().gap_1().child(div().flex_none().child(toolbar)).child(
             div()
                 .id(ElementId::Name(self.id.clone()))
@@ -1262,8 +1279,12 @@ impl Render for RichTextEditor {
                 .key_context(CONTEXT)
                 .flex_1()
                 .min_h_0()
-                .overflow_y_scroll()
+                .map(|el| if takes_wheel { el.overflow_y_scroll() } else { el.overflow_hidden() })
                 .track_scroll(&self.scroll)
+                // Otherwise the page around it would turn as well.
+                .when(self.on_page && takes_wheel && self.scroll.max_offset().y > px(0.), |el| {
+                    el.on_scroll(|_, _, cx| cx.stop_propagation())
+                })
                 .cursor(CursorStyle::IBeam)
                 .text_color(theme.foreground)
                 .when(self.disabled, |el| el.opacity(0.6))

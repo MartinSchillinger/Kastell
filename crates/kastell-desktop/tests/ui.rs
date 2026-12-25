@@ -16,6 +16,8 @@ use kastell_desktop::state::AppState;
 mod access_keys;
 #[path = "ui/account_order.rs"]
 mod account_order;
+#[path = "ui/account_page.rs"]
+mod account_page;
 #[path = "ui/account_saved.rs"]
 mod account_saved;
 #[path = "ui/accounts.rs"]
@@ -204,6 +206,25 @@ fn show_account_page(
     }
     window.click(page, cx);
     window.render_frame(cx);
+}
+
+/// Turns the wheel until a control of the account's page is in view.
+fn reveal(window: &mut Window, id: impl Into<gpui_kit::SharedString>, cx: &mut gpui_kit::App) {
+    window.render_frame(cx);
+    let page = window.find("page-scroll").bounds();
+    let target = window.find(id.into()).bounds().center();
+    if !page.contains(&target) {
+        let way = gpui_kit::point(px(0.), page.center().y - target.y);
+        window.scroll("page-scroll", gpui_kit::ScrollDelta::Pixels(way), cx);
+        window.render_frame(cx);
+    }
+}
+
+/// Clicks a control of the account's page, wherever on it that is.
+fn click_on_page(window: &mut Window, id: impl Into<gpui_kit::SharedString>, cx: &mut gpui_kit::App) {
+    let id = id.into();
+    reveal(window, id.clone(), cx);
+    window.click(id, cx);
 }
 
 fn open_account_page(window: WindowHandle<Root>, account: &kastell_core::account::Account, cx: &mut TestAppContext) {
