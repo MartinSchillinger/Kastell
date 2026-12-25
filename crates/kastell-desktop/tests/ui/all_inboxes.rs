@@ -9,6 +9,7 @@ use kastell_desktop::mail_view::Older;
 use wiremock::MockServer;
 
 use super::deleting::{delete, toasts, undo, wait_for_notice};
+use super::global_search::open_and_type;
 use super::microsoft::{INBOX, Mailbox, TRASH, add_microsoft};
 use super::*;
 
@@ -201,6 +202,32 @@ fn the_move_dialog_works_for_several_accounts(cx: &mut TestAppContext) {
             mailbox.messages.iter().all(|m| m.folder == TRASH)
         });
     }
+}
+
+/// The search over everything starts with all accounts, and opens a message
+/// of an inbox in this list.
+#[gpui_kit::test]
+fn the_global_search_opens_messages_in_this_list(cx: &mut TestAppContext) {
+    let accounts = accounts();
+    let (window, main) = accounts.open_loaded(cx);
+    // All four are from Grace. The second newest has the same id as the
+    // newest, but in the other account.
+    open_and_type(window, &main, "grace", cx);
+    cx.update(|cx| assert_eq!(main.read(cx).global_search().unwrap().read(cx).scope(), None));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press("down", cx);
+        window.render_frame(cx);
+        window.press("enter", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
+    cx.update(|cx| {
+        assert!(main.read(cx).shows_all_inboxes(cx));
+        let view = mail_view(&main, cx).read(cx);
+        let thread = view.open_thread().unwrap();
+        assert_eq!((thread.account.id, thread.thread_id.as_str()), (accounts.home.0.id, "a"));
+    });
 }
 
 /// "Move to" offers the folders all of the chosen messages can go to, and

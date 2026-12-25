@@ -159,6 +159,11 @@ impl MailView {
         self.folders.first().filter(|_| !self.unified).map_or(&[], |folder| &folder.listing)
     }
 
+    /// The folder of this account whose messages the list shows.
+    pub fn mailbox_of(&self, account: AccountId) -> Option<&str> {
+        self.folder(account).map(|folder| folder.mailbox_id.as_str())
+    }
+
     pub(super) fn folder(&self, account: AccountId) -> Option<&ShownFolder> {
         self.folders.iter().find(|folder| folder.account.id == account)
     }

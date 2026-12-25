@@ -26,7 +26,8 @@ impl MainWindow {
     }
 
     /// Opens the search over everything. It starts in the selected account,
-    /// or in the first one with mail.
+    /// or in the first one with mail. All inboxes are of no single account,
+    /// so there it starts with all of them.
     pub fn open_global_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let other_dialog = self.add_account.is_some()
             || self.folder_dialog.is_some()
@@ -50,7 +51,9 @@ impl MainWindow {
             })
             .collect();
         let selected = self.selected.as_ref().map(|(id, _)| *id).filter(|id| self.account(*id).is_some());
-        let scope = selected.or_else(|| self.first_mail_account()).or_else(|| Some(accounts[0].account.id));
+        let all = self.section == Section::Mail && self.shows_all_inboxes(cx);
+        let one = selected.or_else(|| self.first_mail_account()).or_else(|| Some(accounts[0].account.id));
+        let scope = one.filter(|_| !all);
         let view = cx.new(|cx| GlobalSearchView::new(accounts, scope, window, cx));
         let subscription = cx.subscribe_in(&view, window, |this, _, event: &GlobalSearchEvent, window, cx| {
             this.close_global_search(window, cx);
@@ -158,7 +161,9 @@ impl MainWindow {
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(entry) = self.accounts.iter().find(|e| e.account.id == account) else { return false };
-        let open = self.selected.as_ref().filter(|(id, _)| *id == account).map(|(_, mailbox)| mailbox.as_str());
+        let shown = self.mail_view.as_ref().and_then(|(view, _)| view.read(cx).mailbox_of(account));
+        let selected = self.selected.as_ref().filter(|(id, _)| *id == account).map(|(_, mailbox)| mailbox.as_str());
+        let open = shown.or(selected);
         let hidden = sidebar_settings(cx).hidden_among(account, &entry.mailboxes);
         let mailbox = entry
             .mailboxes
@@ -171,17 +176,13 @@ impl MainWindow {
             // A folder that is not known yet: the conversation opens anyway.
             .or_else(|| self.default_mailbox(account));
         let Some(mailbox) = mailbox else { return false };
-        let showing = self.mail_view.as_ref().is_some_and(|(view, _)| {
-            let view = view.read(cx);
-            view.account().id == account && view.mailbox_id() == mailbox
-        });
-        if showing {
+        if shown == Some(mailbox.as_str()) {
             self.show_section(Section::Mail, cx);
         } else {
             self.select_mailbox(account, mailbox, window, cx);
         }
         let Some((view, _)) = &self.mail_view else { return false };
-        view.update(cx, |view, cx| view.select_thread(email.thread_id.clone(), cx));
+        view.update(cx, |view, cx| view.select_thread(view.key(account, &email.thread_id), cx));
         true
     }
 }

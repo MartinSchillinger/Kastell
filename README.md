@@ -127,9 +127,10 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Search everything from one dialog: the magnifier at the top of the icon bar,
   or Ctrl+Shift+F (Cmd+Shift+F on macOS), looks through mail, contacts,
   calendars and files. The results are grouped by kind and can be narrowed to
-  one. It starts in the selected account and can cover all accounts. What is
-  on the device is found while typing, also offline; the mail and file
-  servers add what only they know, and Kastell says when one does not answer.
+  one. It starts in the selected account, or with all accounts while "All
+  inboxes" is open. What is on the device is found while typing, also offline;
+  the mail and file servers add what only they know, and Kastell says when one
+  does not answer.
 - The navigation bar on the far left opens to show the names of its entries
   next to the icons, and Kastell remembers whether it is open.
 - Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on
