@@ -83,7 +83,7 @@ fn a_snoozed_message_leaves_the_inbox_and_can_be_brought_back(cx: &mut TestAppCo
     assert!(label(cx, window, "snooze-hint").unwrap().contains("beim nächsten Start"));
     assert!(label(cx, window, "snooze-tomorrow").unwrap().starts_with("Morgen, "));
     cx.update_window(window.into(), |_, window, _| {
-        assert_eq!(accessibility_problems(window, "snooze dialog"), Vec::<String>::new());
+        assert_eq!(content_accessibility_problems(window, "snooze dialog"), Vec::<String>::new());
     })
     .unwrap();
     press(cx, window, "escape");
