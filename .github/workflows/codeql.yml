@@ -10,8 +10,9 @@ on:
     - cron: "41 4 * * 1"
   workflow_dispatch:
 
+# Only a new push to a pull request cancels a run, see ci.yml.
 concurrency:
-  group: codeql-${{ github.ref }}
+  group: codeql-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
