@@ -15,8 +15,10 @@ use super::layout::{self, BLOCK, Element, Node};
 /// only keeps links that [`safe_link`](super::safe_link) accepts.
 const COPY_LINK: &str = "kastell-copy:";
 
-/// Names of one-time codes, in lower case and with spaces for hyphens.
+/// Names of one-time codes, in lower case and with spaces for hyphens, in
+/// the languages Kastell itself speaks. Some services leave out accents.
 const CODE_NAMES: &[&str] = &[
+    // German
     "sicherheitscode",
     "sicherheits code",
     "bestätigungscode",
@@ -42,6 +44,7 @@ const CODE_NAMES: &[&str] = &[
     "authentisierungscode",
     "freigabecode",
     "faktor code",
+    // English
     "security code",
     "verification code",
     "confirmation code",
@@ -61,10 +64,98 @@ const CODE_NAMES: &[&str] = &[
     "factor code",
     "2fa code",
     "passcode",
+    // Spanish
+    "código de verificación",
+    "código de seguridad",
+    "código de confirmación",
+    "código de acceso",
+    "código de inicio de sesión",
+    "código de autenticación",
+    "código de activación",
+    "código de autorización",
+    "código de un solo uso",
+    "código único",
+    "codigo de verificacion",
+    "codigo de seguridad",
+    "codigo de confirmacion",
+    "codigo de acceso",
+    "contraseña de un solo uso",
+    "clave de un solo uso",
+    // French
+    "code de vérification",
+    "code de sécurité",
+    "code de confirmation",
+    "code de connexion",
+    "code de validation",
+    "code d'accès",
+    "code d’accès",
+    "code d'activation",
+    "code d’activation",
+    "code d'authentification",
+    "code d’authentification",
+    "code à usage unique",
+    "code unique",
+    "code temporaire",
+    "code de verification",
+    "code de securite",
+    "mot de passe à usage unique",
+    "mot de passe unique",
+    // Italian
+    "codice di verifica",
+    "codice di sicurezza",
+    "codice di conferma",
+    "codice di accesso",
+    "codice d'accesso",
+    "codice d’accesso",
+    "codice di autenticazione",
+    "codice di attivazione",
+    "codice di autorizzazione",
+    "codice monouso",
+    "codice temporaneo",
+    "codice otp",
+    "password monouso",
+    "pin monouso",
+    // Polish
+    "kod weryfikacyjny",
+    "kodu weryfikacyjnego",
+    "kod bezpieczeństwa",
+    "kodu bezpieczeństwa",
+    "kod potwierdzający",
+    "kod potwierdzenia",
+    "kod dostępu",
+    "kod logowania",
+    "kod do logowania",
+    "kod jednorazowy",
+    "jednorazowy kod",
+    "kodu jednorazowego",
+    "kod autoryzacyjny",
+    "kod uwierzytelniający",
+    "kod aktywacyjny",
+    "hasło jednorazowe",
+    "jednorazowe hasło",
+    // Portuguese
+    "código de verificação",
+    "código de segurança",
+    "código de confirmação",
+    "código de acesso",
+    "código de login",
+    "código de autenticação",
+    "código de ativação",
+    "código de autorização",
+    "código de uso único",
+    "codigo de verificacao",
+    "codigo de seguranca",
+    "codigo de confirmacao",
+    "codigo de acesso",
+    "senha de uso único",
+    "senha única",
 ];
 
 /// Short names, which only count as whole words.
 const CODE_WORDS: &[&str] = &["otp", "tan", "mtan"];
+
+/// Just "code", which may mean anything.
+const ANY_CODE: &[&str] = &["code", "código", "codigo", "codice", "kod", "kodu", "kodem"];
 
 /// Lines with one of these speak of another kind of code or number.
 const OTHER_CODES: &[&str] = &[
@@ -89,6 +180,61 @@ const OTHER_CODES: &[&str] = &[
     "buchung",
     "referral",
     "checkout",
+    // Spanish and Portuguese
+    "descuento",
+    "desconto",
+    "cupón",
+    "cupom",
+    "regalo",
+    "vale presente",
+    "cartão presente",
+    "código de error",
+    "código de erro",
+    "código de barras",
+    "código de cliente",
+    "código do cliente",
+    "código fiscal",
+    "seguimiento",
+    "rastreo",
+    "rastreamento",
+    "rastreio",
+    "reserva",
+    // French
+    "réduction",
+    "remise",
+    "cadeau",
+    "code d'erreur",
+    "code d’erreur",
+    "code erreur",
+    "code barres",
+    "code client",
+    "suivi",
+    "réservation",
+    // Italian
+    "sconto",
+    "buono",
+    "omaggio",
+    "codice errore",
+    "codice di errore",
+    "codice a barre",
+    "codice cliente",
+    "codice fiscale",
+    "tracciamento",
+    "spedizione",
+    "prenotazione",
+    "codice qr",
+    // Polish
+    "rabat",
+    "zniżk",
+    "kupon",
+    "podarunk",
+    "kod błędu",
+    "kod kreskowy",
+    "kod klienta",
+    "kod qr",
+    "pocztow",
+    "przesyłk",
+    "rezerwac",
 ];
 
 /// Words right before a number that is no code.
@@ -124,16 +270,91 @@ const OTHER_NUMBERS: &[&str] = &[
     "since",
     "ab",
     "from",
+    "número",
+    "numéro",
+    "numero",
+    "numer",
+    "núm",
+    "n",
+    "nº",
+    "pedido",
+    "commande",
+    "ordine",
+    "zamówienie",
+    "zamówienia",
+    "factura",
+    "facture",
+    "fattura",
+    "fatura",
+    "faktura",
+    "cuenta",
+    "compte",
+    "conto",
+    "conta",
+    "konta",
+    "caso",
+    "dossier",
+    "pratica",
+    "teléfono",
+    "téléphone",
+    "telefono",
+    "telefone",
+    "referencia",
+    "référence",
+    "riferimento",
+    "referência",
+    "en",
+    "em",
+    "w",
+    "dans",
+    "desde",
+    "depuis",
+    "dal",
+    "od",
+    "r",
 ];
 
 /// Words right after a number that measures something.
 const UNITS: &[&str] = &[
     "minuten", "min", "minutes", "sekunden", "sek", "seconds", "sec", "stunden", "hours", "tage", "tagen", "days",
-    "eur", "euro", "usd", "chf", "dollar", "punkte", "points", "uhr", "km", "mb", "gb", "%", "€", "$",
+    "eur", "euro", "usd", "chf", "dollar", "punkte", "points", "uhr", "km", "mb", "gb", "%", "€", "$", "minutos",
+    "segundos", "horas", "días", "dias", "euros", "puntos", "pontos", "reais", "secondes", "heures", "jours", "minuti",
+    "secondi", "ore", "giorni", "punti", "minut", "minuty", "sekund", "sekundy", "godzin", "godziny", "dni", "zł",
+    "pln", "brl", "punktów",
 ];
 
 /// Words that lead straight to a code: "your code is …".
-const LEADS: &[&str] = &["ist", "lautet", "is", "code", "ein", "enter", "use"];
+const LEADS: &[&str] = &[
+    "ist",
+    "lautet",
+    "is",
+    "code",
+    "ein",
+    "enter",
+    "use",
+    "es",
+    "est",
+    "è",
+    "é",
+    "jest",
+    "código",
+    "codigo",
+    "codice",
+    "kod",
+    "usa",
+    "utilisez",
+    "saisissez",
+    "introduce",
+    "ingresa",
+    "inserisci",
+    "digite",
+    "insira",
+    "wpisz",
+    "podaj",
+];
+
+/// Words that lead from a code to its name: "123456 is your code".
+const FOLLOWS: &[&str] = &["is", "ist", "as", "als", "es", "est", "è", "é", "jest", "como", "comme", "come", "jako"];
 
 /// How far, in bytes, a code may be from its name on the same line.
 const NEAR: usize = 80;
@@ -182,7 +403,25 @@ pub fn mark(html: &str, subject: &str, icon: &str) -> Option<MarkedCode> {
 }
 
 fn mentions_code(text: &str) -> bool {
-    const HINTS: &[&str] = &["code", "tan", "otp", "passwor", "kennwort", "einmalpin", "time pin", "time-pin"];
+    // Parts without accents, which may be written as entities.
+    const HINTS: &[&str] = &[
+        "code",
+        "tan",
+        "otp",
+        "passwor",
+        "kennwort",
+        "einmalpin",
+        "time pin",
+        "time-pin",
+        "codi",
+        "digo",
+        "kod",
+        "solo uso",
+        "mot de passe",
+        "monouso",
+        "jednorazow",
+        "senha",
+    ];
     let bytes = text.as_bytes();
     HINTS.iter().any(|hint| bytes.windows(hint.len()).any(|window| window.eq_ignore_ascii_case(hint.as_bytes())))
 }
@@ -399,14 +638,14 @@ fn comparable(text: &str) -> String {
         .collect()
 }
 
-/// Where a line names a one-time code, or, if `any`, just "code".
+/// Where a line names a one-time code, or, if `any`, just a code.
 fn names(line: &str, any: bool) -> Vec<Range<usize>> {
     if OTHER_CODES.iter().any(|other| line.contains(other)) {
         return Vec::new();
     }
     let mut found: Vec<Range<usize>> =
         CODE_NAMES.iter().flat_map(|name| line.match_indices(name).map(|(at, name)| at..at + name.len())).collect();
-    let whole = CODE_WORDS.iter().chain(any.then_some(&"code"));
+    let whole = CODE_WORDS.iter().chain(ANY_CODE.iter().filter(|_| any));
     found.extend(whole.flat_map(|name| {
         line.match_indices(name).map(|(at, name)| at..at + name.len()).filter(|range| {
             let letter = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
@@ -428,11 +667,14 @@ fn named_on_line(line: &str, candidate: &Candidate) -> bool {
         return false;
     }
     // "Your code is 1234", "code: AB12CD"
-    let leads = before.trim_end_matches([' ', '\u{a0}', '"', '„', '“', '\'', '*', '(']).ends_with(':')
+    let lead = before.trim_end_matches([' ', '\u{a0}', '\u{202f}', '"', '„', '“', '«', '\'', '*', '(']);
+    let leads = lead.ends_with(':')
         || LEADS.contains(&last_word(before))
-        || CODE_NAMES.iter().any(|name| before.trim_end().ends_with(name));
+        // Polish for "is", but English "sent to 1234" names no code.
+        || last_word(before) == "to" && before.contains("kod")
+        || CODE_NAMES.iter().any(|name| lead.ends_with(name));
     let first = after.split_whitespace().next().unwrap_or("");
-    let follows = matches!(first, "is" | "ist" | "as" | "als");
+    let follows = FOLLOWS.contains(&first) || first == "to" && after.contains("kod");
     let near_before = |name: &Range<usize>| name.end <= before.len() && before.len() - name.end <= NEAR;
     let near_after =
         |name: &Range<usize>| name.start >= candidate.range.end && name.start - candidate.range.end <= NEAR;
@@ -550,6 +792,40 @@ mod tests {
     }
 
     #[test]
+    fn finds_codes_in_every_language_of_kastell() {
+        for (text, code) in [
+            ("Tu código de verificación es 482913.", "482913"),
+            ("Su codigo de seguridad es: 4821", "4821"),
+            ("482913 es tu código de acceso", "482913"),
+            ("Introduce el código 482913 para continuar.", "482913"),
+            ("CONTRASEÑA DE UN SOLO USO: 482913", "482913"),
+            ("Votre code de vérification est 4821.", "4821"),
+            ("Votre code\u{202f}: 482\u{a0}913", "482913"),
+            ("Saisissez votre code d’accès « 4821 »", "4821"),
+            ("482913 est votre code de sécurité", "482913"),
+            ("Votre mot de passe à usage unique : 482913", "482913"),
+            ("Il tuo codice di verifica è 4821", "4821"),
+            ("Il codice è 482913, valido per 10 minuti.", "482913"),
+            ("Usa 482913 come codice monouso.", "482913"),
+            ("Twój kod weryfikacyjny to 4821", "4821"),
+            ("482913 to Twój kod logowania", "482913"),
+            ("Wpisz kod: 482913", "482913"),
+            ("Hasło jednorazowe: 482913", "482913"),
+            ("Seu código de verificação é 4821.", "4821"),
+            ("Use o código de segurança 482913 para entrar.", "482913"),
+            ("Sua senha de uso único: 482913", "482913"),
+            ("Ingresa este código:\n\n482913\n\nCaduca en 10 minutos.", "482913"),
+            ("Voici votre code de connexion\n\n482 913", "482913"),
+            ("Ecco il codice di accesso\n\nK7X9Q2", "K7X9Q2"),
+            ("Oto Twój kod bezpieczeństwa\n\n482913", "482913"),
+        ] {
+            assert_eq!(code_in(text).as_deref(), Some(code), "{text}");
+        }
+        assert_eq!(code_in_html("<p>Su c&oacute;digo de verificaci&oacute;n: 482913</p>").unwrap(), "482913");
+        assert_eq!(mark("<p>482913</p>", "Il tuo codice di sicurezza", "").unwrap().code, "482913");
+    }
+
+    #[test]
     fn finds_codes_on_a_line_of_their_own() {
         assert_eq!(code_in("Hallo,\n\ngib diesen Code ein:\n\n  482 913\n\nEr gilt 10 Minuten.").unwrap(), "482913");
         assert_eq!(code_in("482913\nist dein Sicherheitscode").unwrap(), "482913");
@@ -593,6 +869,25 @@ mod tests {
             "Der Betrag von 1.234,56 € und dein Einmalcode kommen getrennt.",
             "Meeting-ID 482913, Termin am Montag",
             "The code review for 482913 is done.",
+            "Your verification code was sent to 4829.",
+            "Call 482913 to get your code.",
+            "Tu código de descuento: 482913",
+            "Tu código de verificación caduca en 3600 segundos.",
+            "Código postal: 48291",
+            "Tu código de seguridad ha cambiado. Pedido 482913",
+            "Votre code promo : 482913",
+            "Votre code de vérification expire dans 3600 secondes.",
+            "Code postal : 75001",
+            "Votre code de sécurité a été modifié pour le compte 48291377.",
+            "Il tuo codice sconto è 482913",
+            "Codice di errore: 80070005",
+            "Il codice di verifica scade tra 3600 secondi.",
+            "Kod rabatowy: 482913",
+            "Kod pocztowy: 48291",
+            "Kod weryfikacyjny wygasa za 3600 sekund.",
+            "Seu código de rastreamento é 482913",
+            "O código de verificação expira em 3600 segundos.",
+            "Código de barras: 48291377",
         ] {
             assert_eq!(code_in(text), None, "{text}");
         }
