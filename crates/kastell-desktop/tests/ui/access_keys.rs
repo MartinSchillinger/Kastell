@@ -12,8 +12,8 @@ use kastell_desktop::main_window::{Section, SettingsPage};
 
 use super::compose::{is_editing, write_offline};
 use super::contacts::offline_contacts;
-use super::deleting::open_inbox;
-use super::microsoft::microsoft;
+use super::deleting::{open_folder, open_inbox, shown};
+use super::microsoft::{INBOX, microsoft};
 use super::shortcuts::{click, is_shown, label, press, primary, section, type_text};
 use super::*;
 
@@ -106,7 +106,10 @@ fn the_keys_go_away_again(cx: &mut TestAppContext) {
 fn a_number_opens_a_message(cx: &mut TestAppContext) {
     let (state, account, _mailbox, _server) =
         microsoft(&["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth"]);
-    let (window, main) = open_inbox(cx, &state, &account, 8);
+    // Tall enough for all messages, whatever the height of the system's font.
+    let (window, main) = open_main_window_sized(cx, state, size(px(1100.), px(1400.)));
+    open_folder(cx, window, &account, INBOX);
+    wait_until(cx, |cx| shown(&main, cx).len() == 8);
     alt(cx, window);
     // The account and its folders come first.
     let number_of = |cx: &mut TestAppContext, id: &str| {
@@ -181,9 +184,14 @@ fn alt_with_something_else_shows_nothing(cx: &mut TestAppContext) {
     press(cx, window, &primary("3"));
     assert_eq!(section(&main, cx), Section::Calendar);
 
-    // Alt+1 shows the day.
+    // Alt+1 shows the day, Cmd+Option+1 on macOS.
     hold(cx, window, Modifiers::alt());
-    press(cx, window, "alt-1");
+    if cfg!(target_os = "macos") {
+        hold(cx, window, Modifiers { platform: true, ..Modifiers::alt() });
+        press(cx, window, "cmd-alt-1");
+    } else {
+        press(cx, window, "alt-1");
+    }
     hold(cx, window, Modifiers::none());
     assert!(!are_shown(cx));
     let mode = cx.update(|cx| main.read(cx).calendar_view().unwrap().read(cx).mode());
