@@ -48,6 +48,7 @@ pub mod rich_text;
 pub mod security_settings;
 pub mod settings_file;
 pub mod share_folder;
+pub mod shortcut_settings;
 pub mod sidebar_settings;
 pub mod startup_error;
 pub mod state;
@@ -92,6 +93,7 @@ pub fn init(cx: &mut App, state: state::AppState, settings: &SettingsFile) {
     cx.set_global(settings.load::<calendar_settings::CalendarSettings>());
     cx.set_global(settings.load::<closing::WindowSettings>());
     cx.set_global(settings.load::<logging::LogSettings>());
+    cx.set_global(settings.load::<shortcut_settings::ShortcutSettings>());
     language_settings::init(settings, cx);
     remote_images::install(&state, cx);
     clipboard::init(cx);

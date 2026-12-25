@@ -163,6 +163,11 @@ struct Finishing;
 
 impl Global for Finishing {}
 
+/// Whether Kastell is finishing its work and quits on its own.
+pub fn is_finishing(cx: &App) -> bool {
+    cx.has_global::<Finishing>()
+}
+
 /// Whether something would be left undone if Kastell ended now.
 fn must_finish(cx: &App) -> bool {
     let core = &cx.global::<AppState>().core;
@@ -245,6 +250,9 @@ async fn within(limit: Duration, work: impl Future<Output = ()>, cx: &AsyncApp) 
 /// The window is about to close: returns whether it may. Asks first if the
 /// user wants to be asked.
 pub fn should_close(main: &mut MainWindow, window: &mut Window, cx: &mut Context<MainWindow>) -> bool {
+    if main.asks_before_closing(window, cx) {
+        return false;
+    }
     if !runs_in_tray(cx) {
         main.leave_compose(cx);
         // Without the window Kastell ends: let it finish first.

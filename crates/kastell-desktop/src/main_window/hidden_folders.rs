@@ -107,13 +107,3 @@ impl MainWindow {
         Some(div().flex().flex_col().gap_0p5().child(line).children(folders).into_any_element())
     }
 }
-
-/// A folder's name with the folders it is in, such as "Projects / Old".
-pub(super) fn path_name(mailbox: &Mailbox, all: &[Mailbox], cx: &App) -> SharedString {
-    let above = |m: &&Mailbox| m.parent_id.as_deref().and_then(|parent| all.iter().find(|m| m.id == parent));
-    // The server's list may go in circles.
-    let mut path: Vec<SharedString> =
-        std::iter::successors(Some(mailbox), above).take(all.len()).map(|m| folder_name(m, all, cx)).collect();
-    path.reverse();
-    path.join(" / ").into()
-}

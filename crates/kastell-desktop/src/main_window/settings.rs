@@ -75,6 +75,9 @@ impl MainWindow {
         if page == SettingsPage::Themes && self.themes.is_none() {
             self.themes = Some(cx.new(|_| ThemesView::new()));
         }
+        if page == SettingsPage::Shortcuts && self.shortcuts.is_none() {
+            self.shortcuts = Some(cx.new(ShortcutsView::new));
+        }
         if page == SettingsPage::DefaultMail {
             crate::default_mail::refresh(cx);
         }
@@ -368,6 +371,13 @@ impl MainWindow {
                 IconName::Bell,
                 t(cx, "window-settings-title"),
                 SettingsPage::Window,
+                cx,
+            ))
+            .child(item(
+                "settings-nav-shortcuts".into(),
+                IconName::Keyboard,
+                t(cx, "shortcuts-title"),
+                SettingsPage::Shortcuts,
                 cx,
             ))
             .children(crate::default_mail::is_offered(cx).then(|| {

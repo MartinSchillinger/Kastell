@@ -4,7 +4,7 @@
 use super::account_moves::DraggedAccount;
 use super::current_place::{CurrentPlace, current_place};
 use super::folder_moves::{DraggedFolder, RowPart, SidebarCard, WorkingGuard};
-use super::hidden_folders::path_name;
+use super::move_dialog::full_name;
 use super::*;
 use crate::commands::NewMessage;
 use crate::layout::{navigation_bar, toggle_navigation_bar};
@@ -211,7 +211,7 @@ impl MainWindow {
         // Hidden folders are shown without the folders they are in, so
         // their names say where they are.
         let name = if tree.is_some_and(|spot| spot.hidden && spot.depth == 0) {
-            path_name(mailbox, &entry.mailboxes, cx)
+            full_name(mailbox, &entry.mailboxes, cx)
         } else {
             folder_name(mailbox, &entry.mailboxes, cx)
         };

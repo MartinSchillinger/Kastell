@@ -842,6 +842,39 @@ cmd-calendar-day = Calendario: vista de día
 cmd-calendar-week = Calendario: vista de semana
 cmd-calendar-month = Calendario: vista de mes
 cmd-calendar-year = Calendario: vista de año
+cmd-write = Escribir
+cmd-window = Ventana y programa
+cmd-undo-delete = Deshacer la eliminación
+cmd-junk = Marcar como spam
+cmd-submit = Enviar o guardar
+cmd-save-draft = Guardar borrador
+cmd-close = Cerrar lo que está encima
+cmd-quit = Salir de Kastell
+
+move-placeholder = Buscar carpetas…
+
+leave-draft-title = ¿Conservar el borrador?
+leave-draft-text = Aún no has enviado el mensaje. Como borrador puedes seguir escribiéndolo más tarde.
+leave-form-title = ¿Descartar los cambios?
+leave-contact-text = Aún no has guardado los cambios del contacto.
+leave-event-text = Aún no has guardado los cambios del evento.
+leave-go-on = Seguir editando
+leave-keep = Conservar borrador
+
+shortcuts-title = Atajos de teclado
+shortcuts-hint = Asigna a cada comando las teclas que sueles usar. En los campos de texto, teclas como Delete y Ctrl+Z conservan su significado habitual.
+shortcuts-command = { $command }: { $keys }
+shortcuts-command-none = { $command }: sin atajo
+shortcuts-add = Añadir un atajo para «{ $command }»
+shortcuts-remove = Quitar { $keys } de «{ $command }»
+shortcuts-reset = Restablecer «{ $command }»
+shortcuts-press = Pulsa las teclas que quieras. Esc cancela.
+shortcuts-refused = { $keys } no se puede usar, porque necesitas estas teclas para escribir o moverte. Úsalas junto con Ctrl o Alt.
+shortcuts-taken = { $keys } ya pertenece a «{ $command }».
+shortcuts-take = Usar aquí
+shortcuts-reset-all = Restablecer todos
+shortcuts-reset-all-question = ¿Restablecer todos los atajos de teclado?
+shortcuts-change = Cambiar atajos
 
 list-filter = Filtro rápido
 list-filter-all = Todos
