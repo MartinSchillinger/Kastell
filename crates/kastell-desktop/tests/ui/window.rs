@@ -506,6 +506,23 @@ fn new_mail_is_announced_and_opens_from_the_notification(cx: &mut TestAppContext
     });
 }
 
+/// The palette ends with its list instead of reaching down to the edge of
+/// the window.
+#[gpui_kit::test]
+fn the_command_palette_is_as_tall_as_its_content(cx: &mut TestAppContext) {
+    let state = AppState::in_memory_with_accounts(&[offline_imap_account()]);
+    let (window, _main) = open_main_window_with(cx, state);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(if cfg!(target_os = "macos") { "cmd-k" } else { "ctrl-k" }, cx);
+        window.render_frame(cx);
+        let palette = window.find("command-palette").bounds();
+        assert!(palette.size.height > px(200.), "the list is there: {palette:?}");
+        assert!(palette.bottom() < window.viewport_size().height - px(100.), "nothing empty below it: {palette:?}");
+    })
+    .unwrap();
+}
+
 /// Shortcuts and the command palette reach the app's commands.
 #[gpui_kit::test]
 fn shortcuts_and_the_command_palette_run_commands(cx: &mut TestAppContext) {

@@ -165,7 +165,7 @@ impl MainWindow {
             .on_cancel(move |window, cx| close_too(window, cx));
         Some(
             crate::modal::backdrop(cx)
-                .items_stretch()
+                .items_start()
                 .pt(sized(96.))
                 .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.close_palette(window, cx)))
                 .child(
