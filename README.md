@@ -147,7 +147,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   and Settings › Keyboard shortcuts changes them. Ctrl+W closes what is on
   top and asks before it closes something unsaved, Ctrl+Enter sends or saves,
   Ctrl+S saves the draft, Delete, Ctrl+Shift+V and Ctrl+Shift+J delete, move
-  and report mail, Ctrl+Z brings deleted mail back, and Ctrl+Q quits.
+  and report mail, Ctrl+Z undoes deleting, snoozing and changing a setting, and
+  Ctrl+Q quits.
 - Print with Ctrl+P (Cmd+P on macOS): the open conversation or one message of
   it, the calendar as it is shown, a single event, and contacts. Kastell opens
   the pages in the web browser, whose print dialog also saves them as a PDF.
@@ -212,6 +213,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Light and dark appearance that follows the operating system.
 - Text size: small, medium or large (Settings › Appearance), for all of Kastell
   including opened messages
+- Most settings apply at once. A short notice says that a change is saved, and
+  "Undo" takes it back for ten seconds.
 - Themes like in a code editor: Kastell and Stalwart (in the colors of stalw.art) in light and dark, One Dark Pro, Monokai, Dracula, Nord, GitHub, Solarized and One Light built in; import, export and customize themes as JSON files (format of Zed and GPUI).
 - AI assistants such as Claude can use your mail, calendars, contacts and files through MCP (see below).
 - Installers for Windows, macOS and Linux, and automatic updates (see below).

@@ -54,6 +54,8 @@ mod rich_text;
 mod security;
 #[path = "ui/server_settings.rs"]
 mod server_settings;
+#[path = "ui/setting_saved.rs"]
+mod setting_saved;
 #[path = "ui/shortcuts.rs"]
 mod shortcuts;
 #[path = "ui/snoozing.rs"]

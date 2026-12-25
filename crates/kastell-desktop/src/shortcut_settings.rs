@@ -19,6 +19,7 @@ use serde_json::{Map, Value};
 use crate::account_settings::{settings_card, settings_page};
 use crate::commands::{self, COMMANDS, CommandInfo, Group};
 use crate::i18n::{t, t_args};
+use crate::settings_change::track;
 use crate::settings_file::{self, Section, Setting};
 
 const OS: OperatingSystem = if cfg!(target_os = "macos") {
@@ -154,8 +155,17 @@ impl ShortcutSettings {
 
 /// Changes the shortcuts, at once and for the next start.
 fn change(cx: &mut App, change: impl FnOnce(&mut ShortcutSettings)) {
-    settings_file::update::<ShortcutSettings>(cx, change);
-    commands::rebind_keys(cx);
+    // Every combination is a change of its own.
+    track::<ShortcutSettings>(
+        None,
+        |_, cx| commands::rebind_keys(cx),
+        cx,
+        |cx| {
+            let saved = settings_file::update::<ShortcutSettings>(cx, change);
+            commands::rebind_keys(cx);
+            saved
+        },
+    );
 }
 
 /// Whether a key alone types nothing and moves nothing in fields and lists.

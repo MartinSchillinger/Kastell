@@ -49,6 +49,7 @@ pub mod recipient_field;
 pub mod remote_images;
 pub mod rich_text;
 pub mod security_settings;
+pub mod settings_change;
 pub mod settings_file;
 pub mod share_folder;
 pub mod shortcut_settings;

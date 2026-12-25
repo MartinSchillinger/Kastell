@@ -62,6 +62,7 @@ mod global_search;
 mod hidden_folders;
 mod move_dialog;
 mod palette;
+mod setting_saved;
 mod settings;
 mod shortcuts_dialog;
 mod sidebar;
@@ -205,6 +206,10 @@ pub struct MainWindow {
     deleted: Option<deleting::DeletedNotice>,
     /// What was snoozed a moment ago.
     snoozed_notice: Option<snoozing::SnoozedNotice>,
+    /// The change in the settings that was saved a moment ago.
+    setting_notice: Option<setting_saved::SettingNotice>,
+    /// How many notices with "Undo" there were, to tell which is the last.
+    notices: u64,
     /// How many conversations are snoozed in all accounts.
     snoozed_count: usize,
     mcp_requests: Vec<Request>,
@@ -366,6 +371,8 @@ impl MainWindow {
             toast: None,
             deleted: None,
             snoozed_notice: None,
+            setting_notice: None,
+            notices: 0,
             snoozed_count: 0,
             mcp_requests: Vec::new(),
             mcp_requests_failed: false,
@@ -1174,6 +1181,7 @@ fn bottom_notice(id: &'static str, text: SharedString, undo: Option<Button>, cx:
         .role(Role::Status)
         .test_support()
         .aria_label(text.clone())
+        .max_w(sized(640.))
         .flex()
         .items_center()
         .gap_4()
@@ -1182,10 +1190,12 @@ fn bottom_notice(id: &'static str, text: SharedString, undo: Option<Button>, cx:
         .rounded_lg()
         .shadow_lg()
         .bg(theme.popover)
+        // Clicks do not reach what lies below.
+        .occlude()
         .text_color(theme.popover_foreground)
         .border_1()
         .border_color(theme.border)
-        .child(text)
+        .child(div().min_w_0().child(text))
         .children(undo)
         .into_any_element()
 }
@@ -1216,19 +1226,20 @@ impl Render for MainWindow {
         });
         let deleted = self.render_deleted(cx);
         let snoozed = self.render_snoozed_notice(cx);
-        let notices = (toast.is_some() || deleted.is_some() || snoozed.is_some()).then(|| {
+        let setting = self.render_setting_notice(cx);
+        let notices = [setting, deleted, snoozed, toast];
+        let notices = notices.iter().any(Option::is_some).then(|| {
             div()
                 .absolute()
                 .bottom_4()
                 .left_0()
                 .right_0()
+                .px_4()
                 .flex()
                 .flex_col()
                 .items_center()
                 .gap_2()
-                .children(deleted)
-                .children(snoozed)
-                .children(toast)
+                .children(notices.into_iter().flatten())
         });
         let global_search = self.global_search.as_ref().map(|(view, _)| {
             let dialog = crate::modal::backdrop(cx).p_6();

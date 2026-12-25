@@ -21,6 +21,7 @@ use crate::i18n::{t, t_args};
 use crate::list_settings::{QuickAction, QuickActions};
 use crate::main_window::{MainWindow, folder_moves};
 use crate::notifications::{self, Buttons, MAX_BUTTONS};
+use crate::settings_change::{show_again, track};
 use crate::settings_file::{self, Section, Setting};
 use crate::state::AppState;
 use crate::text_size::{SmallestText as _, sized};
@@ -113,9 +114,10 @@ pub fn close_behavior(cx: &App) -> CloseBehavior {
     settings_file::get::<WindowSettings>(cx).close
 }
 
-/// Changes what closing the window does, and remembers it.
-pub fn set_close_behavior(close: CloseBehavior, cx: &mut App) {
-    settings_file::update::<WindowSettings>(cx, |settings| settings.close = close);
+/// Changes what closing the window does, and remembers it. Returns whether
+/// it is saved.
+pub fn set_close_behavior(close: CloseBehavior, cx: &mut App) -> bool {
+    settings_file::update::<WindowSettings>(cx, |settings| settings.close = close)
 }
 
 /// The quick actions notifications have as buttons.
@@ -124,11 +126,13 @@ pub fn notification_actions(cx: &App) -> QuickActions {
 }
 
 /// Adds a button to notifications, unless they are full, or takes it away.
-pub fn toggle_notification_action(action: QuickAction, cx: &mut App) {
+/// Returns whether the choice is saved.
+pub fn toggle_notification_action(action: QuickAction, cx: &mut App) -> bool {
     let actions = notification_actions(cx);
-    if actions.contains(action) || actions.len() < MAX_BUTTONS {
-        settings_file::update::<WindowSettings>(cx, |settings| settings.notification_actions.toggle(action));
+    if !actions.contains(action) && actions.len() >= MAX_BUTTONS {
+        return true;
     }
+    settings_file::update::<WindowSettings>(cx, |settings| settings.notification_actions.toggle(action))
 }
 
 /// The open question "close or keep running?".
@@ -376,6 +380,11 @@ pub fn render_prompt(main: &MainWindow, cx: &mut Context<MainWindow>) -> Option<
     )
 }
 
+fn choose_close(behavior: CloseBehavior, cx: &mut App) {
+    let control = SharedString::from("close");
+    track::<WindowSettings>(control, show_again, cx, |cx| set_close_behavior(behavior, cx));
+}
+
 /// The card that chooses the buttons on notifications, where there can be any.
 fn render_notification_actions(cx: &mut Context<MainWindow>) -> Option<AnyElement> {
     let hint = match notifications::buttons(cx) {
@@ -387,12 +396,13 @@ fn render_notification_actions(cx: &mut Context<MainWindow>) -> Option<AnyElemen
     let full = chosen.len() >= MAX_BUTTONS;
     let boxes = QuickAction::ALL.map(|action| {
         let checked = chosen.contains(action);
-        Checkbox::new(SharedString::from(format!("notify-action-{}", action.as_str())))
+        let id = SharedString::from(format!("notify-action-{}", action.as_str()));
+        Checkbox::new(id.clone())
             .label(t(cx, notifications::label_key(action)))
             .checked(checked)
             .disabled(full && !checked)
             .on_click(cx.listener(move |_, _, _, cx| {
-                toggle_notification_action(action, cx);
+                track::<WindowSettings>(id.clone(), show_again, cx, |cx| toggle_notification_action(action, cx));
                 cx.notify();
             }))
     });
@@ -455,7 +465,7 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
         };
         let id = format!("close-option-{}", behavior.as_str());
         let active = current == behavior;
-        option_tile(id, icon, t(cx, key), t(cx, hint), active, move |cx| set_close_behavior(behavior, cx), cx)
+        option_tile(id, icon, t(cx, key), t(cx, hint), active, move |cx| choose_close(behavior, cx), cx)
     });
     let closing = settings_card(
         "close-settings",

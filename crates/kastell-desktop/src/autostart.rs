@@ -14,14 +14,15 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon};
 use gpui_kit::{
-    AnyElement, App, Context, Global, IntoElement, ParentElement, Role, SharedString, Styled, TestSupportExt, div,
-    prelude::*,
+    AnyElement, App, Context, Global, IntoElement, ParentElement, Role, SharedString, Styled, Task, TestSupportExt,
+    div, prelude::*,
 };
 
 use crate::account_settings::settings_card;
 use crate::closing::{self, WindowSettings, option_tile};
 use crate::i18n::{t, t_args};
 use crate::main_window::MainWindow;
+use crate::settings_change::{SettingChange, Undo, Undone, announce, show_again, track};
 use crate::settings_file;
 use crate::state::AppState;
 use crate::toast;
@@ -118,8 +119,14 @@ pub fn starts_in_tray(cx: &App) -> bool {
     settings_file::get::<WindowSettings>(cx).start_in_tray
 }
 
-pub fn set_starts_in_tray(in_tray: bool, cx: &mut App) {
-    settings_file::update::<WindowSettings>(cx, |settings| settings.start_in_tray = in_tray);
+/// Returns whether it is saved.
+pub fn set_starts_in_tray(in_tray: bool, cx: &mut App) -> bool {
+    settings_file::update::<WindowSettings>(cx, |settings| settings.start_in_tray = in_tray)
+}
+
+fn choose_tray(in_tray: bool, cx: &mut App) {
+    let control = SharedString::from("autostart-options");
+    track::<WindowSettings>(control, show_again, cx, |cx| set_starts_in_tray(in_tray, cx));
 }
 
 fn blocking<T: Send + 'static, W: FnOnce(&dyn StartupEntry) -> T + Send + 'static>(
@@ -160,17 +167,53 @@ fn set_on(on: Result<bool, Problem>, cx: &mut App) {
     }
 }
 
-/// Switches it on or off. What the page shows afterwards is what the system
-/// says, whether that worked or not.
+/// What switching came to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Switched {
+    Done,
+    /// The system had it that way already.
+    Already,
+    /// The page shows what the system says, and an error if there is one.
+    Failed,
+}
+
+/// Switches it on or off and says so once the system confirms it. What the
+/// page shows afterwards is what the system says, whether that worked or not.
 pub fn switch(on: bool, cx: &mut App) {
+    let switched = ask_for(on, cx);
+    cx.spawn(async move |cx| {
+        if switched.await == Switched::Done {
+            let change = SettingChange::new(SharedString::from("autostart"), Undo::Autostart(!on));
+            cx.update(|cx| announce(change, cx));
+        }
+    })
+    .detach();
+}
+
+/// Takes a change back: switches it to `on`, unless somebody did already.
+pub(crate) fn switch_back(on: bool, cx: &mut App) -> Task<Undone> {
+    let switched = ask_for(on, cx);
+    cx.spawn(async move |_| match switched.await {
+        Switched::Done => Undone::Done,
+        Switched::Already => Undone::ChangedElsewhere,
+        Switched::Failed => Undone::Failed,
+    })
+}
+
+fn ask_for(on: bool, cx: &mut App) -> Task<Switched> {
     if !is_offered(cx) || cx.global::<Autostart>().switching {
-        return;
+        return Task::ready(Switched::Failed);
     }
     cx.global_mut::<Autostart>().switching = true;
     cx.refresh_windows();
-    let switched = blocking(cx, move |entry| (entry.switch(on), entry.is_on()));
+    let switched = blocking(cx, move |entry| (entry.is_on(), entry.switch(on), entry.is_on()));
     cx.spawn(async move |cx| {
-        let (switched, now) = switched.await;
+        let (before, switched, now) = switched.await;
+        let result = match (&before, &switched, &now) {
+            (Ok(before), Ok(()), _) if *before == on => Switched::Already,
+            (_, Ok(()), Ok(now)) if *now == on => Switched::Done,
+            _ => Switched::Failed,
+        };
         cx.update(|cx| {
             cx.global_mut::<Autostart>().switching = false;
             cx.refresh_windows();
@@ -183,8 +226,8 @@ pub fn switch(on: bool, cx: &mut App) {
             }
             set_on(now, cx);
         });
+        result
     })
-    .detach();
 }
 
 /// The card on the settings page "Fenster und Benachrichtigungen".
@@ -223,7 +266,7 @@ pub fn render_card(cx: &mut Context<MainWindow>) -> Option<AnyElement> {
             t(cx, "autostart-window"),
             t(cx, "autostart-window-hint"),
             !in_tray,
-            |cx| set_starts_in_tray(false, cx),
+            |cx| choose_tray(false, cx),
             cx,
         );
         let tray = option_tile(
@@ -232,7 +275,7 @@ pub fn render_card(cx: &mut Context<MainWindow>) -> Option<AnyElement> {
             t(cx, "autostart-tray"),
             t(cx, "autostart-tray-hint"),
             in_tray,
-            |cx| set_starts_in_tray(true, cx),
+            |cx| choose_tray(true, cx),
             cx,
         );
         div()

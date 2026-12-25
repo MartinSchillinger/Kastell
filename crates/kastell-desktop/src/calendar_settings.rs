@@ -38,9 +38,10 @@ pub fn calendar_settings(cx: &App) -> CalendarSettings {
     settings_file::get(cx)
 }
 
-/// Changes the calendar choices and remembers them.
-pub fn update_calendar_settings(cx: &mut App, change: impl FnOnce(&mut CalendarSettings)) {
-    settings_file::update(cx, change);
+/// Changes the calendar choices and remembers them. Returns whether they are
+/// saved.
+pub fn update_calendar_settings(cx: &mut App, change: impl FnOnce(&mut CalendarSettings)) -> bool {
+    settings_file::update(cx, change)
 }
 
 #[cfg(test)]
