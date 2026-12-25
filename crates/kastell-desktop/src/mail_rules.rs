@@ -8,15 +8,15 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, Render, Role, SharedString,
-    Styled, TestSupportExt, Window, div, prelude::*,
+    AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, Render, Role,
+    SharedString, Styled, TestSupportExt, Window, div, prelude::*,
 };
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use kastell_core::Error;
 use kastell_core::account::Account;
-use kastell_core::model::{Mailbox, Rule, RuleField, RuleMailbox, Vacation};
+use kastell_core::model::{Filters, Mailbox, Rule, RuleField, RuleMailbox, Vacation};
 
 use crate::account_settings::settings_card;
 use crate::folder_name::folder_name;
@@ -31,6 +31,9 @@ use crate::toast;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Status {
     Loading,
+    /// The server's version is not known, so there is no form: saving it
+    /// would overwrite something the user has never seen.
+    Failed,
     /// The server does not offer this feature.
     Unsupported,
     Ready,
@@ -43,7 +46,30 @@ fn error_text(error: &Error, cx: &App) -> SharedString {
     t_args(cx, "error-generic", &[("details", &toast::error_text(error, cx))])
 }
 
-fn message(id: &'static str, text: SharedString, danger: bool, cx: &App) -> AnyElement {
+/// Tells that nothing was saved because the server has another version by
+/// now. What the user typed stays until they load that one with `button`.
+pub fn changed_elsewhere(id: impl Into<ElementId>, button: Button, cx: &App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(message(id, t(cx, "rules-changed-elsewhere"), true, cx))
+        .child(div().child(button.outline().small().label(t(cx, "rules-load-current"))))
+        .into_any_element()
+}
+
+/// What a page shows when its settings could not be loaded.
+fn load_failed(id: &'static str, error: Option<&SharedString>, retry: Button, cx: &App) -> AnyElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .children(error.map(|error| message(id, error.clone(), true, cx)))
+        .child(div().child(retry.outline().label(t(cx, "update-retry"))))
+        .into_any_element()
+}
+
+fn message(id: impl Into<ElementId>, text: SharedString, danger: bool, cx: &App) -> AnyElement {
     let theme = cx.theme();
     div()
         .id(id)
@@ -82,6 +108,10 @@ pub struct VacationView {
     subject: Entity<InputState>,
     body: Entity<RichTextEditor>,
     error: Option<SharedString>,
+    /// The server's version the form is based on.
+    seen: Option<Vacation>,
+    /// The server has another version than `seen` by now.
+    conflict: bool,
 }
 
 impl VacationView {
@@ -105,7 +135,18 @@ impl VacationView {
             editor.set_plain_only(plain_hint, cx);
             editor
         });
-        let mut this = Self { account, status: Status::Loading, enabled: false, from, to, subject, body, error: None };
+        let mut this = Self {
+            account,
+            status: Status::Loading,
+            enabled: false,
+            from,
+            to,
+            subject,
+            body,
+            error: None,
+            seen: None,
+            conflict: false,
+        };
         this.load(window, cx);
         this
     }
@@ -123,17 +164,30 @@ impl VacationView {
         &self.body
     }
 
+    /// Reads the server's version into the form.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.status = Status::Loading;
+        cx.notify();
         let account = self.account.clone();
         cx.core_task_in(
             window,
             move |core| async move { core.vacation(&account).await },
             move |this, result, window, cx| {
                 match result {
-                    Ok(vacation) => this.show(&vacation, window, cx),
+                    Ok(vacation) => {
+                        this.show(&vacation, window, cx);
+                        this.seen = Some(vacation);
+                        this.conflict = false;
+                        this.error = None;
+                    }
                     Err(Error::MissingCapability(_)) => this.status = Status::Unsupported,
-                    Err(error) => {
+                    // The form stays as it was.
+                    Err(error) if this.seen.is_some() => {
                         this.status = Status::Ready;
+                        toast::failed("error-generic", &error, cx);
+                    }
+                    Err(error) => {
+                        this.status = Status::Failed;
                         this.error = Some(error_text(&error, cx));
                     }
                 }
@@ -203,9 +257,10 @@ impl VacationView {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.status, Status::Saving | Status::Loading | Status::Unsupported) {
+        if !matches!(self.status, Status::Ready | Status::Saved) {
             return;
         }
+        let Some(seen) = self.seen.clone() else { return };
         let vacation = match self.vacation(cx) {
             Ok(vacation) => vacation,
             Err(key) => {
@@ -216,18 +271,24 @@ impl VacationView {
         };
         self.status = Status::Saving;
         self.error = None;
+        self.conflict = false;
         let account = self.account.clone();
         cx.core_task(
-            move |core| async move { core.save_vacation(&account, &vacation).await },
+            move |core| async move { core.save_vacation(&account, &vacation, &seen).await },
             move |this, result, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(vacation) => {
                         this.status = Status::Saved;
+                        this.seen = Some(vacation);
+                        this.conflict = false;
                         toast::success(t(cx, "toast-saved"), cx);
                     }
                     Err(error) => {
                         this.status = Status::Ready;
-                        toast::failed("error-generic", &error, cx);
+                        this.conflict = matches!(error, Error::ChangedElsewhere);
+                        if !this.conflict {
+                            toast::failed("error-generic", &error, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -242,6 +303,11 @@ impl Render for VacationView {
         let content = match self.status {
             Status::Loading => message("vacation-status", t(cx, "rules-loading"), false, cx),
             Status::Unsupported => message("vacation-status", t(cx, "vacation-unsupported"), false, cx),
+            Status::Failed => {
+                let retry =
+                    Button::new("vacation-retry").on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
+                load_failed("vacation-error", self.error.as_ref(), retry, cx)
+            }
             _ => {
                 let field = |id: &'static str, key: &str, input: &Entity<InputState>, cx: &App| {
                     div()
@@ -255,6 +321,11 @@ impl Render for VacationView {
                 };
                 let status = match (&self.error, &self.status) {
                     (Some(error), _) => Some(message("vacation-error", error.clone(), true, cx)),
+                    (None, _) if self.conflict => {
+                        let load = Button::new("vacation-load-current")
+                            .on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
+                        Some(changed_elsewhere("vacation-changed", load, cx))
+                    }
                     (None, Status::Saved) => Some(message("vacation-saved", t(cx, "rules-saved"), false, cx)),
                     _ => None,
                 };
@@ -331,8 +402,11 @@ pub struct FiltersView {
     mailboxes: Vec<Mailbox>,
     /// The rule whose folder choice is open.
     choosing: Option<usize>,
-    other_active: Option<String>,
     error: Option<SharedString>,
+    /// The server's version the form is based on.
+    seen: Option<Filters>,
+    /// The server has another version than `seen` by now.
+    conflict: bool,
 }
 
 impl FiltersView {
@@ -345,8 +419,9 @@ impl FiltersView {
             rows: Vec::new(),
             mailboxes,
             choosing: None,
-            other_active: None,
             error: None,
+            seen: None,
+            conflict: false,
         };
         this.load(window, cx);
         this
@@ -360,7 +435,10 @@ impl FiltersView {
         &self.rows
     }
 
+    /// Reads the server's version into the form.
     fn load(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.status = Status::Loading;
+        cx.notify();
         let account = self.account.clone();
         cx.core_task_in(
             window,
@@ -369,12 +447,20 @@ impl FiltersView {
                 match result {
                     Ok(filters) => {
                         this.rows = filters.rules.iter().map(|rule| this.row(rule, window, cx)).collect();
-                        this.other_active = filters.other_active;
+                        this.choosing = None;
+                        this.seen = Some(filters);
+                        this.conflict = false;
+                        this.error = None;
                         this.status = Status::Ready;
                     }
                     Err(Error::MissingCapability(_)) => this.status = Status::Unsupported,
-                    Err(error) => {
+                    // The form stays as it was.
+                    Err(error) if this.seen.is_some() => {
                         this.status = Status::Ready;
+                        toast::failed("error-generic", &error, cx);
+                    }
+                    Err(error) => {
+                        this.status = Status::Failed;
                         this.error = Some(error_text(&error, cx));
                     }
                 }
@@ -481,9 +567,10 @@ impl FiltersView {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        if matches!(self.status, Status::Saving | Status::Loading | Status::Unsupported) {
+        if !matches!(self.status, Status::Ready | Status::Saved) {
             return;
         }
+        let Some(seen) = self.seen.clone() else { return };
         let rules = match self.rules(cx) {
             Ok(rules) => rules,
             Err(key) => {
@@ -494,19 +581,24 @@ impl FiltersView {
         };
         self.status = Status::Saving;
         self.error = None;
+        self.conflict = false;
         let account = self.account.clone();
         cx.core_task(
-            move |core| async move { core.save_filters(&account, &rules).await },
+            move |core| async move { core.save_filters(&account, &rules, &seen).await },
             move |this, result, cx| {
                 match result {
-                    Ok(()) => {
+                    Ok(filters) => {
                         this.status = Status::Saved;
-                        this.other_active = None;
+                        this.seen = Some(filters);
+                        this.conflict = false;
                         toast::success(t(cx, "toast-saved"), cx);
                     }
                     Err(error) => {
                         this.status = Status::Ready;
-                        toast::failed("error-generic", &error, cx);
+                        this.conflict = matches!(error, Error::ChangedElsewhere);
+                        if !this.conflict {
+                            toast::failed("error-generic", &error, cx);
+                        }
                     }
                 }
                 cx.notify();
@@ -634,15 +726,25 @@ impl Render for FiltersView {
         let content = match self.status {
             Status::Loading => message("filters-status", t(cx, "rules-loading"), false, cx),
             Status::Unsupported => message("filters-status", t(cx, "filters-unsupported"), false, cx),
+            Status::Failed => {
+                let retry =
+                    Button::new("filters-retry").on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
+                load_failed("filters-error", self.error.as_ref(), retry, cx)
+            }
             _ => {
                 let rows: Vec<AnyElement> =
                     (0..self.rows.len()).map(|i| self.render_row(i, &self.rows[i], cx)).collect();
                 let empty = rows.is_empty().then(|| message("filters-empty", t(cx, "filters-empty"), false, cx));
-                let other = self.other_active.clone().map(|name| {
-                    message("filters-other", t_args(cx, "filters-other-active", &[("name", &name)]), false, cx)
+                let other = self.seen.as_ref().and_then(|seen| seen.other_active.as_ref()).map(|name| {
+                    message("filters-other", t_args(cx, "filters-other-active", &[("name", name)]), false, cx)
                 });
                 let status = match (&self.error, &self.status) {
                     (Some(error), _) => Some(message("filters-error", error.clone(), true, cx)),
+                    (None, _) if self.conflict => {
+                        let load = Button::new("filters-load-current")
+                            .on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
+                        Some(changed_elsewhere("filters-changed", load, cx))
+                    }
                     (None, Status::Saved) => Some(message("filters-saved", t(cx, "rules-saved"), false, cx)),
                     _ => None,
                 };

@@ -968,10 +968,12 @@ mod tests {
         let (kastell, secrets) = service();
         let account = imap_account(&kastell, &secrets);
         let account = kastell.rename_account(account.id, "Arbeit").unwrap();
-        let mut identity = kastell.identities(&account).await.unwrap().remove(0);
-        assert_eq!(identity.name, "", "the account's name does not reach recipients");
-        identity.name = "Martin Schmidt".into();
-        kastell.save_identity(&account, &identity).await.unwrap();
+        let seen = kastell.identities(&account).await.unwrap().remove(0);
+        assert_eq!(seen.name, "", "the account's name does not reach recipients");
+        let identity = Identity { name: "Martin Schmidt".into(), ..seen.clone() };
+        kastell.update_identity(&account, &identity, &seen).await.unwrap();
+        let late = kastell.update_identity(&account, &identity, &seen).await;
+        assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
 
         let key = kastell.create_openpgp_key(&account).await.unwrap();
         assert_eq!(key.user_ids(), [format!("Martin Schmidt <{}>", account.email)]);

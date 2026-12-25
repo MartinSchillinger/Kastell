@@ -154,6 +154,7 @@ startup-error-title = Kastell no puede iniciarse
 startup-error-download = Ir a la página de descarga
 startup-error-quit = Salir
 error-changed-elsewhere = Esto se ha cambiado o eliminado entretanto en otro dispositivo. No se ha sobrescrito nada y Kastell ha cargado la versión actual. Revísala e inténtalo de nuevo.
+error-unreadable-rules = No se pueden leer los filtros ni la respuesta automática del servidor, quizá porque son de una versión más reciente de Kastell. Para que no se pierda nada, no puedes cambiarlos aquí.
 error-not-in-inbox = El mensaje ya no está en la bandeja de entrada. No se ha cambiado nada.
 error-partly-done = Solo se han cambiado { $done } de { $total }. El resto sigue como estaba; inténtalo de nuevo con él. { $details }
 error-folder-recreated = Entretanto, la carpeta se ha vuelto a crear en el servidor. No se ha cambiado nada y Kastell la ha cargado de nuevo. Inténtalo otra vez.
@@ -720,6 +721,8 @@ quick-actions-label = Acciones rápidas
 
 rules-loading = Cargando del servidor…
 rules-saved = Guardado.
+rules-changed-elsewhere = Esto se ha cambiado entretanto en otro dispositivo o en otro programa. No se ha sobrescrito nada y lo que has escrito sigue aquí. Carga la versión del servidor para verla. Sustituirá lo que has escrito.
+rules-load-current = Cargar la versión del servidor
 vacation-title = Respuesta automática
 vacation-description = Responde automáticamente al correo entrante mientras no estás. El servidor envía la respuesta, incluso con Kastell cerrado.
 vacation-unsupported = Tu servidor no ofrece respuesta automática por JMAP.

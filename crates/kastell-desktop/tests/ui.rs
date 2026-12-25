@@ -42,6 +42,8 @@ mod recipients;
 mod rich_text;
 #[path = "ui/security.rs"]
 mod security;
+#[path = "ui/server_settings.rs"]
+mod server_settings;
 #[path = "ui/shortcuts.rs"]
 mod shortcuts;
 #[path = "ui/window.rs"]

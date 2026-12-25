@@ -198,7 +198,7 @@ impl Kastell {
             Err(error) => return Err(error),
         };
         let mailboxes = self.cached_mailboxes(account.id)?;
-        let mut rules = filters.rules;
+        let mut rules = filters.rules.clone();
         let mut changed = false;
         for target in rules.iter_mut().filter_map(|rule| rule.move_to.as_mut()) {
             if let Some(new) = ids.get(&target.id) {
@@ -211,7 +211,10 @@ impl Kastell {
         }
         // Saving rules also turns them on, which is not wanted for those
         // the user or another program turned off.
-        if changed && filters.active { self.save_filters(account, &rules).await } else { Ok(()) }
+        if changed && filters.active {
+            self.save_filters(account, &rules, &filters).await?;
+        }
+        Ok(())
     }
 
     /// Deletes a folder without subfolders. Its messages go to the trash
@@ -413,19 +416,31 @@ impl Kastell {
         Ok(identities)
     }
 
-    /// Creates (empty id) or updates a sender identity.
-    pub async fn save_identity(&self, account: &Account, identity: &Identity) -> Result<Identity> {
+    /// Creates a sender identity; its id is chosen here.
+    pub async fn create_identity(&self, account: &Account, identity: &Identity) -> Result<Identity> {
         if account.features().server_identities {
-            return self.connect(account).await?.save_identity(identity).await;
+            return self.connect(account).await?.create_identity(identity).await;
         }
-        let mut saved = identity.clone();
-        if saved.id.is_empty() {
-            EmailAddress::parse(&saved.email)?;
-            saved.id = uuid::Uuid::new_v4().to_string();
-        }
-        saved.may_delete = saved.id != LOCAL_DEFAULT_IDENTITY;
+        EmailAddress::parse(&identity.email)?;
         // Make sure the default exists before the first added one.
         self.identities(account).await?;
+        let saved = Identity { id: uuid::Uuid::new_v4().to_string(), may_delete: true, ..identity.clone() };
+        self.store().save_local_identity(account.id, &saved)?;
+        Ok(saved)
+    }
+
+    /// Updates a sender identity. `seen` is the version the change is based
+    /// on: if there is another one by now, nothing is written and the error
+    /// is [`Error::ChangedElsewhere`]. Returns the version afterwards, which
+    /// is `seen` for the next change.
+    pub async fn update_identity(&self, account: &Account, identity: &Identity, seen: &Identity) -> Result<Identity> {
+        if account.features().server_identities {
+            return self.connect(account).await?.update_identity(identity, seen).await;
+        }
+        if self.identities(account).await?.iter().find(|i| i.id == identity.id) != Some(seen) {
+            return Err(Error::ChangedElsewhere);
+        }
+        let saved = Identity { may_delete: identity.id != LOCAL_DEFAULT_IDENTITY, ..identity.clone() };
         self.store().save_local_identity(account.id, &saved)?;
         Ok(saved)
     }

@@ -1,4 +1,5 @@
 use super::*;
+use kastell_core::Error;
 use kastell_core::account::Account;
 use kastell_core::compose::{Draft, QuoteTexts};
 use kastell_core::model::{Address, Email, Identity};
@@ -63,9 +64,9 @@ async fn sends_over_smtp_and_takes_back_held_mail() {
     let mut default = own[0].clone();
     default.name = "Ada".into();
     default.reply_to = Some(vec![Address { name: Some("Antworten".into()), email: "antwort@kastell.test".into() }]);
-    kastell.save_identity(&account, &default).await.unwrap();
+    kastell.update_identity(&account, &default, &own[0]).await.unwrap();
     let alias = Identity { id: String::new(), email: "alias@kastell.test".into(), ..default.clone() };
-    let alias = kastell.save_identity(&account, &alias).await.unwrap();
+    let alias = kastell.create_identity(&account, &alias).await.unwrap();
     assert!(alias.may_delete && !alias.id.is_empty());
     assert_eq!(kastell.identities(&account).await.unwrap().len(), 2);
     assert!(kastell.delete_identity(&account, &default.id).await.is_err(), "the own address stays");
@@ -320,7 +321,7 @@ async fn creates_updates_and_deletes_identities() {
     // but only if the account has none yet.
     kastell.identities(&account).await.unwrap();
     let mut identity = kastell
-        .save_identity(
+        .create_identity(
             &account,
             &kastell_core::model::Identity {
                 id: String::new(),
@@ -337,8 +338,12 @@ async fn creates_updates_and_deletes_identities() {
         .unwrap();
     assert!(!identity.id.is_empty());
 
+    let first = identity.clone();
     identity.text_signature = Some(format!("Neu {tag}"));
-    kastell.save_identity(&account, &identity).await.unwrap();
+    identity = kastell.update_identity(&account, &identity, &first).await.unwrap();
+    // Based on a version that is not the server's any more.
+    let late = kastell.update_identity(&account, &first, &first).await;
+    assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
     let listed = kastell.identities(&account).await.unwrap();
     let found = listed.iter().find(|i| i.id == identity.id).unwrap();
     assert_eq!(found.text_signature.as_deref(), Some(format!("Neu {tag}").as_str()));
@@ -346,17 +351,16 @@ async fn creates_updates_and_deletes_identities() {
 
     // A formatted signature keeps its formatting, and goes with it when the
     // user takes that away again.
+    let seen = identity.clone();
     identity.html_signature = Some(format!("<div><b>Neu</b> {tag}</div>"));
-    kastell.save_identity(&account, &identity).await.unwrap();
+    let seen = kastell.update_identity(&account, &identity, &seen).await.unwrap();
     let signature = async || {
         let listed = kastell.identities(&account).await.unwrap();
         listed.into_iter().find(|i| i.id == identity.id).unwrap().html_signature.filter(|html| !html.is_empty())
     };
     assert_eq!(signature().await, identity.html_signature);
-    kastell
-        .save_identity(&account, &kastell_core::model::Identity { html_signature: None, ..identity.clone() })
-        .await
-        .unwrap();
+    let plain = kastell_core::model::Identity { html_signature: None, ..seen.clone() };
+    kastell.update_identity(&account, &plain, &seen).await.unwrap();
     assert_eq!(signature().await, None);
 
     kastell.delete_identity(&account, &identity.id).await.unwrap();
@@ -380,10 +384,15 @@ async fn filters_sort_incoming_mail_and_vacation_round_trips() {
         text_body: Some("Ich bin im Urlaub.".into()),
         html_body: None,
     };
-    kastell.save_vacation(&account, &vacation).await.unwrap();
+    let before = kastell.vacation(&account).await.unwrap();
+    let saved = kastell.save_vacation(&account, &vacation, &before).await.unwrap();
+    assert_eq!(saved, vacation);
     assert_eq!(kastell.vacation(&account).await.unwrap(), vacation);
-    kastell.save_vacation(&account, &Vacation::default()).await.unwrap();
-    assert!(!kastell.vacation(&account).await.unwrap().is_enabled);
+    let late = kastell.save_vacation(&account, &Vacation::default(), &before).await;
+    assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
+    let off = kastell.save_vacation(&account, &Vacation::default(), &saved).await.unwrap();
+    assert!(!off.is_enabled);
+    assert_eq!(kastell.vacation(&account).await.unwrap(), off);
 
     let tag = tag();
     let target = kastell.mailbox_with_role(&account, MailboxRole::Trash).await.unwrap();
@@ -394,8 +403,12 @@ async fn filters_sort_incoming_mail_and_vacation_round_trips() {
         mark_read: true,
         flag: true,
     }];
-    kastell.save_filters(&account, &rules).await.unwrap();
+    let before = kastell.filters(&account).await.unwrap();
+    let saved = kastell.save_filters(&account, &rules, &before).await.unwrap();
     let filters = kastell.filters(&account).await.unwrap();
+    assert_eq!(saved, filters);
+    let late = kastell.save_filters(&account, &[], &before).await;
+    assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
     assert_eq!(filters.rules, rules);
     assert!(filters.active);
     assert_eq!(filters.other_active, None);
@@ -408,7 +421,7 @@ async fn filters_sort_incoming_mail_and_vacation_round_trips() {
     assert!(filed.keywords.contains_key("$flagged"), "flagged");
 
     // Without rules the script stays but is switched off.
-    kastell.save_filters(&account, &[]).await.unwrap();
+    kastell.save_filters(&account, &[], &filters).await.unwrap();
     let filters = kastell.filters(&account).await.unwrap();
     assert!(filters.rules.is_empty());
     assert!(!filters.active);
@@ -442,8 +455,11 @@ async fn imap_accounts_keep_filters_and_vacation_over_managesieve() {
         text_body: Some("Ich bin \"im\" Urlaub.".into()),
         html_body: None,
     };
-    kastell.save_vacation(&account, &vacation).await.unwrap();
+    let before = kastell.vacation(&account).await.unwrap();
+    kastell.save_vacation(&account, &vacation, &before).await.unwrap();
     assert_eq!(kastell.vacation(&account).await.unwrap(), vacation);
+    let late = kastell.save_vacation(&account, &Vacation::default(), &before).await;
+    assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
     assert!(kastell.filters(&account).await.unwrap().active, "the script runs for the vacation reply");
 
     let tag = tag();
@@ -456,8 +472,12 @@ async fn imap_accounts_keep_filters_and_vacation_over_managesieve() {
         mark_read: true,
         flag: false,
     }];
-    kastell.save_filters(&account, &rules).await.unwrap();
+    let before = kastell.filters(&account).await.unwrap();
+    let saved = kastell.save_filters(&account, &rules, &before).await.unwrap();
     let filters = kastell.filters(&account).await.unwrap();
+    assert_eq!(saved, filters);
+    let late = kastell.save_filters(&account, &[], &before).await;
+    assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
     assert_eq!(filters.rules, rules);
     assert!(filters.active);
     assert_eq!(kastell.vacation(&account).await.unwrap(), vacation, "saving rules keeps the vacation");
@@ -478,7 +498,7 @@ async fn imap_accounts_keep_filters_and_vacation_over_managesieve() {
         move_to: Some(RuleMailbox { id: id.into(), name: "Müller".into() }),
         ..rules[0].clone()
     };
-    kastell.save_filters(&account, &[rule(&client)]).await.unwrap();
+    kastell.save_filters(&account, &[rule(&client)], &filters).await.unwrap();
     let moved = kastell.move_mailbox(&account, &projects, &MailboxPlace::inside(Some(&old))).await.unwrap();
     let new_client = &moved.ids[&client];
     kastell.follow_in_filters(&account, &moved.ids).await.unwrap();
@@ -501,8 +521,9 @@ async fn imap_accounts_keep_filters_and_vacation_over_managesieve() {
         kastell.delete_mailbox(&account, folder).await.unwrap();
     }
 
-    kastell.save_vacation(&account, &Vacation::default()).await.unwrap();
-    kastell.save_filters(&account, &[]).await.unwrap();
+    kastell.save_vacation(&account, &Vacation::default(), &vacation).await.unwrap();
+    let filters = kastell.filters(&account).await.unwrap();
+    kastell.save_filters(&account, &[], &filters).await.unwrap();
     let filters = kastell.filters(&account).await.unwrap();
     assert!(filters.rules.is_empty());
     assert!(!filters.active, "nothing to do: switched off");

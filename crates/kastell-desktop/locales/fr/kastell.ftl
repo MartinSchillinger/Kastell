@@ -157,6 +157,7 @@ startup-error-title = Kastell ne peut pas démarrer
 startup-error-download = Ouvrir la page de téléchargement
 startup-error-quit = Quitter
 error-changed-elsewhere = Cet élément a été modifié ou supprimé entre-temps sur un autre appareil. Rien n'a été écrasé et Kastell a chargé la version actuelle. Vérifiez-la et réessayez.
+error-unreadable-rules = Impossible de lire les filtres et la réponse automatique sur le serveur, peut-être parce qu'ils viennent d'une version plus récente de Kastell. Pour que rien ne soit perdu, vous ne pouvez pas les modifier ici.
 error-not-in-inbox = Le message n'est plus dans la boîte de réception. Rien n'a été modifié.
 error-partly-done = Seuls { $done } éléments sur { $total } ont été modifiés. Les autres sont inchangés ; réessayez avec eux. { $details }
 error-folder-recreated = Le dossier a été recréé entre-temps sur le serveur. Rien n'a été modifié et Kastell l'a rechargé. Réessayez.
@@ -723,6 +724,8 @@ quick-actions-label = Actions rapides
 
 rules-loading = Chargement depuis le serveur…
 rules-saved = Enregistré.
+rules-changed-elsewhere = Ces réglages ont été modifiés entre-temps sur un autre appareil ou dans un autre programme. Rien n'a été écrasé et votre saisie est toujours là. Chargez la version du serveur pour la voir. Elle remplacera votre saisie.
+rules-load-current = Charger la version du serveur
 vacation-title = Réponse automatique
 vacation-description = Répond automatiquement aux e-mails reçus pendant votre absence. Le serveur envoie la réponse, même quand Kastell est fermé.
 vacation-unsupported = Votre serveur ne propose pas de réponse automatique par JMAP.

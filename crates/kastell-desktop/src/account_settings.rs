@@ -12,6 +12,7 @@ use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
     SharedString, Styled, TestSupportExt, Window, div, prelude::*, relative,
 };
+use kastell_core::Error;
 use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
 use kastell_core::compose::parse_addresses;
 use kastell_core::google::{self, GoogleOAuth};
@@ -22,7 +23,7 @@ use kastell_core::model::{Identity, format_addresses};
 use crate::connection_settings::ConnectionView;
 use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
-use crate::mail_rules::{FiltersView, VacationView};
+use crate::mail_rules::{FiltersView, VacationView, changed_elsewhere};
 use crate::rich_text::RichTextEditor;
 use crate::security_settings::{AccountChanged, SecurityView};
 use crate::state::{AppState, CoreTask};
@@ -112,6 +113,8 @@ struct IdentityRow {
     signature: Entity<RichTextEditor>,
     busy: bool,
     saved: bool,
+    /// The server has another version than `identity` by now.
+    conflict: bool,
 }
 
 pub struct AccountSettingsView {
@@ -648,6 +651,7 @@ impl AccountSettingsView {
             identity,
             busy: false,
             saved: false,
+            conflict: false,
         }
     }
 
@@ -679,13 +683,18 @@ impl AccountSettingsView {
         }
         row.busy = true;
         row.saved = false;
+        row.conflict = false;
+        let seen = row.identity.clone();
+        let id = seen.id.clone();
         let account = self.account.clone();
         cx.core_task(
-            move |core| async move { core.save_identity(&account, &identity).await },
+            move |core| async move { core.update_identity(&account, &identity, &seen).await },
             move |this, result, cx| {
-                if let Some(row) = this.rows.get_mut(index) {
+                if let Some(row) = this.rows.iter_mut().find(|r| r.identity.id == id) {
                     row.busy = false;
+                    row.conflict = matches!(result, Err(Error::ChangedElsewhere));
                     match result {
+                        Err(Error::ChangedElsewhere) => {}
                         Ok(identity) => {
                             row.identity = identity;
                             row.saved = true;
@@ -693,6 +702,33 @@ impl AccountSettingsView {
                             toast::success(t(cx, "toast-saved"), cx);
                         }
                         Err(error) => toast::failed("error-generic", &error, cx),
+                    }
+                }
+                cx.notify();
+            },
+        );
+        cx.notify();
+    }
+
+    /// Shows the server's version of the identity in row `index` instead of
+    /// what the user typed.
+    fn load_current(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self.rows.get_mut(index) else { return };
+        row.busy = true;
+        let id = row.identity.id.clone();
+        let account = self.account.clone();
+        cx.core_task_in(
+            window,
+            move |core| async move { core.identities(&account).await },
+            move |this, result, window, cx| {
+                let Some(index) = this.rows.iter().position(|r| r.identity.id == id) else { return };
+                match result.map(|identities| identities.into_iter().find(|i| i.id == id)) {
+                    Ok(Some(identity)) => this.rows[index] = Self::row(identity, window, cx),
+                    // Deleted on the other device.
+                    Ok(None) => drop(this.rows.remove(index)),
+                    Err(error) => {
+                        this.rows[index].busy = false;
+                        toast::failed("error-generic", &error, cx);
                     }
                 }
                 cx.notify();
@@ -723,7 +759,7 @@ impl AccountSettingsView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.save_identity(&account, &identity).await });
+        let task = state.run(async move { core.create_identity(&account, &identity).await });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
@@ -776,6 +812,12 @@ impl AccountSettingsView {
         let name_label = t(cx, "settings-name");
         let reply_to_label = t(cx, "settings-reply-to");
         let saved = row.saved.then(|| div().text_sm().text_color(muted).child(t(cx, "settings-saved")));
+        let conflict = row.conflict.then(|| {
+            let load = Button::new(SharedString::from(format!("identity-load-current-{index}")))
+                .disabled(row.busy)
+                .on_click(cx.listener(move |this, _, window, cx| this.load_current(index, window, cx)));
+            changed_elsewhere(SharedString::from(format!("identity-changed-{index}")), load, cx)
+        });
         let delete = row.identity.may_delete.then(|| {
             Button::new(SharedString::from(format!("identity-delete-{index}")))
                 .ghost()
@@ -844,6 +886,7 @@ impl AccountSettingsView {
                             .child(row.signature.clone()),
                     ),
             )
+            .children(conflict)
             .child(
                 div().flex().items_center().justify_end().gap_2().children(saved).children(delete).child(
                     Button::new(SharedString::from(format!("identity-save-{index}")))

@@ -9,6 +9,9 @@
 //! own script the active one.
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::{Error, Result};
 
 /// The name of the Sieve script Kastell writes.
 pub const SCRIPT_NAME: &str = "kastell";
@@ -62,8 +65,11 @@ pub enum RuleField {
 }
 
 /// One rule: if `field` contains `value`, do what the rule says.
+///
+/// Unknown fields are an error: they are what a newer Kastell added, and
+/// saving would drop them.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct Rule {
     pub field: RuleField,
     pub value: String,
@@ -79,6 +85,7 @@ pub struct Rule {
 /// A mailbox a rule moves messages to. The name is a fallback for servers
 /// that do not know the mailbox id any more.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct RuleMailbox {
     pub id: String,
     pub name: String,
@@ -99,6 +106,27 @@ pub struct Filters {
     pub active: bool,
     /// The name of another active script, which saving would replace.
     pub other_active: Option<String>,
+}
+
+impl Filters {
+    /// Fails if saving would wipe something the user has not seen: `self` is
+    /// what the server has now, `seen` what Kastell showed. Whether Kastell's
+    /// script is active does not matter, because the vacation reply of an
+    /// IMAP account switches it on and off as well.
+    pub(crate) fn check_seen(&self, seen: &Self) -> Result<()> {
+        let other_is_new = self.other_active.is_some() && self.other_active != seen.other_active;
+        if self.rules != seen.rules || other_is_new { Err(Error::ChangedElsewhere) } else { Ok(()) }
+    }
+
+    /// What the server has after `rules` were saved over `self`. Without
+    /// rules nothing takes the place of another script.
+    pub(crate) fn after_saving(self, rules: &[Rule], active: bool) -> Self {
+        Self {
+            rules: rules.iter().filter(|r| r.is_complete()).cloned().collect(),
+            active,
+            other_active: self.other_active.filter(|_| !active),
+        }
+    }
 }
 
 /// A Sieve string literal.
@@ -196,17 +224,36 @@ pub fn script_with(rules: &[Rule], vacation: Option<&Vacation>, file_into: FileI
     out
 }
 
-/// Reads the vacation reply back from a script Kastell wrote.
-pub fn parse_vacation(text: &str) -> Option<Vacation> {
-    text.lines().find_map(|line| line.strip_prefix(VACATION_MARKER)).and_then(|json| serde_json::from_str(json).ok())
+/// Reads the vacation reply back from a script Kastell wrote. Scripts of
+/// JMAP servers have none.
+pub fn parse_vacation(text: &str) -> Result<Option<Vacation>> {
+    let Some(json) = text.lines().find_map(|line| line.strip_prefix(VACATION_MARKER)) else { return Ok(None) };
+    let read =
+        || -> serde_json::Result<(Value, Vacation)> { Ok((serde_json::from_str(json)?, serde_json::from_str(json)?)) };
+    let (stored, vacation) = read().map_err(unreadable)?;
+    // Like unknown fields in a rule. JMAP objects have more fields, so the
+    // type itself cannot refuse them.
+    let known = serde_json::to_value(&vacation)?;
+    match stored.as_object().and_then(|stored| stored.keys().find(|key| known.get(key.as_str()).is_none())) {
+        Some(field) => Err(unreadable(format!("unknown field {field}"))),
+        None => Ok(Some(vacation)),
+    }
 }
 
-/// Reads the rules back from a script Kastell wrote.
-pub fn parse_script(text: &str) -> Vec<Rule> {
-    text.lines()
-        .find_map(|line| line.strip_prefix(RULES_MARKER))
-        .and_then(|json| serde_json::from_str(json).ok())
-        .unwrap_or_default()
+/// Reads the rules back from a script Kastell wrote. No script means no
+/// rules, but one without readable rules is an error, not an empty list:
+/// saving over it would delete them.
+pub fn parse_script(text: &str) -> Result<Vec<Rule>> {
+    if text.trim().is_empty() {
+        return Ok(Vec::new());
+    }
+    let json = text.lines().find_map(|line| line.strip_prefix(RULES_MARKER));
+    serde_json::from_str(json.ok_or_else(|| unreadable("it holds no rules"))?).map_err(unreadable)
+}
+
+fn unreadable(reason: impl std::fmt::Display) -> Error {
+    tracing::warn!(%reason, "cannot read Kastell's Sieve script");
+    Error::UnreadableRules
 }
 
 #[cfg(test)]
@@ -240,13 +287,52 @@ mod tests {
         ));
         assert!(text.contains("address :contains [\"to\", \"cc\"] \"team@example.org\""));
         assert!(!text.contains("ignored"));
-        assert_eq!(parse_script(&text), rules[..3].to_vec());
+        assert_eq!(parse_script(&text).unwrap(), rules[..3].to_vec());
     }
 
     #[test]
-    fn foreign_scripts_have_no_rules() {
-        assert!(parse_script("require \"fileinto\";\nkeep;").is_empty());
-        assert!(parse_script("# kastell-rules: not json").is_empty());
+    fn what_cannot_be_read_is_not_taken_for_nothing() {
+        assert_eq!(parse_script("").unwrap(), []);
+        assert_eq!(parse_script("# kastell-rules: []\r\nkeep;\r\n").unwrap(), []);
+        let rule =
+            |more: &str| format!("# kastell-rules: [{{\"field\":\"from\",\"value\":\"a\",\"flag\":true{more}}}]");
+        assert_eq!(parse_script(&rule("")).unwrap().len(), 1);
+        for text in [
+            "require \"fileinto\";\nkeep;",
+            "# kastell-rules: not json",
+            &rule(",\"forwardTo\":\"b\""),
+            &rule(",\"moveTo\":{\"id\":\"m\",\"name\":\"M\",\"account\":\"b\"}"),
+            &rule("").replace("from", "size"),
+        ] {
+            assert!(matches!(parse_script(text), Err(Error::UnreadableRules)), "{text}");
+        }
+
+        assert_eq!(parse_vacation("").unwrap(), None);
+        assert_eq!(parse_vacation("# kastell-rules: []").unwrap(), None, "from a JMAP server");
+        // An older Kastell left the HTML out.
+        let vacation =
+            parse_vacation("# kastell-vacation: {\"isEnabled\":true,\"textBody\":\"Weg\"}").unwrap().unwrap();
+        assert!(vacation.is_enabled);
+        for text in ["# kastell-vacation: {", "# kastell-vacation: {\"isEnabled\":true,\"onlyKnown\":true}"] {
+            assert!(matches!(parse_vacation(text), Err(Error::UnreadableRules)), "{text}");
+        }
+    }
+
+    #[test]
+    fn only_what_saving_would_wipe_counts_as_changed() {
+        let filters = |value: &str, active: bool, other: Option<&str>| Filters {
+            rules: vec![Rule { flag: true, ..rule(RuleField::From, value) }],
+            active,
+            other_active: other.map(str::to_owned),
+        };
+        let seen = filters("a", true, None);
+        assert!(filters("a", false, None).check_seen(&seen).is_ok());
+        assert!(filters("b", true, None).check_seen(&seen).is_err());
+        assert!(filters("a", false, Some("mine")).check_seen(&seen).is_err(), "it would be switched off");
+        let seen = filters("a", false, Some("mine"));
+        assert!(filters("a", false, Some("mine")).check_seen(&seen).is_ok());
+        assert!(filters("a", false, None).check_seen(&seen).is_ok());
+        assert!(filters("a", false, Some("new")).check_seen(&seen).is_err());
     }
 
     #[test]

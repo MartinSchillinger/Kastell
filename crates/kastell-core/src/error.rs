@@ -61,11 +61,17 @@ pub enum Error {
     #[error("the event was copied but is still in its old calendar: {source}")]
     NotMoved { copy_id: String, source: Box<Error> },
 
-    /// An event or contact was changed or deleted on another device since
-    /// Kastell read it. Nothing was written; the cache has the current
-    /// version now.
+    /// Something was changed or deleted on another device since Kastell
+    /// read it. Nothing was written. Of events and contacts, the cache has
+    /// the current version now.
     #[error("it was changed on another device meanwhile; nothing was overwritten")]
     ChangedElsewhere,
+
+    /// Kastell's script on the server holds rules or a vacation reply this
+    /// version cannot read, perhaps those of a newer one. Nothing was
+    /// changed.
+    #[error("Kastell's rules on the server cannot be read, perhaps a newer version wrote them; nothing was changed")]
+    UnreadableRules,
 
     /// An IMAP folder was deleted and created again (or moved to another
     /// server) since Kastell read it, so the ids of its messages may now

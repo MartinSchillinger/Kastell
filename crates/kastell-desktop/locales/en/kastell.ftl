@@ -154,6 +154,7 @@ startup-error-title = Kastell cannot start
 startup-error-download = Go to download page
 startup-error-quit = Quit
 error-changed-elsewhere = This was changed or deleted on another device in the meantime. Nothing was overwritten, and Kastell has loaded the current version. Please check it and try again.
+error-unreadable-rules = The filters and the vacation reply on the server cannot be read, perhaps because they are from a newer version of Kastell. So that nothing is lost, you cannot change them here.
 error-not-in-inbox = The message is no longer in the inbox. Nothing was changed.
 error-partly-done = Only { $done } of { $total } were changed. The rest is as it was; please try again with it. { $details }
 error-folder-recreated = The folder was created again on the server in the meantime. Nothing was changed, and Kastell has loaded it again. Please try again.
@@ -708,6 +709,8 @@ quick-actions-label = Quick actions
 
 rules-loading = Loading from the server …
 rules-saved = Saved.
+rules-changed-elsewhere = This was changed on another device or in another program in the meantime. Nothing was overwritten, and what you entered is still here. Load the version from the server to see it. It replaces what you entered.
+rules-load-current = Load the version from the server
 vacation-title = Vacation reply
 vacation-description = Answers incoming mail automatically while you are away. The server sends the reply, even while Kastell is closed.
 vacation-unsupported = Your server does not offer a vacation reply over JMAP.

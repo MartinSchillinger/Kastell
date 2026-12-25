@@ -154,6 +154,7 @@ startup-error-title = Kastell kann nicht starten
 startup-error-download = Zur Download-Seite
 startup-error-quit = Beenden
 error-changed-elsewhere = Der Eintrag wurde inzwischen auf einem anderen Gerät geändert oder gelöscht. Es wurde nichts überschrieben, und Kastell hat die aktuelle Fassung geladen. Bitte prüfe sie und versuche es noch einmal.
+error-unreadable-rules = Die Filter und die Abwesenheitsnotiz auf dem Server lassen sich nicht lesen, vielleicht stammen sie von einer neueren Version von Kastell. Damit nichts verloren geht, kannst du sie hier nicht ändern.
 error-not-in-inbox = Die Nachricht liegt nicht mehr im Posteingang. Es wurde nichts geändert.
 error-partly-done = Nur { $done } von { $total } wurden geändert. Der Rest ist unverändert, bitte versuche es damit noch einmal. { $details }
 error-folder-recreated = Der Ordner wurde auf dem Server inzwischen neu angelegt. Es wurde nichts geändert, und Kastell hat ihn neu geladen. Bitte versuche es noch einmal.
@@ -708,6 +709,8 @@ quick-actions-label = Schnellaktionen
 
 rules-loading = Lade vom Server …
 rules-saved = Gespeichert.
+rules-changed-elsewhere = Das wurde inzwischen auf einem anderen Gerät oder in einem anderen Programm geändert. Es wurde nichts überschrieben, und deine Eingaben stehen noch hier. Lade die Fassung vom Server, um sie zu sehen. Sie ersetzt deine Eingaben.
+rules-load-current = Fassung vom Server laden
 vacation-title = Abwesenheit
 vacation-description = Beantwortet eingehende Mails automatisch, solange du weg bist. Der Server verschickt die Antwort, auch wenn Kastell geschlossen ist.
 vacation-unsupported = Dein Server bietet keine Abwesenheitsnotiz über JMAP an.
