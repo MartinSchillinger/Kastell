@@ -128,9 +128,12 @@ impl KastellMcp {
             text_body: text,
             html_body: None,
         };
+        // What the user agrees to replace is what is there now, not what
+        // someone changes while the question is open.
+        let seen = self.core.vacation(&account).await.map_err(error)?;
         let subject = vacation.subject.clone().unwrap_or_default();
         self.confirmed(&account, Action::SetVacation { enabled: args.enabled, subject }).await?;
-        self.core.save_vacation(&account, &vacation).await.map_err(error)?;
+        self.core.save_vacation(&account, &vacation, &seen).await.map_err(error)?;
         let result = if args.enabled { "The vacation reply is on." } else { "The vacation reply is off." };
         Ok(Json(Done { result: result.into() }))
     }
@@ -192,8 +195,10 @@ impl KastellMcp {
             }
             rules.push(rule);
         }
+        // As with the vacation reply.
+        let seen = self.core.filters(&account).await.map_err(error)?;
         self.confirmed(&account, Action::SetFilters { count: rules.len() }).await?;
-        self.core.save_filters(&account, &rules).await.map_err(error)?;
+        self.core.save_filters(&account, &rules, &seen).await.map_err(error)?;
         Ok(Json(Done { result: format!("Saved {} filter rule(s).", rules.len()) }))
     }
 }

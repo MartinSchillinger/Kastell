@@ -65,7 +65,7 @@ fn sieve_error(text: impl Into<String>) -> Error {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Sieve<S> {
-    fn new(stream: S) -> Self {
+    pub(crate) fn new(stream: S) -> Self {
         Self { stream: BufReader::new(stream), extensions: Vec::new() }
     }
 

@@ -3,7 +3,7 @@
 use crate::jmap::client::send_with_retry;
 use serde_json::{Value, json};
 
-use super::client::{Change, MethodCall, check_set_errors, response_args};
+use super::client::{Change, MethodCall, as_stored, check_set_errors, response_args, retry_when_outdated};
 use super::{JmapClient, capability, keyword};
 use crate::compose::Draft;
 use crate::model::submission::*;
@@ -15,39 +15,56 @@ const SUBMISSION: &[&str] = &[capability::CORE, capability::MAIL, capability::SU
 impl JmapClient {
     /// The sender identities of the primary mail account.
     pub async fn identities(&self) -> Result<Vec<Identity>> {
+        Ok(self.identities_and_state().await?.0)
+    }
+
+    async fn identities_and_state(&self) -> Result<(Vec<Identity>, Value)> {
         let account = self.mail_account_id()?;
         let calls = [MethodCall("Identity/get".into(), json!({"accountId": account, "ids": null}), "i".into())];
         let responses = self.call(SUBMISSION, &calls).await?;
-        Ok(serde_json::from_value(response_args(&responses, "i")?["list"].clone())?)
+        let answer = response_args(&responses, "i")?;
+        Ok((serde_json::from_value(answer["list"].clone())?, answer["state"].clone()))
     }
 
-    /// Creates an identity (empty id) or updates name, signature, reply-to
-    /// and bcc of an existing one. Returns the identity with its id.
-    pub async fn save_identity(&self, identity: &Identity) -> Result<Identity> {
+    /// Creates an identity. Returns it as the server has it, with its id.
+    pub async fn create_identity(&self, identity: &Identity) -> Result<Identity> {
         let account = self.mail_account_id()?;
-        let fields = json!({
-            "name": identity.name,
-            "textSignature": identity.text_signature.clone().unwrap_or_default(),
-            "replyTo": identity.reply_to,
-            "bcc": identity.bcc,
-        });
-        let creating = identity.id.is_empty();
-        let args = if creating {
-            let mut create = fields;
-            create["email"] = json!(identity.email);
-            json!({"accountId": account, "create": {"i": create}})
-        } else {
-            json!({"accountId": account, "update": {&identity.id: fields}})
-        };
+        let mut create = identity_fields(identity);
+        create["email"] = json!(identity.email);
+        let args = json!({"accountId": account, "create": {"i": create}});
         let responses = self.call(SUBMISSION, &[MethodCall("Identity/set".into(), args, "s".into())]).await?;
         let result = response_args(&responses, "s")?;
-        check_set_errors(result, if creating { "notCreated" } else { "notUpdated" })?;
-        let mut saved = identity.clone();
-        if creating {
-            saved.id = created_id(result, "i")?;
-            saved.may_delete = true;
-        }
-        Ok(saved)
+        check_set_errors(result, "notCreated")?;
+        let saved = Identity { id: created_id(result, "i")?, may_delete: true, ..identity.clone() };
+        Ok(self.stored_identity(saved, &result["newState"]).await)
+    }
+
+    /// Updates name, signature, reply-to and bcc of an identity, unless the
+    /// server's version is no longer `seen`. Returns the server's version
+    /// afterwards.
+    pub async fn update_identity(&self, identity: &Identity, seen: &Identity) -> Result<Identity> {
+        let account = self.mail_account_id()?;
+        let new_state = retry_when_outdated(|| async {
+            let (identities, state) = self.identities_and_state().await?;
+            if identities.iter().find(|i| i.id == identity.id) != Some(seen) {
+                return Err(Error::ChangedElsewhere);
+            }
+            let update = json!({&identity.id: identity_fields(identity)});
+            let args = json!({"accountId": account, "ifInState": state, "update": update});
+            let responses = self.call(SUBMISSION, &[MethodCall("Identity/set".into(), args, "s".into())]).await?;
+            let result = response_args(&responses, "s")?;
+            check_set_errors(result, "notUpdated")?;
+            Ok(result["newState"].clone())
+        })
+        .await?;
+        Ok(self.stored_identity(identity.clone(), &new_state).await)
+    }
+
+    /// The identity `sent` as the server has it since the change that led to
+    /// `new_state`.
+    async fn stored_identity(&self, sent: Identity, new_state: &Value) -> Identity {
+        let stored = as_stored(self.identities_and_state().await, new_state);
+        stored.and_then(|list| list.into_iter().find(|i| i.id == sent.id)).unwrap_or(sent)
     }
 
     pub async fn delete_identity(&self, identity_id: &str) -> Result<()> {
@@ -270,6 +287,19 @@ impl JmapClient {
     }
 }
 
+/// What Kastell sets of an identity.
+fn identity_fields(identity: &Identity) -> Value {
+    json!({
+        "name": identity.name,
+        "textSignature": identity.text_signature.clone().unwrap_or_default(),
+        // Empty for a signature without formatting, so that no earlier
+        // version stays on the server.
+        "htmlSignature": identity.html_signature.clone().unwrap_or_default(),
+        "replyTo": identity.reply_to,
+        "bcc": identity.bcc,
+    })
+}
+
 pub(super) fn created_id(result: &Value, creation_id: &str) -> Result<String> {
     result["created"][creation_id]["id"].as_str().map(str::to_owned).ok_or_else(|| Error::Jmap {
         kind: "serverFail".into(),
@@ -279,7 +309,13 @@ pub(super) fn created_id(result: &Value, creation_id: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
     use super::*;
+    use crate::jmap::Credentials;
     use crate::model::Address;
 
     #[test]
@@ -288,6 +324,62 @@ mod tests {
         assert_eq!(identity.address(), Address { name: None, email: "m@x.org".into() });
         let named: Identity = serde_json::from_value(json!({"id": "b", "name": "Martin", "email": "m@x.org"})).unwrap();
         assert_eq!(named.address().name.as_deref(), Some("Martin"));
+    }
+
+    /// A server that holds the identities `list` and writes down what is
+    /// changed.
+    async fn identity_server(list: Value) -> (MockServer, JmapClient, Arc<Mutex<Vec<Value>>>) {
+        let server = MockServer::start().await;
+        let session = json!({
+            "capabilities": {}, "primaryAccounts": {capability::MAIL: "m"}, "username": "a",
+            "accounts": {"m": {"name": "a", "isPersonal": true, "isReadOnly": false, "accountCapabilities": {}}},
+            "apiUrl": format!("{}/api", server.uri()), "downloadUrl": "", "uploadUrl": "", "eventSourceUrl": "",
+            "state": "1"
+        });
+        Mock::given(path("/session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(session))
+            .mount(&server)
+            .await;
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let sent = changes.clone();
+        Mock::given(path("/api"))
+            .respond_with(move |request: &Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let call = &body["methodCalls"][0];
+                let args = if call[0] == "Identity/get" {
+                    json!({"accountId": "m", "state": "7", "list": list})
+                } else {
+                    sent.lock().unwrap().push(call[1].clone());
+                    json!({"accountId": "m", "created": {"i": {"id": "new"}}})
+                };
+                let answer = json!({"methodResponses": [[call[0], args, call[2]]], "sessionState": "1"});
+                ResponseTemplate::new(200).set_body_json(answer)
+            })
+            .mount(&server)
+            .await;
+        let url = format!("{}/session", server.uri()).parse().unwrap();
+        let credentials = Credentials::Bearer(uuid::Uuid::new_v4().to_string());
+        let client = JmapClient::connect(reqwest::Client::new(), &url, credentials).await.unwrap();
+        (server, client, changes)
+    }
+
+    #[tokio::test]
+    async fn formatted_signatures_reach_the_server() {
+        let old = json!({"id": "b", "name": "Ada", "email": "a@x.org", "htmlSignature": "<i>Ada</i>"});
+        let (_server, client, changes) = identity_server(json!([old])).await;
+        let seen = client.identities().await.unwrap().remove(0);
+        let mut identity = seen.clone();
+        identity.text_signature = Some("Ada".into());
+        identity.html_signature = Some("<b>Ada</b>".into());
+        client.update_identity(&identity, &seen).await.unwrap();
+        client.create_identity(&Identity { id: String::new(), ..identity.clone() }).await.unwrap();
+        // Plain text now: the formatted one must not stay behind.
+        identity.html_signature = None;
+        client.update_identity(&identity, &seen).await.unwrap();
+        let changes = changes.lock().unwrap();
+        assert_eq!(changes[0]["update"]["b"]["htmlSignature"], "<b>Ada</b>");
+        assert_eq!(changes[1]["create"]["i"]["htmlSignature"], "<b>Ada</b>");
+        assert_eq!(changes[2]["update"]["b"]["htmlSignature"], "");
     }
 
     #[test]

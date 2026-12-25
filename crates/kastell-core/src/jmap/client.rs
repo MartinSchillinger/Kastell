@@ -762,6 +762,34 @@ pub(super) fn response_args<'a>(responses: &'a [MethodResponse], call_id: &str) 
     })
 }
 
+/// Runs a change again that the server refused only because something else of
+/// its kind changed meanwhile (`ifInState`). `change` reads the current
+/// version each time, and gives up if that is not the one it expects.
+pub(super) async fn retry_when_outdated<T, F: Future<Output = Result<T>>>(change: impl Fn() -> F) -> Result<T> {
+    const ATTEMPTS: usize = 5;
+    let mut attempt = 1;
+    loop {
+        match change().await {
+            Err(Error::Jmap { kind, .. }) if kind == "stateMismatch" && attempt < ATTEMPTS => attempt += 1,
+            result => return result,
+        }
+    }
+}
+
+/// What was read back after a change that led to `new_state`, or `None` if
+/// it cannot be told whether it is only this change. The caller then goes on
+/// with what it sent: at worst the next change is refused as "changed
+/// elsewhere", while the other way round it would wipe something unseen.
+pub(super) fn as_stored<T>(read: Result<(T, Value)>, new_state: &Value) -> Option<T> {
+    match read {
+        Ok((stored, state)) => (state == *new_state && !state.is_null()).then_some(stored),
+        Err(error) => {
+            tracing::warn!(%error, "saved, but the result could not be read back");
+            None
+        }
+    }
+}
+
 /// Reports the first entry of `notCreated`, `notUpdated` or `notDestroyed`.
 pub(super) fn check_set_errors(args: &Value, field: &str) -> Result<()> {
     if let Some((_, error)) = args.get(field).and_then(Value::as_object).and_then(|m| m.iter().next()) {

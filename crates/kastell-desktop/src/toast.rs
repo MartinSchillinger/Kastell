@@ -87,6 +87,7 @@ pub fn error_text(error: &kastell_core::Error, cx: &App) -> SharedString {
             None => t_args(cx, "error-generic", &[("details", &error.to_string())]),
         },
         Error::DatabaseTooNew { .. } => t(cx, "error-database-too-new"),
+        Error::UnreadableRules => t(cx, "error-unreadable-rules"),
         Error::ChangedElsewhere => t(cx, "error-changed-elsewhere"),
         Error::NotSent { source, .. } => t_args(cx, "error-send", &[("details", &error_text(source, cx))]),
         Error::NotMoved { source, .. } => {
