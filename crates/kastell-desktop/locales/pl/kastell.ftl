@@ -865,6 +865,39 @@ cmd-calendar-day = Kalendarz: widok dnia
 cmd-calendar-week = Kalendarz: widok tygodnia
 cmd-calendar-month = Kalendarz: widok miesiąca
 cmd-calendar-year = Kalendarz: widok roku
+cmd-write = Pisanie
+cmd-window = Okno i program
+cmd-undo-delete = Cofnij usunięcie
+cmd-junk = Zgłoś spam
+cmd-submit = Wyślij lub zapisz
+cmd-save-draft = Zapisz wersję roboczą
+cmd-close = Zamknij to, co jest na wierzchu
+cmd-quit = Zakończ Kastell
+
+move-placeholder = Szukaj folderów…
+
+leave-draft-title = Zachować wersję roboczą?
+leave-draft-text = Ta wiadomość nie została jeszcze wysłana. Jako wersję roboczą możesz dokończyć ją później.
+leave-form-title = Odrzucić zmiany?
+leave-contact-text = Zmiany w kontakcie nie są jeszcze zapisane.
+leave-event-text = Zmiany w wydarzeniu nie są jeszcze zapisane.
+leave-go-on = Edytuj dalej
+leave-keep = Zachowaj wersję roboczą
+
+shortcuts-title = Skróty klawiszowe
+shortcuts-hint = Przypisz każdemu poleceniu klawisze, których zwykle używasz. W polach tekstowych klawisze takie jak Delete i Ctrl+Z zachowują swoje zwykłe znaczenie.
+shortcuts-command = { $command }: { $keys }
+shortcuts-command-none = { $command }: brak skrótu
+shortcuts-add = Dodaj skrót dla „{ $command }”
+shortcuts-remove = Usuń { $keys } z „{ $command }”
+shortcuts-reset = Przywróć domyślny skrót dla „{ $command }”
+shortcuts-press = Naciśnij wybrane klawisze. Esc anuluje.
+shortcuts-refused = { $keys } nie może być skrótem, ponieważ te klawisze służą do pisania lub poruszania się. Użyj ich razem z Ctrl lub Alt.
+shortcuts-taken = { $keys } należy już do „{ $command }”.
+shortcuts-take = Użyj tutaj
+shortcuts-reset-all = Przywróć wszystkie
+shortcuts-reset-all-question = Przywrócić wszystkie domyślne skróty klawiszowe?
+shortcuts-change = Zmień skróty
 
 list-filter = Szybki filtr
 list-filter-all = Wszystkie

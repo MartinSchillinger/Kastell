@@ -62,9 +62,17 @@ pub struct Editor {
     pub note: Entity<TextareaState>,
     /// The version of the CardDAV card the form was filled from.
     pub etag: Option<String>,
+    /// What the form showed when it opened.
+    opened: ContactDraft,
 }
 
 impl Editor {
+    /// Whether the user changed anything in the form.
+    pub fn is_changed(&self, cx: &App) -> bool {
+        // The version may be a newer one after a conflict.
+        ContactDraft { etag: None, ..self.draft(cx) } != self.opened
+    }
+
     fn draft(&self, cx: &App) -> ContactDraft {
         let value = |input: &Entity<InputState>| input.read(cx).value().to_string();
         ContactDraft {
@@ -273,6 +281,11 @@ impl ContactsView {
         self.editor.as_ref()
     }
 
+    /// Whether the dialog asks if contacts are to be deleted.
+    pub fn is_asking(&self) -> bool {
+        self.delete_question.is_some()
+    }
+
     pub fn is_busy(&self) -> bool {
         self.busy
     }
@@ -349,7 +362,10 @@ impl ContactsView {
         let note_text = draft.note.clone();
         let note = cx.new(|cx| TextareaState::new(window, cx).default_value(note_text));
         window.focus(&given.focus_handle(cx), cx);
-        self.editor = Some(Editor { id, given, surname, organization, emails, phones, note, etag: draft.etag });
+        let opened = ContactDraft::default();
+        let mut editor = Editor { id, given, surname, organization, emails, phones, note, etag: draft.etag, opened };
+        editor.opened = ContactDraft { etag: None, ..editor.draft(cx) };
+        self.editor = Some(editor);
         self.confirm_delete = false;
         self.error = None;
         cx.notify();

@@ -12,30 +12,30 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use super::*;
 
-const INBOX: &str = "inbox-id";
-const TRASH: &str = "trash-id";
+pub(crate) const INBOX: &str = "inbox-id";
+pub(crate) const TRASH: &str = "trash-id";
 
 /// A message on the stand-in for Microsoft Graph.
-struct Message {
-    id: &'static str,
-    folder: String,
+pub(crate) struct Message {
+    pub(crate) id: &'static str,
+    pub(crate) folder: String,
     /// Where it is going, and when it gets there.
     moving: Option<(String, Instant)>,
 }
 
 #[derive(Default)]
-struct Mailbox {
-    messages: Vec<Message>,
+pub(crate) struct Mailbox {
+    pub(crate) messages: Vec<Message>,
     /// How long moving this message takes.
     slow: Option<(&'static str, Duration)>,
     /// Everything fails, as if the server had trouble.
-    broken: bool,
+    pub(crate) broken: bool,
     /// Messages cannot be moved.
-    refused: bool,
+    pub(crate) refused: bool,
 }
 
 impl Mailbox {
-    fn arrive(&mut self) {
+    pub(crate) fn arrive(&mut self) {
         for message in &mut self.messages {
             if let Some((to, _)) = message.moving.take_if(|(_, at)| *at <= Instant::now()) {
                 message.folder = to;
@@ -82,7 +82,7 @@ impl Mailbox {
 }
 
 /// A Microsoft account with the messages `ids` in the inbox, and its server.
-fn microsoft(ids: &[&'static str]) -> (AppState, Account, Arc<Mutex<Mailbox>>, MockServer) {
+pub(crate) fn microsoft(ids: &[&'static str]) -> (AppState, Account, Arc<Mutex<Mailbox>>, MockServer) {
     let state = AppState::in_memory();
     let messages = ids.iter().map(|id| Message { id, folder: INBOX.into(), moving: None }).collect();
     let mailbox = Arc::new(Mutex::new(Mailbox { messages, ..Mailbox::default() }));
@@ -161,12 +161,12 @@ fn microsoft(ids: &[&'static str]) -> (AppState, Account, Arc<Mutex<Mailbox>>, M
     (state, account, mailbox, server)
 }
 
-fn shown(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> Vec<String> {
+pub(crate) fn shown(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> Vec<String> {
     cx.update(|cx| mail_view(main, cx).read(cx).listing().iter().map(|e| e.email.id.clone()).collect())
 }
 
 /// Opens the inbox and waits until it shows `count` messages.
-fn open_inbox(
+pub(crate) fn open_inbox(
     cx: &mut TestAppContext,
     state: &AppState,
     account: &Account,
@@ -178,7 +178,7 @@ fn open_inbox(
     (window, main)
 }
 
-fn open_folder(cx: &mut TestAppContext, window: WindowHandle<Root>, account: &Account, folder: &str) {
+pub(crate) fn open_folder(cx: &mut TestAppContext, window: WindowHandle<Root>, account: &Account, folder: &str) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(gpui_kit::SharedString::from(format!("mailbox-{}-{folder}", account.id)), cx);
@@ -206,7 +206,7 @@ fn undo(cx: &mut TestAppContext, window: WindowHandle<Root>) {
 }
 
 /// What the notice at the bottom says, and whether it has a button.
-fn notice(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Option<(String, bool)> {
+pub(crate) fn notice(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Option<(String, bool)> {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         let text = window.try_find("deleted-notice")?.label().unwrap_or_default().to_string();
@@ -215,14 +215,14 @@ fn notice(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Option<(String
     .unwrap()
 }
 
-fn wait_for_notice(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &str, button: bool) {
+pub(crate) fn wait_for_notice(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &str, button: bool) {
     let expected = Some((text.to_owned(), button));
     if !wait_for(cx, Duration::from_secs(20), |cx| notice(cx, window) == expected) {
         panic!("{:?} instead of {expected:?}", notice(cx, window));
     }
 }
 
-fn toasts(cx: &mut TestAppContext, window: WindowHandle<Root>) -> usize {
+pub(crate) fn toasts(cx: &mut TestAppContext, window: WindowHandle<Root>) -> usize {
     use gpui_kit::component::WindowExt;
     cx.update_window(window.into(), |_, window, cx| window.notifications(cx).len()).unwrap()
 }

@@ -41,6 +41,7 @@ use crate::logging;
 use crate::mail_view::{DraggedThreads, MailView, MailViewEvent, ReplyKind};
 use crate::notifications;
 use crate::share_folder::{ShareFolderEvent, ShareFolderView};
+use crate::shortcut_settings::ShortcutsView;
 use crate::sidebar_settings::{sidebar_settings, update_sidebar_settings};
 use crate::state::AppState;
 use crate::text_size::{SmallestText as _, sized, sized_px};
@@ -54,10 +55,14 @@ mod account_moves;
 mod current_place;
 mod deleting;
 pub mod folder_moves;
+mod front;
+mod move_dialog;
 mod palette;
 mod settings;
+mod shortcuts_dialog;
 mod sidebar;
 mod sync;
+pub use front::{LeaveChoice, Unsaved};
 
 pub(crate) use sync::{account_problem, sign_in_problem};
 
@@ -107,6 +112,8 @@ pub enum SettingsPage {
     Language,
     /// What closing the window does, and a test notification.
     Window,
+    /// The keyboard shortcuts.
+    Shortcuts,
     /// Whether mail links open in Kastell.
     DefaultMail,
     /// The version, and a button to look for updates.
@@ -177,6 +184,8 @@ pub struct MainWindow {
     /// The themes page, kept while the settings are open so the editor
     /// stays where the user left it.
     themes: Option<Entity<ThemesView>>,
+    /// The shortcuts page, once it was opened.
+    shortcuts: Option<Entity<ShortcutsView>>,
     section: Section,
     contacts: Option<(Entity<ContactsView>, Subscription)>,
     files: Option<Entity<FilesView>>,
@@ -208,6 +217,12 @@ pub struct MainWindow {
     /// Where keyboard shortcuts arrive when no field has the focus.
     focus_handle: FocusHandle,
     palette: Option<(Entity<CommandState>, FocusHandle)>,
+    /// The dialog that asks for the folder to move conversations to.
+    move_dialog: Option<move_dialog::MoveDialog>,
+    /// The overview of all shortcuts.
+    shortcuts_dialog: Option<shortcuts_dialog::ShortcutsDialog>,
+    /// The question what to do with something unsaved.
+    leave_question: Option<front::LeaveQuestion>,
     _focus_lost: Subscription,
     /// The question whether to quit or keep running in the tray.
     pub close_prompt: Option<crate::closing::ClosePrompt>,
@@ -301,6 +316,10 @@ impl MainWindow {
             _focus_lost: focus_lost,
             close_prompt: None,
             palette: None,
+            move_dialog: None,
+            shortcuts_dialog: None,
+            leave_question: None,
+            shortcuts: None,
             window: window.window_handle(),
             accounts: Vec::new(),
             selected: None,
@@ -440,6 +459,11 @@ impl MainWindow {
         self.themes.as_ref()
     }
 
+    /// The shortcuts page, once it was opened.
+    pub fn shortcuts_view(&self) -> Option<&Entity<ShortcutsView>> {
+        self.shortcuts.as_ref()
+    }
+
     /// The settings page shown, if the settings are open.
     pub fn settings_page(&self) -> Option<SettingsPage> {
         self.settings_page
@@ -541,6 +565,8 @@ impl MainWindow {
     /// is kept as a draft.
     pub fn leave_compose(&mut self, cx: &mut Context<Self>) {
         let Some((view, subscription)) = self.compose.take() else { return };
+        // The question is about this message, not about the next one.
+        self.leave_question.take_if(|question| question.unsaved == Unsaved::Draft);
         view.update(cx, |view, cx| view.leave(cx));
         if view.read(cx).is_busy() {
             self.busy_compose.push((view, subscription));
@@ -806,11 +832,7 @@ impl MainWindow {
     /// Pages the calendar with Page Up and Page Down. Elsewhere the keys
     /// keep their usual meaning.
     fn page_calendar(&mut self, steps: i32, cx: &mut Context<Self>) {
-        let showing = self.section == Section::Calendar
-            && self.settings_page.is_none()
-            && self.compose.is_none()
-            && self.calendar.as_ref().is_some_and(|view| view.read(cx).editor().is_none());
-        if showing {
+        if self.is_calendar_in_front(cx) {
             self.on_calendar_command(cx, |view, cx| view.go(steps, cx));
         } else {
             cx.propagate();
@@ -1021,6 +1043,11 @@ impl MainWindow {
             Some(SettingsPage::Language) => return crate::language_settings::render_page(cx),
             Some(SettingsPage::Window) => return crate::closing::render_page(cx),
             Some(SettingsPage::DefaultMail) => return crate::default_mail::render_page(cx),
+            Some(SettingsPage::Shortcuts) => {
+                if let Some(view) = &self.shortcuts {
+                    return view.clone().into_any_element();
+                }
+            }
             Some(SettingsPage::Themes) => {
                 if let Some(view) = &self.themes {
                     return view.clone().into_any_element();
@@ -1159,6 +1186,9 @@ impl Render for MainWindow {
                 .children(toast)
         });
         let palette = self.render_palette(cx);
+        let move_dialog = self.render_move_dialog(cx);
+        let shortcuts_dialog = self.render_shortcuts_dialog(cx);
+        let leave_question = self.render_leave_question(cx);
         let root = div().id("main-window").track_focus(&self.focus_handle).key_context(commands::CONTEXT);
         let title_bar = crate::title_bar::render(window, cx);
         let body = div()
@@ -1196,7 +1226,10 @@ impl Render for MainWindow {
             .children(folder_dialog)
             .children(share_folder)
             .children(file_picker)
+            .children(move_dialog)
+            .children(shortcuts_dialog)
             .children(palette)
+            .children(leave_question)
             .children(close_prompt)
             // On top, since undoing only works for a few seconds.
             .children(notices);

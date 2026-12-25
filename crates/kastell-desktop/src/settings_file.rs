@@ -67,6 +67,10 @@ impl Section {
         }
     }
 
+    pub fn map(&self, key: &str) -> Option<&Map<String, Value>> {
+        self.0.get(key)?.as_object()
+    }
+
     /// The lines `key=value` of an earlier file.
     pub(crate) fn from_lines(text: &str) -> Self {
         let mut section = Self::default();

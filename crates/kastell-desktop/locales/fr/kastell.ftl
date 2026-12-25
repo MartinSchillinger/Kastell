@@ -849,6 +849,39 @@ cmd-calendar-day = Calendrier : vue du jour
 cmd-calendar-week = Calendrier : vue de la semaine
 cmd-calendar-month = Calendrier : vue du mois
 cmd-calendar-year = Calendrier : vue de l'année
+cmd-write = Écrire
+cmd-window = Fenêtre et programme
+cmd-undo-delete = Annuler la suppression
+cmd-junk = Signaler comme indésirable
+cmd-submit = Envoyer ou enregistrer
+cmd-save-draft = Enregistrer le brouillon
+cmd-close = Fermer ce qui est au premier plan
+cmd-quit = Quitter Kastell
+
+move-placeholder = Rechercher des dossiers…
+
+leave-draft-title = Conserver le brouillon ?
+leave-draft-text = Vous n'avez pas encore envoyé le message. Sous forme de brouillon, vous pourrez le poursuivre plus tard.
+leave-form-title = Abandonner les modifications ?
+leave-contact-text = Vous n'avez pas encore enregistré les modifications du contact.
+leave-event-text = Vous n'avez pas encore enregistré les modifications de l'événement.
+leave-go-on = Continuer la saisie
+leave-keep = Conserver le brouillon
+
+shortcuts-title = Raccourcis clavier
+shortcuts-hint = Donnez à chaque commande les touches dont vous avez l'habitude. Dans les champs de texte, des touches comme Delete et Ctrl+Z gardent leur sens habituel.
+shortcuts-command = { $command } : { $keys }
+shortcuts-command-none = { $command } : aucun raccourci
+shortcuts-add = Ajouter un raccourci pour « { $command } »
+shortcuts-remove = Retirer { $keys } de « { $command } »
+shortcuts-reset = Rétablir le raccourci par défaut de « { $command } »
+shortcuts-press = Appuyez sur les touches voulues. Esc annule.
+shortcuts-refused = { $keys } n'est pas possible, car ces touches servent à écrire ou à se déplacer. Utilisez-les avec Ctrl ou Alt.
+shortcuts-taken = { $keys } appartient déjà à « { $command } ».
+shortcuts-take = Utiliser ici
+shortcuts-reset-all = Tout rétablir
+shortcuts-reset-all-question = Rétablir tous les raccourcis par défaut ?
+shortcuts-change = Modifier les raccourcis
 
 list-filter = Filtre rapide
 list-filter-all = Tous
