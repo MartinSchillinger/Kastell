@@ -452,6 +452,7 @@ update-failed = Aktualizacja nie powiodła się: { $details }
 update-retry = Spróbuj ponownie
 
 sidebar-folders-of = Foldery konta { $account }
+sidebar-all-inboxes = Wszystkie odebrane
 sidebar-favorites = Ulubione
 sidebar-favorites-empty = Najedź na folder i kliknij jego gwiazdkę, aby pokazać go tutaj.
 sidebar-favorite-add = Dodaj { $folder } do ulubionych

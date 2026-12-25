@@ -159,7 +159,7 @@ fn measure_waiting() {
         ("keys of 5 recipients", &|| Ok(kastell.missing_certificates(&draft)?.len())),
         ("requests of assistants", &|| Ok(kastell.pending_mcp_requests()?.len())),
         ("local search", &|| Ok(kastell.search_local(id, "Besprechung12", 50)?.len())),
-        ("search elsewhere", &|| Ok(kastell.search_elsewhere(AccountId::new(), "Besprechung12")?.len())),
+        ("search elsewhere", &|| Ok(kastell.search_elsewhere(&[AccountId::new()], "Besprechung12")?.len())),
         ("missing texts", &|| Ok(kastell.reads().emails_without_body(id, "2020", 25)?.len())),
         ("saving a draft", &|| kastell.keep_draft(&account, "d", 1, &draft).map(|()| 1)),
     ];

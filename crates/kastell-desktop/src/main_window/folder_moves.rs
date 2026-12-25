@@ -494,10 +494,8 @@ impl MainWindow {
         {
             follow(mailbox);
         }
-        if let Some((view, _)) = &self.mail_view
-            && view.read(cx).account().id == id
-        {
-            view.update(cx, |view, cx| view.follow_mailbox(ids, cx));
+        if let Some((view, _)) = &self.mail_view {
+            view.update(cx, |view, cx| view.follow_mailbox(id, ids, cx));
         }
         self.follow_deleted(id, ids);
         let Some(account) = self.account(id) else { return };

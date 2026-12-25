@@ -756,9 +756,10 @@ impl Kastell {
     /// How many conversations in the local index of the other accounts
     /// match `text`, by account, in sidebar order. Accounts without hits
     /// are left out.
-    pub fn search_elsewhere(&self, except: AccountId, text: &str) -> Result<Vec<(AccountId, usize)>> {
+    pub fn search_elsewhere(&self, except: &[AccountId], text: &str) -> Result<Vec<(AccountId, usize)>> {
         let query = crate::search::Query::parse(text);
-        let others: Vec<AccountId> = self.accounts()?.into_iter().map(|a| a.id).filter(|id| *id != except).collect();
+        let others: Vec<AccountId> =
+            self.accounts()?.into_iter().map(|a| a.id).filter(|id| !except.contains(id)).collect();
         let hits = self.reads().search_emails(&query, Some(&others), 5000)?;
         let mut threads: BTreeMap<AccountId, std::collections::BTreeSet<String>> = BTreeMap::new();
         for hit in hits {
@@ -1167,7 +1168,7 @@ pub(super) mod tests {
                 ("conversation", &|| core.cached_thread(id, "t").map(drop)),
                 ("message", &|| core.cached_email(id, "e").map(drop)),
                 ("search", &|| core.search_local(id, "Rechnung", 9).map(drop)),
-                ("search elsewhere", &|| core.search_elsewhere(id, "Rechnung").map(drop)),
+                ("search elsewhere", &|| core.search_elsewhere(&[id], "Rechnung").map(drop)),
                 ("contacts", &|| core.cached_contacts(id).map(drop)),
                 ("address books", &|| core.cached_address_books(id).map(drop)),
                 ("suggestions", &|| core.suggest_recipients("be", 9).map(drop)),

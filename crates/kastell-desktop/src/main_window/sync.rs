@@ -69,15 +69,13 @@ impl MainWindow {
                 if announce {
                     self.announce(&account, &created, cx);
                 }
-                if self.selected.as_ref().is_some_and(|(selected, _)| *selected == id)
-                    && let Some((view, _)) = &self.mail_view
-                {
+                if let Some((view, _)) = &self.mail_view {
                     view.update(cx, |view, cx| {
-                        view.set_mailboxes(mailboxes, cx);
+                        view.set_mailboxes(id, mailboxes, cx);
                         // A round without changes leaves the list alone, so
                         // that it does not undo pages scrolled in meanwhile.
-                        if changed {
-                            view.refresh(cx);
+                        if changed || view.failed_accounts().contains(&id) {
+                            view.refresh_account(id, cx);
                         }
                     });
                 }
@@ -100,15 +98,17 @@ impl MainWindow {
                 }
             }
             SyncEvent::Finished { errors, .. } => {
+                let mail = errors.iter().find(|(part, _)| *part == SyncPart::Mail);
+                if let Some(((_, error), (view, _))) = mail.zip(self.mail_view.as_ref()) {
+                    view.update(cx, |view, cx| view.sync_failed(id, error, cx));
+                }
                 if let Some(error) = sign_in_problem(&errors) {
                     toast::error(account_problem(&account, error, cx), cx);
                 }
             }
         }
         // The "Sync now" button turns while a round runs.
-        if self.selected.as_ref().is_some_and(|(selected, _)| *selected == id)
-            && let Some((view, _)) = &self.mail_view
-        {
+        if let Some((view, _)) = self.mail_view.as_ref().filter(|(view, _)| view.read(cx).shows(id)) {
             view.update(cx, |_, cx| cx.notify());
         }
         cx.notify();
@@ -135,6 +135,9 @@ impl MainWindow {
                     sync.start(&entry.account);
                 }
                 sync.sync_all_now();
+                if let Some((view, _)) = &self.mail_view {
+                    view.update(cx, |view, cx| view.retry(cx));
+                }
             }
         }
         cx.notify();
@@ -190,11 +193,8 @@ impl MainWindow {
                 } else {
                     this.file_accounts.remove(&account.id);
                 }
-                if let Some((view, _)) = &this.mail_view
-                    && view.read(cx).account().id == account.id
-                    && view.read(cx).has_files() != files
-                {
-                    view.update(cx, |view, cx| view.set_files(files, cx));
+                if let Some((view, _)) = &this.mail_view {
+                    view.update(cx, |view, cx| view.set_files(account.id, files, cx));
                 }
                 if let Some((view, _)) = &this.compose
                     && view.read(cx).account().id == account.id

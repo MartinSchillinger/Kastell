@@ -3,8 +3,9 @@
 
 use super::*;
 use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-use gpui_kit::px;
+use gpui_kit::{Rems, px};
 
+use super::selection::RowKeys;
 use crate::format::DateGroup;
 use crate::list_selection::{ROW_GAP, ROW_PADDING, RowClick, RowMark};
 use crate::text_size::sized;
@@ -18,10 +19,10 @@ enum RowGroup {
 
 /// The headings of a list: for each row the group that begins there. The
 /// rows come newest first, so no group begins twice.
-fn row_groups(rows: &[(&ListingEntry, bool)], now: Timestamp, tz: &TimeZone) -> Vec<Option<RowGroup>> {
+fn row_groups(rows: &[ListRow], now: Timestamp, tz: &TimeZone) -> Vec<Option<RowGroup>> {
     let mut current = None;
     rows.iter()
-        .map(|(entry, pinned)| {
+        .map(|ListRow { entry, pinned, .. }| {
             let group = if *pinned {
                 RowGroup::Pinned
             } else {
@@ -56,16 +57,36 @@ fn render_heading(group: RowGroup, cx: &App) -> AnyElement {
         .into_any_element()
 }
 
+/// The size of the dot in the color of an account, with its rim.
+const ACCOUNT_DOT: Rems = sized(12.);
+
+/// The dot in the color the account has in the sidebar.
+fn render_account_dot(account: &Account, cx: &App) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    let name = SharedString::from(account.display_name.clone());
+    div()
+        .id("account")
+        .role(Role::Image)
+        .test_support()
+        .aria_label(name.clone())
+        .size(ACCOUNT_DOT)
+        .rounded_full()
+        .border_2()
+        .border_color(theme.background)
+        .bg(theme::avatar_color(theme, &account.email.to_string()))
+        .tooltip(move |window, cx| Tooltip::new(name.clone()).build(window, cx))
+}
+
 impl MailView {
     /// The buttons that take the place of the time while the mouse is over a row.
-    pub(super) fn render_quick_actions(&self, email: &Email, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn render_quick_actions(&self, email: &Email, key: &str, cx: &mut Context<Self>) -> Option<AnyElement> {
         let actions = list_settings(cx).quick_actions;
-        let pinned = self.is_pinned(&email.thread_id);
-        let in_junk = self.searching.is_none() && self.is_junk(&self.mailbox_id);
-        let has_archive = self.quick_archive().is_some();
+        let pinned = self.is_pinned(key);
+        let in_junk = self.in_junk();
+        let has_archive = self.can_archive(&[key.to_owned()]);
         let flagged = email.is_flagged();
         let mut row = div()
-            .id(SharedString::from(format!("quick-actions-{}", email.thread_id)))
+            .id(SharedString::from(format!("quick-actions-{key}")))
             .role(Role::Toolbar)
             .test_support()
             .aria_label(t(cx, "quick-actions-label"))
@@ -75,7 +96,7 @@ impl MailView {
             .h_4();
         let mut any = false;
         for action in actions.iter() {
-            let (icon, key) = match action {
+            let (icon, label) = match action {
                 QuickAction::Reply => (IconName::Reply, "reader-reply"),
                 QuickAction::ReplyAll => (IconName::ReplyAll, "reader-reply-all"),
                 QuickAction::Read if email.is_unread() => (IconName::MailOpen, "selection-read"),
@@ -93,10 +114,10 @@ impl MailView {
                 QuickAction::Delete => (IconName::Trash, "action-delete"),
             };
             any = true;
-            let label = t(cx, key);
-            let thread_id = email.thread_id.clone();
+            let label = t(cx, label);
+            let thread = key.to_owned();
             row = row.child(
-                Button::new(SharedString::from(format!("quick-{}-{}", action.as_str(), email.thread_id)))
+                Button::new(SharedString::from(format!("quick-{}-{key}", action.as_str())))
                     .ghost()
                     .xsmall()
                     .icon(Icon::new(icon))
@@ -105,13 +126,13 @@ impl MailView {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // The row itself must not open the conversation.
                         cx.stop_propagation();
-                        this.run_quick_action(action, thread_id.clone(), cx);
+                        this.run_quick_action(action, thread.clone(), cx);
                     })),
             );
         }
         any.then(|| {
             row.with_animation(
-                SharedString::from(format!("quick-in-{}", email.thread_id)),
+                SharedString::from(format!("quick-in-{key}")),
                 Animation::new(QUICK_FADE).with_easing(ease_in_out),
                 |row, delta| row.opacity(delta),
             )
@@ -308,14 +329,20 @@ impl MailView {
     /// The name of the mailbox and its unread count, or the search heading.
     pub(super) fn render_list_header(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let mailbox = self.mailboxes.iter().find(|m| m.id == self.mailbox_id);
-        let title: SharedString = match (&self.searching, mailbox) {
-            (Some(_), _) => t(cx, "search-results"),
-            (None, Some(mailbox)) => folder_name(mailbox, &self.mailboxes, cx),
-            (None, None) => SharedString::default(),
+        // The folders shown, as far as they are known.
+        let shown = self.folders.iter().filter_map(|folder| {
+            Some((folder, folder.mailboxes.iter().find(|mailbox| mailbox.id == folder.mailbox_id)?))
+        });
+        let title: SharedString = if self.searching.is_some() {
+            t(cx, "search-results")
+        } else if self.unified {
+            t(cx, "sidebar-all-inboxes")
+        } else {
+            shown.clone().next().map(|(folder, mailbox)| folder.name_of(mailbox, cx)).unwrap_or_default()
         };
-        let unread = mailbox.filter(|m| self.searching.is_none() && m.unread_emails > 0).map(|m| {
-            let count = m.unread_emails.to_string();
+        let unread: u64 = shown.map(|(_, mailbox)| mailbox.unread_emails).sum();
+        let unread = (self.searching.is_none() && unread > 0).then(|| {
+            let count = unread.to_string();
             div()
                 .id("list-unread")
                 .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
@@ -370,11 +397,11 @@ impl MailView {
         let theme = cx.theme().clone();
         let (now, tz) = (crate::clock::now(cx), TimeZone::system());
         let mut list = div().id("message-list").role(Role::List).flex().flex_col();
-        let rows = self.rows();
+        let rows = self.list_rows();
 
-        if rows.is_empty() && self.loading {
+        if rows.is_empty() && self.is_loading() {
             list = list.child(loading::list(self.density, t(cx, "list-loading"), cx));
-        } else if rows.is_empty() {
+        } else if rows.is_empty() && self.failed_accounts().is_empty() {
             let key = match (self.searching.is_some(), self.options.filter) {
                 (true, _) => "search-empty",
                 (false, QuickFilter::All) => "list-empty",
@@ -394,44 +421,45 @@ impl MailView {
         let read_text = theme::read_text(&theme);
         let (open_text, open_muted) = (theme::open_row_text(&theme), theme::open_row_muted(&theme));
         let headings = row_groups(&rows, now, &tz);
-        for (&(entry, pinned), heading) in rows.iter().zip(headings) {
+        let one_account = self.by_account(self.checked.ids()).len() == 1;
+        for (row, heading) in rows.iter().zip(headings) {
             list = list.children(heading.map(|group| render_heading(group, cx)));
+            let &ListRow { folder, entry, pinned } = row;
             let email = &entry.email;
-            let thread_id = email.thread_id.clone();
-            let menu_thread = thread_id.clone();
-            let email_id = email.id.clone();
+            let keys = RowKeys { thread: self.thread_key(row), email: self.key(folder.account.id, &email.id) };
+            let RowKeys { thread: thread_key, email: email_key } = keys.clone();
+            let menu_thread = thread_key.clone();
             // A conversation being loaded is marked at once.
             let open = match &self.opening {
-                Some(opening) => *opening == email.thread_id,
-                None => self.thread.as_ref().is_some_and(|t| t.thread_id == email.thread_id),
+                Some(opening) => *opening == thread_key,
+                None => self.thread.as_ref().is_some_and(|t| t.key == thread_key),
             };
             let open = match (single, &self.selected_email) {
-                (true, Some(chosen)) => open && *chosen == email.id,
+                (true, Some(chosen)) => open && *chosen == email_key,
                 _ => open,
             };
-            let mark = RowMark::of(open, &email.thread_id, &self.checked);
+            let mark = RowMark::of(open, &thread_key, &self.checked);
             let selected = mark != RowMark::Plain;
             let (read_text, muted) = match mark {
                 RowMark::Open => (open_text, open_muted),
                 _ => (read_text, theme.muted_foreground),
             };
             // Dragging a chosen row takes the whole selection along.
-            let dragged = if self.checked.contains(&email.thread_id) {
+            let dragged = if self.checked.contains(&thread_key) {
                 DraggedThreads {
-                    account: self.account.id,
-                    thread_ids: self.checked.ids().to_vec(),
+                    account: one_account.then_some(folder.account.id),
+                    threads: self.checked.ids().to_vec(),
                     label: t_args(cx, "selection-count", &[("count", &self.checked.len().to_string())]),
                 }
             } else {
                 DraggedThreads {
-                    account: self.account.id,
-                    thread_ids: vec![email.thread_id.clone()],
+                    account: Some(folder.account.id),
+                    threads: vec![thread_key.clone()],
                     label: email.subject.clone().unwrap_or_default().into(),
                 }
             };
-            let row_key = if single { &email.id } else { &email.thread_id };
-            let row_id =
-                if single { format!("list-email-{}", email.id) } else { format!("thread-{}", email.thread_id) };
+            let row_key = if single { &email_key } else { &thread_key };
+            let row_id = if single { format!("list-email-{email_key}") } else { format!("thread-{thread_key}") };
             let unread = email.is_unread();
             let date = SharedString::from(format::short_date(&email.received_at, cx.global::<I18n>(), now, &tz));
             let (sender, sender_key) =
@@ -474,7 +502,7 @@ impl MailView {
             let flag = email.is_flagged().then(|| Icon::new(IconName::StarFill).small().text_color(theme.warning));
             let date_color = if unread { theme.primary } else { muted };
             let hovered = self.hovered_row.as_deref() == Some(row_id.as_str());
-            let quick = if hovered { self.render_quick_actions(email, cx) } else { None };
+            let quick = if hovered { self.render_quick_actions(email, &thread_key, cx) } else { None };
             // The pin shows before the time; under the mouse the quick
             // actions take its place, with the one that unpins.
             let pin = (pinned && quick.is_none()).then(|| {
@@ -490,9 +518,19 @@ impl MailView {
             let hover_key = row_id.clone();
             // The checkbox shows while the mouse is over the row or while
             // anything is chosen, in place of the avatar.
-            let check = (hovered || !self.checked.is_empty()).then(|| self.render_row_check(email, &row_id, cx));
+            let check = (hovered || !self.checked.is_empty()).then(|| self.render_row_check(&keys, &row_id, cx));
+            // In the unified inbox a dot says which account the row is from: on
+            // the avatar, or below the date when there is none.
+            let label = match self.unified {
+                true => format!("{subject}, {}", folder.account.display_name).into(),
+                false => subject.clone(),
+            };
+            let account_dot = self.unified.then(|| render_account_dot(&folder.account, cx));
+            let (avatar_dot, line_dot) = if compact { (None, account_dot) } else { (account_dot, None) };
+            let corner = theme::AVATAR_SIZE - ACCOUNT_DOT * 0.85;
+            let avatar_dot = avatar_dot.map(|dot| div().absolute().top(corner).left(corner).child(dot));
             let leading = if compact { sized(16.) } else { theme::AVATAR_SIZE };
-            let check_area = self.render_check_area(email, &row_id, ROW_PADDING + leading + ROW_GAP, cx);
+            let check_area = self.render_check_area(&keys, &row_id, ROW_PADDING + leading + ROW_GAP, cx);
             list = list.child(
                 div()
                     .id(SharedString::from(row_id))
@@ -500,7 +538,7 @@ impl MailView {
                     .pressable(cx)
                     .role(Role::ListItem)
                     .test_support()
-                    .aria_label(subject.clone())
+                    .aria_label(label)
                     .flex()
                     .gap(ROW_GAP)
                     .px(ROW_PADDING)
@@ -542,6 +580,7 @@ impl MailView {
                                     .when(!unread, |el| el.opacity(theme::READ_AVATAR_OPACITY))
                                     .into_any_element(),
                             })
+                            .children(avatar_dot)
                             .children(unread_dot),
                     )
                     .child(
@@ -568,7 +607,7 @@ impl MailView {
                                             .font_weight(if unread { FontWeight::BOLD } else { FontWeight::NORMAL })
                                             .when(!unread, |el| el.text_color(read_text))
                                             .child({
-                                                let contact = contact_for(&self.contacts, &sender_key).cloned();
+                                                let contact = contact_for(&folder.contacts, &sender_key).cloned();
                                                 let (name, address) = (sender.clone(), sender_key.clone());
                                                 div()
                                                     .id(SharedString::from(format!("list-sender-{}", email.id)))
@@ -631,7 +670,9 @@ impl MailView {
                                             .when(!unread, |el| el.text_color(read_text))
                                             .child(subject),
                                     )
-                                    .when(compact, |el| el.children(attachment.clone()).children(flag.clone())),
+                                    .when(compact, |el| {
+                                        el.children(attachment.clone()).children(flag.clone()).children(line_dot)
+                                    }),
                             )
                             .when(!compact, |el| {
                                 el.child(
@@ -661,7 +702,7 @@ impl MailView {
                     })
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
                         let click = RowClick::row(event.modifiers(), cx);
-                        this.click_row(thread_id.clone(), email_id.clone(), click, cx)
+                        this.click_row(thread_key.clone(), email_key.clone(), click, cx)
                     }))
                     .context_menu({
                         let (view, thread) = (view.clone(), menu_thread);
@@ -733,11 +774,15 @@ impl MailView {
     /// The end of the list while there may be older conversations: loads
     /// them as soon as it scrolls into view, or when pressed.
     pub(super) fn render_older(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.older == Older::None || self.searching.is_some() || self.listing.is_empty() {
+        let older = self.older();
+        if older == Older::None
+            || self.searching.is_some()
+            || self.folders.iter().all(|folder| folder.listing.is_empty())
+        {
             return None;
         }
         let theme = cx.theme().clone();
-        let label = t(cx, if self.older == Older::Loading { "list-older-loading" } else { "list-older" });
+        let label = t(cx, if older == Older::Loading { "list-older-loading" } else { "list-older" });
         let view = cx.entity().downgrade();
         // Seen inside the scrolled area: load the next page.
         let watcher = gpui_kit::canvas(

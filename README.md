@@ -52,6 +52,13 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   an icon for how each connects, and fold their pages away. Drag an account
   in the sidebar or in the settings to change the order; meanwhile all are
   folded. The context menu does the same for the keyboard.
+- All inboxes in one list: with several accounts, "All inboxes" at the top
+  of the sidebar shows the mail of all of them, newest first, with a dot in
+  the color of the account on every message. Answers, moving, deleting and
+  the search work in the account each message belongs to. An account that
+  cannot be reached is named above the list, and the others go on. Folders
+  others share stay out of it. Kastell starts with this list if it was
+  open last.
 - The cache makes room by itself: of messages older than a year, unless
   opened in the last 30 days, only the text stays on the device. The search
   still finds them, and opening one fetches the rest from the server again.

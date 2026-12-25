@@ -16,9 +16,9 @@ use gpui_kit::{
     TestSupportExt, div, prelude::*,
 };
 
-use kastell_core::model::{Email, Mailbox, keyword};
+use kastell_core::model::keyword;
 
-use super::MailView;
+use super::{ListRow, MailView};
 use crate::i18n::{t, t_args};
 use crate::list_selection::{Row, RowClick, check_area};
 use crate::text_size::sized;
@@ -87,12 +87,20 @@ impl BulkAction {
     }
 }
 
+/// What a click on a row passes on: the keys of its conversation and of its
+/// message.
+#[derive(Clone)]
+pub(super) struct RowKeys {
+    pub thread: String,
+    pub email: String,
+}
+
 impl MailView {
     /// The actions that fit the chosen conversations, in the order shown:
     /// read or unread and star or no star depending on what is chosen.
     pub fn bulk_actions(&self) -> Vec<BulkAction> {
-        let rows = self.rows();
-        let chosen = rows.iter().map(|(e, _)| e).filter(|e| self.checked.contains(&e.email.thread_id));
+        let rows = self.list_rows();
+        let chosen = rows.iter().filter(|row| self.checked.contains(&self.thread_key(row))).map(|row| row.entry);
         let (mut any_unread, mut all_flagged, mut any) = (false, true, false);
         for entry in chosen {
             any = true;
@@ -107,11 +115,10 @@ impl MailView {
             let all_pinned = self.checked.ids().iter().all(|id| self.is_pinned(id));
             actions.push(if all_pinned { BulkAction::Unpin } else { BulkAction::Pin });
         }
-        if self.quick_archive().is_some() {
+        if self.can_archive(self.checked.ids()) {
             actions.push(BulkAction::Archive);
         }
-        let in_junk = self.searching.is_none() && self.is_junk(&self.mailbox_id);
-        actions.push(if in_junk { BulkAction::NotJunk } else { BulkAction::Junk });
+        actions.push(if self.in_junk() { BulkAction::NotJunk } else { BulkAction::Junk });
         actions.push(BulkAction::Delete);
         actions
     }
@@ -129,11 +136,7 @@ impl MailView {
             BulkAction::Unflag => self.set_threads_keyword(ids, keyword::FLAGGED, false, cx),
             BulkAction::Pin => self.set_threads_keyword(ids, keyword::PINNED, true, cx),
             BulkAction::Unpin => self.set_threads_keyword(ids, keyword::PINNED, false, cx),
-            BulkAction::Archive => {
-                if let Some(archive) = self.quick_archive() {
-                    self.move_threads(ids, archive, cx);
-                }
-            }
+            BulkAction::Archive => self.archive_threads(&ids, cx),
             BulkAction::Junk => self.mark_junk(ids, true, cx),
             BulkAction::NotJunk => self.mark_junk(ids, false, cx),
             BulkAction::Delete => self.delete_threads(ids, cx),
@@ -145,7 +148,7 @@ impl MailView {
         if !self.checked.is_empty() {
             self.checked.ids().to_vec()
         } else {
-            self.thread.iter().map(|t| t.thread_id.clone()).collect()
+            self.thread.iter().map(|t| t.key.clone()).collect()
         }
     }
 
@@ -160,27 +163,16 @@ impl MailView {
         }
     }
 
-    /// The folders conversations can be moved to: all but the one they are in.
-    pub fn move_targets(&self, thread_ids: &[String]) -> Vec<&Mailbox> {
-        let sources = self.by_source(thread_ids);
-        let only = |id: &str| sources.iter().all(|(source, _)| source == id);
-        self.mailboxes.iter().filter(|mailbox| !only(&mailbox.id)).collect()
-    }
-
     /// The rows of the list. A row is a conversation, or a message when the
     /// list shows every message on its own.
     fn listed_rows(&self) -> Vec<Row> {
-        self.rows().into_iter().map(|(entry, _)| self.row_of(&entry.email.thread_id, &entry.email.id)).collect()
-    }
-
-    fn row_of(&self, thread_id: &str, email_id: &str) -> Row {
-        let key = if self.single_messages() { email_id } else { thread_id };
-        Row { key: key.to_owned(), id: thread_id.to_owned() }
+        let row = |row: &ListRow| Row { key: self.row_key(row), id: self.thread_key(row) };
+        self.list_rows().iter().map(row).collect()
     }
 
     /// The row of the conversation being read (or loaded).
     fn open_row(&self, rows: &[Row]) -> Option<String> {
-        let thread = self.opening.as_ref().or(self.thread.as_ref().map(|t| &t.thread_id))?;
+        let thread = self.opening.as_ref().or(self.thread.as_ref().map(|t| &t.key))?;
         let email = self.selected_email.as_ref().filter(|_| self.single_messages());
         let mut of_thread = rows.iter().filter(|row| row.id == *thread);
         let first = of_thread.clone().next()?;
@@ -189,13 +181,15 @@ impl MailView {
 
     /// A click on a row: opens the conversation, or chooses it, as
     /// [`ListSelection::click`](crate::list_selection::ListSelection::click)
-    /// says.
-    pub fn click_row(&mut self, thread_id: String, email_id: String, click: RowClick, cx: &mut Context<Self>) {
+    /// says. The row is named by the keys of its conversation and message.
+    pub fn click_row(&mut self, thread: String, email: String, click: RowClick, cx: &mut Context<Self>) {
         let rows = self.listed_rows();
-        let (row, open) = (self.row_of(&thread_id, &email_id), self.open_row(&rows));
+        let key = if self.single_messages() { &email } else { &thread };
+        let row = Row { key: key.clone(), id: thread.clone() };
+        let open = self.open_row(&rows);
         if self.checked.click(&row, click, &rows, open.as_deref()) {
-            self.selected_email = Some(email_id);
-            self.select_thread(thread_id, cx);
+            self.selected_email = Some(email);
+            self.select_thread(thread, cx);
         } else {
             cx.notify();
         }
@@ -218,24 +212,24 @@ impl MailView {
     }
 
     fn all_checked(&self) -> bool {
-        let rows = self.rows();
-        !rows.is_empty() && rows.iter().all(|(e, _)| self.checked.contains(&e.email.thread_id))
+        let rows = self.list_rows();
+        !rows.is_empty() && rows.iter().all(|row| self.checked.contains(&self.thread_key(row)))
     }
 
     /// The checkbox of a row, shown in place of the avatar (or in front of
     /// the row when the list is compact).
-    pub(super) fn render_row_check(&self, email: &Email, row_id: &str, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_row_check(&self, row: &RowKeys, row_id: &str, cx: &mut Context<Self>) -> AnyElement {
         let view = cx.entity().downgrade();
-        let (thread_id, email_id) = (email.thread_id.clone(), email.id.clone());
+        let RowKeys { thread, email } = row.clone();
         let label = t(cx, "selection-choose");
         Checkbox::new(SharedString::from(format!("check-{row_id}")))
-            .checked(self.checked.contains(&email.thread_id))
+            .checked(self.checked.contains(&thread))
             .accessibility_label(label)
             .on_click(move |_, window, cx| {
                 // The row itself must not open the conversation.
                 cx.stop_propagation();
                 let click = RowClick::checkbox(window.modifiers(), cx);
-                view.update(cx, |view, cx| view.click_row(thread_id.clone(), email_id.clone(), click, cx)).ok();
+                view.update(cx, |view, cx| view.click_row(thread.clone(), email.clone(), click, cx)).ok();
             })
             .into_any_element()
     }
@@ -245,17 +239,17 @@ impl MailView {
     /// Only for the mouse; the checkbox is the control.
     pub(super) fn render_check_area(
         &self,
-        email: &Email,
+        row: &RowKeys,
         row_id: &str,
         width: Rems,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let (thread_id, email_id) = (email.thread_id.clone(), email.id.clone());
+        let RowKeys { thread, email } = row.clone();
         check_area(row_id, width)
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 cx.stop_propagation();
                 let click = RowClick::checkbox(event.modifiers(), cx);
-                this.click_row(thread_id.clone(), email_id.clone(), click, cx);
+                this.click_row(thread.clone(), email.clone(), click, cx);
             }))
             .into_any_element()
     }

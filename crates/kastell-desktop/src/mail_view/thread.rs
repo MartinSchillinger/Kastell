@@ -25,16 +25,15 @@ impl MailView {
     pub(super) fn render_toolbar(&self, thread: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let flagged = thread.emails.iter().any(Email::is_flagged);
-        let source = self.source_mailbox(thread);
         let tool = |id: &'static str, icon: IconName, label: SharedString| {
             Button::new(id).ghost().icon(Icon::new(icon)).accessibility_label(label.clone()).tooltip(label)
         };
-        let archive = self.mailbox_with_role(MailboxRole::Archive).filter(|m| m.id != source).map(|m| {
-            let id = m.id.clone();
+        let threads = std::slice::from_ref(&thread.key);
+        let archive = self.can_archive(threads).then(|| {
             tool("thread-archive", IconName::Archive, t(cx, "action-archive"))
-                .on_click(cx.listener(move |this, _, _, cx| this.move_open_thread(id.clone(), cx)))
+                .on_click(cx.listener(|this, _, _, cx| this.archive_open_thread(cx)))
         });
-        let in_junk = self.is_junk(&source);
+        let in_junk = self.is_open_thread_junk();
         let junk = tool(
             if in_junk { "thread-not-junk" } else { "thread-junk" },
             if in_junk { IconName::ShieldCheck } else { IconName::ShieldAlert },
@@ -117,15 +116,15 @@ impl MailView {
                 .border_b_1()
                 .border_color(theme.border)
                 .bg(theme.muted);
-            for mailbox in self.mailboxes.iter().filter(|m| m.id != source) {
-                let id = mailbox.id.clone();
+            for choice in self.move_choices(threads, cx) {
+                let threads = threads.to_vec();
                 folders = folders.child(
-                    Button::new(SharedString::from(format!("move-to-{}", mailbox.id)))
+                    Button::new(SharedString::from(format!("move-to-{}", choice.id)))
                         .ghost()
                         .small()
-                        .icon(Icon::new(crate::main_window::mailbox_icon(mailbox.role)))
-                        .label(folder_name(mailbox, &self.mailboxes, cx))
-                        .on_click(cx.listener(move |this, _, _, cx| this.move_open_thread(id.clone(), cx))),
+                        .icon(Icon::new(crate::main_window::mailbox_icon(choice.role)))
+                        .label(choice.name)
+                        .on_click(cx.listener(move |this, _, _, cx| this.move_to(&threads, &choice.to, cx))),
                 );
             }
             folders
@@ -165,14 +164,14 @@ impl MailView {
         for email in thread.emails.iter().filter(|email| kastell_core::crypto::looks_protected(email)) {
             thread.protected.insert(email.id.clone(), Protected::Opening);
             let core = state.core.clone();
-            let account = self.account.clone();
-            let (email, thread_id) = (email.clone(), thread.thread_id.clone());
+            let account = thread.account.clone();
+            let (email, key) = (email.clone(), thread.key.clone());
             let id = email.id.clone();
             let task = state.run(async move { core.open_protected(&account, &email).await });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 this.update(cx, |this, cx| {
-                    let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) else { return };
+                    let Some(thread) = this.thread.as_mut().filter(|t| t.key == key) else { return };
                     let state = match result {
                         Ok(Some(opened)) => Protected::Opened(opened),
                         Ok(None) => {
@@ -196,13 +195,13 @@ impl MailView {
         let state = cx.global::<AppState>().clone();
         for email in thread.emails.iter().filter(|email| kastell_core::model::invitation_part(email).is_some()) {
             let core = state.core.clone();
-            let account = self.account.clone();
-            let (email, thread_id) = (email.clone(), thread.thread_id.clone());
+            let account = thread.account.clone();
+            let (email, key) = (email.clone(), thread.key.clone());
             let task = state.run(async move { core.invitation(&account, &email).await.map(|i| (email.id, i)) });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 this.update(cx, |this, cx| {
-                    let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) else { return };
+                    let Some(thread) = this.thread.as_mut().filter(|t| t.key == key) else { return };
                     match result {
                         Ok((id, Some(invitation))) => {
                             thread.invitations.insert(id, invitation);
@@ -239,9 +238,10 @@ impl MailView {
         }
         let Some(email) = thread.emails.get(message) else { return };
         let Some(invitation) = thread.invitations.get(&email.id).cloned() else { return };
-        let (id, thread_id) = (email.id.clone(), thread.thread_id.clone());
+        let (id, key) = (email.id.clone(), thread.key.clone());
         thread.answering = Some(id.clone());
-        let account = self.account.clone();
+        let account = thread.account.clone();
+        let of = account.id;
         cx.core_task(
             move |core| async move {
                 match reply {
@@ -250,13 +250,13 @@ impl MailView {
                 }
             },
             move |this, result, cx| {
-                let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) else { return };
+                let Some(thread) = this.thread.as_mut().filter(|t| t.key == key) else { return };
                 thread.answering = None;
                 match result {
                     Ok(invitation) => {
                         thread.invitations.insert(id, invitation);
                         this.error = None;
-                        cx.emit(MailViewEvent::CalendarChanged);
+                        cx.emit(MailViewEvent::CalendarChanged(of));
                     }
                     Err(error) => toast::core_error("answer invitation", &error, cx),
                 }
@@ -288,7 +288,7 @@ impl MailView {
         let Some(blob) = part.blob_id.clone() else { return };
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let account = self.account.clone();
+        let Some(account) = self.thread.as_ref().map(|thread| thread.account.clone()) else { return };
         let (media_type, download_name) = (part.media_type.clone(), name.clone());
         let task =
             state.run(async move { core.download_attachment(&account, &blob, &media_type, &download_name).await });
@@ -386,13 +386,16 @@ impl MailView {
 
     /// Shows "Save to files" on attachments when the account keeps files
     /// on the server.
-    pub fn set_files(&mut self, files: bool, cx: &mut Context<Self>) {
-        self.files = files;
-        cx.notify();
+    pub fn set_files(&mut self, account: AccountId, files: bool, cx: &mut Context<Self>) {
+        if let Some(folder) = self.folder_mut(account).filter(|folder| folder.files != files) {
+            folder.files = files;
+            cx.notify();
+        }
     }
 
-    pub fn has_files(&self) -> bool {
-        self.files
+    /// Whether attachments of this account can be saved to its files.
+    pub fn has_files(&self, account: AccountId) -> bool {
+        self.folder(account).is_some_and(|folder| folder.files)
     }
 
     /// Stores an attachment in a folder of the account's file storage.
@@ -409,7 +412,7 @@ impl MailView {
         let name = attachment_file_name(&part);
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let account = self.account.clone();
+        let Some(account) = self.thread.as_ref().map(|thread| thread.account.clone()) else { return };
         let opened = self.opened_attachment(message, index);
         if opened.is_none() && part.blob_id.is_none() {
             return;
@@ -591,8 +594,10 @@ impl MailView {
                             .icon(Icon::new(IconName::FolderOpen))
                             .accessibility_label(files_label.clone())
                             .tooltip(files_label.clone())
-                            .on_click(cx.listener(move |_, _, _, cx| {
-                                cx.emit(MailViewEvent::SaveToFiles { message: index, index: i })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                let Some(thread) = &this.thread else { return };
+                                let account = thread.account.clone();
+                                cx.emit(MailViewEvent::SaveToFiles { account, message: index, index: i })
                             }))
                     }))
             })
@@ -936,8 +941,10 @@ impl MailView {
                                                 )
                                             })
                                             .when_some(target, |el, target| {
-                                                el.on_click(cx.listener(move |_, _, _, cx| {
-                                                    cx.emit(MailViewEvent::ShowContact(target.clone()))
+                                                el.on_click(cx.listener(move |this, _, _, cx| {
+                                                    let Some(thread) = &this.thread else { return };
+                                                    let account = thread.account.id;
+                                                    cx.emit(MailViewEvent::ShowContact(account, target.clone()))
                                                 }))
                                             })
                                     })
@@ -1063,7 +1070,9 @@ impl MailView {
         let invitations: Vec<Option<Invitation>> =
             thread.emails.iter().map(|e| thread.invitations.get(&e.id).cloned()).collect();
         let answering = thread.answering.is_some();
-        let files = self.files;
+        let account = self.folder(thread.account.id);
+        let files = account.is_some_and(|folder| folder.files);
+        let contacts = account.map(|folder| folder.contacts.as_slice()).unwrap_or_default();
         let risky: Vec<Option<usize>> = (0..views.len()).map(|i| self.risky_attachment(i)).collect();
         let emails = shown;
         let mut bodies = bodies.into_iter();
@@ -1074,8 +1083,7 @@ impl MailView {
             .enumerate()
             .map(|(i, (view, email))| {
                 let (body, details) = (bodies.next().flatten(), details.next().flatten());
-                let contact =
-                    contact_for(&self.contacts, email.sender().map(|a| a.email.as_str()).unwrap_or("")).cloned();
+                let contact = contact_for(contacts, email.sender().map(|a| a.email.as_str()).unwrap_or("")).cloned();
                 let protection = protections[i].as_ref().map(|p| Self::render_protection(p, i, cx));
                 let invitation = invitations[i].as_ref().map(|inv| Self::render_invitation(inv, i, answering, cx));
                 let attachments = Self::render_attachments(&view, i, files, risky[i], cx);

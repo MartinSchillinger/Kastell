@@ -425,6 +425,7 @@ update-failed = The update did not work: { $details }
 update-retry = Try again
 
 sidebar-folders-of = Folders of { $account }
+sidebar-all-inboxes = All inboxes
 sidebar-favorites = Favorites
 sidebar-favorites-empty = Hover over a folder and click its star to show it here.
 sidebar-favorite-add = Add { $folder } to favorites

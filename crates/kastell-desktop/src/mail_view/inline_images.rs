@@ -61,8 +61,8 @@ impl MailView {
         if parts.is_empty() {
             return;
         }
-        let thread_id = thread.thread_id.clone();
-        let account = self.account.clone();
+        let key = thread.key.clone();
+        let account = thread.account.clone();
         cx.core_task(
             move |core| async move {
                 let mut images = Vec::new();
@@ -70,7 +70,7 @@ impl MailView {
                 images
             },
             move |this, images, cx| {
-                let Some(thread) = this.thread.as_mut().filter(|t| t.thread_id == thread_id) else { return };
+                let Some(thread) = this.thread.as_mut().filter(|t| t.key == key) else { return };
                 if images.is_empty() {
                     return;
                 }

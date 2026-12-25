@@ -440,6 +440,7 @@ update-failed = L'aggiornamento non ha funzionato: { $details }
 update-retry = Riprova
 
 sidebar-folders-of = Cartelle di { $account }
+sidebar-all-inboxes = Tutta la posta in arrivo
 sidebar-favorites = Preferiti
 sidebar-favorites-empty = Passa il mouse su una cartella e fai clic sulla stella per mostrarla qui.
 sidebar-favorite-add = Aggiungi { $folder } ai preferiti

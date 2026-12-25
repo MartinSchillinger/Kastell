@@ -863,8 +863,8 @@ mod tests {
         let local = kastell.search_local(work.id, "erklärung", 10).unwrap();
         let found: Vec<_> = local.iter().map(|e| (e.email.id.as_str(), e.thread_size)).collect();
         assert_eq!(found, [("3", 1), ("2", 2)], "one entry per conversation, newest first");
-        assert_eq!(kastell.search_elsewhere(work.id, "erklärung").unwrap(), [(home.id, 1)]);
-        assert!(kastell.search_elsewhere(work.id, "nirgends").unwrap().is_empty());
+        assert_eq!(kastell.search_elsewhere(&[work.id], "erklärung").unwrap(), [(home.id, 1)]);
+        assert!(kastell.search_elsewhere(&[work.id], "nirgends").unwrap().is_empty());
 
         let merged = kastell.search(&work, "erklärung", 10).await.unwrap();
         assert_eq!(merged, local, "without the server, the local results are shown");

@@ -12,6 +12,8 @@ use crate::sidebar_settings::SidebarSettings;
 /// The one highlighted entry of the sidebar.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum CurrentPlace {
+    /// The inboxes of all accounts.
+    AllInboxes,
     /// The folder among the favorites.
     Favorite(AccountId, String),
     /// A folder in the tree: the open one, or the one it is folded away in.

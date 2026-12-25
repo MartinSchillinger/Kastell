@@ -77,7 +77,7 @@ impl MailView {
         }
         let mut inline = thread.inline_images.clone();
         let core = cx.global::<AppState>().core.clone();
-        let account = self.account.clone();
+        let account = thread.account.clone();
         let page = async move {
             let embedded = async {
                 let mut images = Vec::new();

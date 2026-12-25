@@ -1,6 +1,7 @@
 //! Which messages the list of a mailbox shows, and whether it groups them
 //! into conversations.
 
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use crate::model::{Email, keyword};
@@ -142,6 +143,68 @@ pub fn pinned_first<'a>(
     rows
 }
 
+/// When a message was received. Servers write it in different time zones, so
+/// the texts of two accounts cannot be compared.
+fn received(entry: &ListingEntry) -> Timestamp {
+    entry.email.received_at.parse().unwrap_or(Timestamp::MIN)
+}
+
+/// What one folder adds to a list that shows several folders at once, such
+/// as the inboxes of all accounts.
+#[derive(Debug, Clone, Copy)]
+pub struct ListPart<'a> {
+    pub pinned: &'a [ListingEntry],
+    pub listing: &'a [ListingEntry],
+    /// The folder has older messages than the listing holds, and they can
+    /// be loaded.
+    pub more: bool,
+}
+
+impl ListPart<'_> {
+    /// How far back the listing goes. Older messages may be missing.
+    fn end(&self) -> Option<Timestamp> {
+        self.listing.iter().map(received).min().filter(|_| self.more)
+    }
+}
+
+/// A row of a list that shows several folders.
+#[derive(Debug, Clone, Copy)]
+pub struct MergedRow<'a> {
+    /// The index of the folder the row is from.
+    pub part: usize,
+    pub entry: &'a ListingEntry,
+    pub pinned: bool,
+}
+
+/// The parts that have to load older messages before the list can go on.
+/// The merged list ends where the first of them ends.
+pub fn parts_to_continue(parts: &[ListPart]) -> Vec<usize> {
+    let Some(end) = parts.iter().filter_map(ListPart::end).max() else { return Vec::new() };
+    parts.iter().enumerate().filter(|(_, part)| part.end() == Some(end)).map(|(index, _)| index).collect()
+}
+
+/// The rows of a list that shows several folders: the pinned ones of all
+/// folders first, then all others, each newest first.
+///
+/// Every folder is loaded page by page. Below the oldest message loaded of
+/// one folder, messages of that folder would be missing between those of the
+/// others, so the list ends there until the folder has loaded more.
+pub fn merged<'a>(parts: &[ListPart<'a>], options: ListOptions) -> Vec<MergedRow<'a>> {
+    let end = parts.iter().filter_map(ListPart::end).max();
+    let mut rows: Vec<(Timestamp, MergedRow<'a>)> = parts
+        .iter()
+        .enumerate()
+        .flat_map(|(part, list)| {
+            pinned_first(list.pinned, list.listing, options)
+                .into_iter()
+                .map(move |(entry, pinned)| (received(entry), MergedRow { part, entry, pinned }))
+        })
+        .filter(|(at, row)| row.pinned || end.is_none_or(|end| *at >= end))
+        .collect();
+    rows.sort_by(|(a, row), (b, other)| other.pinned.cmp(&row.pinned).then(b.cmp(a)));
+    rows.into_iter().map(|(_, row)| row).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -197,6 +260,50 @@ mod tests {
         let pinned = vec![entry("a", "t", "2026-12-01T10:00:00Z", &[keyword::PINNED])];
         let rows = pinned_first(&pinned, &listing, single);
         assert_eq!(ids(&rows), [("a".into(), true), ("b".into(), false)]);
+    }
+
+    fn merged_ids(parts: &[ListPart]) -> Vec<String> {
+        merged(parts, ListOptions::default()).iter().map(|r| format!("{}:{}", r.part, r.entry.email.id)).collect()
+    }
+
+    #[test]
+    fn several_folders_make_one_list_by_date() {
+        let work = [entry("a", "t1", "2026-12-21T10:00:00Z", &[]), entry("b", "t2", "2026-12-19T10:00:00Z", &[])];
+        // The same ids as in the other account.
+        let home = [entry("a", "t1", "2026-12-20T10:00:00Z", &[])];
+        let pinned = [entry("p", "t9", "2026-01-01T10:00:00Z", &[keyword::PINNED])];
+        let parts = [
+            ListPart { pinned: &[], listing: &work, more: false },
+            ListPart { pinned: &pinned, listing: &home, more: false },
+        ];
+        assert_eq!(merged_ids(&parts), ["1:p", "0:a", "1:a", "0:b"]);
+        assert!(parts_to_continue(&parts).is_empty());
+    }
+
+    #[test]
+    fn accounts_in_different_time_zones_are_in_order() {
+        let imap = [entry("later", "t1", "2026-12-21T10:30:00-05:00", &[])];
+        let jmap = [entry("sooner", "t2", "2026-12-21T12:00:00Z", &[])];
+        let parts = [&jmap, &imap].map(|listing| ListPart { pinned: &[], listing, more: false });
+        assert_eq!(merged_ids(&parts), ["1:later", "0:sooner"]);
+    }
+
+    #[test]
+    fn a_merged_list_ends_where_a_folder_has_more_to_load() {
+        let busy = [entry("b1", "t1", "2026-12-21T10:00:00Z", &[]), entry("b2", "t2", "2026-12-20T10:00:00Z", &[])];
+        let quiet = [entry("q1", "t1", "2026-12-20T12:00:00Z", &[]), entry("q2", "t2", "2026-12-01T10:00:00Z", &[])];
+        let part = |listing, more| ListPart { pinned: &[], listing, more };
+        // Between b2 and q2 there may be more of the busy folder.
+        let parts = [part(&busy, true), part(&quiet, true)];
+        assert_eq!(merged_ids(&parts), ["0:b1", "1:q1", "0:b2"]);
+        assert_eq!(parts_to_continue(&parts), [0]);
+        // Once it is known to end there, the other one goes on.
+        let parts = [part(&busy, false), part(&quiet, true)];
+        assert_eq!(merged_ids(&parts), ["0:b1", "1:q1", "0:b2", "1:q2"]);
+        assert_eq!(parts_to_continue(&parts), [1]);
+        // An empty folder holds nothing back.
+        let parts = [part(&busy, false), part(&[], true)];
+        assert_eq!(merged_ids(&parts).len(), 2);
     }
 
     #[test]

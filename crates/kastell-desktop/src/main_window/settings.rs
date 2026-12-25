@@ -51,6 +51,9 @@ impl MainWindow {
                         if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == account.id) {
                             entry.account = (**account).clone();
                         }
+                        if let Some((mail, _)) = &this.mail_view {
+                            mail.update(cx, |view, cx| view.set_account(account, cx));
+                        }
                         if let Some(calendar) = &this.calendar {
                             calendar.update(cx, |view, cx| view.set_account(account, cx));
                         }
@@ -106,6 +109,8 @@ impl MainWindow {
         self.revealed_folders.remove(&id);
         if self.selected.as_ref().is_some_and(|(selected, _)| *selected == id) {
             self.selected = Some((id, String::new()));
+            self.mail_view = None;
+        } else if self.mail_view.as_ref().is_some_and(|(view, _)| view.read(cx).shows(id)) {
             self.mail_view = None;
         }
         if self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == id) {
