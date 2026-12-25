@@ -8,7 +8,6 @@
 //! Kastell's own setting ([`WindowSettings`]), which is read at the start; the
 //! entry only passes [`FLAG`].
 
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
@@ -265,7 +264,7 @@ pub fn render_card(cx: &mut Context<MainWindow>) -> Option<AnyElement> {
 /// Lets go of the mark Linux puts behind the path of a program whose file
 /// was replaced while it runs, as every update of a package does.
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
-fn without_deleted_mark(exe: PathBuf) -> PathBuf {
+fn without_deleted_mark(exe: std::path::PathBuf) -> std::path::PathBuf {
     match exe.to_str().and_then(|path| path.strip_suffix(" (deleted)")) {
         Some(path) if !exe.exists() => path.into(),
         _ => exe,
@@ -279,7 +278,7 @@ mod system {
 
 #[cfg(target_os = "macos")]
 mod system {
-    use super::{PathBuf, Problem, StartupEntry};
+    use super::{Problem, StartupEntry};
     use crate::update::InstallKind;
 
     pub struct System;
