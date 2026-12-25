@@ -252,6 +252,7 @@ details-in-reply-to = In reply to
 details-references = References
 details-size = Size
 details-folders = Folders
+details-advanced = Advanced details
 details-keywords = Keywords
 details-headers = All header lines
 
@@ -426,6 +427,8 @@ appearance-dark = Dark
 reader-toolbar = Conversation actions
 search-results = Search results
 sidebar-accounts = Accounts
+account-menu = Account actions
+account-move-failed = The account was not moved. { $details }
 nav-label = Sections
 nav-mail = Mail
 

@@ -7,13 +7,14 @@
 //!
 //! The keyboard enters the pills from the empty input, with Backspace or the
 //! left arrow, so that Tab goes from field to field and not through every
-//! recipient.
+//! recipient. The up and down arrows choose among the suggested contacts,
+//! and the focus stays in the input meanwhile.
 
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
-use gpui_kit::component::input::{Backspace, Input, InputEvent, InputState, MoveLeft};
+use gpui_kit::component::input::{Backspace, Escape, Input, InputEvent, InputState, MoveDown, MoveLeft, MoveUp};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
 use gpui_kit::{
@@ -28,7 +29,7 @@ use crate::a11y::Pressable;
 use crate::i18n::{t, t_args};
 use crate::state::AppState;
 use crate::text_size::sized;
-use crate::toast;
+use crate::{theme, toast};
 
 /// How many contacts are suggested while typing a recipient.
 const SUGGESTIONS: usize = 6;
@@ -68,6 +69,8 @@ pub struct RecipientField {
     input: Entity<InputState>,
     /// Contacts matching what is being typed.
     suggestions: Vec<Address>,
+    /// The suggestion the arrow keys chose, until the text changes.
+    chosen: Option<usize>,
     scroll: ScrollHandle,
     _subscription: Subscription,
 }
@@ -90,6 +93,7 @@ impl RecipientField {
             pills: Vec::new(),
             input,
             suggestions: Vec::new(),
+            chosen: None,
             scroll: ScrollHandle::new(),
             _subscription: subscription,
         }
@@ -187,7 +191,7 @@ impl RecipientField {
                         if this.input.focus_handle(cx).is_focused(window) {
                             return;
                         }
-                        this.suggestions.clear();
+                        this.close_suggestions();
                         if this.take(true, window, cx) {
                             cx.emit(RecipientsChanged);
                         }
@@ -201,22 +205,47 @@ impl RecipientField {
         }
     }
 
-    /// Enter takes the best suggestion, unless the user typed another
-    /// address in full.
-    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// The suggestion that Enter takes: the one the arrow keys chose, else
+    /// the best one, unless the user typed another address in full.
+    fn highlighted(&self, cx: &App) -> Option<usize> {
+        if self.chosen.is_some() {
+            return self.chosen;
+        }
         let text = self.input.read(cx).value();
         let token = current_token(&text).trim().to_lowercase();
         let typed_in_full = !parse_valid_addresses(&token).is_empty();
         let emails = || self.suggestions.iter().map(|a| a.email.to_lowercase());
-        let suggestion = emails()
+        emails()
             .position(|email| email == token)
             .or_else(|| emails().position(|email| typed_in_full && email.starts_with(&token)))
-            .or((!typed_in_full && !self.suggestions.is_empty()).then_some(0));
-        match suggestion {
+            .or((!typed_in_full && !self.suggestions.is_empty()).then_some(0))
+    }
+
+    /// Moves the highlight one suggestion on or back, from either end to the
+    /// other. Returns whether there are any.
+    fn choose_next(&mut self, back: bool, cx: &mut Context<Self>) -> bool {
+        let Some(last) = self.suggestions.len().checked_sub(1) else { return false };
+        self.chosen = Some(match (self.highlighted(cx), back) {
+            (Some(0) | None, true) => last,
+            (Some(index), true) => index - 1,
+            (Some(index), false) if index < last => index + 1,
+            (_, false) => 0,
+        });
+        cx.notify();
+        true
+    }
+
+    fn close_suggestions(&mut self) {
+        self.suggestions.clear();
+        self.chosen = None;
+    }
+
+    fn enter(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.highlighted(cx) {
             Some(index) => self.accept_suggestion(index, window, cx),
             None => {
                 if self.take(true, window, cx) {
-                    self.suggestions.clear();
+                    self.close_suggestions();
                     self.changed(cx);
                 }
             }
@@ -227,6 +256,7 @@ impl RecipientField {
     fn update_suggestions(&mut self, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value();
         let token = current_token(&text);
+        self.chosen = None;
         self.suggestions = if token.chars().count() < 2 || token.contains('<') {
             Vec::new()
         } else {
@@ -242,8 +272,8 @@ impl RecipientField {
 
     /// Puts a suggested address in place of what is being typed.
     fn accept_suggestion(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let suggestions = std::mem::take(&mut self.suggestions);
-        let Some(address) = suggestions.into_iter().nth(index) else { return };
+        let Some(address) = self.suggestions.get(index).cloned() else { return };
+        self.close_suggestions();
         let text = self.input.read(cx).value();
         let before = text[..last_address_start(&text)].to_owned();
         self.add(vec![address], cx);
@@ -266,7 +296,7 @@ impl RecipientField {
         }
         self.add(taken, cx);
         self.set_text(rest, window, cx);
-        self.suggestions.clear();
+        self.close_suggestions();
         self.changed(cx);
         true
     }
@@ -287,6 +317,8 @@ impl RecipientField {
             return;
         }
         let address = self.pills.remove(index).address;
+        // They belong to the text before.
+        self.close_suggestions();
         self.take(true, window, cx);
         let mut text = self.input.read(cx).value().trim_end_matches([',', ';', ' ']).to_owned();
         if !text.is_empty() {
@@ -404,13 +436,23 @@ impl RecipientField {
             return None;
         }
         let theme = cx.theme().clone();
+        let highlighted = self.highlighted(cx);
         let rows = self.suggestions.iter().enumerate().map(|(index, address)| {
+            let is_highlighted = highlighted == Some(index);
+            let (text, muted) = if is_highlighted {
+                (theme::open_row_text(&theme), theme::open_row_muted(&theme))
+            } else {
+                (theme.foreground, theme.muted_foreground)
+            };
             let name = address.name.clone().unwrap_or_default();
             div()
                 .id(SharedString::from(format!("suggestion-{index}")))
                 .pressable(cx)
+                // The arrow keys get here. Tab goes on to the next field.
+                .tab_stop(false)
                 .role(Role::ListItem)
                 .test_support()
+                .aria_selected(is_highlighted)
                 .aria_label(SharedString::from(format_addresses(std::slice::from_ref(address))))
                 .flex()
                 .items_center()
@@ -419,7 +461,10 @@ impl RecipientField {
                 .py_1p5()
                 .rounded(theme.radius)
                 .cursor_pointer()
-                .hover(|el| el.bg(theme.list_hover))
+                .text_color(text)
+                .map(|el| {
+                    if is_highlighted { el.bg(theme::open_row(&theme)) } else { el.hover(|el| el.bg(theme.list_hover)) }
+                })
                 .child(crate::main_window::avatar(
                     if name.is_empty() { &address.email } else { &name },
                     &address.email,
@@ -427,7 +472,7 @@ impl RecipientField {
                     cx,
                 ))
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name))
-                .child(div().text_sm().text_color(theme.muted_foreground).truncate().child(address.email.clone()))
+                .child(div().text_sm().text_color(muted).truncate().child(address.email.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| this.accept_suggestion(index, window, cx)))
         });
         Some(
@@ -502,6 +547,23 @@ impl Render for RecipientField {
             }))
             .capture_action(cx.listener(|this, _: &MoveLeft, window, cx| {
                 if this.enter_pills(window, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveDown, _, cx| {
+                if this.choose_next(false, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &MoveUp, _, cx| {
+                if this.choose_next(true, cx) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                if !this.suggestions.is_empty() {
+                    this.close_suggestions();
+                    cx.notify();
                     cx.stop_propagation();
                 }
             }))

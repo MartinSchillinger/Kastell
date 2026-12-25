@@ -1,8 +1,9 @@
 //! The left side of the window: the rail, accounts, folders and
 //! favorites, and the folder dialogs.
 
+use super::account_moves::DraggedAccount;
 use super::current_place::{CurrentPlace, current_place};
-use super::folder_moves::{DraggedFolder, FolderCard, RowPart, WorkingGuard};
+use super::folder_moves::{DraggedFolder, RowPart, SidebarCard, WorkingGuard};
 use super::*;
 use crate::commands::NewMessage;
 use crate::state::CoreTask;
@@ -10,6 +11,9 @@ use crate::text_size::sized;
 use gpui_kit::component::button::DropdownButton;
 use gpui_kit::{DragMoveEvent, px};
 use kastell_core::service::ChangedMailboxes;
+
+/// The height of an account's own row.
+const ACCOUNT_ROW: f32 = 30.;
 
 impl MainWindow {
     /// The narrow bar on the far left: the app's sections and the settings.
@@ -381,7 +385,7 @@ impl MainWindow {
                 let row = mailbox.id.clone();
                 el.on_drag(dragged_folder, |dragged, grabbed, _, cx| {
                     let name = dragged.name.clone();
-                    cx.new(|_| FolderCard { name, grabbed })
+                    cx.new(|_| SidebarCard { icon: IconName::Folder, name, grabbed })
                 })
                 .on_drag_move(cx.listener(
                     move |this, event: &DragMoveEvent<DraggedFolder>, _, cx| {
@@ -748,7 +752,7 @@ impl MainWindow {
     }
 
     /// Every account with its folders below it. A click on the account folds
-    /// its folders away or shows them again.
+    /// its folders away or shows them again, and dragging it changes the order.
     pub(super) fn render_accounts(
         &self,
         current: Option<&CurrentPlace>,
@@ -756,16 +760,16 @@ impl MainWindow {
     ) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let settings = sidebar_settings(cx);
-        let mut list = div()
+        // Accounts with only calendars and contacts have no folders.
+        let entries: Vec<&AccountEntry> = self.accounts.iter().filter(|e| e.account.has_mail()).collect();
+        let dragging = self.is_dragging_account(cx);
+        let mut list = self
+            .account_list(ACCOUNT_ROW, cx)
             .id("accounts")
             .role(Role::List)
             .test_support()
-            .aria_label(t(cx, "sidebar-accounts"))
-            .flex()
-            .flex_col()
-            .gap_1();
-        // Accounts with only calendars and contacts have no folders.
-        for entry in self.accounts.iter().filter(|e| e.account.has_mail()) {
+            .aria_label(t(cx, "sidebar-accounts"));
+        for entry in entries {
             let id = entry.account.id;
             let email = account_label(&entry.account, cx).to_string();
             // Screen readers hear the address too when the user gave the
@@ -775,7 +779,8 @@ impl MainWindow {
             } else {
                 format!("{}, {email}", entry.account.display_name)
             };
-            let expanded = !settings.is_collapsed(id);
+            // While one is dragged, the names alone keep the list short.
+            let expanded = !dragging && !settings.is_collapsed(id);
             // Folded away, the account shows the unread mail of its inbox.
             let unread = (!expanded)
                 .then(|| entry.mailboxes.iter().find(|m| m.role == Some(MailboxRole::Inbox)))
@@ -796,7 +801,7 @@ impl MainWindow {
                 .flex()
                 .items_center()
                 .gap_2()
-                .h(sized(30.))
+                .h(sized(ACCOUNT_ROW))
                 .px_2()
                 .rounded(theme.radius)
                 .cursor_pointer()
@@ -813,11 +818,28 @@ impl MainWindow {
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(email.clone()).build(window, cx)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_account_folders(id, cx)));
-            let storage = self.render_storage_meter(id, cx);
+            let header = self.movable_account(header, &entry.account, cx);
+            let storage = (!dragging).then(|| self.render_storage_meter(id, cx)).flatten();
             let folders = expanded.then(|| self.render_folders(entry, current, cx));
-            list = list.child(div().flex().flex_col().gap_0p5().child(header).children(storage).children(folders));
+            list = list.child(
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .children(self.account_drop_part(id, cx).map(|part| drop_line(part, 8., cx)))
+                    .child(header)
+                    .children(storage)
+                    .children(folders),
+            );
         }
-        div().flex().flex_col().gap_1().child(section_label(t(cx, "sidebar-accounts"), cx)).child(list)
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .pt(self.room_above_accounts(cx))
+            .child(section_label(t(cx, "sidebar-accounts"), cx))
+            .child(list)
     }
 
     /// A thin bar under the account's name once its storage is 80 % full.
@@ -960,6 +982,10 @@ impl MainWindow {
                     .on_drag_move(
                         cx.listener(|this, event: &DragMoveEvent<DraggedFolder>, _, cx| this.drag_folder(event, cx)),
                     )
+                    .on_drag_move(
+                        cx.listener(|this, event: &DragMoveEvent<DraggedAccount>, _, cx| this.drag_account(event, cx)),
+                    )
+                    .on_drop(cx.listener(|this, dragged: &DraggedAccount, _, cx| this.drop_account(dragged, cx)))
                     .flex()
                     .flex_col()
                     .gap_5()
@@ -983,8 +1009,8 @@ fn drop_frame(cx: &App) -> impl IntoElement + use<> {
         .bg(theme.primary.opacity(0.08))
 }
 
-/// The line between two folders where the dragged one would go.
-fn drop_line(part: RowPart, indent: f32, cx: &App) -> impl IntoElement + use<> {
+/// The line between two folders or accounts where the dragged one would go.
+pub(super) fn drop_line(part: RowPart, indent: f32, cx: &App) -> impl IntoElement + use<> {
     div()
         .absolute()
         .left(sized(indent))

@@ -375,6 +375,7 @@ mod tests {
                 ("a plain", theme.background),
                 ("a hovered", theme.background.blend(theme.list_hover)),
                 ("an unread", theme.background.blend(unread_tint(&theme))),
+                ("a suggested", theme.background.blend(theme.popover)),
             ];
             for (what, other) in others {
                 let contrast = contrast(open, other);

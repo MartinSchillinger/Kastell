@@ -27,17 +27,18 @@ pub struct DraggedFolder {
 }
 
 /// The small card that follows the pointer. It stays below and to the right
-/// of it, so that the folders under the pointer can be read.
-pub(super) struct FolderCard {
+/// of it, so that the rows under the pointer can be read.
+pub(super) struct SidebarCard {
+    pub icon: IconName,
     pub name: SharedString,
-    /// Where on its row the folder was picked up.
+    /// Where on its row the folder or account was picked up.
     pub grabbed: gpui_kit::Point<Pixels>,
 }
 
-impl Render for FolderCard {
+impl Render for SidebarCard {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div().pl(self.grabbed.x + px(14.)).pt(self.grabbed.y + px(14.)).child(crate::mail_view::drag_card(
-            IconName::Folder,
+            self.icon,
             self.name.clone(),
             cx,
         ))
@@ -119,12 +120,66 @@ pub(super) struct FolderMoves {
     target: Option<FolderTarget>,
     /// The folder that opens if the pointer stays on it.
     opening: Option<(AccountId, String, Task<()>)>,
-    /// Up or down, while the sidebar scrolls by itself.
-    scrolling: Option<(bool, Task<()>)>,
+    scrolling: EdgeScroll,
     pub(super) scroll: ScrollHandle,
     /// The moves that are not done yet, in their order. The first one of
     /// each account is running. The sidebar shows them as done already.
     pending: Vec<FolderMove>,
+}
+
+/// Scrolls a list by itself while something is dragged at its edges.
+#[derive(Default)]
+pub(super) struct EdgeScroll(Option<(bool, Task<()>)>);
+
+impl EdgeScroll {
+    pub(super) fn stop(&mut self) {
+        self.0 = None;
+    }
+
+    /// Follows the pointer over the list that `scroll` belongs to. `of`
+    /// finds this again, and `scrolled` runs after every step.
+    pub(super) fn follow(
+        &mut self,
+        pointer: gpui_kit::Point<Pixels>,
+        scroll: &ScrollHandle,
+        of: fn(&mut MainWindow) -> &mut Self,
+        scrolled: fn(&mut MainWindow),
+        cx: &mut Context<MainWindow>,
+    ) {
+        let view = scroll.bounds();
+        let up = pointer.y < view.top() + SCROLL_EDGE;
+        if !view.contains(&pointer) || !up && pointer.y < view.bottom() - SCROLL_EDGE {
+            self.stop();
+            return;
+        }
+        if self.0.as_ref().is_some_and(|(before, _)| *before == up) {
+            return;
+        }
+        let scroll = scroll.clone();
+        let task = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(SCROLL_EVERY).await;
+                let goes_on = this.update(cx, |this, cx| {
+                    let mut offset = scroll.offset();
+                    let before = offset.y;
+                    let step = if up { SCROLL_STEP } else { -SCROLL_STEP };
+                    offset.y = (offset.y + step).clamp(-scroll.max_offset().y, px(0.));
+                    if !cx.has_active_drag() || offset.y == before {
+                        of(this).stop();
+                        return false;
+                    }
+                    scroll.set_offset(offset);
+                    scrolled(this);
+                    cx.notify();
+                    true
+                });
+                if !goes_on.unwrap_or(false) {
+                    return;
+                }
+            }
+        });
+        self.0 = Some((up, task));
+    }
 }
 
 /// The place next to a folder, above or below its row.
@@ -282,45 +337,21 @@ impl MainWindow {
     /// Follows a dragged folder anywhere: outside the folders it has no
     /// target, and at the edges of the sidebar the folders scroll.
     pub(super) fn drag_folder(&mut self, event: &gpui_kit::DragMoveEvent<DraggedFolder>, cx: &mut Context<Self>) {
-        let (view, pointer) = (event.bounds, event.event.position);
-        if !view.contains(&pointer) {
+        let pointer = event.event.position;
+        if !event.bounds.contains(&pointer) {
             self.folder_moves.opening = None;
-            self.folder_moves.scrolling = None;
+            self.folder_moves.scrolling.stop();
             self.set_folder_target(None, cx);
             return;
         }
-        let up = pointer.y < view.top() + SCROLL_EDGE;
-        if !up && pointer.y < view.bottom() - SCROLL_EDGE {
-            self.folder_moves.scrolling = None;
-            return;
-        }
-        if self.folder_moves.scrolling.as_ref().is_some_and(|(before, _)| *before == up) {
-            return;
-        }
-        let task = cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(SCROLL_EVERY).await;
-                let goes_on = this.update(cx, |this, cx| {
-                    let scroll = &this.folder_moves.scroll;
-                    let mut offset = scroll.offset();
-                    let before = offset.y;
-                    let step = if up { SCROLL_STEP } else { -SCROLL_STEP };
-                    offset.y = (offset.y + step).clamp(-scroll.max_offset().y, px(0.));
-                    if !cx.has_active_drag() || offset.y == before {
-                        this.folder_moves.scrolling = None;
-                        return false;
-                    }
-                    scroll.set_offset(offset);
-                    this.folder_moves.opening = None;
-                    cx.notify();
-                    true
-                });
-                if !goes_on.unwrap_or(false) {
-                    return;
-                }
-            }
-        });
-        self.folder_moves.scrolling = Some((up, task));
+        let scroll = self.folder_moves.scroll.clone();
+        self.folder_moves.scrolling.follow(
+            pointer,
+            &scroll,
+            |this| &mut this.folder_moves.scrolling,
+            |this| this.folder_moves.opening = None,
+            cx,
+        );
     }
 
     fn set_folder_target(
@@ -359,7 +390,7 @@ impl MainWindow {
         let scrolled = self.folder_moves.scroll.offset().y;
         let target = self.folder_moves.target.take().filter(|t| t.account == dragged.account && t.scrolled == scrolled);
         self.folder_moves.opening = None;
-        self.folder_moves.scrolling = None;
+        self.folder_moves.scrolling.stop();
         if let Some((_, place)) = target.and_then(|t| t.drop) {
             self.move_folder(dragged.account, dragged.id.clone(), place, cx);
         }
