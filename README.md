@@ -471,13 +471,16 @@ cargo test -p kastell-desktop --test ui
 scripts/stalwart-test-server.sh stop
 ```
 
-GitHub Actions runs formatting and Clippy on Linux and all tests on Linux,
-macOS and Windows for every push. Pushing a tag such as `v0.6.1` builds Kastell
-for all of them and publishes the packages as a GitHub pre-release (see above).
+GitHub Actions runs formatting and Clippy on Linux and all tests on Linux and
+Windows for every pull request and every push to `main`. Pushing a tag such as
+`v0.6.1` builds Kastell for Linux, Windows and macOS and publishes the packages
+as a GitHub pre-release (see above).
 
-GitHub often has no Mac free and cancels the macOS jobs after about 15 minutes.
-The workflow `Retry macOS` then starts them again. Neither a merge nor a release
-waits for them: see "Publishing a release".
+macOS is tested only by the release workflow, because GitHub often has no Mac
+free for a long time. A fault that shows only on a Mac therefore comes to light
+at the release. To look for one earlier, start the workflow `Release` by hand on
+any branch without *publish*: it builds and tests on a Mac and publishes
+nothing.
 
 ### Security checks
 
