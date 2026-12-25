@@ -127,16 +127,61 @@ fn deleted_messages_can_be_brought_back(cx: &mut TestAppContext) {
     wait_until(cx, |cx| notice(cx, window).is_none());
 }
 
-/// What is deleted from the trash is gone: there is nothing to undo.
+/// What the question before deleting for good says.
+fn question(cx: &mut TestAppContext, window: WindowHandle<Root>) -> Option<String> {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        Some(window.try_find("delete-question")?.label().unwrap_or_default().to_string())
+    })
+    .unwrap()
+}
+
+fn answer(cx: &mut TestAppContext, window: WindowHandle<Root>, button: &'static str) {
+    cx.update_window(window.into(), |_, window, cx| window.click(button, cx)).unwrap();
+}
+
+fn press(cx: &mut TestAppContext, window: WindowHandle<Root>, keys: &str) {
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.press(keys, cx);
+    })
+    .unwrap();
+}
+
+/// What is deleted from the trash is gone: Kastell asks first, and there is
+/// nothing to undo.
 #[gpui_kit::test]
-fn deleting_for_good_offers_no_undo(cx: &mut TestAppContext) {
-    let (state, account, mailbox, _server) = microsoft(&["first", "second"]);
-    mailbox.lock().unwrap().messages[0].folder = TRASH.into();
+fn deleting_for_good_asks_first(cx: &mut TestAppContext) {
+    let (state, account, mailbox, _server) = microsoft(&["first", "second", "third"]);
+    for message in &mut mailbox.lock().unwrap().messages[..2] {
+        message.folder = TRASH.into();
+    }
     let (window, main) = open_inbox(cx, &state, &account, 1);
     open_folder(cx, window, &account, TRASH);
-    wait_until(cx, |cx| shown(&main, cx) == ["first"]);
+    wait_until(cx, |cx| shown(&main, cx) == ["first", "second"]);
+
     delete(cx, window, "first");
-    wait_for_notice(cx, window, "E-Mail endgültig gelöscht.", false);
+    let asked = question(cx, window).expect("a question");
+    assert!(asked.contains("first") && asked.contains("endgültig löschen?"), "{asked}");
+    answer(cx, window, "delete-question-cancel");
+    assert_eq!(question(cx, window), None);
+    assert_eq!(shown(&main, cx), ["first", "second"]);
+
+    // With the keyboard: Enter is on the harmless button.
+    for (keys, asks) in [("ctrl-a", false), ("delete", true), ("enter", false), ("delete", true), ("escape", false)] {
+        let keys = if keys == "ctrl-a" && cfg!(target_os = "macos") { "cmd-a" } else { keys };
+        press(cx, window, keys);
+        let expected = asks.then(|| "2 Unterhaltungen endgültig löschen?".to_owned());
+        assert_eq!(question(cx, window), expected, "after {keys}");
+    }
+    assert_eq!(cx.update(|cx| mail_view(&main, cx).read(cx).checked().len()), 2, "they stay chosen");
+    assert_eq!(mailbox.lock().unwrap().messages.len(), 3);
+
+    press(cx, window, "delete");
+    assert!(question(cx, window).is_some());
+    answer(cx, window, "delete-question-confirm");
+    assert!(shown(&main, cx).is_empty());
+    wait_for_notice(cx, window, "2 E-Mails endgültig gelöscht.", false);
     assert_eq!(mailbox.lock().unwrap().messages.len(), 1);
 }
 

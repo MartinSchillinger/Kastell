@@ -20,6 +20,18 @@ pub enum ThreadActionKind {
     Delete,
 }
 
+/// Conversations to delete, some or all of them for good.
+#[derive(Debug, Clone)]
+pub struct DeleteForGood {
+    pub actions: Vec<(Account, ThreadAction)>,
+    /// How many are deleted for good.
+    pub count: usize,
+    /// Whether there are others that only go to the trash.
+    pub others: bool,
+    /// The subject of a conversation on its own.
+    pub subject: Option<String>,
+}
+
 /// Where conversations can be moved.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MoveTo {
@@ -271,9 +283,48 @@ impl MailView {
         self.mark_junk(threads, junk, cx);
     }
 
-    /// Moves conversations to the trash, or deletes them in the trash.
+    /// Moves conversations to the trash. Those in the trash are deleted for
+    /// good, but only after the main window has asked the user.
     pub fn delete_threads(&mut self, threads: Vec<String>, cx: &mut Context<Self>) {
-        self.run_thread_action(&threads, cx, |_| Some(ThreadActionKind::Delete));
+        let count = |in_trash: bool| -> usize {
+            let targets = self.targets(&threads);
+            let groups = targets.iter().flat_map(|target| target.groups.iter().map(|group| (target.folder, group)));
+            groups.filter(|(folder, (from, _))| folder.is_trash(from) == in_trash).map(|(_, (_, ids))| ids.len()).sum()
+        };
+        let (for_good, others) = (count(true), count(false) > 0);
+        if for_good == 0 {
+            self.run_thread_action(&threads, cx, |_| Some(ThreadActionKind::Delete));
+            return;
+        }
+        let subject = match threads.as_slice() {
+            [only] => {
+                let rows = self.list_rows();
+                let row = rows.iter().find(|row| self.thread_key(row) == *only).map(|row| &row.entry.email);
+                let open = self.thread.as_ref().filter(|open| open.key == *only).and_then(|open| open.emails.first());
+                row.or(open).and_then(|email| email.subject.clone()).filter(|subject| !subject.trim().is_empty())
+            }
+            _ => None,
+        };
+        let actions = self.actions(&threads, |_| Some(ThreadActionKind::Delete));
+        self.choosing_folder = false;
+        cx.emit(MailViewEvent::DeleteForGood(DeleteForGood { actions, count: for_good, others, subject }));
+        cx.notify();
+    }
+
+    /// What `kind` comes to for each account of these conversations.
+    fn actions(
+        &self,
+        threads: &[String],
+        kind: impl Fn(&mut Targets) -> Option<ThreadActionKind>,
+    ) -> Vec<(Account, ThreadAction)> {
+        let targets = self.targets(threads).into_iter();
+        targets
+            .filter_map(|mut target| {
+                let kind = kind(&mut target)?;
+                let account = target.folder.account.clone();
+                (!target.groups.is_empty()).then_some((account, ThreadAction { kind, groups: target.groups }))
+            })
+            .collect()
     }
 
     /// Removes the conversations from the list right away. The main window
@@ -285,23 +336,21 @@ impl MailView {
         cx: &mut Context<Self>,
         kind: impl Fn(&mut Targets) -> Option<ThreadActionKind>,
     ) {
-        let actions: Vec<(Account, ThreadAction)> = self
-            .targets(threads)
-            .into_iter()
-            .filter_map(|mut target| {
-                let kind = kind(&mut target)?;
-                let account = target.folder.account.clone();
-                (!target.groups.is_empty()).then_some((account, ThreadAction { kind, groups: target.groups }))
-            })
-            .collect();
+        let actions = self.actions(threads, kind);
         if actions.is_empty() {
             return;
         }
         for (account, action) in actions {
-            self.take_out(account.id, &action.groups.iter().flat_map(|(_, ids)| ids).cloned().collect());
+            self.hide_leaving(account.id, &action, cx);
             cx.emit(MailViewEvent::Act(account, action));
         }
         self.choosing_folder = false;
+        cx.notify();
+    }
+
+    /// Takes the conversations of an action out of the list.
+    pub fn hide_leaving(&mut self, account: AccountId, action: &ThreadAction, cx: &mut Context<Self>) {
+        self.take_out(account, &action.groups.iter().flat_map(|(_, ids)| ids).cloned().collect());
         cx.notify();
     }
 

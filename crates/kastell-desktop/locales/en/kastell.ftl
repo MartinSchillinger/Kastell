@@ -336,6 +336,14 @@ deleted-for-good = { $count ->
     [one] Email deleted for good.
    *[other] { $count } emails deleted for good.
 }
+delete-for-good = Delete for good
+delete-for-good-subject = Delete “{ $subject }” for good?
+delete-for-good-count = { $count ->
+    [one] Delete 1 conversation for good?
+   *[other] Delete { $count } conversations for good?
+}
+delete-for-good-text = This cannot be undone.
+delete-for-good-others = This cannot be undone. The others go to the trash.
 undo-delete = Undo
 restoring-deleted = Restoring …
 deleted-restored = { $count ->

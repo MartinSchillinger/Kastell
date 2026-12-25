@@ -55,7 +55,7 @@ mod selection;
 mod shown;
 mod source;
 mod thread;
-pub use actions::{MoveChoice, ThreadAction, ThreadActionKind};
+pub use actions::{DeleteForGood, MoveChoice, ThreadAction, ThreadActionKind};
 pub use selection::BulkAction;
 use shown::{ListRow, ShownFolder};
 pub use source::{SourceDialog, SourceState, SourceTab};
@@ -151,6 +151,9 @@ pub enum MailViewEvent {
     /// Move, delete or report conversations of an account. The list no
     /// longer shows them.
     Act(Account, ThreadAction),
+    /// Ask before deleting conversations of the trash. The list still shows
+    /// them.
+    DeleteForGood(DeleteForGood),
     /// Ask until when to snooze these conversations of the list, by their
     /// keys, or for another time if they are snoozed.
     Snooze(Vec<String>),

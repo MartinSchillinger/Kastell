@@ -336,6 +336,14 @@ deleted-for-good = { $count ->
     [one] E-Mail endgültig gelöscht.
    *[other] { $count } E-Mails endgültig gelöscht.
 }
+delete-for-good = Endgültig löschen
+delete-for-good-subject = „{ $subject }“ endgültig löschen?
+delete-for-good-count = { $count ->
+    [one] 1 Unterhaltung endgültig löschen?
+   *[other] { $count } Unterhaltungen endgültig löschen?
+}
+delete-for-good-text = Das lässt sich nicht rückgängig machen.
+delete-for-good-others = Das lässt sich nicht rückgängig machen. Die übrigen kommen in den Papierkorb.
 undo-delete = Rückgängig
 restoring-deleted = Wird wiederhergestellt …
 deleted-restored = { $count ->

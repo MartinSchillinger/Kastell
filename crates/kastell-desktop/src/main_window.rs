@@ -59,6 +59,7 @@ use crate::update::{self, Available, InstallKind};
 mod account_moves;
 mod all_inboxes;
 mod current_place;
+mod delete_question;
 mod deleting;
 pub mod folder_moves;
 mod front;
@@ -256,6 +257,7 @@ pub struct MainWindow {
     move_dialog: Option<move_dialog::MoveDialog>,
     /// The dialog that asks until when to snooze conversations.
     snooze_dialog: Option<snooze_dialog::SnoozeDialog>,
+    delete_question: Option<delete_question::DeleteQuestion>,
     /// The overview of all shortcuts.
     shortcuts_dialog: Option<shortcuts_dialog::ShortcutsDialog>,
     /// The question what to do with something unsaved.
@@ -358,6 +360,7 @@ impl MainWindow {
             global_search: None,
             move_dialog: None,
             snooze_dialog: None,
+            delete_question: None,
             shortcuts_dialog: None,
             leave_question: None,
             shortcuts: None,
@@ -823,6 +826,7 @@ impl MainWindow {
                 }
                 MailViewEvent::Compose(account, mode) => this.compose_from(account.clone(), mode.clone(), window, cx),
                 MailViewEvent::Act(account, action) => this.run_thread_action(account.clone(), action.clone(), cx),
+                MailViewEvent::DeleteForGood(what) => this.ask_deleting(what.clone(), window, cx),
                 MailViewEvent::Snooze(threads) => this.open_snooze_dialog(threads, window, cx),
                 MailViewEvent::ReturnNow(threads) => {
                     let conversations = view.read(cx).conversations(threads);
@@ -1274,6 +1278,7 @@ impl Render for MainWindow {
         let palette = self.render_palette(cx);
         let move_dialog = self.render_move_dialog(cx);
         let snooze_dialog = self.render_snooze_dialog(cx);
+        let delete_question = self.render_delete_question(cx);
         let shortcuts_dialog = self.render_shortcuts_dialog(cx);
         let leave_question = self.render_leave_question(cx);
         let root = div().id("main-window").track_focus(&self.focus_handle).key_context(commands::CONTEXT);
@@ -1316,6 +1321,7 @@ impl Render for MainWindow {
             .children(global_search)
             .children(move_dialog)
             .children(snooze_dialog)
+            .children(delete_question)
             .children(shortcuts_dialog)
             .children(palette)
             .children(leave_question)
