@@ -22,6 +22,7 @@ use gpui_kit::{
 };
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys as _;
 use crate::account_settings::{settings_card, settings_page, settings_section};
 use crate::i18n::{t, t_args};
 use crate::page_scroll::{FocusArea, PageScroll};
@@ -508,7 +509,9 @@ impl ThemesView {
                             .child(div().flex_1().min_w_0().truncate().font_weight(FontWeight::MEDIUM).child(name))
                             .when(active, |el| el.child(Icon::new(IconName::Check).small().text_color(theme.primary))),
                     )
-                    .on_click(cx.listener(move |this, _, window, cx| this.pick(&pick_id, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.pick(&pick_id, window, cx)))
+                    .access_key(entry.name().clone())
+                    .minor(),
             )
             .child(
                 div()
@@ -557,7 +560,8 @@ impl ThemesView {
                 Button::new("theme-import")
                     .icon(Icon::new(IconName::FileUp))
                     .label(t(cx, "theme-import"))
-                    .on_click(cx.listener(|this, _, _, cx| this.import(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.import(cx)))
+                    .access_key(t(cx, "theme-import")),
             )
             .child(
                 Button::new("theme-open-folder")
@@ -566,7 +570,8 @@ impl ThemesView {
                     .on_click(|_, _, cx| {
                         let dir = ThemeLibrary::default_dir();
                         Self::open_path(dir, cx);
-                    }),
+                    })
+                    .access_key(t(cx, "theme-open-folder")),
             );
         settings_card("theme-files", t(cx, "theme-files-card"), Some(t(cx, "theme-files-hint")), content, cx)
             .into_any_element()
@@ -586,7 +591,8 @@ impl ThemesView {
             Button::new("theme-editor-done")
                 .icon(Icon::new(IconName::ArrowLeft))
                 .label(t(cx, "theme-editor-done"))
-                .on_click(cx.listener(|this, _, _, cx| this.close_editor(cx))),
+                .on_click(cx.listener(|this, _, _, cx| this.close_editor(cx)))
+                .access_key(t(cx, "theme-editor-done")),
         );
         let mode_button = |mode: ThemeMode, key: &str, cx: &mut Context<Self>| {
             let selected = entry.mode().is_dark() == mode.is_dark();
@@ -598,6 +604,8 @@ impl ThemesView {
                 .selected(selected)
                 .aria_selected(selected)
                 .on_click(cx.listener(move |this, _, window, cx| this.set_mode(mode, window, cx)))
+                .access_key(t(cx, key))
+                .minor()
         };
         let name_label = t(cx, "theme-name");
         let general = div()
@@ -610,7 +618,12 @@ impl ThemesView {
                     .flex_col()
                     .gap_1()
                     .child(div().text_sm().text_color(theme.muted_foreground).child(name_label.clone()))
-                    .child(Input::new(&editor.name).id("theme-name").aria_label(name_label)),
+                    .child(
+                        Input::new(&editor.name)
+                            .id("theme-name")
+                            .aria_label(name_label)
+                            .access_field(t(cx, "theme-name")),
+                    ),
             )
             .child(
                 div()
@@ -662,7 +675,13 @@ impl ThemesView {
                                         .text_color(theme.muted_foreground)
                                         .child(hex),
                                 )
-                                .child(ColorPicker::new(state).small().accessibility_label(label)),
+                                .child(
+                                    ColorPicker::new(state)
+                                        .small()
+                                        .accessibility_label(label.clone())
+                                        .access_key(label)
+                                        .minor(),
+                                ),
                         )
                         .into_any_element()
                 })
@@ -693,20 +712,23 @@ impl ThemesView {
                     Button::new("theme-open-file")
                         .icon(Icon::new(IconName::FileBraces))
                         .label(t(cx, "theme-open-file"))
-                        .on_click(move |_, _, cx| Self::open_path(path.clone(), cx)),
+                        .on_click(move |_, _, cx| Self::open_path(path.clone(), cx))
+                        .access_key(t(cx, "theme-open-file")),
                 )
                 .child(
                     Button::new("theme-reload")
                         .icon(Icon::new(IconName::RefreshCw))
                         .label(t(cx, "theme-reload"))
-                        .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.reload(window, cx)))
+                        .access_key(t(cx, "theme-reload")),
                 )
             })
             .child(
                 Button::new("theme-editor-export")
                     .icon(Icon::new(IconName::FileDown))
                     .label(t(cx, "theme-export"))
-                    .on_click(cx.listener(move |this, _, _, cx| this.export(export_id.clone(), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.export(export_id.clone(), cx)))
+                    .access_key(t(cx, "theme-export")),
             );
         cards.push(
             settings_card("theme-editor-file", t(cx, "theme-file-card"), Some(file_hint), file, cx).into_any_element(),

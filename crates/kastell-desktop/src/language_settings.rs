@@ -8,6 +8,7 @@ use gpui_kit::{
 };
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys as _;
 use crate::account_settings::{settings_card, settings_section};
 use crate::i18n::{self, I18n, LANGUAGES, Language, t, t_args};
 use crate::main_window::MainWindow;
@@ -130,6 +131,7 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
                 LanguageChoice::Fixed(language) => (language.name.into(), None),
             };
             let id = SharedString::from(format!("language-option-{}", choice.as_str()));
+            let name = label.clone();
             let area = SharedString::from(format!("{id}-area"));
             let option = div()
                 .id(id)
@@ -176,7 +178,7 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
                         set_language(choice, cx)
                     });
                 });
-            FocusArea::new(area, option)
+            FocusArea::new(area, option.access_key(name).minor())
         })
         .collect();
     let title = t(cx, "language-title");

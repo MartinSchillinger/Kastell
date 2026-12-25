@@ -151,8 +151,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   Ctrl+Q quits.
 - Access keys: Alt (Option on macOS) pressed on its own shows a letter on every
   button and a number on every folder, message or other entry. Typing it does
-  what a click there does; Esc or Alt again hides them. The settings pages do
-  not have them yet.
+  what a click there does; Esc or Alt again hides them. The settings of
+  an account do not have them yet.
 - Print with Ctrl+P (Cmd+P on macOS): the open conversation or one message of
   it, the calendar as it is shown, a single event, and contacts. Kastell opens
   the pages in the web browser, whose print dialog also saves them as a PDF.

@@ -137,7 +137,8 @@ impl MainWindow {
         let button = Button::new("shortcuts-open-list")
             .icon(Icon::new(IconName::Keyboard))
             .label(t(cx, "shortcuts-change"))
-            .on_click(cx.listener(|this, _, window, cx| this.open_shortcut_list(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.open_shortcut_list(window, cx)))
+            .access_key(t(cx, "shortcuts-change"));
         let card = settings_card(
             "shortcuts-settings",
             t(cx, "shortcuts-card"),
