@@ -8,6 +8,7 @@
 //! be set in the theme's JSON file and loaded again from here.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -17,12 +18,13 @@ use gpui_kit::component::theme::{Colorize, ThemeMode};
 use gpui_kit::component::{ActiveTheme, Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, FontWeight, Hsla, IntoElement, ParentElement, PathPromptOptions,
-    Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, px,
+    Render, Role, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*, px,
 };
 
 use crate::a11y::Pressable;
 use crate::account_settings::{settings_card, settings_page};
 use crate::i18n::{t, t_args};
+use crate::settings_change::{SettingChange, ThemeSnapshot, announce, withdraw};
 use crate::text_size::{SmallestText as _, sized};
 use crate::theme;
 use crate::themes::{self, EDITABLE, Preview, ThemeEntry, ThemeError, ThemeLibrary};
@@ -36,8 +38,20 @@ struct Editor {
     _subscriptions: Vec<Subscription>,
 }
 
+/// How long the user has to pause before changing a color counts as done.
+const PAUSE: Duration = Duration::from_millis(700);
+
+/// A name or a color that is being changed. Every step is saved, but the user
+/// hears about it once, at the end.
+struct Editing {
+    control: SharedString,
+    before: ThemeSnapshot,
+    _pause: Option<Task<()>>,
+}
+
 pub struct ThemesView {
     editor: Option<Editor>,
+    editing: Option<Editing>,
     /// The theme whose delete button was pressed once; a second press
     /// removes it.
     confirm_remove: Option<SharedString>,
@@ -70,7 +84,7 @@ fn library_mut(cx: &mut App) -> &mut ThemeLibrary {
 
 impl ThemesView {
     pub fn new() -> Self {
-        Self { editor: None, confirm_remove: None }
+        Self { editor: None, editing: None, confirm_remove: None }
     }
 
     /// The id of the theme in the editor, if one is open.
@@ -81,17 +95,69 @@ impl ThemesView {
     /// Picks a theme and shows it; if Kastell shows the other mode right
     /// now, says when the theme will show.
     pub fn pick(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let before = ThemeSnapshot::take(None, cx);
+        self.pick_since(before, "theme-pick".into(), id, window, cx);
+    }
+
+    /// Picks a theme as the last part of a change that began at `before`.
+    fn pick_since(
+        &mut self,
+        before: ThemeSnapshot,
+        control: SharedString,
+        id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.announce_edit(cx);
         match theme::pick_theme(id, window, cx) {
-            Ok(true) => {}
-            Ok(false) => {
-                let entry = themes::library(cx).get(id).cloned();
-                if let Some(entry) = entry {
+            Ok(picked) if picked.saved => {
+                let entry = themes::library(cx).get(id).filter(|_| !picked.shown);
+                let text = entry.map(|entry| {
                     let key = if entry.mode().is_dark() { "theme-shows-when-dark" } else { "theme-shows-when-light" };
-                    let text = t_args(cx, key, &[("name", entry.name())]);
-                    toast::info(text, cx);
+                    t_args(cx, key, &[("name", entry.name())])
+                });
+                if let Some(undo) = before.undo(cx) {
+                    announce(SettingChange { text, ..SettingChange::new(control, undo) }, cx);
                 }
             }
-            Err(error) => toast::error(error_text(&error, cx), cx),
+            Ok(_) => withdraw(cx),
+            Err(error) => Self::not_saved(&error, cx),
+        }
+        cx.notify();
+    }
+
+    fn not_saved(error: &ThemeError, cx: &mut App) {
+        toast::error(error_text(error, cx), cx);
+        withdraw(cx);
+    }
+
+    /// Notes what the theme looks like before the first step of a change.
+    fn begin_edit(&mut self, control: SharedString, id: &str, cx: &mut Context<Self>) -> &mut Editing {
+        if self.editing.as_ref().is_some_and(|editing| editing.control != control) {
+            self.announce_edit(cx);
+        }
+        let before = || ThemeSnapshot::take(Some(id), cx);
+        self.editing.get_or_insert_with(|| Editing { control, before: before(), _pause: None })
+    }
+
+    /// Ends a change of a name or a color. Returns it if there was one.
+    pub fn finish(&mut self, cx: &mut Context<Self>) -> Option<SettingChange> {
+        let Editing { control, before, .. } = self.editing.take()?;
+        Some(SettingChange::new(control, before.undo(cx)?))
+    }
+
+    fn announce_edit(&mut self, cx: &mut Context<Self>) {
+        if let Some(change) = self.finish(cx) {
+            announce(change, cx);
+        }
+    }
+
+    /// Shows what "Undo" put back.
+    pub fn show_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing = None;
+        if let Some(id) = self.editor.take().map(|editor| editor.id) {
+            // A copy that was undone is gone, and its editor with it.
+            self.open_editor(id, window, cx);
         }
         cx.notify();
     }
@@ -100,20 +166,20 @@ impl ThemesView {
     /// one. The theme is picked, so every change shows right away.
     pub fn customize(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let Some(entry) = themes::library(cx).get(id).cloned() else { return };
-        let id = if entry.built_in {
-            let name = t_args(cx, "theme-copy-name", &[("name", entry.name())]);
-            match library_mut(cx).duplicate(id, &name) {
-                Ok(id) => id,
-                Err(error) => {
-                    toast::error(error_text(&error, cx), cx);
-                    return;
-                }
+        if !entry.built_in {
+            self.pick(id, window, cx);
+            self.open_editor(entry.id, window, cx);
+            return;
+        }
+        let before = ThemeSnapshot::take(None, cx);
+        let name = t_args(cx, "theme-copy-name", &[("name", entry.name())]);
+        match library_mut(cx).duplicate(id, &name) {
+            Ok(id) => {
+                self.pick_since(before.without(id.clone()), format!("theme-copy-{id}").into(), &id, window, cx);
+                self.open_editor(id, window, cx);
             }
-        } else {
-            entry.id.clone()
-        };
-        self.pick(&id, window, cx);
-        self.open_editor(id, window, cx);
+            Err(error) => Self::not_saved(&error, cx),
+        }
     }
 
     fn open_editor(&mut self, id: SharedString, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,16 +188,22 @@ impl ThemesView {
         let name = cx.new(|cx| InputState::new(window, cx).default_value(entry.name().clone()));
         let mut subscriptions = Vec::new();
         let theme_id = id.clone();
-        subscriptions.push(cx.subscribe_in(&name, window, move |_, input, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                let text = input.read(cx).value().to_string();
-                // An empty name is not saved; the last one stays until the
-                // user types a new one.
-                if !text.trim().is_empty()
-                    && let Err(error) = library_mut(cx).rename(&theme_id, &text)
-                {
-                    toast::error(error_text(&error, cx), cx);
+        subscriptions.push(cx.subscribe_in(&name, window, move |this, input, event: &InputEvent, _, cx| {
+            match event {
+                InputEvent::Change => {
+                    let text = input.read(cx).value().to_string();
+                    // An empty name is not saved; the last one stays until
+                    // the user types a new one.
+                    if text.trim().is_empty() {
+                        return;
+                    }
+                    this.begin_edit(format!("theme-name-{theme_id}").into(), &theme_id, cx);
+                    if let Err(error) = library_mut(cx).rename(&theme_id, &text) {
+                        Self::not_saved(&error, cx);
+                    }
                 }
+                InputEvent::PressEnter { .. } | InputEvent::Blur => this.announce_edit(cx),
+                InputEvent::Focus => {}
             }
         }));
         let mut colors = Vec::new();
@@ -159,15 +231,25 @@ impl ThemesView {
 
     /// Gives a color of a user theme a new value, saves it and shows it.
     pub fn set_color(&mut self, id: &str, key: &str, color: Hsla, window: &mut Window, cx: &mut Context<Self>) {
+        let pause = cx.background_executor().timer(PAUSE);
+        let pause = cx.spawn(async move |this, cx| {
+            pause.await;
+            this.update(cx, Self::announce_edit).ok(); // the settings are gone; the color is saved
+        });
+        self.begin_edit(format!("theme-color-{id}-{key}").into(), id, cx)._pause = Some(pause);
         match library_mut(cx).set_color(id, key, &color.to_hex()) {
             Ok(()) => theme::refresh(window, cx),
-            Err(error) => toast::error(error_text(&error, cx), cx),
+            Err(error) => {
+                self.editing = None;
+                Self::not_saved(&error, cx);
+            }
         }
         cx.notify();
     }
 
     /// Leaves the editor; everything is saved already.
     pub fn close_editor(&mut self, cx: &mut Context<Self>) {
+        self.announce_edit(cx);
         self.editor = None;
         cx.notify();
     }
@@ -175,11 +257,13 @@ impl ThemesView {
     /// Makes the edited theme a light or a dark one and shows it.
     pub fn set_mode(&mut self, mode: ThemeMode, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.editing().cloned() else { return };
+        self.announce_edit(cx);
+        let before = ThemeSnapshot::take(Some(&id), cx);
         if let Err(error) = library_mut(cx).set_mode(&id, mode) {
-            toast::error(error_text(&error, cx), cx);
+            Self::not_saved(&error, cx);
             return;
         }
-        self.pick(&id, window, cx);
+        self.pick_since(before, format!("theme-mode-{id}").into(), &id, window, cx);
         // The colors the theme leaves out now come from the other mode.
         self.open_editor(id, window, cx);
     }
@@ -187,6 +271,7 @@ impl ThemesView {
     /// Loads the edited theme again from its file.
     pub fn reload(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.editing().cloned() else { return };
+        self.announce_edit(cx);
         match library_mut(cx).reload(&id) {
             Ok(()) => {
                 theme::refresh(window, cx);
@@ -266,9 +351,11 @@ impl ThemesView {
                 if self.editing().is_some_and(|e| e == id) {
                     self.editor = None;
                 }
+                self.editing = None;
                 theme::refresh(window, cx);
+                announce(SettingChange::for_good(), cx);
             }
-            Err(error) => toast::error(error_text(&error, cx), cx),
+            Err(error) => Self::not_saved(&error, cx),
         }
         cx.notify();
     }

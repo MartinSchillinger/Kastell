@@ -61,9 +61,17 @@ pub fn verbose(cx: &App) -> bool {
     cx.try_global::<LogSettings>().is_some_and(|s| s.verbose)
 }
 
-/// Turns the detailed log on or off, at once and for later starts.
-pub fn set_verbose(verbose: bool, cx: &mut App) {
-    settings_file::update::<LogSettings>(cx, |settings| settings.verbose = verbose);
+/// Turns the detailed log on or off, at once and for later starts. Returns
+/// whether it is saved.
+pub fn set_verbose(verbose: bool, cx: &mut App) -> bool {
+    let saved = settings_file::update::<LogSettings>(cx, |settings| settings.verbose = verbose);
+    use_level(cx);
+    saved
+}
+
+/// Logs in as much detail as chosen.
+pub fn use_level(cx: &mut App) {
+    let verbose = verbose(cx);
     if let Some(handle) = FILTER.get()
         && std::env::var_os(ENV).is_none()
         && let Err(error) = handle.reload(filter(verbose))

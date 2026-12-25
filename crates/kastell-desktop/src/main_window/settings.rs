@@ -3,7 +3,11 @@
 use super::account_moves::{DraggedAccount, MovableRow};
 use super::sidebar::drop_line;
 use super::*;
-use crate::text_size::{TextSize, set_text_size, sized, text_size};
+use crate::calendar_settings::{CalendarSettings, calendar_settings, update_calendar_settings};
+use crate::list_settings::{ListSettings, QuickAction, list_settings, update_list_settings};
+use crate::logging::LogSettings;
+use crate::settings_change::{show_again, track};
+use crate::text_size::{TextSize, TextSizeSetting, set_text_size, sized, text_size};
 use gpui_kit::DragMoveEvent;
 
 /// The height of an account's own row in the settings menu.
@@ -590,12 +594,14 @@ impl MainWindow {
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                Checkbox::new("log-verbose")
-                    .label(t(cx, "log-verbose"))
-                    .checked(logging::verbose(cx))
-                    .on_click(|checked, _, cx| logging::set_verbose(*checked, cx)),
-            )
+            .child(Checkbox::new("log-verbose").label(t(cx, "log-verbose")).checked(logging::verbose(cx)).on_click(
+                |checked, _, cx| {
+                    let use_level = |_: &mut Window, cx: &mut App| logging::use_level(cx);
+                    track::<LogSettings>(SharedString::from("log"), use_level, cx, |cx| {
+                        logging::set_verbose(*checked, cx)
+                    });
+                },
+            ))
             .child(
                 div()
                     .id("log-folder")
@@ -634,8 +640,12 @@ impl MainWindow {
             let active = current == appearance;
             let id = SharedString::from(format!("appearance-option-{}", appearance.as_str()));
             let icon = Icon::new(icon).text_color(if active { theme.primary } else { theme.muted_foreground });
-            choice(id, icon, key, hint, active, cx)
-                .on_click(move |_, window, cx| theme::set_appearance(appearance, window, cx))
+            choice(id, icon, key, hint, active, cx).on_click(move |_, window, cx| {
+                let control = SharedString::from("appearance");
+                track::<theme::AppearanceSetting>(control, theme::refresh, cx, |cx| {
+                    theme::set_appearance(appearance, window, cx)
+                });
+            })
         });
         let card = settings_card(
             "appearance-settings",
@@ -661,8 +671,12 @@ impl MainWindow {
                 .text_size(medium * size.scale())
                 .text_color(if active { theme.primary } else { theme.muted_foreground })
                 .child("Aa");
-            choice(SharedString::from(format!("text-size-{}", size.as_str())), sample, key, hint, active, cx)
-                .on_click(move |_, window, cx| set_text_size(size, window, cx))
+            choice(SharedString::from(format!("text-size-{}", size.as_str())), sample, key, hint, active, cx).on_click(
+                move |_, window, cx| {
+                    let control = SharedString::from("text-size");
+                    track::<TextSizeSetting>(control, theme::refresh, cx, |cx| set_text_size(size, window, cx));
+                },
+            )
         });
         let title = t(cx, "text-size-card");
         let sizes = settings_card(
@@ -680,15 +694,17 @@ impl MainWindow {
                 .children(sizes),
             cx,
         );
-        let chosen = crate::list_settings::list_settings(cx).quick_actions;
-        let actions = crate::list_settings::QuickAction::ALL.map(|action| {
-            Checkbox::new(SharedString::from(format!("quick-action-option-{}", action.as_str())))
-                .label(t(cx, action.label_key()))
-                .checked(chosen.contains(action))
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    crate::list_settings::update_list_settings(cx, |settings| settings.quick_actions.toggle(action));
+        let chosen = list_settings(cx).quick_actions;
+        let actions = QuickAction::ALL.map(|action| {
+            let id = SharedString::from(format!("quick-action-option-{}", action.as_str()));
+            Checkbox::new(id.clone()).label(t(cx, action.label_key())).checked(chosen.contains(action)).on_click(
+                cx.listener(move |_, _, _, cx| {
+                    track::<ListSettings>(id.clone(), show_again, cx, |cx| {
+                        update_list_settings(cx, |settings| settings.quick_actions.toggle(action))
+                    });
                     cx.notify();
-                }))
+                }),
+            )
         });
         let quick = settings_card(
             "quick-actions-settings",
@@ -697,14 +713,16 @@ impl MainWindow {
             div().flex().flex_col().gap_2().children(actions),
             cx,
         );
-        let tinted = crate::calendar_settings::calendar_settings(cx).tinted_editor;
+        let tinted = calendar_settings(cx).tinted_editor;
         let event_dialog = settings_card(
             "event-dialog-settings",
             t(cx, "event-dialog-card"),
             Some(t(cx, "event-dialog-hint")),
             Checkbox::new("event-dialog-tinted").label(t(cx, "event-dialog-tinted")).checked(tinted).on_click(
                 cx.listener(|_, _, _, cx| {
-                    crate::calendar_settings::update_calendar_settings(cx, |s| s.tinted_editor = !s.tinted_editor);
+                    track::<CalendarSettings>(SharedString::from("event-dialog"), show_again, cx, |cx| {
+                        update_calendar_settings(cx, |settings| settings.tinted_editor = !settings.tinted_editor)
+                    });
                     cx.notify();
                 }),
             ),
