@@ -55,6 +55,7 @@ fn name_in(mailbox: &Mailbox, all: &[Mailbox], i18n: &I18n) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::LANGUAGES;
 
     fn folders(list: serde_json::Value) -> Vec<Mailbox> {
         serde_json::from_value(list).unwrap()
@@ -90,8 +91,8 @@ mod tests {
     }
 
     #[test]
-    fn every_role_has_a_name_in_both_languages() {
-        for language in ["de", "en"] {
+    fn every_role_has_a_name_in_every_language() {
+        for language in LANGUAGES.iter().map(|language| language.id) {
             for role in
                 ["inbox", "drafts", "sent", "trash", "junk", "archive", "important", "all", "flagged", "templates"]
             {

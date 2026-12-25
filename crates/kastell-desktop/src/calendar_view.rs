@@ -31,6 +31,7 @@ use crate::a11y::Pressable;
 pub use crate::calendar_period::{CalendarMode, week_start};
 use crate::calendar_period::{lay_out_side_by_side, month_weeks, week_number};
 use crate::calendar_settings::{calendar_settings, update_calendar_settings};
+use crate::format::{format_date, month_and_year, parse_date};
 use crate::i18n::{self, I18n, t, t_args};
 use crate::state::AppState;
 use crate::text_size::{SmallestButton as _, SmallestText as _, sized, sized_px};
@@ -97,31 +98,6 @@ pub fn event_element_id(account: AccountId, event: &str, date: Date) -> SharedSt
 /// The translation key of a month's name, 1 for January.
 pub fn month_key(month: i8) -> String {
     format!("calendar-month-{month}")
-}
-
-/// A date as the language writes it: "24.12.2026" or "2026-12-24".
-pub fn format_date(date: Date, language: &str) -> String {
-    if language == "de" { date.strftime("%d.%m.%Y").to_string() } else { date.strftime("%Y-%m-%d").to_string() }
-}
-
-/// Reads "24.12.2026", "24.12.26", "24.12." (this year) or "2026-12-24".
-pub fn parse_date(text: &str, this_year: i16) -> Option<Date> {
-    let text = text.trim();
-    if let Ok(date) = text.parse::<Date>() {
-        return Some(date);
-    }
-    let mut parts = text.split('.').map(str::trim);
-    let day: i8 = parts.next()?.parse().ok()?;
-    let month: i8 = parts.next()?.parse().ok()?;
-    let year = match parts.next() {
-        None | Some("") => this_year,
-        Some(year) if year.len() == 2 => 2000 + year.parse::<i16>().ok()?,
-        Some(year) => year.parse().ok()?,
-    };
-    if parts.next().is_some() {
-        return None;
-    }
-    Date::new(year, month, day).ok()
 }
 
 /// Reads "9", "9:30", "09:30" or "9.30".
@@ -199,8 +175,9 @@ impl Editor {
         if title.trim().is_empty() {
             return Err(FormError::Title);
         }
-        let start_date = parse_date(&value(&self.start_date), this_year).ok_or(FormError::Date)?;
-        let end_date = parse_date(&value(&self.end_date), this_year).ok_or(FormError::Date)?;
+        let language = cx.global::<I18n>().language();
+        let date = |input| parse_date(&value(input), language, this_year).ok_or(FormError::Date);
+        let (start_date, end_date) = (date(&self.start_date)?, date(&self.end_date)?);
         let (start, end) = if self.all_day {
             (start_date.to_datetime(Time::midnight()), end_date.to_datetime(Time::midnight()))
         } else {
@@ -691,7 +668,7 @@ impl CalendarView {
 
     /// Jumps to the day typed into the date field.
     pub fn jump_to(&mut self, text: &str, cx: &mut Context<Self>) -> bool {
-        let Some(date) = parse_date(text, self.today().year()) else {
+        let Some(date) = parse_date(text, cx.global::<I18n>().language(), self.today().year()) else {
             self.error = Some(t(cx, "calendar-error-jump"));
             cx.notify();
             return false;
@@ -732,7 +709,7 @@ impl CalendarView {
                 let last = start.checked_add(6.days()).unwrap_or(start);
                 format!("{} – {}", format_date(start, language), format_date(last, language))
             }
-            CalendarMode::Month => format!("{} {}", t(cx, &month_key(start.month())), start.year()),
+            CalendarMode::Month => month_and_year(start.month(), start.year(), cx.global::<I18n>()),
             CalendarMode::Year => start.year().to_string(),
         }
     }
@@ -1135,20 +1112,6 @@ impl Render for CalendarView {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn reads_dates_in_both_languages() {
-        let christmas = Date::new(2026, 12, 24).unwrap();
-        assert_eq!(parse_date("24.12.2026", 2030), Some(christmas));
-        assert_eq!(parse_date(" 24.12.26 ", 2030), Some(christmas));
-        assert_eq!(parse_date("24.12.", 2026), Some(christmas));
-        assert_eq!(parse_date("2026-12-24", 2030), Some(christmas));
-        assert_eq!(parse_date("31.02.2026", 2026), None);
-        assert_eq!(parse_date("morgen", 2026), None);
-        assert_eq!(parse_date("1.2.3.4", 2026), None);
-        assert_eq!(format_date(christmas, "de"), "24.12.2026");
-        assert_eq!(format_date(christmas, "en"), "2026-12-24");
-    }
 
     #[test]
     fn reads_calendar_colours() {

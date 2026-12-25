@@ -9,7 +9,8 @@ use unic_langid::LanguageIdentifier;
 /// A language Kastell is translated into.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Language {
-    /// The language subtag, such as `de`.
+    /// The language subtag, such as `de`, or one with a region, such as
+    /// `pt-BR`, where that matters.
     pub id: &'static str,
     /// What the language calls itself, so that everyone finds their own.
     pub name: &'static str,
@@ -17,10 +18,16 @@ pub struct Language {
     source: &'static str,
 }
 
-/// The languages Kastell ships.
+/// The languages Kastell ships, by the name they call themselves. A new one
+/// also needs its way to write dates and numbers in `format.rs`.
 pub const LANGUAGES: &[Language] = &[
     Language { id: "de", name: "Deutsch", source: include_str!("../locales/de/kastell.ftl") },
     Language { id: "en", name: "English", source: include_str!("../locales/en/kastell.ftl") },
+    Language { id: "es", name: "Español", source: include_str!("../locales/es/kastell.ftl") },
+    Language { id: "fr", name: "Français", source: include_str!("../locales/fr/kastell.ftl") },
+    Language { id: "it", name: "Italiano", source: include_str!("../locales/it/kastell.ftl") },
+    Language { id: "pl", name: "Polski", source: include_str!("../locales/pl/kastell.ftl") },
+    Language { id: "pt-BR", name: "Português (Brasil)", source: include_str!("../locales/pt-BR/kastell.ftl") },
 ];
 
 /// Used when the system language is not translated.
@@ -93,9 +100,16 @@ pub fn find_language(id: &str) -> Option<&'static Language> {
     LANGUAGES.iter().find(|language| language.id == id)
 }
 
+/// The language itself matters, not the region: someone from Portugal reads
+/// the Brazilian texts more easily than English ones.
 fn select_language(locale: &str) -> &'static Language {
-    let primary = locale.split(['-', '_', '.']).next().unwrap_or_default().to_ascii_lowercase();
-    find_language(&primary).or_else(|| find_language(FALLBACK)).expect("the fallback is shipped")
+    let primary = |id: &str| id.split(['-', '_', '.']).next().unwrap_or_default().to_ascii_lowercase();
+    let wanted = primary(locale);
+    LANGUAGES
+        .iter()
+        .find(|language| primary(language.id) == wanted)
+        .or_else(|| find_language(FALLBACK))
+        .expect("the fallback is shipped")
 }
 
 fn bundle(language: &'static Language) -> FluentBundle<FluentResource> {
@@ -139,15 +153,16 @@ pub fn placeholder(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fluent_syntax::ast;
     use gpui_kit::AppContext;
-    use std::collections::BTreeSet;
+    use std::collections::{BTreeMap, BTreeSet};
 
     fn keys(source: &str) -> BTreeSet<String> {
         let resource = FluentResource::try_new(source.to_owned()).expect("parses");
         resource
             .entries()
             .filter_map(|entry| match entry {
-                fluent_syntax::ast::Entry::Message(m) => Some(m.id.name.to_owned()),
+                ast::Entry::Message(m) => Some(m.id.name.to_owned()),
                 _ => None,
             })
             .collect()
@@ -162,8 +177,77 @@ mod tests {
         }
     }
 
+    /// Collects the variables of a pattern, also those inside plural forms,
+    /// and the names of the plural forms.
+    fn look_into(pattern: &ast::Pattern<&str>, variables: &mut BTreeSet<String>, forms: &mut BTreeSet<String>) {
+        for element in &pattern.elements {
+            let ast::PatternElement::Placeable { expression } = element else { continue };
+            let inline = match expression {
+                ast::Expression::Inline(inline) => inline,
+                ast::Expression::Select { selector, variants } => {
+                    for variant in variants {
+                        if let ast::VariantKey::Identifier { name } = variant.key {
+                            forms.insert(name.to_owned());
+                        }
+                        look_into(&variant.value, variables, forms);
+                    }
+                    selector
+                }
+            };
+            if let ast::InlineExpression::VariableReference { id } = inline {
+                variables.insert(id.name.to_owned());
+            }
+        }
+    }
+
+    /// The variables and the plural forms of every message.
+    fn contents(source: &str) -> BTreeMap<String, (BTreeSet<String>, BTreeSet<String>)> {
+        let resource = FluentResource::try_new(source.to_owned()).expect("parses");
+        let messages = resource.entries().filter_map(|entry| match entry {
+            ast::Entry::Message(message) => Some(message),
+            _ => None,
+        });
+        messages
+            .map(|message| {
+                let (mut variables, mut forms) = Default::default();
+                look_into(message.value.as_ref().expect("has a text"), &mut variables, &mut forms);
+                (message.id.name.to_owned(), (variables, forms))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn no_translation_loses_a_variable_or_a_plural_form() {
+        let reference = contents(find_language(FALLBACK).unwrap().source);
+        for Language { id, source, .. } in LANGUAGES {
+            let needed: &[&str] = if *id == "pl" { &["one", "few", "many"] } else { &["one", "other"] };
+            for (key, (variables, forms)) in contents(source) {
+                assert_eq!(variables, reference[&key].0, "{id}: variables of {key}");
+                // Where English has forms, a language may still do with one text.
+                if !forms.is_empty() {
+                    assert_eq!(forms, needed.iter().map(|&form| form.to_owned()).collect(), "{id}: forms of {key}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn counts_take_the_plural_form_of_the_language() {
+        let text = |language: &str, count: &str| I18n::new(language).t_args("notify-many", &[("count", count)]);
+        assert_eq!(text("pl", "1"), "1 nowa wiadomość");
+        assert_eq!(text("pl", "3"), "3 nowe wiadomości");
+        assert_eq!(text("pl", "5"), "5 nowych wiadomości");
+        assert_eq!(text("pl", "12"), "12 nowych wiadomości");
+        assert_eq!(text("pl", "22"), "22 nowe wiadomości");
+        assert_eq!(text("fr", "0"), "0 nouveau message", "French counts 0 as one");
+        assert_eq!(text("pt-BR", "1"), "1 nova mensagem", "a language with a region has plural forms, too");
+        assert_eq!(text("pt-BR", "2"), "2 novas mensagens");
+    }
+
     const ARGS: &[(&str, &str)] = &[
         ("count", "3"),
+        ("month", "3"),
+        ("year", "2026"),
         ("domain", "example.org"),
         ("host", "h"),
         ("details", "d"),
@@ -221,7 +305,12 @@ mod tests {
         assert_eq!(I18n::new("de-AT").language(), "de");
         assert_eq!(I18n::new("de_DE.UTF-8").language(), "de");
         assert_eq!(I18n::new("en-US").language(), "en");
-        assert_eq!(I18n::new("fr-FR").language(), "en");
+        assert_eq!(I18n::new("fr-CA").language(), "fr");
+        assert_eq!(I18n::new("es_MX.UTF-8").language(), "es");
+        assert_eq!(I18n::new("pt-BR").language(), "pt-BR");
+        assert_eq!(I18n::new("pt_PT.UTF-8").language(), "pt-BR");
+        assert_eq!(I18n::new("pl").language(), "pl");
+        assert_eq!(I18n::new("ja-JP").language(), "en");
         assert_eq!(I18n::new("").language(), "en");
         // Linux without a language set.
         assert_eq!(I18n::new("C").language(), "en");
