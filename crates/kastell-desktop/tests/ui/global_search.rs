@@ -80,7 +80,7 @@ fn wait_for_stage(cx: &mut TestAppContext, main: &Entity<MainWindow>, until: &[S
     });
 }
 
-fn draw(window: WindowHandle<Root>, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut gpui_kit::App)) {
+pub fn draw(window: WindowHandle<Root>, cx: &mut TestAppContext, act: impl FnOnce(&mut Window, &mut gpui_kit::App)) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         act(window, cx);
@@ -90,7 +90,7 @@ fn draw(window: WindowHandle<Root>, cx: &mut TestAppContext, act: impl FnOnce(&m
     cx.run_until_parked();
 }
 
-fn open_and_type(window: WindowHandle<Root>, main: &Entity<MainWindow>, text: &str, cx: &mut TestAppContext) {
+pub fn open_and_type(window: WindowHandle<Root>, main: &Entity<MainWindow>, text: &str, cx: &mut TestAppContext) {
     draw(window, cx, |window, cx| {
         window.click("nav-search", cx);
         window.render_frame(cx);
@@ -230,7 +230,7 @@ fn opens_results_where_they_belong(cx: &mut TestAppContext) {
         assert!(main.read(cx).global_search().is_none());
         let view = mail_view(&main, cx);
         let view = view.read(cx);
-        assert_eq!((view.account().id, view.mailbox_id()), (first.id, "Projekte"));
+        assert_eq!(view.mailbox_of(first.id), Some("Projekte"));
         assert_eq!(view.opening().or(view.open_thread().map(|t| t.thread_id.as_str())), Some("m0"));
     });
 
