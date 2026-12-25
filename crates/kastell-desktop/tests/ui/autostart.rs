@@ -306,7 +306,12 @@ fn the_start_with_the_system_can_be_undone(cx: &mut TestAppContext) {
     wait_until(cx, |cx| notice(cx, window) == saved);
     *system.on.lock().unwrap() = true;
     click(cx, window, "undo-setting");
-    wait_until(cx, |cx| notice(cx, window).is_some_and(|(text, _)| text.contains("noch einmal geändert")));
+    let errors = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| window.notifications(cx).len()).unwrap()
+    };
+    wait_until(cx, |cx| notice(cx, window).is_some() || errors(cx) > 0);
+    let (text, _) = notice(cx, window).expect("an answer instead of an error");
+    assert!(text.contains("noch einmal geändert"), "{text}");
 
     *system.problem.lock().unwrap() = Some(Problem::Failed("Permission denied".into()));
     click(cx, window, "autostart-switch");

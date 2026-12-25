@@ -336,7 +336,7 @@ fn undo_works_by_key(cx: &mut TestAppContext) {
         .update_window(settings.window.into(), |_, window, cx| {
             window.click("text-size-large", cx);
             window.render_frame(cx);
-            accessibility_problems(window, "saved")
+            content_accessibility_problems(window, "saved")
         })
         .unwrap();
     assert_eq!(problems, Vec::<String>::new());
