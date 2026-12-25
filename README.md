@@ -108,6 +108,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   it on Linux and macOS (which asks first), and opens the right page of the
   settings on Windows, where only the user may choose. Mail links open a new
   message, also when Kastell is already running.
+- The navigation bar on the far left opens to show the names of its entries
+  next to the icons, and Kastell remembers whether it is open.
 - Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on
   macOS) that lists every command with its shortcut.
 - Works with screen readers and the keyboard alone: every control has an

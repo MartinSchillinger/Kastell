@@ -18,6 +18,8 @@ use crate::text_size::{self, sized};
 
 /// Width of the navigation bar on the far left.
 pub const RAIL_WIDTH: Rems = sized(56.);
+/// Its width while it also shows the names of its entries.
+pub const RAIL_WIDTH_OPEN: Rems = sized(160.);
 /// Diameter of the sender avatars in the message list and reader.
 pub const AVATAR_SIZE: Rems = sized(36.);
 /// Width of the accent stripe in front of the open row of a list.

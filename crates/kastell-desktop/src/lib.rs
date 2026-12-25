@@ -87,6 +87,7 @@ pub fn init(cx: &mut App, state: state::AppState, settings: &SettingsFile) {
     cx.set_global(themes::ThemeLibrary::load(themes::ThemeLibrary::default_dir(), settings));
     cx.set_global(settings.load::<list_settings::ListSettings>());
     cx.set_global(settings.load::<layout::PaneWidths>());
+    cx.set_global(settings.load::<layout::NavigationBar>());
     cx.set_global(settings.load::<sidebar_settings::SidebarSettings>());
     cx.set_global(settings.load::<calendar_settings::CalendarSettings>());
     cx.set_global(settings.load::<closing::WindowSettings>());
