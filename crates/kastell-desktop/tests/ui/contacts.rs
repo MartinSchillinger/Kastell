@@ -356,7 +356,7 @@ fn shares_an_address_book_from_the_contacts(cx: &mut TestAppContext) {
 /// An account without a connection (see [`offline_imap_account`]), with
 /// contacts in the cache: Ada with two addresses and a number, Bea with one address, Cleo
 /// with none, and Dora in an address book shared only for reading.
-fn offline_contacts() -> (AppState, kastell_core::account::Account) {
+pub(crate) fn offline_contacts() -> (AppState, kastell_core::account::Account) {
     let account = offline_imap_account();
     let contact = |id: &str, name: &str, card: serde_json::Value| -> kastell_core::model::Contact {
         let mut json = serde_json::json!({

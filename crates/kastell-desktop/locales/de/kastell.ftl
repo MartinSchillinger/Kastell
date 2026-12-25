@@ -813,6 +813,39 @@ cmd-calendar-day = Kalender: Tagesansicht
 cmd-calendar-week = Kalender: Wochenansicht
 cmd-calendar-month = Kalender: Monatsansicht
 cmd-calendar-year = Kalender: Jahresansicht
+cmd-write = Schreiben
+cmd-window = Fenster und Programm
+cmd-undo-delete = Löschen rückgängig machen
+cmd-junk = Als Spam markieren
+cmd-submit = Senden oder speichern
+cmd-save-draft = Entwurf speichern
+cmd-close = Schließen, was oben liegt
+cmd-quit = Kastell beenden
+
+move-placeholder = Ordner suchen …
+
+leave-draft-title = Entwurf behalten?
+leave-draft-text = Du hast die Nachricht noch nicht gesendet. Als Entwurf kannst du sie später weiterschreiben.
+leave-form-title = Änderungen verwerfen?
+leave-contact-text = Du hast die Änderungen am Kontakt noch nicht gespeichert.
+leave-event-text = Du hast die Änderungen am Termin noch nicht gespeichert.
+leave-go-on = Weiter bearbeiten
+leave-keep = Entwurf behalten
+
+shortcuts-title = Tastenkürzel
+shortcuts-hint = Gib jedem Befehl die Tasten, die du gewohnt bist. In Textfeldern behalten Tasten wie Delete und Ctrl+Z ihre übliche Bedeutung.
+shortcuts-command = { $command }: { $keys }
+shortcuts-command-none = { $command }: kein Tastenkürzel
+shortcuts-add = Tastenkürzel für „{ $command }“ hinzufügen
+shortcuts-remove = { $keys } von „{ $command }“ entfernen
+shortcuts-reset = „{ $command }“ auf den Standard zurücksetzen
+shortcuts-press = Drücke die gewünschten Tasten. Esc bricht ab.
+shortcuts-refused = { $keys } geht nicht, weil du diese Tasten zum Schreiben oder Bewegen brauchst. Nimm sie zusammen mit Ctrl oder Alt.
+shortcuts-taken = { $keys } gehört schon zu „{ $command }“.
+shortcuts-take = Hier verwenden
+shortcuts-reset-all = Alle zurücksetzen
+shortcuts-reset-all-question = Alle Tastenkürzel auf den Standard zurücksetzen?
+shortcuts-change = Tastenkürzel anpassen
 
 list-filter = Schnellfilter
 list-filter-all = Alle

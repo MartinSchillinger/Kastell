@@ -107,6 +107,8 @@ pub struct ComposeView {
     saved: bool,
     /// The last save reached only this device.
     only_here: bool,
+    /// Why the last save did not even reach this device.
+    save_error: Option<SharedString>,
     /// The pane was left; it stays until its attachments are uploaded.
     leaving: bool,
     /// Bumped on every change, so a save knows whether it is still current.
@@ -168,6 +170,7 @@ impl ComposeView {
             saving: false,
             saved: false,
             only_here: false,
+            save_error: None,
             leaving: false,
             revision: 0,
             autosave: None,
@@ -354,6 +357,11 @@ impl ComposeView {
         self.status == Status::Editing && !self.saved && self.revision > 0
     }
 
+    /// Whether the user wrote or attached anything since the pane opened.
+    pub fn is_changed(&self) -> bool {
+        self.status == Status::Editing && (self.revision > 0 || self.uploading > 0)
+    }
+
     /// Saves the draft now, here and on the server, unless a save is running.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         if self.status != Status::Editing || self.saving {
@@ -367,12 +375,13 @@ impl ComposeView {
         cx.core_task(
             move |core| async move {
                 core.keep_draft(&account, &key, revision, &draft)?;
-                core.upload_draft(&account, &key).await
+                Ok(core.upload_draft(&account, &key).await)
             },
             move |this, result, cx| {
                 this.saving = false;
+                this.save_error = None;
                 match result {
-                    Ok(id) => {
+                    Ok(Ok(id)) => {
                         if id.is_some() {
                             this.draft.saved_as = id;
                         }
@@ -384,9 +393,16 @@ impl ComposeView {
                             }
                         }
                     }
-                    Err(error) => {
+                    Ok(Err(error)) => {
                         tracing::warn!(%error, "could not save the draft on the server");
                         this.only_here = true;
+                        this.save_after(RETRY_DELAY, cx);
+                    }
+                    Err(error) => {
+                        tracing::warn!(%error, "could not save the draft on this device");
+                        let details = toast::error_text(&error, cx);
+                        this.save_error = Some(t_args(cx, "draft-error-save", &[("details", &details)]));
+                        this.only_here = false;
                         this.save_after(RETRY_DELAY, cx);
                     }
                 }
@@ -883,9 +899,10 @@ impl Render for ComposeView {
                 .text_color(muted)
                 .child(text)
         });
-        let error = self.error.clone().map(|text| {
+        let errors = [("compose-error", self.error.clone()), ("compose-save-error", self.save_error.clone())];
+        let errors = errors.into_iter().filter_map(|(id, text)| Some((id, text?))).map(|(id, text)| {
             div()
-                .id("compose-error")
+                .id(id)
                 .role(Role::Alert)
                 .test_support()
                 .aria_label(text.clone())
@@ -998,7 +1015,7 @@ impl Render for ComposeView {
             )
             .children(self.render_attachments(cx))
             .children(missing_keys)
-            .children(error)
+            .children(errors)
             .child(
                 div()
                     .flex()

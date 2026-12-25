@@ -40,27 +40,10 @@ impl MainWindow {
 
     /// The mail view, after switching to mail if another section is shown.
     pub(super) fn mail_for_command(&mut self, cx: &mut Context<Self>) -> Option<Entity<MailView>> {
-        if self.section != Section::Mail || self.settings.is_some() {
+        if self.section != Section::Mail || self.settings_page.is_some() {
             self.show_mail(cx);
         }
         self.mail_view.as_ref().map(|(view, _)| view.clone())
-    }
-
-    /// The mail view, if it is what the window shows.
-    pub(super) fn shown_mail(&self) -> Option<Entity<MailView>> {
-        if self.section != Section::Mail || self.settings.is_some() {
-            return None;
-        }
-        self.mail_view.as_ref().map(|(view, _)| view.clone())
-    }
-
-    /// The contacts, when they are what the window shows and no contact
-    /// form is open.
-    pub(super) fn shown_contacts(&self, cx: &App) -> Option<Entity<ContactsView>> {
-        if self.section != Section::Contacts || self.settings.is_some() {
-            return None;
-        }
-        self.contacts.as_ref().map(|(view, _)| view.clone()).filter(|view| view.read(cx).editor().is_none())
     }
 
     pub(super) fn on_mail_command(
@@ -77,34 +60,48 @@ impl MainWindow {
     pub(super) fn register_commands(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         use commands::*;
         root.on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.toggle_palette(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| this.toggle_shortcuts(window, cx)))
+            .on_action(cx.listener(|this, _: &Close, window, cx| this.close_front(window, cx)))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
+            .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
+            .on_action(cx.listener(|this, _: &SaveDraft, _, cx| this.save_draft(cx)))
             .on_action(cx.listener(|this, _: &NewMessage, window, cx| this.compose(ComposeMode::New, window, cx)))
             .on_action(cx.listener(|this, _: &Reply, _, cx| this.on_mail_command(cx, |v, cx| v.reply(false, cx))))
             .on_action(cx.listener(|this, _: &ReplyAll, _, cx| this.on_mail_command(cx, |v, cx| v.reply(true, cx))))
             .on_action(cx.listener(|this, _: &Forward, _, cx| this.on_mail_command(cx, |v, cx| v.forward(cx))))
             .on_action(
-                cx.listener(|this, _: &Archive, _, cx| this.on_mail_command(cx, |v, cx| v.archive_open_thread(cx))),
+                cx.listener(|this, _: &Archive, _, cx| this.on_visible_mail(cx, |v, cx| v.archive_open_thread(cx))),
             )
-            .on_action(
-                cx.listener(|this, _: &Delete, _, cx| this.on_mail_command(cx, |v, cx| v.delete_open_thread(cx))),
-            )
-            .on_action(cx.listener(|this, _: &MarkUnread, _, cx| {
-                this.on_mail_command(cx, |v, cx| v.set_open_thread_keyword(keyword::SEEN, false, cx))
+            .on_action(cx.listener(|this, _: &Delete, window, cx| {
+                // In a text field and in a menu the key means something else.
+                if this.is_typing(window) {
+                    cx.propagate();
+                } else {
+                    this.on_visible_mail(cx, |v, cx| v.delete_open_thread(cx));
+                }
             }))
-            .on_action(cx.listener(|this, _: &ToggleFlag, _, cx| this.on_mail_command(cx, |v, cx| v.toggle_flag(cx))))
+            .on_action(cx.listener(|this, _: &UndoDelete, window, cx| this.undo_delete_by_key(window, cx)))
+            .on_action(cx.listener(|this, _: &Move, window, cx| this.open_move_dialog(window, cx)))
+            .on_action(cx.listener(|this, _: &Junk, _, cx| this.on_visible_mail(cx, |v, cx| v.toggle_junk(cx))))
+            .on_action(cx.listener(|this, _: &MarkUnread, _, cx| {
+                this.on_visible_mail(cx, |v, cx| v.set_open_thread_keyword(keyword::SEEN, false, cx))
+            }))
+            .on_action(cx.listener(|this, _: &ToggleFlag, _, cx| this.on_visible_mail(cx, |v, cx| v.toggle_flag(cx))))
             .on_action(cx.listener(|this, _: &CopyCode, _, cx| this.on_mail_command(cx, |v, cx| v.copy_code(cx))))
             .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
-                if let Some(view) = this.shown_mail() {
+                if let Some(view) = this.mail_in_front(cx) {
                     view.update(cx, |v, cx| v.select_all(cx));
-                } else if let Some(view) = this.shown_contacts(cx) {
+                } else if let Some(view) = this.contacts_in_front(cx) {
                     view.update(cx, |v, cx| v.select_all(cx));
                 } else {
                     cx.propagate();
                 }
             }))
             .on_action(cx.listener(|this, _: &ClearSelection, _, cx| {
-                if let Some(view) = this.shown_mail().filter(|view| !view.read(cx).checked().is_empty()) {
+                if let Some(view) = this.mail_in_front(cx).filter(|view| !view.read(cx).checked().is_empty()) {
                     view.update(cx, |v, cx| v.clear_selection(cx));
-                } else if let Some(view) = this.shown_contacts(cx).filter(|view| !view.read(cx).checked().is_empty()) {
+                } else if let Some(view) = this.contacts_in_front(cx).filter(|view| !view.read(cx).checked().is_empty())
+                {
                     view.update(cx, |v, cx| v.clear_selection(cx));
                 } else {
                     cx.propagate();
@@ -180,6 +177,8 @@ impl MainWindow {
                         .shadow_lg()
                         .bg(theme.popover)
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        // Escape closes the palette and nothing else.
+                        .on_action(|_: &commands::ClearSelection, _, _| {})
                         .child(command),
                 )
                 .into_any_element(),
