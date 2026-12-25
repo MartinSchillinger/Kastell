@@ -49,7 +49,7 @@ fn on(window: &mut Window, account: AccountId, folder: &str, height: f32) -> Poi
     point(bounds.center().x, bounds.top() + bounds.size.height * height)
 }
 
-fn move_to(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
+pub(super) fn move_to(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
     let pressed_button = Some(MouseButton::Left);
     let event = MouseMoveEvent { position, pressed_button, modifiers: Default::default() };
     window.dispatch_event(event.to_platform_input(), cx);
@@ -60,6 +60,11 @@ fn move_to(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
 fn take(window: &mut Window, account: AccountId, folder: &str, cx: &mut App) {
     window.render_frame(cx);
     let position = on(window, account, folder, 0.5);
+    take_at(window, position, cx);
+}
+
+/// Takes what is at `position` with the mouse and does not let go of it yet.
+pub(super) fn take_at(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
     let event = MouseDownEvent {
         button: MouseButton::Left,
         position,
@@ -72,7 +77,7 @@ fn take(window: &mut Window, account: AccountId, folder: &str, cx: &mut App) {
     assert!(cx.has_active_drag());
 }
 
-fn let_go(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
+pub(super) fn let_go(window: &mut Window, position: Point<Pixels>, cx: &mut App) {
     move_to(window, position, cx);
     let event = MouseUpEvent { button: MouseButton::Left, position, modifiers: Default::default(), click_count: 1 };
     window.dispatch_event(event.to_platform_input(), cx);

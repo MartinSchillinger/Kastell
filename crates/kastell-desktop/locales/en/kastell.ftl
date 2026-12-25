@@ -426,6 +426,8 @@ appearance-dark = Dark
 reader-toolbar = Conversation actions
 search-results = Search results
 sidebar-accounts = Accounts
+account-menu = Account actions
+account-move-failed = The account was not moved. { $details }
 nav-label = Sections
 nav-mail = Mail
 
