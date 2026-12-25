@@ -166,6 +166,7 @@ error-database-busy = Another program is using Kastell's data right now. Please 
 error-database-damaged = Kastell's database on this device is damaged. What is on the server is not affected.
 error-stored = Stored data could not be read, so something may be missing here. { $details }
 account-error-remove = The account was not removed: { $details }
+account-secrets-left = The account is removed, but its sign-in data could not be deleted from the keychain. Kastell tries again the next time it starts: { $details }
 account-error-save = The new account's settings could not be saved: { $details }
 not-allowed-own-app-password = Kastell itself signs in with this app password, so it cannot be deleted here.
 not-allowed-system-folder = Folders such as the inbox and the trash cannot be renamed, deleted or moved into other folders.

@@ -171,6 +171,7 @@ error-database-busy = Inny program używa teraz danych Kastell. Spróbuj ponowni
 error-database-damaged = Baza danych Kastell na tym urządzeniu jest uszkodzona. Nie dotyczy to danych na serwerze.
 error-stored = Nie udało się odczytać części zapisanych danych, więc może tu czegoś brakować. { $details }
 account-error-remove = Konto nie zostało usunięte: { $details }
+account-secrets-left = Konto zostało usunięte, ale jego danych logowania nie udało się usunąć z pęku kluczy. Kastell spróbuje ponownie przy następnym uruchomieniu: { $details }
 account-error-save = Nie udało się zapisać ustawień nowego konta: { $details }
 not-allowed-own-app-password = Kastell sam loguje się tym hasłem aplikacji, więc nie można go tutaj usunąć.
 not-allowed-system-folder = Folderów takich jak skrzynka odbiorcza i kosz nie można zmieniać, usuwać ani przenosić do innych folderów.

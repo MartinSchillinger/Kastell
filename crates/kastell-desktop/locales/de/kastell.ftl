@@ -166,6 +166,7 @@ error-database-busy = Ein anderes Programm benutzt gerade die Daten von Kastell.
 error-database-damaged = Die Datenbank von Kastell auf diesem Gerät ist beschädigt. Was auf dem Server liegt, ist davon nicht betroffen.
 error-stored = Gespeicherte Daten konnten nicht gelesen werden, deshalb kann hier etwas fehlen. { $details }
 account-error-remove = Das Konto wurde nicht entfernt: { $details }
+account-secrets-left = Das Konto ist entfernt, aber seine Zugangsdaten ließen sich nicht aus dem Schlüsselbund löschen. Kastell versucht es beim nächsten Start noch einmal: { $details }
 account-error-save = Die Einstellungen des neuen Kontos konnten nicht gespeichert werden: { $details }
 not-allowed-own-app-password = Mit diesem App-Passwort meldet sich Kastell selbst an. Deshalb lässt es sich hier nicht löschen.
 not-allowed-system-folder = Ordner wie Posteingang und Papierkorb lassen sich nicht umbenennen, löschen oder in andere Ordner verschieben.

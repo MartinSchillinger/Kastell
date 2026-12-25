@@ -171,13 +171,17 @@ impl MainWindow {
     pub fn remove_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
         let state = cx.global::<AppState>().clone();
         state.sync.stop(id);
-        if let Err(error) = state.core.remove_account(id) {
-            toast::failed("account-error-remove", &error, cx);
-            // It is still there, so it goes on as before.
-            if let Some(entry) = self.accounts.iter().find(|entry| entry.account.id == id) {
-                state.sync.start(&entry.account);
+        match state.core.remove_account(id) {
+            Ok(None) => {}
+            Ok(Some(error)) => toast::failed("account-secrets-left", &error, cx),
+            Err(error) => {
+                toast::failed("account-error-remove", &error, cx);
+                // It is still there, so it goes on as before.
+                if let Some(entry) = self.accounts.iter().find(|entry| entry.account.id == id) {
+                    state.sync.start(&entry.account);
+                }
+                return;
             }
-            return;
         }
         self.account_settings.remove(&id);
         tray::forget(id, cx);

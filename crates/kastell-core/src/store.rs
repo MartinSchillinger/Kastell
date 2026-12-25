@@ -274,6 +274,13 @@ const MIGRATIONS: &[&str] = &[
         data       TEXT NOT NULL
     );
 ",
+    // Accounts whose secrets may still be in the keychain although the
+    // account is gone, or was never saved.
+    "
+    CREATE TABLE left_secrets (
+        account_id TEXT PRIMARY KEY
+    );
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -507,12 +514,39 @@ impl Store {
 
     /// Removes an account and its cached data, also from the copy an update
     /// of the database left. That goes first: if it fails, the user hears
-    /// about it and can try again.
+    /// about it and can try again. Its secrets are noted as left over, see
+    /// [`Self::left_secrets`].
     pub fn delete_account(&self, id: AccountId) -> Result<()> {
         if let Some(path) = &self.path {
             migrate::remove_backups(path, |_| true)?;
         }
-        self.conn.execute("DELETE FROM accounts WHERE id = ?1", [id.to_string()])?;
+        let tx = self.write()?;
+        tx.execute("INSERT OR IGNORE INTO left_secrets (account_id) VALUES (?1)", [id.to_string()])?;
+        tx.execute("DELETE FROM accounts WHERE id = ?1", [id.to_string()])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Notes that the keychain may hold secrets of an account that is not
+    /// saved yet.
+    pub fn note_left_secrets(&self, id: AccountId) -> Result<()> {
+        self.conn.execute("INSERT OR IGNORE INTO left_secrets (account_id) VALUES (?1)", [id.to_string()])?;
+        Ok(())
+    }
+
+    /// The accounts that do not exist, but may still have secrets in the
+    /// keychain.
+    pub fn left_secrets(&self) -> Result<Vec<AccountId>> {
+        // Those of accounts that were saved in the end are in use.
+        self.conn.execute("DELETE FROM left_secrets WHERE account_id IN (SELECT id FROM accounts)", [])?;
+        let mut stmt = self.conn.prepare("SELECT account_id FROM left_secrets")?;
+        let ids = stmt.query_map([], |row| row.get::<_, String>(0))?.collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(ids.iter().filter_map(|id| id.parse().ok().map(AccountId)).collect())
+    }
+
+    /// The secrets of this account are gone from the keychain.
+    pub fn forget_left_secrets(&self, id: AccountId) -> Result<()> {
+        self.conn.execute("DELETE FROM left_secrets WHERE account_id = ?1", [id.to_string()])?;
         Ok(())
     }
 
@@ -1793,7 +1827,7 @@ mod tests {
     /// Takes back a migration, for a database as an older Kastell left it.
     const UNDO_BODY_INDEXES: &str = "DROP INDEX emails_without_body; DROP INDEX emails_pinned;
         DROP INDEX emails_with_large_body; ALTER TABLE emails DROP COLUMN body_saved_at;
-        DROP TABLE mailbox_order; DROP TABLE snoozed;";
+        DROP TABLE mailbox_order; DROP TABLE snoozed; DROP TABLE left_secrets;";
 
     #[test]
     fn migrates_to_latest_version() {

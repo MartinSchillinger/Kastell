@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use base64::Engine;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio_rustls::TlsAcceptor;
@@ -73,6 +74,8 @@ pub struct State {
     /// All commands since the test last emptied the list.
     pub commands: Vec<String>,
     pub subscribed: BTreeSet<String>,
+    /// What clients signed in with instead of a password.
+    pub tokens: Vec<String>,
     /// SEARCH finds nothing by message ids, as on Stalwart.
     pub ignores_headers: bool,
 }
@@ -150,6 +153,15 @@ async fn serve(tcp: TcpStream, acceptor: TlsAcceptor, state: Arc<Mutex<State>>) 
             return Ok(());
         }
         let line = line.trim_end();
+        if line.contains(" AUTHENTICATE ") {
+            // The client sends its token after the server asked for it.
+            stream.write_all(b"+ \r\n").await?;
+            stream.flush().await?;
+            let mut token = String::new();
+            stream.read_line(&mut token).await?;
+            let token = base64::engine::general_purpose::STANDARD.decode(token.trim_end()).unwrap();
+            state.lock().unwrap().tokens.push(String::from_utf8(token).unwrap());
+        }
         let (tag, command) = line.split_once(' ').unwrap_or((line, ""));
         // APPEND sends the message after the server agreed.
         let mut literal = String::new();
