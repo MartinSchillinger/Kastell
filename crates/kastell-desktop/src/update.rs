@@ -10,6 +10,8 @@
 //! bundle and the Linux AppImage. Other copies (a .deb or .rpm package, a
 //! plain archive, a developer build) only point to the download page.
 
+use std::error::Error;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -92,6 +94,30 @@ impl InstallKind {
     }
 }
 
+/// What to start after an update, where it is not simply the running program.
+///
+/// An AppImage runs from a mounted copy of itself. After an update that copy
+/// is still the old version; the new one is in the AppImage file.
+pub fn restart_path() -> Option<PathBuf> {
+    std::env::var_os("APPIMAGE").filter(|path| cfg!(target_os = "linux") && !path.is_empty()).map(PathBuf::from)
+}
+
+/// The error with everything that led to it. On its own, a download that
+/// failed only says "request or response body error".
+fn with_causes(error: impl Error) -> String {
+    let mut text = error.to_string();
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        let message = error.to_string();
+        // Some errors already repeat their cause.
+        if !text.contains(&message) {
+            text = format!("{text}: {message}");
+        }
+        cause = error.source();
+    }
+    text
+}
+
 /// A newer version that was found.
 #[derive(Clone)]
 pub struct Available {
@@ -112,14 +138,14 @@ pub fn check(source: &UpdateSource) -> Result<Option<Available>, String> {
     let updater = UpdaterBuilder::new(source.current_version.clone(), config)
         .timeout(source.check_limit)
         .header("User-Agent", format!("Kastell/{}", source.current_version))
-        .map_err(|e| e.to_string())?
+        .map_err(with_causes)?
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(with_causes)?;
     let found = match updater.check() {
         // There is a newer release, but nothing to install on this system yet:
         // the macOS packages join a release later than the others.
         Err(cargo_packager_updater::Error::TargetNotFound(_)) => None,
-        found => found.map_err(|e| e.to_string())?,
+        found => found.map_err(with_causes)?,
     };
     Ok(found.map(|update| Available {
         version: update.version.clone(),
@@ -134,13 +160,13 @@ pub fn download(available: &Available) -> Result<Vec<u8>, String> {
     // The limit of the check would cover the whole package and cut it off on
     // a slow line. Without one, only 30 seconds without any data end it.
     update.timeout = None;
-    update.download().map_err(|e| e.to_string())
+    update.download().map_err(with_causes)
 }
 
 /// Installs a downloaded package. On Windows the setup takes over and
 /// Kastell exits; elsewhere Kastell must restart afterwards. Blocks.
 pub fn install(available: &Available, package: Vec<u8>) -> Result<(), String> {
-    available.update.install(package).map_err(|e| e.to_string())
+    available.update.install(package).map_err(with_causes)
 }
 
 #[cfg(test)]
