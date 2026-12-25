@@ -1370,7 +1370,6 @@ pub fn mailbox_icon(role: Option<MailboxRole>) -> IconName {
     }
 }
 
-/// A button of the navigation bar: an icon on a tinted square when active.
 /// Asks the release channel for a newer version, off the UI thread.
 async fn fetch_update(state: &AppState, source: update::UpdateSource) -> Result<Option<Available>, String> {
     state
@@ -1378,35 +1377,6 @@ async fn fetch_update(state: &AppState, source: update::UpdateSource) -> Result<
             tokio::task::spawn_blocking(move || update::check(&source)).await.unwrap_or_else(|e| Err(e.to_string()))
         })
         .await
-}
-
-fn rail_item(
-    id: String,
-    icon: IconName,
-    label: SharedString,
-    active: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    div()
-        .id(SharedString::from(id))
-        .role(Role::Button)
-        .pressable(cx)
-        .test_support()
-        .aria_label(label)
-        .aria_selected(active)
-        .size(sized(40.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(theme.radius_lg)
-        .cursor_pointer()
-        .when(active, |el| el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-        .when(!active, |el| el.text_color(theme.muted_foreground).hover(|el| el.bg(theme.secondary)))
-        .child(Icon::new(icon))
-        .on_click(on_click)
-        .into_any_element()
 }
 
 /// A small upper-case heading such as "FOLDERS".

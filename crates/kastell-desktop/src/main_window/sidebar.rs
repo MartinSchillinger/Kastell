@@ -5,84 +5,132 @@ use super::current_place::{CurrentPlace, current_place};
 use super::folder_moves::{DraggedFolder, FolderCard, RowPart, WorkingGuard};
 use super::*;
 use crate::commands::NewMessage;
+use crate::layout::{navigation_bar, toggle_navigation_bar};
 use crate::state::CoreTask;
 use crate::text_size::sized;
 use gpui_kit::component::button::DropdownButton;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{DragMoveEvent, px};
 use kastell_core::service::ChangedMailboxes;
 
+/// A button of the navigation bar: an icon on a tinted square when active.
+struct RailItem {
+    id: &'static str,
+    icon: IconName,
+    /// Its name, which the open bar shows unless there is a shorter `text`.
+    label: SharedString,
+    text: Option<SharedString>,
+    active: bool,
+}
+
+impl RailItem {
+    fn render(self, open: bool, cx: &App) -> impl StatefulInteractiveElement + IntoElement + use<> {
+        let theme = cx.theme();
+        let text = self.text.unwrap_or_else(|| self.label.clone());
+        div()
+            .id(self.id)
+            .role(Role::Button)
+            .pressable(cx)
+            .test_support()
+            .aria_label(self.label)
+            .aria_selected(self.active)
+            .h(sized(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .rounded(theme.radius_lg)
+            .cursor_pointer()
+            .when(self.active, |el| el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
+            .when(!self.active, |el| el.text_color(theme.muted_foreground).hover(|el| el.bg(theme.secondary)))
+            .when(!open, |el| el.w(sized(40.)).justify_center())
+            .when(open, |el| el.px(sized(12.)).gap(sized(10.)))
+            .child(Icon::new(self.icon).flex_none())
+            .when(open, |el| el.child(div().flex_1().min_w_0().truncate().child(text)))
+    }
+}
+
 impl MainWindow {
     /// The narrow bar on the far left: the app's sections and the settings.
+    /// Open, it shows their names next to the icons.
     pub(super) fn render_rail(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
+        let bar = navigation_bar(cx);
         let in_settings = self.settings_page.is_some();
-        let open_settings = cx.listener(|this, _, window, cx| this.open_settings(window, cx));
-        let settings = rail_item(
-            "nav-settings".into(),
-            IconName::Settings,
-            t(cx, "settings-heading"),
-            in_settings,
-            open_settings,
-            cx,
-        );
-        let show_mail = cx.listener(|this, _, _, cx| this.show_mail(cx));
-        let show_contacts = cx.listener(|this, _, window, cx| this.show_contacts(window, cx));
-        let show_calendar = cx.listener(|this, _, _, cx| this.show_calendar(cx));
-        let files = self.current_account().filter(|a| self.has_files(a.id)).map(|_| {
-            let show_files = cx.listener(|this, _, window, cx| this.show_files(window, cx));
-            rail_item(
-                "nav-files".into(),
-                IconName::FolderOpen,
-                t(cx, "nav-files"),
-                !in_settings && self.section == Section::Files,
-                show_files,
-                cx,
-            )
-        });
+        let active = |section| !in_settings && self.section == section;
+        let entry = |id, icon, label| RailItem { id, icon, label: t(cx, label), text: None, active: false };
+        let mail = RailItem { active: active(Section::Mail), ..entry("nav-mail", IconName::Mail, "nav-mail") };
+        let contacts =
+            RailItem { active: active(Section::Contacts), ..entry("nav-contacts", IconName::Users, "nav-contacts") };
+        let calendar =
+            RailItem { active: active(Section::Calendar), ..entry("nav-calendar", IconName::Calendar, "nav-calendar") };
+        let files =
+            RailItem { active: active(Section::Files), ..entry("nav-files", IconName::FolderOpen, "nav-files") };
+        let settings =
+            RailItem { active: in_settings, ..entry("nav-settings", IconName::Settings, "settings-heading") };
+        let toggle = if bar.open {
+            let text = Some(t(cx, "nav-close-short"));
+            RailItem { text, ..entry("nav-toggle", IconName::PanelLeftClose, "nav-close") }
+        } else {
+            entry("nav-toggle", IconName::PanelLeftOpen, "nav-open")
+        };
+        let toggle_name = toggle.label.clone();
+        let has_files = self.current_account().is_some_and(|a| self.has_files(a.id));
         div()
             .id("navigation")
             .role(Role::Navigation)
             .test_support()
             .aria_label(t(cx, "nav-label"))
-            .w(theme::RAIL_WIDTH)
+            .w(bar.width())
             .flex_none()
             .h_full()
             .flex()
             .flex_col()
             .items_center()
+            .when(bar.open, |el| el.items_stretch().px(sized(8.)))
             .gap_2()
             .py_3()
             .bg(theme.sidebar)
             .border_r_1()
             .border_color(theme.sidebar_border)
-            .child(div().pb_2().child(img(theme::logo_mark(theme.mode)).size(sized(32.))))
-            .child(rail_item(
-                "nav-mail".into(),
-                IconName::Mail,
-                t(cx, "nav-mail"),
-                !in_settings && self.section == Section::Mail,
-                show_mail,
-                cx,
-            ))
-            .child(rail_item(
-                "nav-contacts".into(),
-                IconName::Users,
-                t(cx, "nav-contacts"),
-                !in_settings && self.section == Section::Contacts,
-                show_contacts,
-                cx,
-            ))
-            .child(rail_item(
-                "nav-calendar".into(),
-                IconName::Calendar,
-                t(cx, "nav-calendar"),
-                !in_settings && self.section == Section::Calendar,
-                show_calendar,
-                cx,
-            ))
-            .children(files)
+            .child(
+                div()
+                    .pb_2()
+                    .flex()
+                    .items_center()
+                    .gap(sized(10.))
+                    .when(bar.open, |el| el.pl(sized(4.)))
+                    .child(img(theme::logo_mark(theme.mode)).flex_none().size(sized(32.)))
+                    .when(bar.open, |el| el.child(div().font_weight(FontWeight::SEMIBOLD).child("Kastell"))),
+            )
+            .child(mail.render(bar.open, cx).on_click(cx.listener(|this, _, _, cx| this.show_mail(cx))))
+            .child(contacts.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
+                this.show_contacts(window, cx);
+            })))
+            .child(calendar.render(bar.open, cx).on_click(cx.listener(|this, _, _, cx| this.show_calendar(cx))))
+            .when(has_files, |el| {
+                el.child(files.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
+                    this.show_files(window, cx);
+                })))
+            })
             .child(div().flex_1())
-            .child(settings)
+            .child(
+                toggle
+                    .render(bar.open, cx)
+                    .aria_expanded(bar.open)
+                    .when(!bar.open, |el| {
+                        el.tooltip(move |window, cx| Tooltip::new(toggle_name.clone()).build(window, cx))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_navigation(cx))),
+            )
+            .child(settings.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
+                this.open_settings(window, cx);
+            })))
+    }
+
+    /// Shows the names in the navigation bar, or only the icons again.
+    pub(super) fn toggle_navigation(&mut self, cx: &mut Context<Self>) {
+        toggle_navigation_bar(cx);
+        cx.notify();
     }
 
     /// The folders of one account as a tree, under the account's heading.

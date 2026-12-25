@@ -427,6 +427,9 @@ reader-toolbar = Conversation actions
 search-results = Search results
 sidebar-accounts = Accounts
 nav-label = Sections
+nav-open = Expand menu
+nav-close = Collapse menu
+nav-close-short = Collapse
 nav-mail = Mail
 
 nav-contacts = Contacts
@@ -799,6 +802,7 @@ cmd-previous = Previous conversation
 cmd-search = Search mail
 cmd-refresh = Sync now
 cmd-settings = Settings
+cmd-toggle-navigation = Expand or collapse the menu on the left
 cmd-calendar-prev = Calendar: page back
 cmd-calendar-next = Calendar: page forward
 cmd-calendar-today = Calendar: today
