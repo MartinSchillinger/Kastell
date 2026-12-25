@@ -19,6 +19,7 @@ use kastell_core::account::Account;
 use kastell_core::model::{Filters, Mailbox, Rule, RuleField, RuleMailbox, Vacation};
 use kastell_core::richtext::Document;
 
+use crate::access_keys::AccessKeys as _;
 use crate::account_settings::settings_card;
 use crate::folder_name::folder_name;
 use crate::format::{format_date, parse_date};
@@ -59,18 +60,22 @@ pub fn changed_elsewhere(id: impl Into<ElementId>, button: Button, cx: &App) -> 
         .flex_col()
         .gap_2()
         .child(message(id, t(cx, "rules-changed-elsewhere"), true, cx))
-        .child(div().child(button.outline().small().label(t(cx, "rules-load-current"))))
+        .child(
+            div().flex().child(
+                button.outline().small().label(t(cx, "rules-load-current")).access_key(t(cx, "rules-load-current")),
+            ),
+        )
         .into_any_element()
 }
 
 /// What a page shows when its settings could not be loaded.
-fn load_failed(id: &'static str, error: Option<&SharedString>, retry: Button, cx: &App) -> AnyElement {
+pub fn load_failed(id: &'static str, error: Option<&SharedString>, retry: Button, cx: &App) -> AnyElement {
     div()
         .flex()
         .flex_col()
         .gap_3()
         .children(error.map(|error| message(id, error.clone(), true, cx)))
-        .child(div().child(retry.outline().label(t(cx, "update-retry"))))
+        .child(div().flex().child(retry.outline().label(t(cx, "update-retry")).access_key(t(cx, "update-retry"))))
         .into_any_element()
 }
 
@@ -149,7 +154,7 @@ impl VacationView {
         let subject = input(None, window, cx);
         let plain_hint = (!account.html_vacation()).then_some("rich-plain-sieve");
         let body = cx.new(|cx| {
-            let mut editor = RichTextEditor::new("vacation-body", "vacation-body", window, cx);
+            let mut editor = RichTextEditor::new("vacation-body", "vacation-body", window, cx).on_page();
             editor.set_plain_only(plain_hint, cx);
             editor
         });
@@ -401,7 +406,7 @@ impl Render for VacationView {
                         .flex_1()
                         .min_w_0()
                         .child(label(t(cx, key)))
-                        .child(Input::new(input).id(id).aria_label(t(cx, key)))
+                        .child(Input::new(input).id(id).aria_label(t(cx, key)).access_field(t(cx, key)))
                 };
                 let status = match &self.error {
                     Some(error) => Some(message("vacation-error", error.clone(), true, cx)),
@@ -422,7 +427,9 @@ impl Render for VacationView {
                         Checkbox::new("vacation-enabled")
                             .label(t(cx, "vacation-enabled"))
                             .checked(self.enabled)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle(cx)))
+                            .access_key(t(cx, "vacation-enabled"))
+                            .minor(),
                     )
                     .child(
                         div()
@@ -454,7 +461,9 @@ impl Render for VacationView {
                                     .primary()
                                     .label(t(cx, if saving { "contacts-saving" } else { "settings-save" }))
                                     .disabled(saving || !unsaved)
-                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                                    .access_key(t(cx, if saving { "contacts-saving" } else { "settings-save" }))
+                                    .available(unsaved && !saving),
                             )
                             .children(unsaved_label("vacation-unsaved", unsaved && !saving, cx)),
                     )
@@ -771,7 +780,9 @@ impl FiltersView {
                         .ghost()
                         .small()
                         .label(t(cx, "filters-no-move"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_folder(index, None, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_folder(index, None, cx)))
+                        .access_key(t(cx, "filters-no-move"))
+                        .minor(),
                 );
             for mailbox in &self.mailboxes {
                 let id = mailbox.id.clone();
@@ -781,7 +792,9 @@ impl FiltersView {
                         .small()
                         .icon(Icon::new(crate::main_window::mailbox_icon(mailbox.role)))
                         .label(folder_name(mailbox, &self.mailboxes, cx))
-                        .on_click(cx.listener(move |this, _, _, cx| this.set_folder(index, Some(&id), cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.set_folder(index, Some(&id), cx)))
+                        .access_key(folder_name(mailbox, &self.mailboxes, cx))
+                        .minor(),
                 );
             }
             list
@@ -809,14 +822,17 @@ impl FiltersView {
                             .outline()
                             .small()
                             .label(t(cx, field_key(row.field)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.cycle_field(index, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.cycle_field(index, cx)))
+                            .access_key(t(cx, field_key(row.field)))
+                            .minor(),
                     )
                     .child(div().text_sm().child(t(cx, "filters-contains")))
                     .child(
                         div().flex_1().min_w_0().child(
                             Input::new(&row.value)
                                 .id(SharedString::from(format!("filter-value-{index}")))
-                                .aria_label(t(cx, "filters-value")),
+                                .aria_label(t(cx, "filters-value"))
+                                .access_field(t(cx, "filters-value")),
                         ),
                     )
                     .child(
@@ -825,7 +841,9 @@ impl FiltersView {
                             .small()
                             .icon(Icon::new(IconName::Close).text_color(theme.muted_foreground))
                             .tooltip(t(cx, "filters-remove"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_rule(index, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_rule(index, cx)))
+                            .access_key(t(cx, "filters-remove"))
+                            .minor(),
                     ),
             )
             .child(
@@ -839,20 +857,26 @@ impl FiltersView {
                             .outline()
                             .small()
                             .icon(Icon::new(IconName::FolderInput))
-                            .label(folder)
-                            .on_click(cx.listener(move |this, _, _, cx| this.choose_folder(index, cx))),
+                            .label(folder.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| this.choose_folder(index, cx)))
+                            .access_key(folder)
+                            .minor(),
                     )
                     .child(
                         Checkbox::new(SharedString::from(format!("filter-read-{index}")))
                             .label(t(cx, "filters-mark-read"))
                             .checked(row.mark_read)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_read(index, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_read(index, cx)))
+                            .access_key(t(cx, "filters-mark-read"))
+                            .minor(),
                     )
                     .child(
                         Checkbox::new(SharedString::from(format!("filter-flag-{index}")))
                             .label(t(cx, "filters-flag"))
                             .checked(row.flag)
-                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_flag(index, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.toggle_flag(index, cx)))
+                            .access_key(t(cx, "filters-flag"))
+                            .minor(),
                     ),
             )
             .children(folders)
@@ -902,7 +926,9 @@ impl Render for FiltersView {
                                 .small()
                                 .icon(Icon::new(IconName::Plus))
                                 .label(t(cx, "filters-add"))
-                                .on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.add_rule(window, cx)))
+                                .access_key(t(cx, "filters-add"))
+                                .minor(),
                         ),
                     )
                     .children(status)
@@ -916,7 +942,9 @@ impl Render for FiltersView {
                                     .primary()
                                     .label(t(cx, if saving { "contacts-saving" } else { "settings-save" }))
                                     .disabled(saving || !unsaved)
-                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                                    .access_key(t(cx, if saving { "contacts-saving" } else { "settings-save" }))
+                                    .available(unsaved && !saving),
                             )
                             .children(unsaved_label("filters-unsaved", unsaved && !saving, cx)),
                     )

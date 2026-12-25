@@ -22,9 +22,10 @@ use kastell_core::jmap::StorageEncryption;
 use kastell_core::service::StorageKey;
 use kastell_core::store::Removed;
 
+use crate::access_keys::AccessKeys as _;
 use crate::account_settings::settings_card;
 use crate::i18n::{t, t_args};
-use crate::mail_rules::NotSaved;
+use crate::mail_rules::{NotSaved, load_failed};
 use crate::reader::format_fingerprint;
 use crate::settings_change::{SettingChange, Undo, announce, with_account_settings};
 use crate::state::{AppState, CoreTask};
@@ -51,6 +52,8 @@ pub struct EncryptionView {
     smime_password: Entity<InputState>,
     /// Whether the server stores mail encrypted; `None` until it answered.
     storage: Option<StorageEncryption>,
+    /// Why the server did not answer that.
+    storage_error: Option<SharedString>,
     /// The key chosen for storage encryption, waiting for confirmation.
     confirm_storage: Option<StorageKey>,
     storage_busy: bool,
@@ -80,6 +83,7 @@ impl EncryptionView {
             confirm_remove_smime: false,
             smime_password,
             storage: None,
+            storage_error: None,
             confirm_storage: None,
             storage_busy: false,
             suggest_storage: false,
@@ -99,6 +103,7 @@ impl EncryptionView {
 
     /// Asks the server whether it stores the account's mail encrypted.
     fn load_storage(&mut self, cx: &mut Context<Self>) {
+        self.storage_error = None;
         let account = self.account.clone();
         cx.core_task(
             move |core| async move { core.storage_encryption(&account).await },
@@ -106,9 +111,13 @@ impl EncryptionView {
                 this.storage_busy = false;
                 match result {
                     Ok(storage) => this.storage = Some(storage),
-                    Err(error) => {
-                        tracing::warn!(%error, "could not read the storage encryption");
+                    // Only JMAP servers can do it.
+                    Err(kastell_core::Error::MissingCapability(_)) => {
                         this.storage = Some(StorageEncryption::Unsupported);
+                    }
+                    Err(error) => {
+                        this.storage = None;
+                        this.storage_error = Some(toast::load_failed(&error, cx));
                     }
                 }
                 cx.notify();
@@ -463,7 +472,7 @@ impl EncryptionView {
                 .flex_1()
                 .min_w_0()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, key)))
-                .child(Input::new(input).id(id).aria_label(t(cx, key)))
+                .child(Input::new(input).id(id).aria_label(t(cx, key)).access_field(t(cx, key)))
         };
         let content = match &self.key {
             None => div()
@@ -479,7 +488,9 @@ impl EncryptionView {
                             .label(t(cx, "crypto-create-key"))
                             .loading(busy)
                             .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.create_key(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.create_key(cx)))
+                            .access_key(t(cx, "crypto-create-key"))
+                            .available(!busy),
                     ),
                 )
                 .child(
@@ -494,15 +505,18 @@ impl EncryptionView {
                             cx,
                         ))
                         .child(
-                            Button::new("crypto-import-key").label(t(cx, "crypto-import-key")).disabled(busy).on_click(
-                                cx.listener(|this, _, _, cx| {
+                            Button::new("crypto-import-key")
+                                .label(t(cx, "crypto-import-key"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
                                     this.pick(false, cx, |this, mut paths, cx| {
                                         if let Some(path) = paths.pop() {
                                             this.import_key_from(path, cx);
                                         }
                                     })
-                                }),
-                            ),
+                                }))
+                                .access_key(t(cx, "crypto-import-key"))
+                                .available(!busy),
                         ),
                 )
                 .into_any_element(),
@@ -540,14 +554,17 @@ impl EncryptionView {
                                     ),
                             ),
                     )
-                    .child(div().flex().flex_wrap().gap_2().child(
-                        Button::new("crypto-export-public").label(t(cx, "crypto-export-public")).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                let name = this.file_name("public");
-                                this.save_as(name, cx, Self::export_public_to);
-                            },
-                        )),
-                    ))
+                    .child(
+                        div().flex().flex_wrap().gap_2().child(
+                            Button::new("crypto-export-public")
+                                .label(t(cx, "crypto-export-public"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let name = this.file_name("public");
+                                    this.save_as(name, cx, Self::export_public_to);
+                                }))
+                                .access_key(t(cx, "crypto-export-public")),
+                        ),
+                    )
                     .child(
                         div()
                             .flex()
@@ -559,20 +576,24 @@ impl EncryptionView {
                                 &self.backup_passphrase,
                                 cx,
                             ))
-                            .child(Button::new("crypto-export-backup").label(t(cx, "crypto-export-backup")).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    let name = this.file_name("secret");
-                                    this.save_as(name, cx, Self::export_backup_to);
-                                }),
-                            )),
+                            .child(
+                                Button::new("crypto-export-backup")
+                                    .label(t(cx, "crypto-export-backup"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        let name = this.file_name("secret");
+                                        this.save_as(name, cx, Self::export_backup_to);
+                                    }))
+                                    .access_key(t(cx, "crypto-export-backup")),
+                            ),
                     )
                     .child(
                         div().child(
                             Button::new("crypto-remove-key")
                                 .danger()
                                 .small()
-                                .label(remove_label)
-                                .on_click(cx.listener(|this, _, _, cx| this.remove_key(cx))),
+                                .label(remove_label.clone())
+                                .on_click(cx.listener(|this, _, _, cx| this.remove_key(cx)))
+                                .access_key(remove_label),
                         ),
                     )
                     .into_any_element()
@@ -626,7 +647,9 @@ impl EncryptionView {
                             .tooltip(t(cx, "crypto-remove-certificate"))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.remove_certificate(&remove_fingerprint, cx)),
-                            ),
+                            )
+                            .access_key(t(cx, "crypto-remove-certificate"))
+                            .minor(),
                     )
                     .into_any_element()
             })
@@ -639,7 +662,8 @@ impl EncryptionView {
                 Button::new("crypto-import-certificates")
                     .icon(Icon::new(IconName::Plus))
                     .label(t(cx, "crypto-import-certificates"))
-                    .on_click(cx.listener(|this, _, _, cx| this.pick(true, cx, Self::import_certificates_from))),
+                    .on_click(cx.listener(|this, _, _, cx| this.pick(true, cx, Self::import_certificates_from)))
+                    .access_key(t(cx, "crypto-import-certificates")),
             ),
         );
         settings_card(
@@ -679,18 +703,24 @@ impl EncryptionView {
                                 .child(
                                     Input::new(&self.smime_password)
                                         .id("smime-password")
-                                        .aria_label(t(cx, "smime-password")),
+                                        .aria_label(t(cx, "smime-password"))
+                                        .access_field(t(cx, "smime-password")),
                                 ),
                         )
-                        .child(Button::new("smime-import").label(t(cx, "smime-import")).disabled(self.busy).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                this.pick(false, cx, |this, mut paths, cx| {
-                                    if let Some(path) = paths.pop() {
-                                        this.import_smime_from(path, cx);
-                                    }
-                                })
-                            }),
-                        )),
+                        .child(
+                            Button::new("smime-import")
+                                .label(t(cx, "smime-import"))
+                                .disabled(self.busy)
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.pick(false, cx, |this, mut paths, cx| {
+                                        if let Some(path) = paths.pop() {
+                                            this.import_smime_from(path, cx);
+                                        }
+                                    })
+                                }))
+                                .access_key(t(cx, "smime-import"))
+                                .available(!self.busy),
+                        ),
                 )
                 .into_any_element(),
             Some(certificate) => {
@@ -742,8 +772,9 @@ impl EncryptionView {
                             Button::new("smime-remove")
                                 .danger()
                                 .small()
-                                .label(remove_label)
-                                .on_click(cx.listener(|this, _, _, cx| this.remove_smime(cx))),
+                                .label(remove_label.clone())
+                                .on_click(cx.listener(|this, _, _, cx| this.remove_smime(cx)))
+                                .access_key(remove_label),
                         ),
                     )
                     .into_any_element()
@@ -794,7 +825,9 @@ impl EncryptionView {
                             .tooltip(t(cx, "crypto-remove-certificate"))
                             .on_click(
                                 cx.listener(move |this, _, _, cx| this.remove_smime_certificate(&fingerprint, cx)),
-                            ),
+                            )
+                            .access_key(t(cx, "crypto-remove-certificate"))
+                            .minor(),
                     )
                     .into_any_element()
             })
@@ -807,7 +840,8 @@ impl EncryptionView {
                 Button::new("smime-import-certificates")
                     .icon(Icon::new(IconName::Plus))
                     .label(t(cx, "smime-import-certificates"))
-                    .on_click(cx.listener(|this, _, _, cx| this.pick(true, cx, Self::import_smime_certificates_from))),
+                    .on_click(cx.listener(|this, _, _, cx| this.pick(true, cx, Self::import_smime_certificates_from)))
+                    .access_key(t(cx, "smime-import-certificates")),
             ),
         );
         settings_card(
@@ -830,6 +864,13 @@ impl EncryptionView {
     }
 
     fn render_storage(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if let Some(why) = &self.storage_error {
+            let retry =
+                Button::new("storage-encryption-retry").on_click(cx.listener(|this, _, _, cx| this.load_storage(cx)));
+            let content = load_failed("storage-encryption-error", Some(why), retry, cx);
+            let title = t(cx, "storage-encryption-card");
+            return Some(settings_card("storage-encryption", title, None, content, cx).into_any_element());
+        }
         let storage = self.storage.as_ref()?;
         let theme = cx.theme().clone();
         let busy = self.storage_busy;
@@ -874,7 +915,9 @@ impl EncryptionView {
                                 .label(t(cx, "storage-disable"))
                                 .loading(busy)
                                 .disabled(busy)
-                                .on_click(cx.listener(|this, _, _, cx| this.disable_storage(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.disable_storage(cx)))
+                                .access_key(t(cx, "storage-disable"))
+                                .available(!busy),
                         ),
                     )
                     .into_any_element()
@@ -911,14 +954,19 @@ impl EncryptionView {
                                     .label(t(cx, "storage-restore"))
                                     .loading(busy)
                                     .disabled(busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.restore_storage(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.restore_storage(cx)))
+                                    .access_key(t(cx, "storage-restore"))
+                                    .available(!busy),
                             )
                             .child(
                                 Button::new("storage-leave-off")
                                     .ghost()
                                     .label(t(cx, "storage-leave-off"))
                                     .disabled(busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.disable_storage(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.disable_storage(cx)))
+                                    .access_key(t(cx, "storage-leave-off"))
+                                    .minor()
+                                    .available(!busy),
                             ),
                     )
                     .into_any_element()
@@ -955,15 +1003,20 @@ impl EncryptionView {
                                         .label(t(cx, "storage-confirm"))
                                         .loading(busy)
                                         .disabled(busy)
-                                        .on_click(cx.listener(move |this, _, _, cx| this.enable_storage(key, cx))),
+                                        .on_click(cx.listener(move |this, _, _, cx| this.enable_storage(key, cx)))
+                                        .access_key(t(cx, "storage-confirm"))
+                                        .available(!busy),
                                 )
                                 .child(
-                                    Button::new("storage-cancel").ghost().label(t(cx, "add-account-cancel")).on_click(
-                                        cx.listener(|this, _, _, cx| {
+                                    Button::new("storage-cancel")
+                                        .ghost()
+                                        .label(t(cx, "add-account-cancel"))
+                                        .on_click(cx.listener(|this, _, _, cx| {
                                             this.confirm_storage = None;
                                             cx.notify();
-                                        }),
-                                    ),
+                                        }))
+                                        .access_key(t(cx, "add-account-cancel"))
+                                        .minor(),
                                 ),
                         )
                         .into_any_element()
@@ -980,6 +1033,8 @@ impl EncryptionView {
                                 .label(t(cx, id))
                                 .disabled(busy)
                                 .on_click(cx.listener(move |this, _, _, cx| this.enable_storage(key, cx)))
+                                .access_key(t(cx, id))
+                                .available(!busy)
                         }))
                         .into_any_element()
                 };

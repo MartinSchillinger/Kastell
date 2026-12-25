@@ -25,6 +25,7 @@ use kastell_core::mail_settings::endpoint_from_fields;
 use kastell_core::service::ConnectionChange;
 use url::Url;
 
+use crate::access_keys::AccessKeys as _;
 use crate::account_settings::settings_card;
 use crate::i18n::{self, t, t_args};
 use crate::mail_rules::{NotSaved, unsaved_label};
@@ -420,6 +421,8 @@ impl ConnectionView {
                     }
                     cx.notify();
                 }))
+                .access_key(label)
+                .minor()
         };
         div()
             .flex()
@@ -440,7 +443,7 @@ impl ConnectionView {
             .flex_col()
             .gap_1()
             .child(Self::label(label.clone(), cx))
-            .child(Input::new(input).id(id).aria_label(label))
+            .child(Input::new(input).id(id).aria_label(label.clone()).access_field(label))
     }
 
     fn server_row(
@@ -468,8 +471,15 @@ impl ConnectionView {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&server.host).id(id).aria_label(label)))
-                    .child(div().w(sized(80.)).child(Input::new(&server.port).id(port_id).aria_label(port_label)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&server.host).id(id).aria_label(label.clone()).access_field(label)),
+                    )
+                    .child(div().w(sized(80.)).child(
+                        Input::new(&server.port).id(port_id).aria_label(port_label.clone()).access_field(port_label),
+                    ))
                     .children(security),
             )
             .into_any_element()
@@ -486,6 +496,8 @@ impl ConnectionView {
                 .selected(self.protocol == protocol)
                 .aria_selected(self.protocol == protocol)
                 .on_click(cx.listener(move |this, _, window, cx| this.choose_protocol(protocol, window, cx)))
+                .access_key(label)
+                .minor()
         };
         div().flex().flex_col().gap_1().child(Self::label(t(cx, "connection-protocol-label"), cx)).child(
             div()
@@ -576,7 +588,9 @@ impl ConnectionView {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.smtp_own_sign_in = !this.smtp_own_sign_in;
                         cx.notify();
-                    })),
+                    }))
+                    .access_key(t(cx, "connection-smtp-own"))
+                    .minor(),
             );
             if self.smtp_own_sign_in {
                 content = content
@@ -632,13 +646,15 @@ impl ConnectionView {
             Button::new(SharedString::from(format!("connection-poll-{minutes}")))
                 .ghost()
                 .small()
-                .label(label)
+                .label(label.clone())
                 .selected(sync.poll_minutes == minutes)
                 .aria_selected(sync.poll_minutes == minutes)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let sync = SyncSettings { poll_minutes: minutes, ..this.account.sync };
                     this.set_sync("poll", sync, cx);
                 }))
+                .access_key(label)
+                .minor()
         });
         // As the account is now, not as it will be after "Save".
         let push = match Protocol::of(&self.account.server) {
@@ -649,12 +665,15 @@ impl ConnectionView {
             Protocol::Dav => None,
         }
         .map(|key| {
-            Checkbox::new("connection-push").label(t(cx, key)).checked(sync.push).on_click(cx.listener(
-                |this, _, _, cx| {
+            Checkbox::new("connection-push")
+                .label(t(cx, key))
+                .checked(sync.push)
+                .on_click(cx.listener(|this, _, _, cx| {
                     let sync = this.account.sync;
                     this.set_sync("push", SyncSettings { push: !sync.push, ..sync }, cx);
-                },
-            ))
+                }))
+                .access_key(t(cx, key))
+                .minor()
         });
         let content = div().flex().flex_col().gap_4().children(push).child(
             div().flex().flex_col().gap_1().child(Self::label(t(cx, "sync-interval-label"), cx)).child(
@@ -700,6 +719,7 @@ impl ConnectionView {
                 .outline()
                 .label(t(cx, "connection-save-anyway"))
                 .on_click(cx.listener(|this, _, window, cx| this.save(false, window, cx)))
+                .access_key(t(cx, "connection-save-anyway"))
         });
         div()
             .flex()
@@ -716,7 +736,9 @@ impl ConnectionView {
                             .primary()
                             .label(t(cx, "connection-save"))
                             .disabled(checking || self.searching || !unsaved)
-                            .on_click(cx.listener(|this, _, window, cx| this.save(true, window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.save(true, window, cx)))
+                            .access_key(t(cx, "connection-save"))
+                            .available(unsaved && !checking && !self.searching),
                     )
                     .children(anyway)
                     .children(unsaved_label("connection-unsaved", unsaved && !checking, cx)),

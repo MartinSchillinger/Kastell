@@ -121,7 +121,7 @@ impl MainWindow {
         self.unsaved_notice = None;
     }
 
-    /// Saving failed, and only its page says why: the user may have left it.
+    /// Saving failed, and only its section says why. The user may not see it.
     pub(super) fn setting_not_saved(
         &self,
         account: AccountId,
@@ -129,7 +129,8 @@ impl MainWindow {
         why: &SharedString,
         cx: &mut Context<Self>,
     ) {
-        if self.settings_page == Some(SettingsPage::Account(account, page)) {
+        let shown = matches!(self.settings_page, Some(SettingsPage::Account(shown, _)) if shown == account);
+        if shown && self.account_settings(account).is_some_and(|view| view.read(cx).is_in_view(page)) {
             return;
         }
         let entry = self.accounts.iter().find(|entry| entry.account.id == account);

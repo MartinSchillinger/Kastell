@@ -21,7 +21,7 @@ fn sets_assistant_access_per_account(cx: &mut TestAppContext) {
         assert_eq!(window.find("mcp-settings").label(), Some("Zugriff für Assistenten"));
         let description = window.find("mcp-access-description");
         assert_eq!(description.label(), Some("Assistenten sehen dieses Konto nicht."), "a new account is closed");
-        window.click("mcp-access-read", cx);
+        click_on_page(window, "mcp-access-read", cx);
         window.render_frame(cx);
         let description = window.find("mcp-access-description");
         assert_eq!(
@@ -29,12 +29,9 @@ fn sets_assistant_access_per_account(cx: &mut TestAppContext) {
             Some("Assistenten dürfen Nachrichten, Termine, Kontakte und Dateien lesen und suchen.")
         );
         assert!(window.find("mcp-config").label().is_some_and(|c| c.contains("kastell-mcp")));
-        window.click("mcp-access-draft", cx);
+        click_on_page(window, "mcp-access-draft", cx);
         window.render_frame(cx);
-        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-2000.)));
-        window.scroll("account-settings", down, cx);
-        window.render_frame(cx);
-        window.click("mcp-copy-config", cx);
+        click_on_page(window, "mcp-copy-config", cx);
     })
     .unwrap();
     assert_eq!(state.core.mcp_access(account.id).unwrap(), Access::Draft);
@@ -43,7 +40,7 @@ fn sets_assistant_access_per_account(cx: &mut TestAppContext) {
 
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        window.click("mcp-access-off", cx);
+        click_on_page(window, "mcp-access-off", cx);
         window.render_frame(cx);
         assert!(window.try_find("mcp-config").is_none(), "no setup help while off");
     })

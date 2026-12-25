@@ -14,8 +14,8 @@ use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::scroll::Scrollbar;
 use gpui_kit::{
     AnyElement, App, Bounds, Element, ElementId, FocusHandle, GlobalElementId, InspectorElementId, KeyDownEvent,
-    LayoutId, Pixels, Role, ScrollHandle, SharedString, Style, TestSupportExt, Window, div, point, prelude::*, px,
-    relative,
+    LayoutId, Pixels, Role, ScrollHandle, SharedString, Style, Task, TestSupportExt, Window, div, point, prelude::*,
+    px, relative,
 };
 
 use crate::text_size::sized;
@@ -28,8 +28,23 @@ const READING: Pixels = px(160.);
 const READING_PART: f32 = 0.3;
 /// The room left around a control the keyboard moved to.
 const ROOM: Pixels = px(16.);
+/// How long the page has to stand still after scrolling until the sections in
+/// view count as looked at.
+const REST: Duration = Duration::from_millis(150);
+/// What is this far from the screen is made in any case, see [`NearView`].
+const CLOSE: Pixels = px(600.);
 /// What rounding may make of a position.
 const SAME: Pixels = px(0.75);
+
+/// What the user does on a page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PageEvent<K> {
+    /// The user scrolled to another section, which they read now.
+    Read(K),
+    /// The page stands still with these sections in view. This is the time
+    /// to load what they show.
+    InView(Vec<K>),
+}
 
 /// Where the sections were in the last frame, from the top of the page.
 struct Drawn<K> {
@@ -47,9 +62,29 @@ impl<K> Drawn<K> {
     }
 }
 
-/// The section at the top edge, and how much of it is above.
+impl<K: Copy> Drawn<K> {
+    /// The section the user reads while the page is scrolled to `at`.
+    fn read(&self, at: Pixels) -> Option<K> {
+        let reading = at + READING.min(self.height * READING_PART);
+        let max = self.max();
+        let read = if max > px(0.) && at > max - px(1.) {
+            self.sections.last()
+        } else {
+            self.sections.iter().rev().find(|(_, place)| place.start <= reading).or(self.sections.first())
+        };
+        read.map(|(key, _)| *key)
+    }
+
+    fn in_view(&self, at: Pixels) -> Vec<K> {
+        let seen = |place: &Range<Pixels>| place.end - SAME > at && place.start + SAME < at + self.height;
+        self.sections.iter().filter(|(_, place)| seen(place)).map(|(key, _)| *key).collect()
+    }
+}
+
+/// The section that stays where it is when others grow.
 struct Anchor<K> {
     key: K,
+    /// How much of it is above the top edge, below zero if it starts lower.
     above: Pixels,
     height: Pixels,
 }
@@ -72,8 +107,14 @@ struct State<K> {
     chosen: bool,
     /// It stays where it is, too, until the user does something on the page.
     pinned: bool,
+    /// The section the user pressed something in since scrolling. It must not
+    /// move under their hands.
+    touched: Option<K>,
     glide: Option<Glide>,
     focused: Option<FocusHandle>,
+    /// The sections in view when that was last told.
+    looked_at: Option<Vec<K>>,
+    resting: Option<Task<()>>,
 }
 
 /// Where a page of sections is scrolled to. `K` names a section.
@@ -96,8 +137,11 @@ impl<K: Copy + PartialEq + 'static> Default for PageScroll<K> {
             current: None,
             chosen: false,
             pinned: false,
+            touched: None,
             glide: None,
             focused: None,
+            looked_at: None,
+            resting: None,
         })))
     }
 }
@@ -109,8 +153,20 @@ impl<K: Copy + PartialEq + 'static> PageScroll<K> {
         state.current = Some(section);
         state.chosen = true;
         state.pinned = true;
+        state.touched = None;
         let start = cx.background_executor().now();
         state.glide = (glide && !cx.reduce_motion()).then(|| Glide { from: state.placed, start });
+    }
+
+    /// Whether some of the section is on screen.
+    pub fn is_in_view(&self, section: K) -> bool {
+        let state = self.0.borrow();
+        state.drawn.as_ref().is_some_and(|drawn| drawn.in_view(state.placed).contains(&section))
+    }
+
+    /// Tells again what is in view: what it shows has to load once more.
+    pub fn look_again(&self) {
+        self.0.borrow_mut().looked_at = None;
     }
 
     /// Where the keyboard goes when the user chooses the section.
@@ -124,14 +180,15 @@ impl<K: Copy + PartialEq + 'static> PageScroll<K> {
         handle
     }
 
-    /// The page: its sections below each other in a scroll area. `on_read`
-    /// hears of it when the user scrolls to another section.
+    /// The page: its sections below each other in a scroll area, under a
+    /// `header` that stays.
     pub fn render(
         &self,
         id: &'static str,
         label: SharedString,
+        header: Option<AnyElement>,
         sections: Vec<(K, AnyElement)>,
-        on_read: impl Fn(K, &mut App) + 'static,
+        on_event: impl Fn(PageEvent<K>, &mut Window, &mut App) + 'static,
         cx: &mut App,
     ) -> AnyElement {
         self.0.borrow_mut().notice_scrolling();
@@ -143,40 +200,52 @@ impl<K: Copy + PartialEq + 'static> PageScroll<K> {
             })
             .collect();
         let handle = self.0.borrow().handle.clone();
-        let (touched, pressed) = (self.clone(), self.clone());
+        let (touched, typed, pressed) = (self.clone(), self.clone(), self.clone());
         div()
             .id(id)
             .role(Role::Group)
             .test_support()
             .aria_label(label)
             .size_full()
-            .relative()
+            .flex()
+            .flex_col()
             .bg(cx.theme().sidebar)
+            .children(header)
             .child(
                 div()
-                    .id("page-scroll")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .track_scroll(&handle)
-                    // From now on the page stays under the user's hands.
-                    .capture_any_mouse_down(move |_, _, _| touched.0.borrow_mut().pinned = false)
-                    .on_key_down(move |event, window, cx| {
-                        if pressed.press(event, window) {
-                            cx.stop_propagation();
-                            window.refresh();
-                        }
-                    })
-                    .child(Sections { scroll: self.clone(), sections, on_read: Rc::new(on_read) }),
+                    .flex_1()
+                    .min_h_0()
+                    .w_full()
+                    .relative()
+                    .child(
+                        div()
+                            .id("page-scroll")
+                            .role(Role::ScrollView)
+                            .test_support()
+                            .size_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&handle)
+                            .capture_any_mouse_down(move |event, _, _| {
+                                touched.0.borrow_mut().touch_at(event.position.y)
+                            })
+                            .capture_key_down(move |_, window, cx| typed.0.borrow_mut().touch_focused(window, cx))
+                            .on_key_down(move |event, window, cx| {
+                                if pressed.press(event, window) {
+                                    cx.stop_propagation();
+                                    window.refresh();
+                                }
+                            })
+                            .child(Sections { scroll: self.clone(), sections, on_event: Rc::new(on_event) }),
+                    )
+                    .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).viewport_from_layout())),
             )
-            .child(div().absolute().inset_0().child(Scrollbar::vertical(&handle).viewport_from_layout()))
             .into_any_element()
     }
 
     /// Scrolls with the keys that do so everywhere. Those that a control may
     /// need itself only count while none has the keyboard.
     fn press(&self, event: &KeyDownEvent, window: &Window) -> bool {
-        let mut state = self.0.borrow_mut();
-        state.pinned = false;
+        let state = self.0.borrow();
         let Some((height, rem)) = state.drawn.as_ref().map(|drawn| (drawn.height, drawn.rem)) else { return false };
         if event.keystroke.modifiers.modified() {
             return false;
@@ -207,10 +276,32 @@ impl<K: Copy + PartialEq + 'static> State<K> {
         if (now - self.placed).abs() < SAME {
             return;
         }
-        self.anchor = anchor_at(&drawn.sections, now);
+        self.anchor = drawn.read(now).and_then(|read| anchor(&drawn.sections, read, now));
         self.chosen = false;
         self.pinned = false;
+        self.touched = None;
         self.glide = None;
+    }
+
+    /// From now on the page stays under the user's hands.
+    fn touch(&mut self, section: Option<K>) {
+        self.pinned = false;
+        self.touched = section.or(self.touched);
+        if let Some((touched, drawn)) = self.touched.zip(self.drawn.as_ref()) {
+            self.anchor = anchor(&drawn.sections, touched, self.placed).or(self.anchor.take());
+        }
+    }
+
+    fn touch_at(&mut self, y: Pixels) {
+        let y = y - self.handle.bounds().top() + self.placed;
+        let sections = self.drawn.iter().flat_map(|drawn| &drawn.sections);
+        let section = sections.into_iter().find(|(_, place)| place.contains(&y)).map(|(key, _)| *key);
+        self.touch(section);
+    }
+
+    fn touch_focused(&mut self, window: &Window, cx: &App) {
+        let section = self.focus.iter().find(|(_, handle)| handle.contains_focused(window, cx)).map(|(key, _)| *key);
+        self.touch(section);
     }
 
     /// Where the page belongs, now that the sections have these places.
@@ -241,24 +332,24 @@ impl<K: Copy + PartialEq + 'static> State<K> {
 
     /// Takes note of a frame, and tells the section that is read from now on.
     fn placed(&mut self, at: Pixels, drawn: Drawn<K>) -> Option<K> {
-        let sections = &drawn.sections;
-        self.anchor = anchor_at(sections, at);
         self.placed = at;
-        let reading = at + READING.min(drawn.height * READING_PART);
-        let max = drawn.max();
-        let read = if max > px(0.) && at > max - px(1.) {
-            sections.last()
-        } else {
-            sections.iter().rev().find(|(_, place)| place.start <= reading).or(sections.first())
-        };
-        let read = read.map(|(key, _)| *key);
-        let known = self.current.is_some_and(|current| sections.iter().any(|(key, _)| *key == current));
-        self.drawn = Some(drawn);
-        if (self.chosen && known) || read == self.current {
-            return None;
+        let read = drawn.read(at);
+        let known = |key: K| drawn.sections.iter().any(|(own, _)| *own == key);
+        let keeps = self.chosen && self.current.is_some_and(known);
+        let news = if keeps || read == self.current { None } else { read };
+        if news.is_some() {
+            self.current = news;
         }
-        self.current = read;
-        read
+        let stays = self.touched.filter(|touched| known(*touched)).or(self.current);
+        self.anchor = stays.and_then(|key| anchor(&drawn.sections, key, at));
+        self.drawn = Some(drawn);
+        news
+    }
+
+    /// What is in view, if that was not told yet.
+    fn unseen(&self) -> Option<Vec<K>> {
+        let in_view = self.drawn.as_ref()?.in_view(self.placed);
+        (self.looked_at.as_ref() != Some(&in_view)).then_some(in_view)
     }
 
     /// The keyboard moved to a control at `area`: shows it.
@@ -281,18 +372,18 @@ impl<K: Copy + PartialEq + 'static> State<K> {
     }
 }
 
-fn anchor_at<K: Copy>(sections: &[(K, Range<Pixels>)], top: Pixels) -> Option<Anchor<K>> {
-    let (key, place) = sections.iter().rev().find(|(_, place)| place.start <= top + SAME).or(sections.first())?;
-    Some(Anchor { key: *key, above: top - place.start, height: place.end - place.start })
+fn anchor<K: Copy + PartialEq>(sections: &[(K, Range<Pixels>)], key: K, at: Pixels) -> Option<Anchor<K>> {
+    let (_, place) = sections.iter().find(|(own, _)| *own == key)?;
+    Some(Anchor { key, above: at - place.start, height: place.end - place.start })
 }
 
-type OnRead<K> = Rc<dyn Fn(K, &mut App)>;
+type OnEvent<K> = Rc<dyn Fn(PageEvent<K>, &mut Window, &mut App)>;
 
 /// The sections, laid out below each other and put in place.
 struct Sections<K> {
     scroll: PageScroll<K>,
     sections: Vec<(K, AnyElement)>,
-    on_read: OnRead<K>,
+    on_event: OnEvent<K>,
 }
 
 impl<K: Copy + PartialEq + 'static> Element for Sections<K> {
@@ -337,7 +428,7 @@ impl<K: Copy + PartialEq + 'static> Element for Sections<K> {
         });
         let sections: Vec<_> = self.sections.iter().map(|(key, _)| *key).zip(places).collect();
         let view = window.current_view();
-        let (at, before, read, viewport) = {
+        let (at, before, moved, read, viewport) = {
             let mut state = self.scroll.0.borrow_mut();
             let viewport = state.handle.bounds();
             let rem = window.rem_size();
@@ -348,7 +439,8 @@ impl<K: Copy + PartialEq + 'static> Element for Sections<K> {
             if state.glide.is_some() {
                 window.request_animation_frame();
             }
-            (at, before, state.placed(at, drawn), viewport)
+            let moved = (at - state.placed).abs() >= SAME;
+            (at, before, moved, state.placed(at, drawn), viewport)
         };
         FOCUSED_AREA.set(None);
         window.with_element_offset(point(px(0.), before - at), |window| {
@@ -368,8 +460,32 @@ impl<K: Copy + PartialEq + 'static> Element for Sections<K> {
             }
         }
         if let Some(read) = read {
-            let on_read = self.on_read.clone();
-            cx.defer(move |cx| on_read(read, cx));
+            let on_event = self.on_event.clone();
+            window.defer(cx, move |window, cx| on_event(PageEvent::Read(read), window, cx));
+        }
+        match state.unseen() {
+            None => state.resting = None,
+            // Sections on the way to the chosen one are not looked at.
+            Some(_) if state.glide.is_some() => state.resting = None,
+            Some(in_view) if state.pinned => {
+                state.looked_at = Some(in_view.clone());
+                state.resting = None;
+                let on_event = self.on_event.clone();
+                window.defer(cx, move |window, cx| on_event(PageEvent::InView(in_view), window, cx));
+            }
+            Some(_) if state.resting.is_none() || moved => {
+                let (scroll, on_event) = (self.scroll.clone(), self.on_event.clone());
+                let rest = cx.background_executor().timer(REST);
+                state.resting = Some(window.spawn(cx, async move |cx| {
+                    rest.await;
+                    let in_view = scroll.0.borrow().unseen();
+                    let Some(in_view) = in_view else { return };
+                    scroll.0.borrow_mut().looked_at = Some(in_view.clone());
+                    // Without the window nobody looks at it.
+                    cx.update(|window, cx| on_event(PageEvent::InView(in_view), window, cx)).ok();
+                }));
+            }
+            Some(_) => {}
         }
     }
 
@@ -422,6 +538,82 @@ impl RenderOnce for FocusArea {
             |_, _, _, _| {},
         );
         div().relative().track_focus(&handle).child(self.child).child(mark.absolute().inset_0())
+    }
+}
+
+type Needed = Box<dyn Fn(&Window, &App) -> bool>;
+
+/// Something costly in a box of a fixed size, such as an editor. It is made
+/// only while the box is on screen or close enough that Tab may reach it, or
+/// while it is `needed`, such as for the keyboard.
+pub struct NearView {
+    needed: Needed,
+    child: AnyElement,
+}
+
+impl NearView {
+    pub fn new(needed: impl Fn(&Window, &App) -> bool + 'static, child: impl IntoElement) -> Self {
+        Self { needed: Box::new(needed), child: child.into_any_element() }
+    }
+}
+
+impl Element for NearView {
+    type RequestLayoutState = ();
+    type PrepaintState = bool;
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, None, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        (): &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let seen = window.content_mask().bounds;
+        let near = seen.size.height.max(CLOSE);
+        let is_near = bounds.bottom() > seen.top() - near && bounds.top() < seen.bottom() + near;
+        let made = is_near || (self.needed)(window, cx);
+        if made {
+            self.child.prepaint_as_root(bounds.origin, bounds.size.into(), window, cx);
+        }
+        made
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        (): &mut (),
+        made: &mut bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if *made {
+            self.child.paint(window, cx);
+        }
     }
 }
 

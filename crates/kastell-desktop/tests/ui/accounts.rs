@@ -385,12 +385,9 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
             window.find("account-settings").label(),
             Some(format!("Einstellungen für {}", account.email).as_str())
         );
-        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.)));
-        window.scroll("account-settings", down, cx);
-        window.render_frame(cx);
-        window.click("new-identity-email", cx);
+        click_on_page(window, "new-identity-email", cx);
         window.input(&account.email.to_string(), cx);
-        window.click("add-identity", cx);
+        click_on_page(window, "add-identity", cx);
     })
     .unwrap();
     wait_until(cx, |cx| {
@@ -404,14 +401,11 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
     let tag = format!("{:x}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos());
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        let down = gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-5000.)));
-        window.scroll("account-settings", down, cx);
-        window.render_frame(cx);
-        window.click(gpui_kit::SharedString::from(format!("identity-reply-to-{new}")), cx);
+        click_on_page(window, gpui_kit::SharedString::from(format!("identity-reply-to-{new}")), cx);
         window.input("Team <team@kastell.test>", cx);
-        window.click(gpui_kit::SharedString::from(format!("identity-signature-{new}")), cx);
+        click_on_page(window, gpui_kit::SharedString::from(format!("identity-signature-{new}")), cx);
         window.input(&format!("Gruß {tag}"), cx);
-        window.click(gpui_kit::SharedString::from(format!("identity-save-{new}")), cx);
+        click_on_page(window, gpui_kit::SharedString::from(format!("identity-save-{new}")), cx);
     })
     .unwrap();
     wait_until(cx, settings_ready);
@@ -430,7 +424,7 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
     assert_eq!(reply_to.iter().map(|a| a.email.as_str()).collect::<Vec<_>>(), ["team@kastell.test"]);
 
     cx.update_window(window.into(), |_, window, cx| {
-        window.click(gpui_kit::SharedString::from(format!("identity-delete-{new}")), cx);
+        click_on_page(window, gpui_kit::SharedString::from(format!("identity-delete-{new}")), cx);
     })
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| main.read(cx).settings_view().unwrap().read(cx).identities().len() == before));
@@ -441,11 +435,10 @@ fn edits_identities_and_removes_the_account(cx: &mut TestAppContext) {
         window.click(gpui_kit::SharedString::from(format!("settings-nav-{}-account", account.id)), cx);
         window.render_frame(cx);
         assert_eq!(window.find("account-details").label(), Some("Kontodaten"));
-        assert!(window.try_find("identities").is_none(), "one page at a time");
         window.render_frame(cx);
-        window.click("remove-account", cx);
+        click_on_page(window, "remove-account", cx);
         window.render_frame(cx);
-        window.click("remove-account-confirm", cx);
+        click_on_page(window, "remove-account-confirm", cx);
     })
     .unwrap();
     cx.run_until_parked();
@@ -728,6 +721,10 @@ fn switches_an_account_from_jmap_to_imap(cx: &mut TestAppContext) {
     let saved = state.core.accounts().unwrap()[0].clone();
     assert_eq!(saved.id, account.id);
     assert!(!saved.is_jmap(), "an IMAP account now");
+    cx.update(|cx| {
+        use kastell_desktop::account_settings::AccountPage;
+        assert_eq!(main.read(cx).settings_view().unwrap().read(cx).page(), AccountPage::Connection, "nothing moved");
+    });
     wait_until(cx, |cx| {
         cx.update(|cx| {
             let mailboxes = &main.read(cx).accounts()[0].mailboxes;

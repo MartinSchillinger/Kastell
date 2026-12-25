@@ -6,7 +6,7 @@
 
 use super::settings::SettingsPart;
 use super::*;
-use crate::page_scroll::part_sections;
+use crate::page_scroll::{PageEvent, part_sections};
 use crate::shortcut_settings::ShortcutsDone;
 
 impl SettingsPage {
@@ -41,7 +41,7 @@ impl MainWindow {
             let editing = cx.observe_in(&themes, window, |this, themes, window, cx| {
                 let editing = themes.read(cx).editing().is_some();
                 if std::mem::replace(&mut this.edits_theme, editing) && !editing {
-                    this.focus_general_section(SettingsPage::Themes, window, cx);
+                    this.focus_settings_section(SettingsPage::Themes, window, cx);
                 }
                 cx.notify();
             });
@@ -54,10 +54,18 @@ impl MainWindow {
     }
 
     /// The keyboard goes on in a section, at its first control.
-    pub(super) fn focus_general_section(&self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
-        if page.is_general() && self.settings_page.is_some_and(SettingsPage::is_general) {
-            let handle = self.general_scroll.focus_handle(page, cx);
-            window.focus(&handle, cx);
+    pub(super) fn focus_settings_section(&self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.settings_page, page) {
+            (Some(SettingsPage::Account(shown, _)), SettingsPage::Account(id, section)) if shown == id => {
+                if let Some(view) = self.account_settings(id).cloned() {
+                    view.update(cx, |view, cx| view.focus_section(section, window, cx));
+                }
+            }
+            (Some(shown), page) if shown.is_general() && page.is_general() => {
+                let handle = self.general_scroll.focus_handle(page, cx);
+                window.focus(&handle, cx);
+            }
+            _ => {}
         }
     }
 
@@ -71,7 +79,7 @@ impl MainWindow {
         let list = cx.new(ShortcutsView::new);
         let done = cx.subscribe_in(&list, window, |this, _, _: &ShortcutsDone, window, cx| {
             this.close_settings_detail(cx);
-            this.focus_general_section(SettingsPage::Shortcuts, window, cx);
+            this.focus_settings_section(SettingsPage::Shortcuts, window, cx);
         });
         self.shortcuts = Some((list, done));
         cx.notify();
@@ -117,16 +125,23 @@ impl MainWindow {
             sections.push((page, part_sections(sections.is_empty(), section, cx)));
         }
         let this = cx.weak_entity();
-        let read = move |page, cx: &mut App| {
-            this.update(cx, |this, cx| this.general_section_read(page, cx)).ok(); // the window is gone
+        let read = move |event, _: &mut Window, cx: &mut App| {
+            if let PageEvent::Read(page) = event {
+                this.update(cx, |this, cx| this.settings_section_read(page, cx)).ok(); // the window is gone
+            }
         };
-        self.general_scroll.render("general-settings", t(cx, "settings-general"), sections, read, cx)
+        self.general_scroll.render("general-settings", t(cx, "settings-general"), None, sections, read, cx)
     }
 
     /// The user scrolled to another section.
-    fn general_section_read(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+    pub(super) fn settings_section_read(&mut self, page: SettingsPage, cx: &mut Context<Self>) {
+        let same_page = match (self.settings_page, page) {
+            (Some(SettingsPage::Account(shown, _)), SettingsPage::Account(id, _)) => shown == id,
+            (Some(shown), page) => shown.is_general() && page.is_general(),
+            (None, _) => false,
+        };
         // By now something else may be shown.
-        if self.settings_page.is_some_and(SettingsPage::is_general) && self.settings_page != Some(page) {
+        if same_page && self.settings_page != Some(page) {
             self.settings_page = Some(page);
             self.menu_follows.set(true);
             cx.notify();

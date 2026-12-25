@@ -296,13 +296,13 @@ fn a_conflict_is_told_after_leaving_the_page(cx: &mut TestAppContext) {
         open_case(cx, window, &account, case);
         (case.change)(cx, window);
         settings.lock().unwrap().change(case.elsewhere);
-        settings.lock().unwrap().delay = Duration::from_millis(200);
+        settings.lock().unwrap().held = true;
         click(cx, window, case.save);
         clear_toasts(cx, window);
         click_outside(cx, window, "nav-mail");
+        settings.lock().unwrap().held = false;
         wait_until(cx, |cx| toast_count(cx, window) > 0);
         assert_eq!(notice(cx, window), None);
-        settings.lock().unwrap().delay = Duration::ZERO;
     }
 }
 

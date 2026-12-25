@@ -36,6 +36,20 @@ impl MainWindow {
         cx.notify();
     }
 
+    /// The user chose an account in the settings menu. From the settings of
+    /// another one this leads to the same section here.
+    fn open_account_in_menu(&mut self, id: AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        self.toggle_account_settings(id, cx);
+        let Some(SettingsPage::Account(shown, section)) = self.settings_page else { return };
+        if shown == id || !self.unfolded_accounts.contains(&id) {
+            return;
+        }
+        let Some(entry) = self.accounts.iter().find(|entry| entry.account.id == id) else { return };
+        let sections = AccountPage::of(&entry.account);
+        let section = if sections.contains(&section) { section } else { sections[0] };
+        self.show_settings(SettingsPage::Account(id, section), window, cx);
+    }
+
     /// Shows a settings page or a section of the general one: the menu takes the place of the
     /// sidebar and the page fills the rest of the window.
     pub fn show_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
@@ -61,6 +75,9 @@ impl MainWindow {
                         cx.notify();
                     }
                     SettingsEvent::AccountChanged(account) => this.account_changed(account, cx),
+                    SettingsEvent::Read(page) => {
+                        this.settings_section_read(SettingsPage::Account(account_id, *page), cx)
+                    }
                     SettingsEvent::NotSaved(page, why) => this.setting_not_saved(account_id, *page, why, cx),
                 });
                 self.account_settings.insert(account_id, (view, subscription));
@@ -383,7 +400,7 @@ impl MainWindow {
                     .children(active.then(|| self.menu_mark_keeper(cx)))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.show_settings(page, window, cx);
-                        this.focus_general_section(page, window, cx);
+                        this.focus_settings_section(page, window, cx);
                     }))
                     .access_number(number)
             };
@@ -399,7 +416,7 @@ impl MainWindow {
             // While one is dragged, the names alone keep the list short.
             let unfolded = !dragging && self.unfolded_accounts.contains(&id);
             let shows_page = matches!(current, Some(SettingsPage::Account(shown, _)) if shown == id);
-            let toggle = cx.listener(move |this, _, _, cx| this.toggle_account_settings(id, cx));
+            let toggle = cx.listener(move |this, _, window, cx| this.open_account_in_menu(id, window, cx));
             // Unfolded, the page itself has the mark.
             let marked = !unfolded && unsaved.iter().any(|(account, _)| *account == id);
             let header = render_account_header(&entry.account, unfolded, shows_page, marked, toggle, cx);
