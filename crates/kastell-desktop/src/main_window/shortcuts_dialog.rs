@@ -168,7 +168,7 @@ impl MainWindow {
                                         .label(t(cx, "shortcuts-change"))
                                         .on_click(cx.listener(|this, _, window, cx| {
                                             this.close_shortcuts(window, cx);
-                                            this.show_settings(SettingsPage::Shortcuts, window, cx);
+                                            this.show_shortcut_list(window, cx);
                                         }))
                                         .access_key(t(cx, "shortcuts-change")),
                                 )

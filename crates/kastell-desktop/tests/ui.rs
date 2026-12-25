@@ -60,6 +60,8 @@ mod security;
 mod server_settings;
 #[path = "ui/setting_saved.rs"]
 mod setting_saved;
+#[path = "ui/settings_page.rs"]
+mod settings_page;
 #[path = "ui/shortcuts.rs"]
 mod shortcuts;
 #[path = "ui/snoozing.rs"]
@@ -99,6 +101,11 @@ fn open_main_window_sized(
         Root::new(view, window, cx)
     });
     (window, content.expect("window built"))
+}
+
+/// What moves is there at once, such as a section of the settings.
+fn without_motion(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
 }
 
 /// Waits for core work running on Tokio, outside GPUI's test scheduler.

@@ -10,6 +10,15 @@ use crate::settings_change::{show_again, track};
 use crate::text_size::{TextSize, TextSizeSetting, set_text_size, sized, text_size};
 use gpui_kit::DragMoveEvent;
 
+/// An entry of the settings menu.
+pub(super) struct SettingsPart {
+    pub page: SettingsPage,
+    pub id: &'static str,
+    pub icon: IconName,
+    /// The key of its name.
+    pub name: &'static str,
+}
+
 /// The height of an account's own row in the settings menu.
 const ACCOUNT_ROW: f32 = 36.;
 
@@ -27,7 +36,7 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Shows a settings page: the settings menu takes the place of the
+    /// Shows a settings page or a section of the general one: the menu takes the place of the
     /// sidebar and the page fills the rest of the window.
     pub fn show_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         if let SettingsPage::Account(account_id, account_page) = page {
@@ -59,11 +68,8 @@ impl MainWindow {
             // However the page was reached, the menu shows where it is.
             self.unfolded_accounts.insert(account_id);
         }
-        if page == SettingsPage::Themes && self.themes.is_none() {
-            self.themes = Some(cx.new(|_| ThemesView::new()));
-        }
-        if page == SettingsPage::Shortcuts && self.shortcuts.is_none() {
-            self.shortcuts = Some(cx.new(ShortcutsView::new));
+        if page.is_general() {
+            self.show_general_section(page, window, cx);
         }
         self.leave_compose(cx);
         self.set_settings_page(Some(page), cx);
@@ -104,10 +110,9 @@ impl MainWindow {
 
     /// Finds out again what the page shows of the system's own settings.
     pub(super) fn ask_system(&self, cx: &mut Context<Self>) {
-        match self.settings_page {
-            Some(SettingsPage::DefaultMail) => crate::default_mail::refresh(cx),
-            Some(SettingsPage::Window) => crate::autostart::refresh(cx),
-            _ => {}
+        if self.settings_page.is_some_and(SettingsPage::is_general) {
+            crate::default_mail::refresh(cx);
+            crate::autostart::refresh(cx);
         }
     }
 
@@ -341,10 +346,11 @@ impl MainWindow {
         let item =
             |id: SharedString, icon: IconName, label: SharedString, page: SettingsPage, cx: &mut Context<Self>| {
                 let active = current == Some(page);
+                let number = id.clone();
                 let unsaved = unsaved.iter().any(|(id, own)| page == SettingsPage::Account(*id, *own));
                 div()
                     .id(id)
-                    .role(Role::Tab)
+                    .role(Role::Link)
                     .pressable(cx)
                     .test_support()
                     .aria_label(if unsaved {
@@ -373,58 +379,19 @@ impl MainWindow {
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(label))
                     .children(unsaved.then(|| unsaved_dot(cx)))
-                    .on_click(cx.listener(move |this, _, window, cx| this.show_settings(page, window, cx)))
+                    .relative()
+                    .children(active.then(|| self.menu_mark_keeper(cx)))
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.show_settings(page, window, cx);
+                        this.focus_general_section(page, window, cx);
+                    }))
+                    .access_number(number)
             };
-        let general = div()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .child(section_label(t(cx, "settings-general"), cx))
-            .child(item(
-                "settings-nav-appearance".into(),
-                IconName::Palette,
-                t(cx, "appearance-label"),
-                SettingsPage::Appearance,
-                cx,
-            ))
-            .child(item(
-                "settings-nav-themes".into(),
-                IconName::SwatchBook,
-                t(cx, "themes-title"),
-                SettingsPage::Themes,
-                cx,
-            ))
-            .child(item(
-                "settings-nav-language".into(),
-                IconName::Languages,
-                t(cx, "language-title"),
-                SettingsPage::Language,
-                cx,
-            ))
-            .child(item(
-                "settings-nav-window".into(),
-                IconName::Bell,
-                t(cx, "window-settings-title"),
-                SettingsPage::Window,
-                cx,
-            ))
-            .child(item(
-                "settings-nav-shortcuts".into(),
-                IconName::Keyboard,
-                t(cx, "shortcuts-title"),
-                SettingsPage::Shortcuts,
-                cx,
-            ))
-            .children(crate::default_mail::is_offered(cx).then(|| {
-                item(
-                    "settings-nav-default-mail".into(),
-                    IconName::MailCheck,
-                    t(cx, "default-mail-title"),
-                    SettingsPage::DefaultMail,
-                    cx,
-                )
-            }))
-            .child(item("settings-nav-about".into(), IconName::Info, t(cx, "about-title"), SettingsPage::About, cx));
+        let general = div().flex().flex_col().gap_1().child(section_label(t(cx, "settings-general"), cx)).children(
+            SettingsPage::general(cx)
+                .into_iter()
+                .map(|part| item(part.id.into(), part.icon, t(cx, part.name), part.page, cx)),
+        );
         let dragging = self.is_dragging_account(cx);
         let mut accounts = Vec::new();
         for entry in &self.accounts {
@@ -442,7 +409,9 @@ impl MainWindow {
                 .flex_col()
                 .gap_1()
                 .children(self.account_drop_part(id, cx).map(|part| drop_line(part, 8., cx)))
-                .child(self.movable_account(header, &entry.account, cx));
+                .child(
+                    self.movable_account(header, &entry.account, cx).access_number(format!("settings-account-{id}")),
+                );
             if !unfolded {
                 accounts.push(block);
                 continue;
@@ -485,11 +454,12 @@ impl MainWindow {
                     .hover(|el| el.bg(theme.secondary))
                     .child(Icon::new(IconName::UserPlus).small().text_color(theme.muted_foreground))
                     .child(div().flex_1().min_w_0().truncate().child(add_label))
-                    .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx)))
+                    .access_key(t(cx, "sidebar-add-account")),
             );
         div()
             .id("settings-nav")
-            .role(Role::TabList)
+            .role(Role::Navigation)
             .test_support()
             .aria_label(t(cx, "settings-heading"))
             .w(width)
@@ -582,19 +552,22 @@ impl MainWindow {
                             .label(t(cx, "about-check"))
                             .loading(checking)
                             .disabled(source.is_none() || checking)
-                            .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.check_for_updates(cx)))
+                            .access_key(t(cx, "about-check"))
+                            .available(source.is_some() && !checking),
                     )
                     .children(can_install.then(|| {
                         Button::new("about-install")
                             .primary()
-                            .label(install_label)
+                            .label(install_label.clone())
                             .on_click(cx.listener(|this, _, _, cx| this.install_update(cx)))
+                            .access_key(install_label)
                     })),
             );
         let card = settings_card("about-settings", t(cx, "about-card"), Some(t(cx, "about-hint")), content, cx)
             .into_any_element();
         let log_card = Self::render_log_card(cx);
-        settings_page("about-page", t(cx, "about-title"), t(cx, "about-title"), None, vec![card, log_card], cx)
+        settings_section("about-page", t(cx, "about-title"), None, vec![card, log_card], cx)
     }
 
     /// The log level and a way to the log files, to send along with a bug report.
@@ -606,14 +579,19 @@ impl MainWindow {
             .flex()
             .flex_col()
             .gap_3()
-            .child(Checkbox::new("log-verbose").label(t(cx, "log-verbose")).checked(logging::verbose(cx)).on_click(
-                |checked, _, cx| {
-                    let use_level = |_: &mut Window, cx: &mut App| logging::use_level(cx);
-                    track::<LogSettings>(SharedString::from("log"), use_level, cx, |cx| {
-                        logging::set_verbose(*checked, cx)
-                    });
-                },
-            ))
+            .child(
+                Checkbox::new("log-verbose")
+                    .label(t(cx, "log-verbose"))
+                    .checked(logging::verbose(cx))
+                    .on_click(|checked, _, cx| {
+                        let use_level = |_: &mut Window, cx: &mut App| logging::use_level(cx);
+                        track::<LogSettings>(SharedString::from("log"), use_level, cx, |cx| {
+                            logging::set_verbose(*checked, cx)
+                        });
+                    })
+                    .access_key(t(cx, "log-verbose"))
+                    .minor(),
+            )
             .child(
                 div()
                     .id("log-folder")
@@ -628,14 +606,24 @@ impl MainWindow {
                 div()
                     .flex()
                     .gap_2()
-                    .child(Button::new("log-export").label(t(cx, "log-export")).on_click(|_, _, cx| export_report(cx)))
-                    .child(Button::new("log-open-folder").label(t(cx, "log-open-folder")).on_click(move |_, _, cx| {
-                        let opened = std::fs::create_dir_all(&dir).and_then(|()| open::that_detached(&dir));
-                        if let Err(error) = opened {
-                            let text = t_args(cx, "log-open-failed", &[("details", &error.to_string())]);
-                            toast::error(text, cx);
-                        }
-                    })),
+                    .child(
+                        Button::new("log-export")
+                            .label(t(cx, "log-export"))
+                            .on_click(|_, _, cx| export_report(cx))
+                            .access_key(t(cx, "log-export")),
+                    )
+                    .child(
+                        Button::new("log-open-folder")
+                            .label(t(cx, "log-open-folder"))
+                            .on_click(move |_, _, cx| {
+                                let opened = std::fs::create_dir_all(&dir).and_then(|()| open::that_detached(&dir));
+                                if let Err(error) = opened {
+                                    let text = t_args(cx, "log-open-failed", &[("details", &error.to_string())]);
+                                    toast::error(text, cx);
+                                }
+                            })
+                            .access_key(t(cx, "log-open-folder")),
+                    ),
             );
         settings_card("log-settings", t(cx, "log-card"), Some(t(cx, "log-hint")), content, cx).into_any_element()
     }
@@ -652,12 +640,15 @@ impl MainWindow {
             let active = current == appearance;
             let id = SharedString::from(format!("appearance-option-{}", appearance.as_str()));
             let icon = Icon::new(icon).text_color(if active { theme.primary } else { theme.muted_foreground });
-            choice(id, icon, key, hint, active, cx).on_click(move |_, window, cx| {
-                let control = SharedString::from("appearance");
-                track::<theme::AppearanceSetting>(control, theme::refresh, cx, |cx| {
-                    theme::set_appearance(appearance, window, cx)
-                });
-            })
+            choice(id, icon, key, hint, active, cx)
+                .on_click(move |_, window, cx| {
+                    let control = SharedString::from("appearance");
+                    track::<theme::AppearanceSetting>(control, theme::refresh, cx, |cx| {
+                        theme::set_appearance(appearance, window, cx)
+                    });
+                })
+                .access_key(t(cx, key))
+                .minor()
         });
         let card = settings_card(
             "appearance-settings",
@@ -683,12 +674,13 @@ impl MainWindow {
                 .text_size(medium * size.scale())
                 .text_color(if active { theme.primary } else { theme.muted_foreground })
                 .child("Aa");
-            choice(SharedString::from(format!("text-size-{}", size.as_str())), sample, key, hint, active, cx).on_click(
-                move |_, window, cx| {
+            choice(SharedString::from(format!("text-size-{}", size.as_str())), sample, key, hint, active, cx)
+                .on_click(move |_, window, cx| {
                     let control = SharedString::from("text-size");
                     track::<TextSizeSetting>(control, theme::refresh, cx, |cx| set_text_size(size, window, cx));
-                },
-            )
+                })
+                .access_key(t(cx, key))
+                .minor()
         });
         let title = t(cx, "text-size-card");
         let sizes = settings_card(
@@ -709,14 +701,17 @@ impl MainWindow {
         let chosen = list_settings(cx).quick_actions;
         let actions = QuickAction::ALL.map(|action| {
             let id = SharedString::from(format!("quick-action-option-{}", action.as_str()));
-            Checkbox::new(id.clone()).label(t(cx, action.label_key())).checked(chosen.contains(action)).on_click(
-                cx.listener(move |_, _, _, cx| {
+            Checkbox::new(id.clone())
+                .label(t(cx, action.label_key()))
+                .checked(chosen.contains(action))
+                .on_click(cx.listener(move |_, _, _, cx| {
                     track::<ListSettings>(id.clone(), show_again, cx, |cx| {
                         update_list_settings(cx, |settings| settings.quick_actions.toggle(action))
                     });
                     cx.notify();
-                }),
-            )
+                }))
+                .access_key(t(cx, action.label_key()))
+                .minor()
         });
         let quick = settings_card(
             "quick-actions-settings",
@@ -730,19 +725,21 @@ impl MainWindow {
             "event-dialog-settings",
             t(cx, "event-dialog-card"),
             Some(t(cx, "event-dialog-hint")),
-            Checkbox::new("event-dialog-tinted").label(t(cx, "event-dialog-tinted")).checked(tinted).on_click(
-                cx.listener(|_, _, _, cx| {
+            Checkbox::new("event-dialog-tinted")
+                .label(t(cx, "event-dialog-tinted"))
+                .checked(tinted)
+                .on_click(cx.listener(|_, _, _, cx| {
                     track::<CalendarSettings>(SharedString::from("event-dialog"), show_again, cx, |cx| {
                         update_calendar_settings(cx, |settings| settings.tinted_editor = !settings.tinted_editor)
                     });
                     cx.notify();
-                }),
-            ),
+                }))
+                .access_key(t(cx, "event-dialog-tinted"))
+                .minor(),
             cx,
         );
-        settings_page(
+        settings_section(
             "appearance-page",
-            t(cx, "appearance-label"),
             t(cx, "appearance-label"),
             None,
             vec![

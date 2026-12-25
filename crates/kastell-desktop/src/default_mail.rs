@@ -17,7 +17,8 @@ use gpui_kit::{
     prelude::*,
 };
 
-use crate::account_settings::{settings_card, settings_page};
+use crate::access_keys::AccessKeys as _;
+use crate::account_settings::{settings_card, settings_section};
 use crate::i18n::{t, t_args};
 use crate::main_window::MainWindow;
 use crate::state::AppState;
@@ -188,7 +189,8 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
             .primary()
             .label(t(cx, "default-mail-set"))
             .disabled(asking)
-            .on_click(|_, _, cx| make_default(cx));
+            .on_click(|_, _, cx| make_default(cx))
+            .access_key(t(cx, "default-mail-set"));
         let hint = cfg!(windows)
             .then(|| div().text_sm().text_color(theme.muted_foreground).child(t(cx, "default-mail-windows-hint")));
         div().flex().flex_col().gap_2().child(div().flex().child(button)).children(hint)
@@ -201,7 +203,7 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
         div().flex().flex_col().gap_4().children(line).children(button),
         cx,
     );
-    settings_page("default-mail-page", title.clone(), title, None, vec![card.into_any_element()], cx)
+    settings_section("default-mail-page", title, None, vec![card.into_any_element()], cx)
 }
 
 /// The names under which the Windows setup registers Kastell.

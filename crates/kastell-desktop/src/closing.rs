@@ -17,7 +17,7 @@ use gpui_kit::{
 
 use crate::a11y::Pressable;
 use crate::access_keys::AccessKeys;
-use crate::account_settings::{settings_card, settings_page};
+use crate::account_settings::{settings_card, settings_section};
 use crate::i18n::{t, t_args};
 use crate::list_settings::{QuickAction, QuickActions};
 use crate::main_window::{MainWindow, folder_moves};
@@ -422,6 +422,9 @@ fn render_notification_actions(cx: &mut Context<MainWindow>) -> Option<AnyElemen
                 track::<WindowSettings>(id.clone(), show_again, cx, |cx| toggle_notification_action(action, cx));
                 cx.notify();
             }))
+            .access_key(t(cx, notifications::label_key(action)))
+            .minor()
+            .available(checked || !full)
     });
     let content = div().flex().flex_col().gap_2().children(boxes);
     Some(
@@ -440,6 +443,7 @@ pub fn option_tile(
     cx: &mut Context<MainWindow>,
 ) -> AnyElement {
     let theme = cx.theme().clone();
+    let name = label.clone();
     div()
         .id(id.into())
         .pressable(cx)
@@ -465,6 +469,8 @@ pub fn option_tile(
             choose(cx);
             cx.notify();
         }))
+        .access_key(name)
+        .minor()
         .into_any_element()
 }
 
@@ -495,13 +501,15 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
         "notification-settings",
         t(cx, "notify-card"),
         Some(t(cx, "notify-card-hint")),
-        Button::new("notify-test").label(t(cx, "notify-test")).on_click(|_, _, cx| notifications::show_test(cx)),
+        Button::new("notify-test")
+            .label(t(cx, "notify-test"))
+            .on_click(|_, _, cx| notifications::show_test(cx))
+            .access_key(t(cx, "notify-test")),
         cx,
     );
     cards.extend([closing.into_any_element(), test.into_any_element()]);
     cards.extend(render_notification_actions(cx));
-    let label = t(cx, "window-settings-title");
-    settings_page("window-settings-page", label.clone(), label, None, cards, cx)
+    settings_section("window-settings-page", t(cx, "window-settings-title"), None, cards, cx)
 }
 
 #[cfg(test)]

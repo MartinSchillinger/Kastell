@@ -34,6 +34,7 @@ fn open_page(
     after: Status,
 ) -> (WindowHandle<Root>, Arc<FakeSystem>) {
     let system = Arc::new(FakeSystem { status: Mutex::new(Status::Other), answer, after });
+    without_motion(cx);
     let (window, main) = open_main_window(cx);
     // The answers come from the core's threads.
     cx.executor().allow_parking();

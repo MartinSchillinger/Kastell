@@ -79,6 +79,7 @@ impl Settings {
     }
 
     fn open_with(cx: &mut TestAppContext, page: &str, state: AppState) -> Self {
+        without_motion(cx);
         let dir = tempfile::tempdir().unwrap();
         let (window, main) = open_main_window_sized(cx, state, size(px(1280.), px(3000.)));
         cx.update(|cx| {
@@ -508,6 +509,7 @@ fn the_name_of_a_theme_can_be_undone(cx: &mut TestAppContext) {
 #[gpui_kit::test]
 fn shortcuts_can_be_undone(cx: &mut TestAppContext) {
     let settings = Settings::open_with(cx, "settings-nav-shortcuts", offline_contacts().0);
+    settings.click(cx, "shortcuts-open-list");
     let keys = |cx: &mut TestAppContext, id: &str| {
         let command = commands::find(id).unwrap();
         let used = cx.update(|cx| settings_file::get::<ShortcutSettings>(cx).keys(command));

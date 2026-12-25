@@ -8,9 +8,11 @@ use gpui_kit::{
 };
 
 use crate::a11y::Pressable;
-use crate::account_settings::{settings_card, settings_page};
+use crate::access_keys::AccessKeys as _;
+use crate::account_settings::{settings_card, settings_section};
 use crate::i18n::{self, I18n, LANGUAGES, Language, t, t_args};
 use crate::main_window::MainWindow;
+use crate::page_scroll::FocusArea;
 use crate::settings_change::track;
 use crate::settings_file::{self, Section, Setting, SettingsFile};
 use crate::text_size::sized;
@@ -128,8 +130,11 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
                 }
                 LanguageChoice::Fixed(language) => (language.name.into(), None),
             };
-            div()
-                .id(SharedString::from(format!("language-option-{}", choice.as_str())))
+            let id = SharedString::from(format!("language-option-{}", choice.as_str()));
+            let name = label.clone();
+            let area = SharedString::from(format!("{id}-area"));
+            let option = div()
+                .id(id)
                 .pressable(cx)
                 .role(Role::RadioButton)
                 .test_support()
@@ -172,7 +177,8 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
                     track::<LanguageSettings>(SharedString::from("language"), speak_chosen, cx, |cx| {
                         set_language(choice, cx)
                     });
-                })
+                });
+            FocusArea::new(area, option.access_key(name).minor())
         })
         .collect();
     let title = t(cx, "language-title");
@@ -192,7 +198,7 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
             .children(options),
         cx,
     );
-    settings_page("language-page", title.clone(), title, None, vec![card.into_any_element()], cx)
+    settings_section("language-page", title, None, vec![card.into_any_element()], cx)
 }
 
 #[cfg(test)]

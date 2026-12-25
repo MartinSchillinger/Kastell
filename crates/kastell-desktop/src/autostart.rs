@@ -18,6 +18,7 @@ use gpui_kit::{
     div, prelude::*,
 };
 
+use crate::access_keys::AccessKeys as _;
 use crate::account_settings::settings_card;
 use crate::closing::{self, WindowSettings, option_tile};
 use crate::i18n::{t, t_args};
@@ -237,10 +238,12 @@ pub fn render_card(cx: &mut Context<MainWindow>) -> Option<AnyElement> {
     let on = is_on(cx);
     let label = t(cx, "autostart-switch");
     let switch_box = Checkbox::new("autostart-switch")
-        .label(label)
+        .label(label.clone())
         .checked(on)
         .disabled(autostart.switching || autostart.on.is_none())
-        .on_click(cx.listener(|_, on: &bool, _, cx| switch(*on, cx)));
+        .on_click(cx.listener(|_, on: &bool, _, cx| switch(*on, cx)))
+        .access_key(label)
+        .available(!autostart.switching && autostart.on.is_some());
     let unknown = match &autostart.on {
         Some(Err(Problem::Failed(details))) => Some(t_args(cx, "autostart-unknown", &[("details", details)])),
         _ => None,

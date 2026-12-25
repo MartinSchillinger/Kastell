@@ -277,7 +277,7 @@ fn an_open_menu_has_keys_of_its_own(cx: &mut TestAppContext) {
 fn recording_a_shortcut_shows_no_keys(cx: &mut TestAppContext) {
     let (window, main) = open_main_window(cx);
     cx.update_window(window.into(), |_, window, cx| {
-        main.update(cx, |main, cx| main.show_settings(SettingsPage::Shortcuts, window, cx));
+        main.update(cx, |main, cx| main.show_shortcut_list(window, cx));
     })
     .unwrap();
     cx.run_until_parked();
@@ -285,4 +285,30 @@ fn recording_a_shortcut_shows_no_keys(cx: &mut TestAppContext) {
     assert!(is_shown(cx, window, "shortcut-recording"));
     alt(cx, window);
     assert!(!are_shown(cx));
+}
+
+/// The settings: numbers lead to the sections, letters press the buttons on
+/// screen.
+#[gpui_kit::test]
+fn the_settings_have_keys(cx: &mut TestAppContext) {
+    without_motion(cx);
+    let (window, main) = open_main_window(cx);
+    let page = |cx: &mut TestAppContext| cx.update(|cx| main.read(cx).settings_page());
+    click(cx, window, "nav-settings");
+    alt_and(cx, window, "3");
+    assert_eq!(page(cx), Some(SettingsPage::Language));
+    alt_and(cx, window, "5");
+    assert_eq!(page(cx), Some(SettingsPage::Shortcuts));
+    let key = |cx: &mut TestAppContext, name: &str| {
+        alt(cx, window);
+        let key = ('A'..='Z').map(String::from).find(|key| {
+            label(cx, window, &format!("access-key-{key}")).is_some_and(|label| label == format!("{key}: {name}"))
+        });
+        press(cx, window, &key.unwrap_or_else(|| panic!("no key for {name}")).to_lowercase());
+    };
+    key(cx, "Tastenkürzel anpassen");
+    assert!(is_shown(cx, window, "shortcut-list-page"));
+    key(cx, "Zurück");
+    assert!(!is_shown(cx, window, "shortcut-list-page"));
+    assert_eq!(page(cx), Some(SettingsPage::Shortcuts));
 }

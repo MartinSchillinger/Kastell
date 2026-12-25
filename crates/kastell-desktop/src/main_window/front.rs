@@ -226,7 +226,11 @@ impl MainWindow {
                 }
             }
             // What is typed in the settings stays there.
-            Front::Settings => self.set_settings_page(None, cx),
+            Front::Settings => {
+                if !self.close_settings_detail(cx) {
+                    self.set_settings_page(None, cx);
+                }
+            }
             Front::Conversation => {
                 if let Some((view, _)) = &self.mail_view {
                     view.update(cx, |view, cx| view.close_thread(cx));

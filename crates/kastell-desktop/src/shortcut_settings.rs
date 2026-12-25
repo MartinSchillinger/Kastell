@@ -9,16 +9,19 @@ use std::collections::HashMap;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::kbd::Kbd;
-use gpui_kit::component::{ActiveTheme, Disableable, Sizable};
+use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, Context, Div, FocusHandle, Global, IntoElement, Keystroke, NoAction, OperatingSystem,
-    ParentElement, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*,
+    AnyElement, App, Context, Div, EventEmitter, FocusHandle, Global, IntoElement, Keystroke, NoAction,
+    OperatingSystem, ParentElement, Render, Role, SharedString, Styled, Subscription, TestSupportExt, Window, div,
+    prelude::*,
 };
 use serde_json::{Map, Value};
 
+use crate::access_keys::AccessKeys as _;
 use crate::account_settings::{settings_card, settings_page};
 use crate::commands::{self, COMMANDS, CommandInfo, Group};
 use crate::i18n::{t, t_args};
+use crate::page_scroll::{FocusArea, PageScroll};
 use crate::settings_change::track;
 use crate::settings_file::{self, Section, Setting};
 
@@ -223,7 +226,7 @@ struct Question {
     text: SharedString,
 }
 
-/// The settings page.
+/// The list of all commands with their shortcuts.
 pub struct ShortcutsView {
     recording: Option<Recording>,
     question: Option<Question>,
@@ -231,12 +234,18 @@ pub struct ShortcutsView {
     refused: Option<(&'static CommandInfo, SharedString)>,
     /// The "add" button of every command, to return to.
     add_buttons: HashMap<&'static str, FocusHandle>,
+    scroll: PageScroll<()>,
 }
+
+/// The user is done with the list.
+pub struct ShortcutsDone;
+
+impl EventEmitter<ShortcutsDone> for ShortcutsView {}
 
 impl ShortcutsView {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let add_buttons = COMMANDS.iter().map(|command| (command.id, cx.focus_handle())).collect();
-        Self { recording: None, question: None, refused: None, add_buttons }
+        Self { recording: None, question: None, refused: None, add_buttons, scroll: PageScroll::default() }
     }
 
     /// The id of the command a combination is recorded for.
@@ -376,14 +385,16 @@ impl ShortcutsView {
                     .ghost()
                     .small()
                     .label(t(cx, "dialog-cancel"))
-                    .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.answer(false, cx)))
+                    .access_key(t(cx, "dialog-cancel")),
             )
             .child(
                 Button::new("shortcut-question-yes")
                     .primary()
                     .small()
-                    .label(yes)
-                    .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx))),
+                    .label(yes.clone())
+                    .on_click(cx.listener(|this, _, _, cx| this.answer(true, cx)))
+                    .access_key(yes),
             )
     }
 
@@ -437,7 +448,8 @@ impl ShortcutsView {
                         .ghost()
                         .small()
                         .label(t(cx, "dialog-cancel"))
-                        .on_click(cx.listener(|this, _, window, cx| this.stop_recording(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.stop_recording(window, cx)))
+                        .access_key(t(cx, "dialog-cancel")),
                 );
         } else {
             for keys in keys {
@@ -457,8 +469,10 @@ impl ShortcutsView {
                                 .xsmall()
                                 .icon(IconName::Close)
                                 .accessibility_label(remove.clone())
-                                .tooltip(remove)
-                                .on_click(cx.listener(move |this, _, _, cx| this.remove(command, &keys, cx))),
+                                .tooltip(remove.clone())
+                                .on_click(cx.listener(move |this, _, _, cx| this.remove(command, &keys, cx)))
+                                .access_key(remove)
+                                .minor(),
                         ),
                 );
             }
@@ -471,7 +485,9 @@ impl ShortcutsView {
                     .when_some(self.add_buttons.get(command.id), |button, focus| button.track_focus(focus))
                     .accessibility_label(add.clone())
                     .tooltip(add)
-                    .on_click(cx.listener(move |this, _, window, cx| this.record(command, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.record(command, window, cx)))
+                    .access_key(name.clone())
+                    .minor(),
             );
         }
         // Always there, so that the buttons of all rows stand in one column.
@@ -482,9 +498,12 @@ impl ShortcutsView {
                 .small()
                 .icon(IconName::RotateCcw)
                 .accessibility_label(reset.clone())
-                .tooltip(reset)
+                .tooltip(reset.clone())
                 .disabled(!settings.is_changed(command))
-                .on_click(cx.listener(move |this, _, _, cx| this.reset(command, cx))),
+                .on_click(cx.listener(move |this, _, _, cx| this.reset(command, cx)))
+                .access_key(reset)
+                .minor()
+                .available(settings.is_changed(command)),
         );
         let refused = self.refused.as_ref().filter(|(refused, _)| refused.id == command.id).map(|(_, text)| {
             div()
@@ -501,14 +520,20 @@ impl ShortcutsView {
             Change::ResetAll => false,
         });
         let question = asked.map(|q| self.render_question(q.text.clone(), t(cx, "shortcuts-take"), cx));
-        div().flex().flex_col().gap_1().child(row).children(refused).children(question).into_any_element()
+        let row = div().flex().flex_col().gap_1().child(row).children(refused).children(question);
+        FocusArea::new(id("row"), row).into_any_element()
     }
 }
 
 impl Render for ShortcutsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = settings_file::get::<ShortcutSettings>(cx);
-        let mut cards = Vec::new();
+        let back = Button::new("shortcuts-done")
+            .icon(Icon::new(IconName::ArrowLeft))
+            .label(t(cx, "settings-go-back"))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ShortcutsDone)))
+            .access_key(t(cx, "settings-go-back"));
+        let mut cards = vec![div().flex().child(back).into_any_element()];
         for (index, group) in Group::ALL.into_iter().enumerate() {
             let rows: Vec<AnyElement> =
                 group.commands().map(|command| self.render_command(command, &settings, cx)).collect();
@@ -535,12 +560,22 @@ impl Render for ShortcutsView {
                 Button::new("shortcuts-reset-all")
                     .label(t(cx, "shortcuts-reset-all"))
                     .disabled(!changed)
-                    .on_click(cx.listener(|this, _, _, cx| this.ask_reset_all(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.ask_reset_all(cx)))
+                    .access_key(t(cx, "shortcuts-reset-all"))
+                    .available(changed),
             ),
         };
         cards.push(reset.into_any_element());
         let title = t(cx, "shortcuts-title");
-        settings_page("shortcuts-page", title.clone(), title, Some(t(cx, "shortcuts-hint")), cards, cx)
+        settings_page(
+            &self.scroll.clone(),
+            "shortcut-list-page",
+            title.clone(),
+            title,
+            Some(t(cx, "shortcuts-hint")),
+            cards,
+            cx,
+        )
     }
 }
 

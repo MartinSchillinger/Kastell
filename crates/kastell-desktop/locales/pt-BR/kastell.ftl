@@ -938,6 +938,7 @@ leave-keep = Manter rascunho
 
 shortcuts-title = Atalhos de teclado
 shortcuts-access-keys = Pressione { $keys } sozinho para ver, em cada botão e linha, a tecla que o aciona.
+shortcuts-card = Teclas dos comandos
 shortcuts-hint = Dê a cada comando as teclas que você costuma usar. Nos campos de texto, teclas como Delete e Ctrl+Z mantêm o significado de sempre.
 shortcuts-command = { $command }: { $keys }
 shortcuts-command-none = { $command }: sem atalho
