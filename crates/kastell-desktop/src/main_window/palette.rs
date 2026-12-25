@@ -316,8 +316,14 @@ impl MainWindow {
             .gap_3()
             .child(div().flex_1().min_w_0().child(message.clone()))
             .children(more)
-            .child(Button::new("mcp-deny").label(t(cx, "mcp-deny")).on_click(deny))
-            .child(Button::new("mcp-approve").primary().label(t(cx, "mcp-approve")).on_click(approve));
+            .child(Button::new("mcp-deny").label(t(cx, "mcp-deny")).on_click(deny).access_key(t(cx, "mcp-deny")))
+            .child(
+                Button::new("mcp-approve")
+                    .primary()
+                    .label(t(cx, "mcp-approve"))
+                    .on_click(approve)
+                    .access_key(t(cx, "mcp-approve")),
+            );
         Some(
             div()
                 .id("mcp-request")

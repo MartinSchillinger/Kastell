@@ -26,6 +26,7 @@ use kastell_core::model::{Address, Email, FileNode, Identity, SentMessage, forma
 use kastell_core::service::KeptDraft;
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
 use crate::recipient_field::{RecipientField, RecipientsChanged};
@@ -790,7 +791,9 @@ impl ComposeView {
             .child(
                 div().w(sized(80.)).flex_none().text_sm().text_color(cx.theme().muted_foreground).child(label.clone()),
             )
-            .child(div().flex_1().min_w_0().child(Input::new(input).id(id).aria_label(label)))
+            .child(
+                div().flex_1().min_w_0().child(Input::new(input).id(id).aria_label(label.clone()).access_field(label)),
+            )
             .into_any_element()
     }
 
@@ -818,7 +821,8 @@ impl ComposeView {
                     .when(selected, |el| el.bg(theme.list_active))
                     .hover(|el| el.bg(theme.secondary))
                     .child(format_addresses(std::slice::from_ref(&identity.address())))
-                    .on_click(cx.listener(move |this, _, _, cx| this.choose_identity(&id, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.choose_identity(&id, cx)))
+                    .access_key(identity.email.clone()),
             );
         }
         Some(
@@ -862,8 +866,9 @@ impl ComposeView {
                             .ghost()
                             .label("×")
                             .accessibility_label(remove.clone())
-                            .tooltip(remove)
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx))),
+                            .tooltip(remove.clone())
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_attachment(index, cx)))
+                            .access_key(remove),
                     ),
             );
         }
@@ -939,17 +944,21 @@ impl Render for ComposeView {
                             .tooltip(t(cx, "compose-find-keys-hint"))
                             .loading(self.finding_keys)
                             .disabled(self.finding_keys)
-                            .on_click(cx.listener(|this, _, _, cx| this.find_keys(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.find_keys(cx)))
+                            .access_key(t(cx, "compose-find-keys"))
+                            .available(!self.finding_keys),
                     )
                 })
         });
         let cc_toggle = (!self.show_cc).then(|| {
-            Button::new("compose-show-cc").ghost().label(t(cx, "compose-show-cc")).on_click(cx.listener(
-                |this, _, _, cx| {
+            Button::new("compose-show-cc")
+                .ghost()
+                .label(t(cx, "compose-show-cc"))
+                .on_click(cx.listener(|this, _, _, cx| {
                     this.show_cc = true;
                     cx.notify();
-                },
-            ))
+                }))
+                .access_key(t(cx, "compose-show-cc"))
         });
         let subject = self.subject.read(cx).value();
         let title = if subject.trim().is_empty() { t(cx, "compose-title") } else { subject };
@@ -980,13 +989,17 @@ impl Render for ComposeView {
                                     .ghost()
                                     .label(t(cx, "compose-discard"))
                                     .disabled(self.status == Status::Sending)
-                                    .on_click(cx.listener(|this, _, _, cx| this.discard(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.discard(cx)))
+                                    .access_key(t(cx, "compose-discard"))
+                                    .available(self.status != Status::Sending),
                             )
                             .child(
                                 Button::new("compose-close")
                                     .label(t(cx, "compose-close"))
                                     .disabled(self.status == Status::Sending)
-                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                                    .access_key(t(cx, "compose-close"))
+                                    .available(self.status != Status::Sending),
                             ),
                     ),
             )
@@ -1031,7 +1044,9 @@ impl Render for ComposeView {
                                 Button::new("compose-attach")
                                     .label(t(cx, "compose-attach"))
                                     .disabled(!editing)
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
+                                    .access_key(t(cx, "compose-attach"))
+                                    .available(editing),
                             )
                             .children(self.files.then(|| {
                                 Button::new("compose-attach-files")
@@ -1041,6 +1056,8 @@ impl Render for ComposeView {
                                     .tooltip(t(cx, "compose-attach-files-hint"))
                                     .disabled(!editing)
                                     .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposeEvent::PickFiles)))
+                                    .access_key(t(cx, "compose-attach-files"))
+                                    .available(editing)
                             }))
                             .child(
                                 Button::new("compose-sign")
@@ -1053,7 +1070,9 @@ impl Render for ComposeView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let sign = !this.draft.sign;
                                         this.set_sign(sign, cx);
-                                    })),
+                                    }))
+                                    .access_key(t(cx, "compose-sign"))
+                                    .available(editing && has_key && !self.draft.encrypt),
                             )
                             .child(
                                 Button::new("compose-encrypt")
@@ -1066,7 +1085,9 @@ impl Render for ComposeView {
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         let encrypt = !this.draft.encrypt;
                                         this.set_encrypt(encrypt, cx);
-                                    })),
+                                    }))
+                                    .access_key(t(cx, "compose-encrypt"))
+                                    .available(editing && has_key),
                             )
                             .when(self.has_pgp && self.has_smime, |el| {
                                 el.child(
@@ -1079,7 +1100,9 @@ impl Render for ComposeView {
                                         .on_click(cx.listener(|this, _, _, cx| {
                                             let smime = !this.draft.smime;
                                             this.set_smime(smime, cx);
-                                        })),
+                                        }))
+                                        .access_key(t(cx, "compose-smime"))
+                                        .available(editing),
                                 )
                             }),
                     )
@@ -1089,7 +1112,9 @@ impl Render for ComposeView {
                                 .primary()
                                 .label(t(cx, "compose-send"))
                                 .disabled(!editing || self.uploading > 0)
-                                .on_click(cx.listener(|this, _, _, cx| this.send(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                                .access_key(t(cx, "compose-send"))
+                                .available(editing && self.uploading == 0),
                         ),
                     ),
             )

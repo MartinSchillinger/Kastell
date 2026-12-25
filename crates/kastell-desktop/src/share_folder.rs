@@ -2,6 +2,7 @@
 //! server (JMAP Sharing, RFC 9670): whom it is shared with, what they may
 //! do, and a field to share it with someone else.
 
+use crate::access_keys::AccessKeys;
 use std::collections::BTreeMap;
 
 use gpui_kit::assets::IconName;
@@ -202,7 +203,9 @@ impl Render for ShareFolderView {
                             .label(t(cx, rights_key))
                             .tooltip(t_args(cx, "calendar-share-change", &[("name", &name)]))
                             .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, _, cx| this.change(&change, Some(other), cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.change(&change, Some(other), cx)))
+                            .access_key(t(cx, rights_key))
+                            .available(!self.busy),
                     )
                     .child(
                         Button::new(SharedString::from(format!("folder-share-remove-{index}")))
@@ -211,7 +214,9 @@ impl Render for ShareFolderView {
                             .icon(Icon::new(IconName::Close))
                             .tooltip(t_args(cx, "calendar-share-remove", &[("name", &name)]))
                             .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, _, cx| this.change(&principal, None, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.change(&principal, None, cx)))
+                            .access_key(t_args(cx, "calendar-share-remove", &[("name", &name)]))
+                            .available(!self.busy),
                     ),
             );
         }
@@ -243,7 +248,12 @@ impl Render for ShareFolderView {
             .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
             .child(div().text_sm().text_color(theme.muted_foreground).child(t(cx, "folder-share-hint")))
             .child(list)
-            .child(Input::new(&self.email).id("folder-share-email").aria_label(t(cx, "calendar-share")))
+            .child(
+                Input::new(&self.email)
+                    .id("folder-share-email")
+                    .aria_label(t(cx, "calendar-share"))
+                    .access_field(t(cx, "calendar-share")),
+            )
             .children(error)
             .child(
                 div()
@@ -255,21 +265,24 @@ impl Render for ShareFolderView {
                         Button::new("folder-share-close")
                             .ghost()
                             .label(t(cx, "folder-share-done"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareFolderEvent::Closed))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(ShareFolderEvent::Closed)))
+                            .access_key(t(cx, "folder-share-done")),
                     )
                     .child(
                         Button::new("folder-share-add-read")
                             .outline()
                             .label(t(cx, "folder-share-add-read"))
                             .loading(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.share(MailboxShare::Read, window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.share(MailboxShare::Read, window, cx)))
+                            .access_key(t(cx, "folder-share-add-read")),
                     )
                     .child(
                         Button::new("folder-share-add-write")
                             .primary()
                             .label(t(cx, "folder-share-add-write"))
                             .loading(self.busy)
-                            .on_click(cx.listener(|this, _, window, cx| this.share(MailboxShare::Write, window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.share(MailboxShare::Write, window, cx)))
+                            .access_key(t(cx, "folder-share-add-write")),
                     ),
             )
     }

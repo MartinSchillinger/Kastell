@@ -44,7 +44,9 @@ impl MainWindow {
         } else {
             entry("nav-toggle", IconName::PanelLeftOpen, "nav-open")
         };
-        let toggle_name = toggle.label.clone();
+        let (toggle_name, toggle_key) = (toggle.label.clone(), toggle.label.clone());
+        let [search_name, mail_name, contacts_name, calendar_name, files_name, settings_name] =
+            [&search, &mail, &contacts, &calendar, &files, &settings].map(|item| item.label.clone());
         let has_files = self.current_account().is_some_and(|a| self.has_files(a.id));
         div()
             .id("navigation")
@@ -73,18 +75,42 @@ impl MainWindow {
                     .child(img(theme::logo_mark(theme.mode)).flex_none().size(sized(32.)))
                     .when(bar.open, |el| el.child(div().font_weight(FontWeight::SEMIBOLD).child("Kastell"))),
             )
-            .child(search.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
-                this.open_global_search(window, cx);
-            })))
-            .child(mail.render(bar.open, cx).on_click(cx.listener(|this, _, _, cx| this.show_mail(cx))))
-            .child(contacts.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
-                this.show_contacts(window, cx);
-            })))
-            .child(calendar.render(bar.open, cx).on_click(cx.listener(|this, _, _, cx| this.show_calendar(cx))))
+            .child(
+                search
+                    .render(bar.open, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_global_search(window, cx);
+                    }))
+                    .access_letter(search_name, &t(cx, "nav-search-key")),
+            )
+            .child(
+                mail.render(bar.open, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_mail(cx)))
+                    .access_letter(mail_name, &t(cx, "nav-mail-key")),
+            )
+            .child(
+                contacts
+                    .render(bar.open, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.show_contacts(window, cx);
+                    }))
+                    .access_letter(contacts_name, &t(cx, "nav-contacts-key")),
+            )
+            .child(
+                calendar
+                    .render(bar.open, cx)
+                    .on_click(cx.listener(|this, _, _, cx| this.show_calendar(cx)))
+                    .access_letter(calendar_name, &t(cx, "nav-calendar-key")),
+            )
             .when(has_files, |el| {
-                el.child(files.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
-                    this.show_files(window, cx);
-                })))
+                el.child(
+                    files
+                        .render(bar.open, cx)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.show_files(window, cx);
+                        }))
+                        .access_letter(files_name, &t(cx, "nav-files-key")),
+                )
             })
             .child(div().flex_1())
             .child(
@@ -94,11 +120,18 @@ impl MainWindow {
                     .when(!bar.open, |el| {
                         el.tooltip(move |window, cx| Tooltip::new(toggle_name.clone()).build(window, cx))
                     })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_navigation(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_navigation(cx)))
+                    .access_key(toggle_key)
+                    .minor(),
             )
-            .child(settings.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
-                this.open_settings(window, cx);
-            })))
+            .child(
+                settings
+                    .render(bar.open, cx)
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.open_settings(window, cx);
+                    }))
+                    .access_letter(settings_name, &t(cx, "nav-settings-key")),
+            )
     }
 
     /// Shows the names in the navigation bar, or only the icons again.
@@ -363,7 +396,7 @@ impl MainWindow {
         let line_indent = if fold == Some(true) && drop_part == Some(RowPart::Below) { indent + 16. } else { indent };
         let dragged_folder = DraggedFolder { account: account_id, id: mailbox.id.clone(), name: name.clone() };
         let weak = cx.entity().downgrade();
-        let hover_key = row_id.clone();
+        let (hover_key, number_id) = (row_id.clone(), row_id.clone());
         div()
             .id(row_id)
             .on_hover(cx.listener(move |this, hovered: &bool, _, cx| this.hover_folder(&hover_key, *hovered, cx)))
@@ -431,6 +464,8 @@ impl MainWindow {
                 }
             }))
             .context_menu(move |menu, window, cx| folder_menu(menu, &weak, account_id, &menu_mailbox, window, cx))
+            .access_number(number_id)
+            .available(readable)
             .into_any_element()
     }
 
@@ -699,12 +734,12 @@ impl MainWindow {
                         .shadow_lg()
                         .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
                         .children(text.map(|text| div().text_sm().text_color(theme.muted_foreground).child(text)))
-                        .children(
-                            dialog
-                                .name
-                                .as_ref()
-                                .map(|input| Input::new(input).id("folder-name").aria_label(t(cx, "folder-name"))),
-                        )
+                        .children(dialog.name.as_ref().map(|input| {
+                            Input::new(input)
+                                .id("folder-name")
+                                .aria_label(t(cx, "folder-name"))
+                                .access_field(t(cx, "folder-name"))
+                        }))
                         .children(error)
                         .child(
                             div()
@@ -715,15 +750,17 @@ impl MainWindow {
                                     Button::new("folder-cancel")
                                         .ghost()
                                         .label(t(cx, "dialog-cancel"))
-                                        .on_click(cx.listener(|this, _, _, cx| this.close_folder_dialog(cx))),
+                                        .on_click(cx.listener(|this, _, _, cx| this.close_folder_dialog(cx)))
+                                        .access_key(t(cx, "dialog-cancel")),
                                 )
                                 .child(
                                     Button::new("folder-confirm")
                                         .when(danger, |b| b.danger())
                                         .when(!danger, |b| b.primary())
-                                        .label(confirm)
+                                        .label(confirm.clone())
                                         .loading(dialog.busy)
-                                        .on_click(cx.listener(|this, _, _, cx| this.confirm_folder_dialog(cx))),
+                                        .on_click(cx.listener(|this, _, _, cx| this.confirm_folder_dialog(cx)))
+                                        .access_key(confirm),
                                 ),
                         ),
                 )
@@ -767,12 +804,14 @@ impl MainWindow {
                     .small()
                     .icon(Icon::new(icon))
                     .accessibility_label(label.clone())
-                    .tooltip(label)
+                    .tooltip(label.clone())
                     .toggled(current == appearance)
                     .aria_selected(current == appearance)
                     .on_click(move |_, window, cx| {
                         theme::set_appearance(appearance, window, cx);
-                    }),
+                    })
+                    .access_key(label)
+                    .minor(),
             );
         }
         div()
@@ -853,7 +892,7 @@ impl MainWindow {
                     move |window, cx| gpui_kit::component::tooltip::Tooltip::new(email.clone()).build(window, cx)
                 })
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_account_folders(id, cx)));
-            let header = self.movable_account(header, &entry.account, cx);
+            let header = self.movable_account(header, &entry.account, cx).access_number(format!("account-{id}"));
             let storage = (!dragging).then(|| self.render_storage_meter(id, cx)).flatten();
             let folders = expanded.then(|| self.render_folders(entry, current, cx));
             list = list.child(
@@ -888,6 +927,7 @@ impl MainWindow {
         let theme = cx.theme().clone();
         let percent = format!("{:.0}", (share * 100.).floor());
         let text = t_args(cx, "storage-sidebar", &[("percent", &percent)]);
+        let key_name = text.clone();
         let color = if quota.is_nearly_full() { theme.danger } else { theme.warning };
         #[allow(clippy::cast_possible_truncation)]
         let fill = share.clamp(0., 1.) as f32;
@@ -917,6 +957,8 @@ impl MainWindow {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     this.show_settings(SettingsPage::Account(id, AccountPage::Account), window, cx);
                 }))
+                .access_key(key_name)
+                .minor()
                 .into_any_element(),
         )
     }
@@ -972,6 +1014,8 @@ impl MainWindow {
                             .on_click(run(MainWindow::new_event)),
                     )
             })
+            .access_key(t(cx, "sidebar-new"))
+            .available(has_mail)
     }
 
     /// The one entry of the sidebar that is highlighted.

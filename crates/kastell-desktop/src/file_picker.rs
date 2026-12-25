@@ -16,6 +16,7 @@ use kastell_core::account::Account;
 use kastell_core::model::{FileKind, FileNode, file_path, sort_files};
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys;
 use crate::files_view::file_icon;
 use crate::i18n::{I18n, t};
 use crate::state::{AppState, CoreTask};
@@ -164,6 +165,7 @@ impl FilePickerView {
             if i > 0 {
                 crumbs = crumbs.child(div().text_color(theme.muted_foreground).child("/"));
             }
+            let key_name = label.clone();
             crumbs = crumbs.child(
                 div()
                     .id(SharedString::from(id))
@@ -177,7 +179,9 @@ impl FilePickerView {
                     .when(i == last, |el| el.font_weight(FontWeight::SEMIBOLD))
                     .hover(|el| el.bg(theme.secondary))
                     .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.open_folder(folder.clone(), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.open_folder(folder.clone(), cx)))
+                    .access_key(key_name)
+                    .minor(),
             );
         }
         crumbs.into_any_element()
@@ -210,6 +214,7 @@ impl FilePickerView {
             let icon = if node.is_folder() { IconName::Folder } else { file_icon(node.media_type()) };
             let size = (!node.is_folder()).then(|| crate::format::file_size(node.size, &language));
             let label = SharedString::from(node.name.clone());
+            let number_id = format!("file-pick-{id}");
             list = list.child(
                 div()
                     .id(SharedString::from(format!("file-pick-{id}")))
@@ -235,7 +240,8 @@ impl FilePickerView {
                     .child(div().flex_1().min_w_0().text_sm().truncate().child(label))
                     .children(size.map(|size| div().text_smallest(cx).text_color(theme.muted_foreground).child(size)))
                     .children(chosen.then(|| Icon::new(IconName::Check).small().text_color(theme.primary)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.click(&id, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.click(&id, cx)))
+                    .access_number(number_id),
             );
         }
         div().h(sized(320.)).overflow_y_scrollbar().child(list).into_any_element()
@@ -277,14 +283,17 @@ impl Render for FilePickerView {
                         Button::new("file-picker-cancel")
                             .ghost()
                             .label(t(cx, "add-account-cancel"))
-                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel(cx)))
+                            .access_key(t(cx, "add-account-cancel")),
                     )
                     .child(
                         Button::new("file-picker-confirm")
                             .primary()
-                            .label(confirm)
+                            .label(confirm.clone())
                             .disabled(disabled)
-                            .on_click(cx.listener(|this, _, _, cx| this.confirm(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.confirm(cx)))
+                            .access_key(confirm)
+                            .available(!disabled),
                     ),
             )
     }

@@ -103,6 +103,7 @@ impl MainWindow {
             Button::new("undo-setting")
                 .label(t(cx, "undo-delete"))
                 .on_click(cx.listener(|this, _, window, cx| this.undo_setting(window, cx)))
+                .access_key(t(cx, "undo-delete"))
         });
         Some(bottom_notice("setting-notice", notice.text.clone(), undo, cx))
     }

@@ -94,7 +94,7 @@ impl MainWindow {
         let row = place("all-inboxes", IconName::Inbox, t(cx, "sidebar-all-inboxes"), selected, cx)
             .children(unread_badge("all-inboxes-unread".into(), unread, selected, cx))
             .on_click(cx.listener(|this, _, window, cx| this.open_all_inboxes(window, cx)));
-        Some(row.into_any_element())
+        Some(row.access_number("all-inboxes").into_any_element())
     }
 }
 

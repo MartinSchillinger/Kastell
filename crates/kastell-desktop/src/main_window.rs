@@ -25,6 +25,7 @@ use kastell_core::service::KeptDraft;
 use kastell_core::sync::{SyncEvent, SyncPart};
 
 use crate::a11y::Pressable;
+use crate::access_keys::{self, AccessKeys as _, AccessTarget};
 use crate::account_settings::{AccountPage, AccountSettingsView, SettingsEvent, settings_card, settings_page};
 use crate::add_account::{AddAccountEvent, AddAccountView};
 use crate::background;
@@ -229,6 +230,7 @@ pub struct MainWindow {
     _unreadable: Task<()>,
     _appearance: Subscription,
     _activation: Subscription,
+    _moved: Subscription,
     /// The window this view fills, to tell whether it is in front.
     window: AnyWindowHandle,
     /// Where keyboard shortcuts arrive when no field has the focus.
@@ -328,10 +330,12 @@ impl MainWindow {
         });
         // The user returns, perhaps from the system's settings.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
+            access_keys::activation_changed(window, cx);
             if window.is_window_active() {
                 this.ask_system(cx);
             }
         });
+        let moved = cx.observe_window_bounds(window, |_, window, cx| access_keys::window_moved(window, cx));
         let mut this = Self {
             focus_handle,
             _focus_lost: focus_lost,
@@ -388,6 +392,7 @@ impl MainWindow {
             _unreadable: crate::unreadable::watch(cx),
             _appearance: appearance,
             _activation: activation,
+            _moved: moved,
         };
         this.load_cached(cx);
         // Start in the inbox of the first account, like the mockup, or in
@@ -690,7 +695,8 @@ impl MainWindow {
                     Button::new("open-kept-draft")
                         .small()
                         .label(t(cx, "drafts-open"))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_kept_draft(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.open_kept_draft(window, cx)))
+                        .access_key(t(cx, "drafts-open")),
                 )
                 .child(div().min_w_0().text_sm().child(text))
                 .into_any_element(),
@@ -1137,7 +1143,8 @@ impl MainWindow {
                     Button::new("add-first-account")
                         .primary()
                         .label(t(cx, "sidebar-add-account"))
-                        .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.open_add_account(window, cx)))
+                        .access_key(t(cx, "sidebar-add-account")),
                 )
                 .into_any_element();
         }
@@ -1174,7 +1181,7 @@ impl MainWindow {
 }
 
 /// A message at the bottom of the window, with a button to undo what it says.
-fn bottom_notice(id: &'static str, text: SharedString, undo: Option<Button>, cx: &App) -> AnyElement {
+fn bottom_notice(id: &'static str, text: SharedString, undo: Option<AccessTarget>, cx: &App) -> AnyElement {
     let theme = cx.theme();
     div()
         .id(id)
@@ -1221,6 +1228,7 @@ impl Render for MainWindow {
                 Button::new("undo-send")
                     .label(t(cx, "undo-send"))
                     .on_click(cx.listener(|this, _, window, cx| this.undo_send(window, cx)))
+                    .access_key(t(cx, "undo-send"))
             });
             bottom_notice("toast", toast.message.clone(), undo, cx)
         });
@@ -1308,8 +1316,12 @@ impl Render for MainWindow {
             .flex_col()
             .bg(background)
             .text_color(foreground)
+            .capture_any_mouse_down(|_, window, cx| access_keys::mouse_used(window, cx))
+            .on_scroll(|_, window, cx| access_keys::mouse_used(window, cx))
+            .on_modifiers_changed(|event, _, cx| access_keys::modifiers_changed(event.modifiers, cx))
             .children(title_bar)
             .child(body)
+            .children(access_keys::overlay(cx))
     }
 }
 

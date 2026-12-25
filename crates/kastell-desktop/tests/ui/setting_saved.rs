@@ -342,6 +342,19 @@ fn undo_works_by_key(cx: &mut TestAppContext) {
     assert_eq!(problems, Vec::<String>::new());
 }
 
+/// "Undo" in the notice has an access key like every other button.
+#[gpui_kit::test]
+fn undo_works_by_access_key(cx: &mut TestAppContext) {
+    let settings = Settings::open(cx, "settings-nav-appearance");
+    settings.click(cx, "text-size-large");
+    assert_eq!(settings.notice(cx), says(SAVED, true));
+    super::access_keys::alt(cx, settings.window);
+    assert_eq!(super::shortcuts::label(cx, settings.window, "access-key-R").as_deref(), Some("R: Rückgängig"));
+    press(cx, settings.window, "r");
+    assert_eq!(settings.notice(cx), says(UNDONE, false));
+    assert_eq!(cx.update(|cx| text_size(cx).as_str()), "medium");
+}
+
 /// A notice about deleted mail stays while a setting is changed, and Ctrl+Z
 /// takes back one after the other, the last one first.
 #[gpui_kit::test]
