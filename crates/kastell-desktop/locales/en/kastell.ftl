@@ -779,6 +779,20 @@ notify-card = Notifications
 notify-card-hint = Kastell announces new mail in the inbox while its window is not in front. If the test does not appear, notifications for Kastell are turned off in the system (on Windows: Settings › System › Notifications).
 notify-test = Send a test notification
 
+autostart-card = When the system starts
+autostart-hint = Kastell can start by itself as soon as you sign in to your computer.
+autostart-switch = Start Kastell with the system
+autostart-options = What appears when the system starts
+autostart-window = Open the window
+autostart-window-hint = You see your mail right after signing in.
+autostart-tray = Only in the notification area
+autostart-tray-hint = Kastell stays in the background and announces new mail. Its icon opens the window.
+autostart-no-tray = This desktop has no notification area: Kastell opens its window when the system starts.
+autostart-macos-hint = If Kastell still does not start, allow it in the System Settings under General › Login Items.
+autostart-unknown = Kastell could not find out whether it starts with the system: { $details }
+autostart-failed = Starting with the system could not be changed: { $details }
+autostart-not-installed = Kastell is running from a place where your computer will not find it later. Move it to the “Applications” folder, open it there and try again.
+
 default-mail-title = Default program
 default-mail-card = Default program for email
 default-mail-hint = When you click an email address in the browser or another program, the default program opens a new message.

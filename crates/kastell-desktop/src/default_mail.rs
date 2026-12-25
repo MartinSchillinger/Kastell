@@ -391,7 +391,7 @@ mod system {
 
 /// Desktops that follow the freedesktop.org standards.
 #[cfg(any(test, not(any(windows, target_os = "macos"))))]
-mod linux {
+pub(crate) mod linux {
     use std::path::{Path, PathBuf};
 
     use super::{Problem, Request, Status};
@@ -500,7 +500,7 @@ mod linux {
     }
 
     /// One argument of an `Exec` line.
-    fn quote(argument: &str) -> String {
+    pub(crate) fn quote(argument: &str) -> String {
         let mut quoted = String::from('"');
         for c in argument.chars() {
             match c {
@@ -514,7 +514,7 @@ mod linux {
     }
 
     /// Any value of a desktop entry.
-    fn escape(value: &str) -> String {
+    pub(crate) fn escape(value: &str) -> String {
         value.replace('\\', r"\\").replace('\n', r"\n").replace('\r', r"\r").replace('\t', r"\t")
     }
 

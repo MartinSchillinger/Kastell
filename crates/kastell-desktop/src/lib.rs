@@ -8,6 +8,7 @@ pub mod a11y;
 pub mod account_settings;
 pub mod add_account;
 pub mod assets;
+pub mod autostart;
 pub mod background;
 pub mod calendar_period;
 pub mod calendar_settings;
@@ -62,6 +63,8 @@ pub mod tray;
 pub mod undelivered;
 pub mod unreadable;
 pub mod update;
+
+use std::time::Duration;
 
 use gpui_kit::{
     AnyWindowHandle, App, AppContext, Bounds, Context, Global, QuitMode, TaskExt, WeakEntity, Window, WindowBounds,
@@ -163,9 +166,62 @@ fn open_main_window_then(
     let opening = gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| MainWindow::new(window, cx)));
     cx.spawn(async move |cx| {
         let (handle, view) = opening.await?;
+        cx.update(show_waiting);
         handle.update(cx, |_, window, cx| view.update(cx, |main, cx| then(main, window, cx)))
     })
     .detach_and_log_err(cx);
+}
+
+/// How often and how long Kastell looks for a tray after the system started
+/// it: it may be up before the part of the desktop that shows the icons.
+const TRAY_RETRY: Duration = Duration::from_secs(1);
+const TRAY_RETRIES: usize = 20;
+
+/// Begins what the user sees of Kastell: the window or, if the system
+/// started it and the user wants that, only the icon in the tray.
+pub fn launch(by_system: bool, cx: &mut App) {
+    launch_with(by_system, start_tray, cx);
+}
+
+/// Like [`launch`], with a stand-in for [`start_tray`] in tests.
+pub fn launch_with(by_system: bool, mut start_tray: impl FnMut(&mut App) -> bool + 'static, cx: &mut App) {
+    let without_window = by_system && autostart::starts_in_tray(cx);
+    let has_tray = start_tray(cx);
+    if !without_window {
+        open_main_window(cx);
+    } else if has_tray {
+        background::start(cx);
+    }
+    if has_tray || !by_system {
+        return;
+    }
+    cx.spawn(async move |cx| {
+        let mut has_tray = false;
+        for _ in 0..TRAY_RETRIES {
+            cx.background_executor().timer(TRAY_RETRY).await;
+            has_tray = cx.update(&mut start_tray);
+            if has_tray {
+                break;
+            }
+        }
+        cx.update(|cx| {
+            // The user may have opened the window meanwhile.
+            if !without_window || has_main_window(cx) {
+                return;
+            }
+            if has_tray {
+                background::start(cx);
+            } else {
+                // Nobody would know that Kastell runs, or could quit it.
+                open_main_window(cx);
+            }
+        });
+    })
+    .detach();
+}
+
+fn has_main_window(cx: &App) -> bool {
+    cx.try_global::<MainWindowHandle>().and_then(|h| h.0.as_ref()).is_some_and(|(_, view)| view.upgrade().is_some())
 }
 
 /// Takes the later starts of Kastell (for example a click on a `mailto:`
@@ -174,6 +230,10 @@ fn open_main_window_then(
 pub fn serve_launches(mut requests: instance::Requests, cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Some(args) = requests.recv().await {
+            // The user was faster than the system: Kastell runs already.
+            if autostart::is_by_system(&args) {
+                continue;
+            }
             cx.update(|cx| with_main_window(cx, move |main, window, cx| main.handle_launch(&args, window, cx)));
         }
     })
@@ -188,24 +248,49 @@ pub fn announce_crashes(cx: &mut App) {
     with_window_soon(cx, |cx| toast::error(i18n::t(cx, "crash-last-time"), cx));
 }
 
+type Work = Box<dyn FnOnce(&mut App)>;
+
+/// Messages that wait for the main window.
+#[derive(Default)]
+struct WaitingForWindow(Vec<Work>);
+
+impl Global for WaitingForWindow {}
+
 /// Does something a moment after the start, when there is a window for
-/// messages.
+/// messages. While Kastell runs only in the tray, that waits until the user
+/// opens the window.
 fn with_window_soon(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
-    let timer = cx.background_executor().timer(std::time::Duration::from_secs(1));
+    let timer = cx.background_executor().timer(Duration::from_secs(1));
     cx.spawn(async move |cx| {
         timer.await;
-        cx.update(then);
+        cx.update(|cx| {
+            if has_main_window(cx) {
+                then(cx);
+            } else {
+                cx.default_global::<WaitingForWindow>().0.push(Box::new(then));
+            }
+        });
     })
     .detach();
 }
 
+fn show_waiting(cx: &mut App) {
+    if cx.has_global::<WaitingForWindow>() {
+        for then in std::mem::take(&mut cx.global_mut::<WaitingForWindow>().0) {
+            then(cx);
+        }
+    }
+}
+
 /// Puts Kastell into the tray, where the desktop has one. From then on,
 /// closing the window keeps Kastell running in the background, and the
-/// tray's menu quits it.
-pub fn start_tray(cx: &mut App) {
-    let Some(mut events) = tray::start(cx) else { return };
+/// tray's menu quits it. Returns whether there is a tray.
+pub fn start_tray(cx: &mut App) -> bool {
+    let Some(mut events) = tray::start(cx) else { return false };
     cx.set_global(closing::RunsInTray);
     cx.set_quit_mode(QuitMode::Explicit);
+    // The window may have been there first.
+    update_main_window(cx, |main, cx| main.count_unread(cx));
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.set_global(MainWindowHandle(None));
@@ -225,4 +310,5 @@ pub fn start_tray(cx: &mut App) {
         }
     })
     .detach();
+    true
 }

@@ -18,6 +18,8 @@ mod account_order;
 mod accounts;
 #[path = "ui/assistants.rs"]
 mod assistants;
+#[path = "ui/autostart.rs"]
+mod autostart;
 #[path = "ui/calendar.rs"]
 mod calendar;
 #[path = "ui/compose.rs"]

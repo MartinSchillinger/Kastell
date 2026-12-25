@@ -800,6 +800,20 @@ notify-card = Notifications
 notify-card-hint = Kastell annonce les nouveaux e-mails de la boîte de réception quand sa fenêtre n'est pas au premier plan. Si le test n'apparaît pas, les notifications de Kastell sont désactivées dans le système (sous Windows : Paramètres › Système › Notifications).
 notify-test = Envoyer une notification de test
 
+autostart-card = Au démarrage du système
+autostart-hint = Kastell peut démarrer tout seul dès que vous ouvrez une session sur votre ordinateur.
+autostart-switch = Démarrer Kastell avec le système
+autostart-options = Ce qui apparaît au démarrage du système
+autostart-window = Ouvrir la fenêtre
+autostart-window-hint = Vous voyez vos e-mails dès l'ouverture de la session.
+autostart-tray = Uniquement dans la zone de notification
+autostart-tray-hint = Kastell reste en arrière-plan et annonce les nouveaux e-mails. Son icône ouvre la fenêtre.
+autostart-no-tray = Ce bureau n'a pas de zone de notification : Kastell ouvre sa fenêtre au démarrage du système.
+autostart-macos-hint = Si Kastell ne démarre toujours pas, autorisez-le dans les Réglages Système, sous Général › Ouverture.
+autostart-unknown = Kastell n'a pas pu savoir s'il démarre avec le système : { $details }
+autostart-failed = Le démarrage avec le système n'a pas pu être modifié : { $details }
+autostart-not-installed = Kastell s'exécute depuis un emplacement où votre ordinateur ne le retrouvera pas. Déplacez-le dans le dossier « Applications », ouvrez-le à cet endroit et réessayez.
+
 default-mail-title = Programme par défaut
 default-mail-card = Programme par défaut pour les e-mails
 default-mail-hint = Quand vous cliquez sur une adresse e-mail dans le navigateur ou un autre programme, le programme par défaut ouvre un nouveau message.

@@ -1,7 +1,27 @@
 //! Following the sync engine: folders, new mail, calendars and contacts
 //! as the servers report them, and the storage checks.
 
+use std::sync::Arc;
+
+use kastell_core::Error;
+
 use super::*;
+
+/// The error of a sync round that does not go away by itself, because the
+/// user has to sign in again.
+pub(crate) fn sign_in_problem(errors: &[(SyncPart, Arc<Error>)]) -> Option<&Error> {
+    let problem = errors.iter().find(|(part, error)| match part {
+        SyncPart::Mail => matches!(**error, Error::Unauthorized | Error::SecondFactorRequired),
+        SyncPart::Calendars | SyncPart::Contacts => matches!(**error, Error::DavUnauthorized),
+    });
+    problem.map(|(_, error)| &**error)
+}
+
+/// What is wrong with an account, and what to do about it.
+pub(crate) fn account_problem(account: &Account, error: &Error, cx: &App) -> SharedString {
+    let details = toast::error_text(error, cx);
+    t_args(cx, "error-account", &[("account", &account.email.to_string()), ("details", &details)])
+}
 
 impl MainWindow {
     /// Keeps an account in sync from now on: the engine catches up first,
@@ -80,19 +100,8 @@ impl MainWindow {
                 }
             }
             SyncEvent::Finished { errors, .. } => {
-                // A sign-in problem does not go away by itself: say what to do.
-                let sign_in = errors.iter().find(|(part, error)| match part {
-                    SyncPart::Mail => {
-                        matches!(**error, kastell_core::Error::Unauthorized | kastell_core::Error::SecondFactorRequired)
-                    }
-                    SyncPart::Calendars | SyncPart::Contacts => {
-                        matches!(**error, kastell_core::Error::DavUnauthorized)
-                    }
-                });
-                if let Some((_, error)) = sign_in {
-                    let details = toast::error_text(error, cx);
-                    let email = account.email.to_string();
-                    toast::error(t_args(cx, "error-account", &[("account", &email), ("details", &details)]), cx);
+                if let Some(error) = sign_in_problem(&errors) {
+                    toast::error(account_problem(&account, error, cx), cx);
                 }
             }
         }
