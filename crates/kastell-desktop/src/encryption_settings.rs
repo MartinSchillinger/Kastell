@@ -250,7 +250,7 @@ impl EncryptionView {
     }
 
     pub fn remove_smime_certificate(&mut self, fingerprint: &str, cx: &mut Context<Self>) {
-        let result = cx.global::<AppState>().core.remove_smime_certificate(fingerprint);
+        let result = cx.global::<AppState>().core.take_smime(fingerprint);
         self.removed(result, cx);
     }
 
@@ -430,7 +430,7 @@ impl EncryptionView {
     }
 
     pub fn remove_certificate(&mut self, fingerprint: &str, cx: &mut Context<Self>) {
-        let result = cx.global::<AppState>().core.remove_certificate(fingerprint);
+        let result = cx.global::<AppState>().core.take_openpgp(fingerprint);
         self.removed(result, cx);
     }
 

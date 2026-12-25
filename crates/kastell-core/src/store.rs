@@ -1577,7 +1577,7 @@ impl Store {
 
     /// Deletes a certificate and returns everything [`Self::put_back`]
     /// needs, or `None` if there is none.
-    pub fn take_certificate(&self, fingerprint: &str) -> Result<Option<Removed>> {
+    pub fn take_openpgp(&self, fingerprint: &str) -> Result<Option<Removed>> {
         self.take(
             fingerprint,
             [
@@ -1588,7 +1588,7 @@ impl Store {
     }
 
     /// The same for an S/MIME certificate.
-    pub fn take_smime_certificate(&self, fingerprint: &str) -> Result<Option<Removed>> {
+    pub fn take_smime(&self, fingerprint: &str) -> Result<Option<Removed>> {
         self.take(fingerprint, [("smime_certificates", "rowid, fingerprint, pem, emails, source, trusted, updated")])
     }
 
@@ -2447,7 +2447,7 @@ mod tests {
         assert_eq!(store.certificates().unwrap().len(), 3);
         let smime: Vec<_> = store.smime_certificates().unwrap().into_iter().map(|c| c.fingerprint).collect();
         assert_eq!(smime, ["S"]);
-        store.take_certificate("A").unwrap();
+        store.take_openpgp("A").unwrap();
         assert!(store.key_addresses("a@example.org").unwrap().is_empty());
     }
 

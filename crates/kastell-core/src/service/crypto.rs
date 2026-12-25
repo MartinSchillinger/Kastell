@@ -112,7 +112,7 @@ impl Kastell {
 
     /// Removes a public key and returns what [`Self::put_back_certificate`]
     /// needs, or `None` if there is none.
-    pub fn remove_certificate(&self, fingerprint: &str) -> Result<Option<Removed>> {
+    pub fn take_openpgp(&self, fingerprint: &str) -> Result<Option<Removed>> {
         self.keyring(|keyring| keyring.take_openpgp(fingerprint))
     }
 
@@ -157,8 +157,8 @@ impl Kastell {
         self.keyring(|keyring| keyring.import_smime_certificates(data))
     }
 
-    /// See [`Self::remove_certificate`].
-    pub fn remove_smime_certificate(&self, fingerprint: &str) -> Result<Option<Removed>> {
+    /// See [`Self::take_openpgp`].
+    pub fn take_smime(&self, fingerprint: &str) -> Result<Option<Removed>> {
         self.keyring(|keyring| keyring.take_smime(fingerprint))
     }
 

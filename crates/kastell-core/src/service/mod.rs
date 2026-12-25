@@ -1026,19 +1026,20 @@ mod tests {
     fn an_account_changed_elsewhere_is_not_changed_back() {
         let (kastell, secrets) = service();
         let account = imap_account(&kastell, &secrets);
+        // What an account holds stays out of the failure messages.
         let (before, after) = (account.display_name.as_str(), "Arbeit");
         kastell.rename_account(account.id, after).unwrap();
-        assert_eq!(kastell.undo_rename(account.id, before, after).unwrap(), account);
+        assert!(kastell.undo_rename(account.id, before, after).unwrap() == account);
         kastell.rename_account(account.id, "Privat").unwrap();
         let late = kastell.undo_rename(account.id, before, after);
-        assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
+        assert!(matches!(late, Err(Error::ChangedElsewhere)));
 
         let rarely = SyncSettings { push: false, poll_minutes: 30 };
         let saved = kastell.set_sync(account.id, rarely, account.sync).unwrap();
         assert_eq!((saved.sync, saved.display_name.as_str()), (rarely, "Privat"));
         let late = kastell.set_sync(account.id, SyncSettings { poll_minutes: 5, ..rarely }, account.sync);
-        assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
-        assert!(kastell.accounts().unwrap() == [saved], "nothing was written over it");
+        assert!(matches!(late, Err(Error::ChangedElsewhere)));
+        assert!(kastell.accounts().unwrap() == [saved]);
 
         use crate::mcp::Access;
         kastell.set_mcp_access(account.id, Access::Draft).unwrap();

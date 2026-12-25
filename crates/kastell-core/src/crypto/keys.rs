@@ -332,7 +332,7 @@ impl<'a> Keyring<'a> {
     /// Removes a certificate and returns what [`Self::put_back`] needs, or
     /// `None` if there is none.
     pub fn take_openpgp(&self, fingerprint: &str) -> Result<Option<Removed>> {
-        self.store.take_certificate(fingerprint)
+        self.store.take_openpgp(fingerprint)
     }
 
     /// Brings a removed certificate of either kind back as it was.
@@ -474,7 +474,7 @@ impl<'a> Keyring<'a> {
 
     /// See [`Self::take_openpgp`].
     pub fn take_smime(&self, fingerprint: &str) -> Result<Option<Removed>> {
-        self.store.take_smime_certificate(fingerprint)
+        self.store.take_smime(fingerprint)
     }
 }
 
