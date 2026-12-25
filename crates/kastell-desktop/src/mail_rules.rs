@@ -19,8 +19,8 @@ use kastell_core::account::Account;
 use kastell_core::model::{Mailbox, Rule, RuleField, RuleMailbox, Vacation};
 
 use crate::account_settings::settings_card;
-use crate::calendar_view::{format_date, parse_date};
 use crate::folder_name::folder_name;
+use crate::format::{format_date, parse_date};
 use crate::i18n::{self, I18n, t, t_args};
 use crate::rich_text::RichTextEditor;
 use crate::state::{AppState, CoreTask};
@@ -178,7 +178,7 @@ impl VacationView {
             if text.is_empty() {
                 return Ok(None);
             }
-            parse_date(&text, year).map(Some).ok_or("vacation-error-date")
+            parse_date(&text, cx.global::<I18n>().language(), year).map(Some).ok_or("vacation-error-date")
         };
         let (from, to) = (date(&self.from)?, date(&self.to)?);
         if let (Some(from), Some(to)) = (from, to)

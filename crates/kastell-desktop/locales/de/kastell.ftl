@@ -618,6 +618,7 @@ calendar-month-9 = September
 calendar-month-10 = Oktober
 calendar-month-11 = November
 calendar-month-12 = Dezember
+calendar-month-year = { $month } { $year }
 calendar-week-number = KW { $number }
 calendar-more = +{ $count } weitere
 calendar-jump = Zu Datum springen

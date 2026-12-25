@@ -3,6 +3,7 @@
 //! dialog and changed in the settings ("Fenster und Benachrichtigungen").
 //! Without a tray icon closing the window quits, as it always did.
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -179,6 +180,14 @@ pub fn quit(cx: &mut App) {
 
 /// Starts Kastell again, for example after an update; like [`quit`].
 pub fn restart(cx: &mut App) {
+    restart_from(crate::update::restart_path(), cx);
+}
+
+/// [`restart`] with the program to start, or without one the running program.
+fn restart_from(program: Option<PathBuf>, cx: &mut App) {
+    if let Some(program) = program {
+        cx.set_restart_path(program);
+    }
     finish(cx, |cx| cx.restart());
 }
 
@@ -446,6 +455,20 @@ mod tests {
         let mut section = Section::default();
         settings.write(&mut section);
         WindowSettings::read(&section)
+    }
+
+    /// After an update an AppImage has to start the new file: the running
+    /// program is in a mounted copy of the old one.
+    #[gpui_kit::test]
+    async fn restarts_the_given_program(cx: &mut gpui_kit::TestAppContext) {
+        let state = AppState::in_memory();
+        cx.update(|cx| cx.set_global(state));
+        for program in [Some(PathBuf::from("/home/ada/Apps/kastell.AppImage")), None] {
+            let restarted = cx.expect_restart();
+            cx.update(|cx| restart_from(program.clone(), cx));
+            cx.run_until_parked();
+            assert_eq!(restarted.await.unwrap().0, program);
+        }
     }
 
     #[test]

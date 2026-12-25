@@ -8,10 +8,11 @@ on:
   # The release workflow publishes only after all of this passed.
   workflow_call:
 
-# As part of a release, `github.workflow` is the release workflow: a push to
-# main must not cancel its tests.
+# A new push to a pull request replaces the run before it. Every other run has
+# a group of its own and finishes: each commit on main gets its result, also
+# when several are merged in a row, and nothing cancels the tests of a release.
 concurrency:
-  group: ci-${{ github.workflow == 'CI' && github.ref || github.run_id }}
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: true
 
 permissions:
