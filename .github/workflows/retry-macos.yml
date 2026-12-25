@@ -11,7 +11,7 @@ on:
 
 permissions:
   actions: write
-  checks: read
+  contents: read
 
 jobs:
   retry:
@@ -24,22 +24,8 @@ jobs:
       GH_REPO: ${{ github.repository }}
       RUN: ${{ github.event.workflow_run.id }}
     steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Start the jobs again that got no Mac
-        run: |
-          jobs=$(gh api "repos/$GH_REPO/actions/runs/$RUN/jobs?per_page=100" \
-            --jq '.jobs[] | select(.conclusion == "failure" or .conclusion == "cancelled") | "\(.id) \(.conclusion) \(.name)"')
-          again=""
-          while read -r id conclusion name; do
-            [ -n "$id" ] || continue
-            if [ "$conclusion" = failure ]; then
-              echo "$name failed; that needs a person"
-              exit 0
-            fi
-            if gh api "repos/$GH_REPO/check-runs/$id/annotations" --jq '.[].message' | grep -q "not acquired by Runner"; then
-              echo "$name got no runner"
-              again=yes
-            fi
-          done <<< "$jobs"
-          if [ -n "$again" ]; then
-            gh api -X POST "repos/$GH_REPO/actions/runs/$RUN/rerun-failed-jobs"
-          fi
+        run: scripts/retry-macos.sh "$RUN"
