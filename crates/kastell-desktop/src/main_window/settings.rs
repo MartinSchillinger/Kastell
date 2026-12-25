@@ -92,7 +92,8 @@ impl MainWindow {
         }
         tray::set_mailboxes(id, &[], cx);
         // Folder ids belong to the protocol.
-        update_sidebar_settings(cx, |settings| settings.favorites.retain(|f| f.account != id));
+        update_sidebar_settings(cx, |settings| settings.forget_folders(id));
+        self.revealed_folders.remove(&id);
         if self.selected.as_ref().is_some_and(|(selected, _)| *selected == id) {
             self.selected = Some((id, String::new()));
             self.mail_view = None;
@@ -132,6 +133,7 @@ impl MainWindow {
             file.forget_earlier_files();
         }
         self.unfolded_accounts.remove(&id);
+        self.revealed_folders.remove(&id);
         if self.selected.as_ref().is_some_and(|(account, _)| *account == id) {
             self.selected = None;
             self.mail_view = None;
