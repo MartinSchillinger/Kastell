@@ -74,6 +74,7 @@ impl MainWindow {
                 .child(div().pb_1().font_weight(FontWeight::SEMIBOLD).child(label))
                 .children(rows)
         };
+        let hint = t_args(cx, "shortcuts-access-keys", &[("keys", crate::access_keys::KEY_NAME)]);
         // Two columns of about the same height.
         let column = |groups: &[Group], cx: &App| {
             // Commands without a shortcut are not listed.
@@ -136,7 +137,24 @@ impl MainWindow {
                         .on_action(cx.listener(|this, _: &commands::ClearSelection, window, cx| {
                             this.close_shortcuts(window, cx);
                         }))
-                        .child(div().px_6().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+                        .child(
+                            div()
+                                .px_6()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+                                .child(
+                                    div()
+                                        .id("shortcuts-access-keys")
+                                        .role(Role::Paragraph)
+                                        .test_support()
+                                        .aria_label(hint.clone())
+                                        .text_sm()
+                                        .text_color(theme.muted_foreground)
+                                        .child(hint),
+                                ),
+                        )
                         .child(list)
                         .child(
                             div()
@@ -145,18 +163,21 @@ impl MainWindow {
                                 .gap_2()
                                 .px_6()
                                 .child(
-                                    Button::new("shortcuts-change").ghost().label(t(cx, "shortcuts-change")).on_click(
-                                        cx.listener(|this, _, window, cx| {
+                                    Button::new("shortcuts-change")
+                                        .ghost()
+                                        .label(t(cx, "shortcuts-change"))
+                                        .on_click(cx.listener(|this, _, window, cx| {
                                             this.close_shortcuts(window, cx);
                                             this.show_settings(SettingsPage::Shortcuts, window, cx);
-                                        }),
-                                    ),
+                                        }))
+                                        .access_key(t(cx, "shortcuts-change")),
                                 )
                                 .child(
                                     Button::new("shortcuts-close")
                                         .primary()
                                         .label(t(cx, "dialog-close"))
-                                        .on_click(cx.listener(|this, _, window, cx| this.close_shortcuts(window, cx))),
+                                        .on_click(cx.listener(|this, _, window, cx| this.close_shortcuts(window, cx)))
+                                        .access_key(t(cx, "dialog-close")),
                                 ),
                         ),
                 )

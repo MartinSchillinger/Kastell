@@ -11,6 +11,7 @@
 mod element;
 mod input;
 
+use crate::access_keys::AccessKeys;
 use std::collections::HashMap;
 use std::ops::Range;
 
@@ -1054,6 +1055,9 @@ impl RichTextEditor {
                     this.toggle_mark(mark, cx);
                     window.focus(&this.focus_handle, cx);
                 }))
+                .access_key(t(cx, label))
+                .minor()
+                .available(!off)
         };
         let kind = self.current_kind();
         let kind_button = |name: &str, icon: IconName, target: BlockKind, label: &str, cx: &mut Context<Self>| {
@@ -1069,6 +1073,9 @@ impl RichTextEditor {
                     this.set_kind(target, cx);
                     window.focus(&this.focus_handle, cx);
                 }))
+                .access_key(t(cx, label))
+                .minor()
+                .available(!off)
         };
         let rule = cx.theme().border;
         let separator = move || div().flex_none().w(px(1.)).h(sized(18.)).mx_1().bg(rule);
@@ -1100,7 +1107,10 @@ impl RichTextEditor {
                     ));
                 }
                 menu
-            });
+            })
+            .access_key(t(cx, "rich-heading"))
+            .minor()
+            .available(!off);
         let link_active = self.link_at().is_some();
         let mut bar = div()
             .id(id("toolbar"))
@@ -1130,7 +1140,10 @@ impl RichTextEditor {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.toggle_quote(cx);
                         window.focus(&this.focus_handle, cx);
-                    })),
+                    }))
+                    .access_key(t(cx, "rich-quote"))
+                    .minor()
+                    .available(!off),
             )
             .child(separator())
             .child(
@@ -1142,7 +1155,10 @@ impl RichTextEditor {
                     .accessibility_label(t(cx, "rich-link"))
                     .selected(link_active || self.link.is_some())
                     .disabled(off)
-                    .on_click(cx.listener(|this, _, window, cx| this.open_link_bar(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.open_link_bar(window, cx)))
+                    .access_key(t(cx, "rich-link"))
+                    .minor()
+                    .available(!off),
             )
             .child(
                 Button::new(id("clear"))
@@ -1155,7 +1171,10 @@ impl RichTextEditor {
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.clear_formatting(cx);
                         window.focus(&this.focus_handle, cx);
-                    })),
+                    }))
+                    .access_key(t(cx, "rich-clear"))
+                    .minor()
+                    .available(!off),
             );
         if let Some(hint) = self.plain_only.map(|key| t(cx, key)) {
             bar = bar.child(
@@ -1172,41 +1191,53 @@ impl RichTextEditor {
         }
         if let Some(link) = &self.link {
             let _ = window;
-            bar =
-                bar.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .w_full()
-                        .pt_1()
-                        .child(div().flex_1().min_w_0().child(
-                            Input::new(&link.input).small().id(id("link-url")).aria_label(t(cx, "rich-link-url")),
-                        ))
-                        .child(
-                            Button::new(id("link-apply"))
+            bar = bar.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .w_full()
+                    .pt_1()
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            Input::new(&link.input)
                                 .small()
-                                .primary()
-                                .label(t(cx, "rich-link-apply"))
-                                .on_click(cx.listener(|this, _, window, cx| this.apply_link(window, cx))),
-                        )
-                        .when(link_active, |el| {
-                            el.child(
-                                Button::new(id("link-remove"))
-                                    .small()
-                                    .ghost()
-                                    .label(t(cx, "rich-link-remove"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.remove_link(window, cx))),
-                            )
-                        })
-                        .child(
-                            Button::new(id("link-cancel"))
+                                .id(id("link-url"))
+                                .aria_label(t(cx, "rich-link-url"))
+                                .access_field(t(cx, "rich-link-url"))
+                                .minor(),
+                        ),
+                    )
+                    .child(
+                        Button::new(id("link-apply"))
+                            .small()
+                            .primary()
+                            .label(t(cx, "rich-link-apply"))
+                            .on_click(cx.listener(|this, _, window, cx| this.apply_link(window, cx)))
+                            .access_key(t(cx, "rich-link-apply"))
+                            .minor(),
+                    )
+                    .when(link_active, |el| {
+                        el.child(
+                            Button::new(id("link-remove"))
                                 .small()
                                 .ghost()
-                                .label(t(cx, "rich-link-cancel"))
-                                .on_click(cx.listener(|this, _, window, cx| this.cancel_link(window, cx))),
-                        ),
-                );
+                                .label(t(cx, "rich-link-remove"))
+                                .on_click(cx.listener(|this, _, window, cx| this.remove_link(window, cx)))
+                                .access_key(t(cx, "rich-link-remove"))
+                                .minor(),
+                        )
+                    })
+                    .child(
+                        Button::new(id("link-cancel"))
+                            .small()
+                            .ghost()
+                            .label(t(cx, "rich-link-cancel"))
+                            .on_click(cx.listener(|this, _, window, cx| this.cancel_link(window, cx)))
+                            .access_key(t(cx, "rich-link-cancel"))
+                            .minor(),
+                    ),
+            );
         }
         bar.into_any_element()
     }
@@ -1313,7 +1344,8 @@ impl Render for RichTextEditor {
                 .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                 .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, _| this.selecting = false))
                 .on_mouse_move(cx.listener(Self::on_mouse_move))
-                .child(div().w_full().min_h_full().pb_2().child(content)),
+                .child(div().w_full().min_h_full().pb_2().child(content))
+                .access_text(t(cx, self.label)),
         )
     }
 }

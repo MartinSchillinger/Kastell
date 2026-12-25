@@ -410,6 +410,7 @@ impl ShortcutsView {
                     div()
                         .id("shortcut-recording")
                         .track_focus(&recording.focus)
+                        .key_context(crate::access_keys::TAKES_KEYS)
                         .role(Role::Status)
                         .test_support()
                         .aria_label(text.clone())

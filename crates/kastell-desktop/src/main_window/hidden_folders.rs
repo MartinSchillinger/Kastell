@@ -88,7 +88,8 @@ impl MainWindow {
             .child(Icon::new(IconName::EyeOff).small().text_color(color))
             .child(div().flex_1().min_w_0().truncate().child(text))
             .children(unread_badge(format!("hidden-unread-{id}").into(), unread, selected, cx))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_hidden_folders(id, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_hidden_folders(id, cx)))
+            .access_number(format!("hidden-folders-{id}"));
         let folders = open.then(|| {
             let rows: Vec<AnyElement> = rows
                 .into_iter()

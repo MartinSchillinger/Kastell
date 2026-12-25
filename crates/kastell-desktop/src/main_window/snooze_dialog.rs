@@ -178,15 +178,16 @@ impl MainWindow {
                         .child(div().text_color(theme.muted_foreground).child(when)),
                 )
                 .on_click(cx.listener(move |this, _, window, cx| this.snooze_until(at, window, cx)))
+                .access_key(t(cx, key))
         });
-        let suggestions: Vec<Button> = suggestions.collect();
+        let suggestions: Vec<_> = suggestions.collect();
         let field = |id: &'static str, key: &str, input: &Entity<InputState>| {
             div()
                 .flex()
                 .flex_col()
                 .gap_1()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, key)))
-                .child(Input::new(input).id(id).aria_label(t(cx, key)))
+                .child(Input::new(input).id(id).aria_label(t(cx, key)).access_field(t(cx, key)))
         };
         let own = div()
             .flex()
@@ -198,7 +199,8 @@ impl MainWindow {
                 Button::new("snooze-own")
                     .primary()
                     .label(t(cx, if dialog.snoozed { "settings-save" } else { "snooze-confirm" }))
-                    .on_click(cx.listener(|this, _, window, cx| this.snooze_until_typed(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.snooze_until_typed(window, cx)))
+                    .access_key(t(cx, if dialog.snoozed { "settings-save" } else { "snooze-confirm" })),
             );
         let error = dialog.error.clone().map(|error| {
             div()
@@ -220,18 +222,21 @@ impl MainWindow {
             .text_color(theme.muted_foreground)
             .child(hint);
         let now = dialog.snoozed.then(|| {
-            Button::new("snooze-return-now").outline().label(t(cx, "snooze-return-now")).on_click(cx.listener(
-                |this, _, window, cx| {
+            Button::new("snooze-return-now")
+                .outline()
+                .label(t(cx, "snooze-return-now"))
+                .on_click(cx.listener(|this, _, window, cx| {
                     if let Some(conversations) = this.take_snooze_dialog(window, cx) {
                         this.return_now(conversations, cx);
                     }
-                },
-            ))
+                }))
+                .access_key(t(cx, "snooze-return-now"))
         });
         let cancel = Button::new("snooze-cancel")
             .ghost()
             .label(t(cx, "add-account-cancel"))
-            .on_click(cx.listener(|this, _, window, cx| this.close_snooze_dialog(window, cx)));
+            .on_click(cx.listener(|this, _, window, cx| this.close_snooze_dialog(window, cx)))
+            .access_key(t(cx, "add-account-cancel"));
         Some(
             crate::modal::backdrop(cx)
                 .on_mouse_down(

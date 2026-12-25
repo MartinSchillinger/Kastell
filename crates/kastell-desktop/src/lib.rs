@@ -5,6 +5,7 @@
 //! event loop (see [`state`]).
 
 pub mod a11y;
+pub mod access_keys;
 pub mod account_settings;
 pub mod add_account;
 pub mod assets;
@@ -105,6 +106,7 @@ pub fn init(cx: &mut App, state: state::AppState, settings: &SettingsFile) {
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");
     commands::bind_keys(cx);
+    access_keys::init(cx);
     notifications::ask_service(cx);
     cx.on_app_quit(|cx| {
         layout::save_now(cx);

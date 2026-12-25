@@ -201,7 +201,8 @@ impl MainWindow {
         let notice = self.snoozed_notice.as_ref()?;
         let undo = Button::new("undo-snooze")
             .label(t(cx, "undo-delete"))
-            .on_click(cx.listener(|this, _, _, cx| this.undo_snooze(cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.undo_snooze(cx)))
+            .access_key(t(cx, "undo-delete"));
         Some(bottom_notice("snoozed-notice", notice.text.clone(), Some(undo), cx))
     }
 
@@ -232,6 +233,6 @@ impl MainWindow {
         let badge = (self.snoozed_count > 0).then(|| count_badge("snoozed-count".into(), count, label, selected, cx));
         let row = super::all_inboxes::place("snoozed", IconName::Clock, t(cx, "sidebar-snoozed"), selected, cx);
         let row = row.children(badge).on_click(cx.listener(|this, _, window, cx| this.open_snoozed(window, cx)));
-        Some(row.into_any_element())
+        Some(row.access_number("snoozed").into_any_element())
     }
 }

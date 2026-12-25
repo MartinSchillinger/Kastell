@@ -423,13 +423,17 @@ impl MainWindow {
                 .on_click(cx.listener(move |this, _, window, cx| this.answer_leaving(choice, window, cx)))
         };
         let go_on = answer("leave-go-on", "leave-go-on", LeaveChoice::GoOn, cx);
-        let discard = answer("leave-discard", "compose-discard", LeaveChoice::Discard, cx);
+        let discard =
+            answer("leave-discard", "compose-discard", LeaveChoice::Discard, cx).access_key(t(cx, "compose-discard"));
         let buttons = div().flex().justify_end().gap_2();
         let buttons = if draft {
             let keep = answer("leave-keep", "leave-keep", LeaveChoice::Keep, cx);
-            buttons.child(go_on.ghost()).child(discard).child(keep.primary().track_focus(&question.safe))
+            buttons
+                .child(go_on.ghost().access_key(t(cx, "leave-go-on")))
+                .child(discard)
+                .child(keep.primary().track_focus(&question.safe).access_key(t(cx, "leave-keep")))
         } else {
-            buttons.child(discard).child(go_on.primary().track_focus(&question.safe))
+            buttons.child(discard).child(go_on.primary().track_focus(&question.safe).access_key(t(cx, "leave-go-on")))
         };
         Some(
             crate::modal::backdrop(cx)

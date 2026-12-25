@@ -227,6 +227,7 @@ impl MainWindow {
             Button::new("undo-delete")
                 .label(t(cx, "undo-delete"))
                 .on_click(cx.listener(|this, _, _, cx| this.undo_delete(cx)))
+                .access_key(t(cx, "undo-delete"))
         });
         Some(bottom_notice("deleted-notice", notice.text.clone(), undo, cx))
     }

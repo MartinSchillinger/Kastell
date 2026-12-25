@@ -387,7 +387,7 @@ impl CalendarView {
                 .flex_1()
                 .min_w_0()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, key)))
-                .child(Input::new(input).id(id).aria_label(t(cx, key)))
+                .child(Input::new(input).id(id).aria_label(t(cx, key)).access_field(t(cx, key)))
         };
         let when = |date_id: &'static str,
                     time_id: &'static str,
@@ -475,29 +475,35 @@ impl CalendarView {
                 .flex_col()
                 .gap_1()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-calendar")))
-                .child(button.dropdown_menu(move |mut menu, _, cx| {
-                    menu = menu.accessibility_label(menu_label.clone()).scrollable(true).max_h(sized_px(360., cx));
-                    for entry in &entries {
-                        if let Some(header) = &entry.header {
-                            menu = menu.label(header.clone());
-                        }
-                        let (account, owner, id) = (entry.account, entry.owner.clone(), entry.id.clone());
-                        let (name, color) = (entry.name.clone(), entry.color);
-                        let weak = weak.clone();
-                        menu = menu.item(
-                            PopupMenuItem::element(move |_, _| {
-                                div().flex().items_center().gap_2().child(dot(color)).child(name.clone())
-                            })
-                            .accessibility_label(entry.name.clone())
-                            .checked(entry.chosen)
-                            .on_click(move |_, _, cx| {
-                                let (owner, id) = (owner.clone(), id.clone());
-                                weak.update(cx, |this, cx| this.choose_calendar(account, owner, id, cx)).ok();
-                            }),
-                        );
-                    }
-                    menu
-                }))
+                .child(
+                    button
+                        .dropdown_menu(move |mut menu, _, cx| {
+                            menu =
+                                menu.accessibility_label(menu_label.clone()).scrollable(true).max_h(sized_px(360., cx));
+                            for entry in &entries {
+                                if let Some(header) = &entry.header {
+                                    menu = menu.label(header.clone());
+                                }
+                                let (account, owner, id) = (entry.account, entry.owner.clone(), entry.id.clone());
+                                let (name, color) = (entry.name.clone(), entry.color);
+                                let weak = weak.clone();
+                                menu = menu.item(
+                                    PopupMenuItem::element(move |_, _| {
+                                        div().flex().items_center().gap_2().child(dot(color)).child(name.clone())
+                                    })
+                                    .accessibility_label(entry.name.clone())
+                                    .checked(entry.chosen)
+                                    .on_click(move |_, _, cx| {
+                                        let (owner, id) = (owner.clone(), id.clone());
+                                        weak.update(cx, |this, cx| this.choose_calendar(account, owner, id, cx)).ok();
+                                    }),
+                                );
+                            }
+                            menu
+                        })
+                        .access_key(t(cx, "calendar-calendar"))
+                        .available(can_choose),
+                )
                 .children(move_hint)
         });
         let delete = (editor.event.is_some() && !read_only).then(|| {
@@ -513,7 +519,9 @@ impl CalendarView {
                             .small()
                             .label(t(cx, "calendar-delete"))
                             .disabled(self.busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.delete_edited(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.delete_edited(cx)))
+                            .access_key(t(cx, "calendar-delete"))
+                            .available(!self.busy),
                     )
                     .child(
                         Button::new("calendar-delete-cancel")
@@ -523,7 +531,8 @@ impl CalendarView {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.confirm_delete = false;
                                 cx.notify();
-                            })),
+                            }))
+                            .access_key(t(cx, "add-account-cancel")),
                     )
                     .into_any_element()
             } else {
@@ -533,6 +542,7 @@ impl CalendarView {
                     .icon(Icon::new(IconName::Trash))
                     .label(t(cx, "calendar-delete"))
                     .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx)))
+                    .access_key(t(cx, "calendar-delete"))
                     .into_any_element()
             };
             div().child(control)
@@ -546,7 +556,9 @@ impl CalendarView {
                         .primary()
                         .label(t(cx, if self.busy { "contacts-saving" } else { "settings-save" }))
                         .disabled(self.busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                        .access_key(t(cx, if self.busy { "contacts-saving" } else { "settings-save" }))
+                        .available(!self.busy),
                 )
             })
             .child(
@@ -554,13 +566,15 @@ impl CalendarView {
                     .outline()
                     .icon(Icon::new(IconName::Printer))
                     .label(t(cx, "print"))
-                    .on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.print(cx)))
+                    .access_key(t(cx, "print")),
             )
             .child(
                 Button::new("calendar-cancel")
                     .ghost()
                     .label(t(cx, "add-account-cancel"))
-                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx)))
+                    .access_key(t(cx, "add-account-cancel")),
             );
         let form = div()
             .id("calendar-editor")
@@ -584,7 +598,8 @@ impl CalendarView {
                         Checkbox::new("calendar-all-day")
                             .label(t(cx, "calendar-all-day"))
                             .checked(editor.all_day)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_all_day(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_all_day(cx)))
+                            .access_key(t(cx, "calendar-all-day")),
                     )
                     .child(when(
                         "calendar-start-date",
@@ -613,7 +628,8 @@ impl CalendarView {
                                     .outline()
                                     .small()
                                     .label(t(cx, repeat_key(editor.repeat)))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)))
+                                    .access_key(t(cx, repeat_key(editor.repeat))),
                             ),
                     )
                     .child(field("calendar-location", "calendar-location", &editor.location, cx))
@@ -704,7 +720,8 @@ impl CalendarView {
                                     .small()
                                     .icon(Icon::new(IconName::Close))
                                     .tooltip(t(cx, "calendar-editor-close"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx)))
+                                    .access_key(t(cx, "calendar-editor-close")),
                             ),
                     )
                     .child(form)

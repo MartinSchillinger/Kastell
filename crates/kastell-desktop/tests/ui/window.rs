@@ -825,6 +825,9 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, cx| window.press("alt-down", cx)).unwrap();
     wait_until(cx, |cx| cx.update(|cx| main.read(cx).mail_view().is_some_and(|v| v.read(cx).open_thread().is_some())));
     audit(cx, "reader");
+    super::access_keys::alt(cx, window);
+    audit(cx, "access keys");
+    super::access_keys::alt(cx, window);
     cx.update_window(window.into(), |_, window, cx| window.press(&primary("n"), cx)).unwrap();
     wait_until(cx, |cx| {
         cx.update(|cx| {

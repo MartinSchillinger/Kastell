@@ -13,12 +13,12 @@ use super::microsoft::{INBOX, TRASH, microsoft};
 use super::*;
 
 /// "cmd" on macOS, "ctrl" elsewhere.
-fn primary(key: &str) -> String {
+pub fn primary(key: &str) -> String {
     format!("{}-{key}", if cfg!(target_os = "macos") { "cmd" } else { "ctrl" })
 }
 
 /// Presses a key, with everything it brings about done.
-fn press(cx: &mut TestAppContext, window: WindowHandle<Root>, keys: &str) {
+pub fn press(cx: &mut TestAppContext, window: WindowHandle<Root>, keys: &str) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.press(keys, cx);
@@ -27,7 +27,7 @@ fn press(cx: &mut TestAppContext, window: WindowHandle<Root>, keys: &str) {
     cx.run_until_parked();
 }
 
-fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) {
+pub fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click(gpui_kit::SharedString::from(id.to_owned()), cx);
@@ -36,7 +36,7 @@ fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) {
     cx.run_until_parked();
 }
 
-fn type_text(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &str) {
+pub fn type_text(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &str) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.input(text, cx);
@@ -45,7 +45,7 @@ fn type_text(cx: &mut TestAppContext, window: WindowHandle<Root>, text: &str) {
 }
 
 /// The label of an element, if it is there.
-fn label(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) -> Option<String> {
+pub fn label(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) -> Option<String> {
     let id = gpui_kit::SharedString::from(id.to_owned());
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -54,11 +54,11 @@ fn label(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) -> Optio
     .unwrap()
 }
 
-fn is_shown(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) -> bool {
+pub fn is_shown(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) -> bool {
     label(cx, window, id).is_some()
 }
 
-fn section(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> Section {
+pub fn section(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> Section {
     cx.update(|cx| main.read(cx).section())
 }
 

@@ -52,6 +52,7 @@ impl CalendarView {
             .when(!occurrence.all_day, |el| el.child(div().flex_none().opacity(0.8).child(time)))
             .child(div().font_weight(FontWeight::MEDIUM).truncate().child(title))
             .on_click(cx.listener(move |this, _, window, cx| this.edit(account, &id, window, cx)))
+            .access_number(event_element_id(occurrence.account, &occurrence.key, date))
             .into_any_element()
     }
 
@@ -83,6 +84,7 @@ impl CalendarView {
         let width = 1. / columns as f32;
         let color = occurrence.color.unwrap_or(theme.primary);
         let element_id = event_element_id(occurrence.account, &occurrence.key, date);
+        let number_id = element_id.clone();
         div()
             .id(element_id.clone())
             .pressable(cx)
@@ -127,6 +129,7 @@ impl CalendarView {
                     .children(location.map(|location| div().flex_none().truncate().opacity(0.8).child(location))),
             )
             .on_click(cx.listener(move |this, _, window, cx| this.edit(account, &id, window, cx)))
+            .access_number(number_id)
             .into_any_element()
     }
 
@@ -202,6 +205,8 @@ impl CalendarView {
                     .border_color(theme.border)
                     .child(head)
                     .on_click(cx.listener(move |this, _, _, cx| this.open(CalendarMode::Day, date, cx)))
+                    .access_key(t(cx, weekday))
+                    .minor()
                     .into_any_element()
             } else {
                 div().flex_1().min_w_0().child(head).into_any_element()
@@ -405,7 +410,8 @@ impl CalendarView {
                             .text_color(theme.muted_foreground)
                             .hover(|el| el.text_color(theme.foreground))
                             .child(text)
-                            .on_click(cx.listener(move |this, _, _, cx| this.open(CalendarMode::Day, date, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.open(CalendarMode::Day, date, cx)))
+                            .access_number(format!("calendar-more-{date}")),
                     );
                 }
                 row = row.child(cell);
@@ -470,7 +476,9 @@ impl CalendarView {
                     .font_weight(FontWeight::SEMIBOLD)
                     .hover(|el| el.bg(theme.list_hover))
                     .child(name)
-                    .on_click(cx.listener(move |this, _, _, cx| this.open(CalendarMode::Month, date, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.open(CalendarMode::Month, date, cx)))
+                    .access_key(t(cx, &month_key(month)))
+                    .minor(),
             );
             let mut heads = div().flex();
             for key in WEEKDAYS {
@@ -661,7 +669,8 @@ impl CalendarView {
                             ),
                         )
                     })
-                    .on_click(cx.listener(move |this, _, window, cx| this.edit(account, &id, window, cx))),
+                    .on_click(cx.listener(move |this, _, window, cx| this.edit(account, &id, window, cx)))
+                    .access_number(format!("calendar-agenda-{index}")),
             );
         }
         div()
@@ -714,7 +723,8 @@ impl CalendarView {
                             .small()
                             .icon(Icon::new(IconName::CalendarDays))
                             .tooltip(t(cx, "calendar-agenda-open-day"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.open(CalendarMode::Day, date, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.open(CalendarMode::Day, date, cx)))
+                            .access_key(t(cx, "calendar-agenda-open-day")),
                     ),
             )
             .child(div().id("calendar-agenda-list").flex_1().min_h_0().overflow_y_scroll().child(cards))

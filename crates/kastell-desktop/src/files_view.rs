@@ -19,6 +19,7 @@ use kastell_core::account::{Account, AccountId};
 use kastell_core::model::{FileKind, FileNode, OnExists, file_path, sort_files};
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys;
 use crate::i18n::{self, I18n, t, t_args};
 use crate::incoming;
 use crate::mail_view::{DragPreview, safe_file_name};
@@ -529,7 +530,8 @@ impl FilesView {
                     Input::new(&self.search)
                         .id("files-search")
                         .aria_label(t(cx, "files-search"))
-                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground)),
+                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground))
+                        .access_field(t(cx, "files-search")),
                 ),
             )
             .child(
@@ -538,7 +540,9 @@ impl FilesView {
                     .icon(Icon::new(IconName::FolderPlus))
                     .label(t(cx, "files-new-folder"))
                     .disabled(self.results.is_some())
-                    .on_click(cx.listener(|this, _, window, cx| this.ask_new_folder(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.ask_new_folder(window, cx)))
+                    .access_key(t(cx, "files-new-folder"))
+                    .available(!self.results.is_some()),
             )
             .child(
                 Button::new("files-upload")
@@ -547,7 +551,9 @@ impl FilesView {
                     .icon(Icon::new(IconName::Upload))
                     .label(t(cx, "files-upload"))
                     .disabled(self.results.is_some())
-                    .on_click(cx.listener(|this, _, _, cx| this.pick_upload(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_upload(cx)))
+                    .access_key(t(cx, "files-upload"))
+                    .available(!self.results.is_some()),
             )
     }
 
@@ -598,6 +604,7 @@ impl FilesView {
         let selected = self.results.is_none() && self.folder == id;
         let account = self.account.id;
         let element_id = format!("files-folder-{}", id.as_deref().unwrap_or("top"));
+        let number_id = element_id.clone();
         let drop_bg = theme.drop_target;
         let (open_id, drop_id) = (id.clone(), id.clone());
         #[allow(clippy::cast_precision_loss)]
@@ -637,6 +644,7 @@ impl FilesView {
                 }
             }))
             .on_click(cx.listener(move |this, _, _, cx| this.open_folder(open_id.clone(), cx)))
+            .access_number(number_id)
             .into_any_element()
     }
 
@@ -677,6 +685,7 @@ impl FilesView {
             });
             let dragged = DraggedFiles { account, ids: vec![id.clone()], label: node.name.clone().into() };
             let label = SharedString::from(node.name.clone());
+            let number_id = format!("file-row-{id}");
             let drop_target = node.is_folder().then(|| id.clone());
             let drop_bg = theme.drop_target;
             list = list.child(
@@ -729,9 +738,8 @@ impl FilesView {
                             }
                         }))
                     })
-                    .on_click(
-                        cx.listener(move |this, event: &ClickEvent, _, cx| this.click_row(id.clone(), event, cx)),
-                    ),
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| this.click_row(id.clone(), event, cx)))
+                    .access_number(number_id),
             );
         }
         let empty = listed.is_empty().then(|| {
@@ -808,7 +816,9 @@ impl FilesView {
                             if let Some(id) = this.selected.clone() {
                                 this.open(&id, cx);
                             }
-                        })),
+                        }))
+                        .access_key(t(cx, "files-open"))
+                        .available(!busy),
                 )
                 .when(!folder, |el| {
                     el.child(
@@ -817,7 +827,9 @@ impl FilesView {
                             .icon(Icon::new(IconName::Download))
                             .label(t(cx, "files-save"))
                             .disabled(busy)
-                            .on_click(cx.listener(|this, _, _, cx| this.save_selected(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.save_selected(cx)))
+                            .access_key(t(cx, "files-save"))
+                            .available(!busy),
                     )
                 })
                 .child(
@@ -827,7 +839,9 @@ impl FilesView {
                         .icon(Icon::new(IconName::Pencil))
                         .label(t(cx, "files-rename"))
                         .disabled(busy)
-                        .on_click(cx.listener(|this, _, window, cx| this.ask_rename(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.ask_rename(window, cx)))
+                        .access_key(t(cx, "files-rename"))
+                        .available(!busy),
                 )
                 .child(
                     Button::new("files-delete")
@@ -836,7 +850,9 @@ impl FilesView {
                         .icon(Icon::new(IconName::Trash))
                         .label(t(cx, "files-delete"))
                         .disabled(busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx)))
+                        .access_key(t(cx, "files-delete"))
+                        .available(!busy),
                 )
                 .into_any_element(),
         )
@@ -852,13 +868,20 @@ impl FilesView {
                     Input::new(input)
                         .id("files-dialog-input")
                         .aria_label(t(cx, "files-folder-name"))
+                        .access_field(t(cx, "files-folder-name"))
                         .into_any_element(),
                 ),
                 Some((t(cx, "files-create"), false)),
             ),
             Dialog::Rename(_, input) => (
                 t(cx, "files-rename"),
-                Some(Input::new(input).id("files-dialog-input").aria_label(t(cx, "files-new-name")).into_any_element()),
+                Some(
+                    Input::new(input)
+                        .id("files-dialog-input")
+                        .aria_label(t(cx, "files-new-name"))
+                        .access_field(t(cx, "files-new-name"))
+                        .into_any_element(),
+                ),
                 Some((t(cx, "files-rename"), false)),
             ),
             Dialog::Delete(id) => {
@@ -884,14 +907,16 @@ impl FilesView {
                     Button::new("files-dialog-confirm")
                         .when(danger, |b| b.danger())
                         .when(!danger, |b| b.primary())
-                        .label(label)
-                        .on_click(cx.listener(|this, _, _, cx| this.confirm_dialog(cx))),
+                        .label(label.clone())
+                        .on_click(cx.listener(|this, _, _, cx| this.confirm_dialog(cx)))
+                        .access_key(label),
                 )
                 .child(
                     Button::new("files-dialog-cancel")
                         .ghost()
                         .label(t(cx, "add-account-cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| this.cancel_dialog(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.cancel_dialog(cx)))
+                        .access_key(t(cx, "add-account-cancel")),
                 ),
             None => div()
                 .flex()
@@ -901,18 +926,21 @@ impl FilesView {
                     Button::new("files-clash-replace")
                         .primary()
                         .label(t(cx, "files-replace"))
-                        .on_click(cx.listener(|this, _, _, cx| this.resolve_clash(Some(OnExists::Replace), cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.resolve_clash(Some(OnExists::Replace), cx)))
+                        .access_key(t(cx, "files-replace")),
                 )
                 .child(
                     Button::new("files-clash-keep")
                         .label(t(cx, "files-keep-both"))
-                        .on_click(cx.listener(|this, _, _, cx| this.resolve_clash(Some(OnExists::Rename), cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.resolve_clash(Some(OnExists::Rename), cx)))
+                        .access_key(t(cx, "files-keep-both")),
                 )
                 .child(
                     Button::new("files-clash-cancel")
                         .ghost()
                         .label(t(cx, "add-account-cancel"))
-                        .on_click(cx.listener(|this, _, _, cx| this.resolve_clash(None, cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.resolve_clash(None, cx)))
+                        .access_key(t(cx, "add-account-cancel")),
                 ),
         };
         Some(
@@ -949,6 +977,7 @@ impl FilesView {
 
 fn crumb(id: String, label: SharedString, folder: Option<String>, cx: &mut Context<FilesView>) -> impl IntoElement {
     let theme = cx.theme().clone();
+    let key_name = label.clone();
     div()
         .id(SharedString::from(id))
         .pressable(cx)
@@ -964,6 +993,8 @@ fn crumb(id: String, label: SharedString, folder: Option<String>, cx: &mut Conte
         .hover(|el| el.bg(theme.secondary))
         .child(label)
         .on_click(cx.listener(move |this, _, _, cx| this.open_folder(folder.clone(), cx)))
+        .access_key(key_name)
+        .minor()
 }
 
 /// An icon by media type.
