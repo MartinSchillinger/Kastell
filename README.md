@@ -100,6 +100,10 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   mail. While it is there, closing the window keeps Kastell running in the
   background; new mail is still announced, and the tray menu opens Kastell,
   writes a new message or quits.
+- Kastell can start with the system, when you sign in to the computer.
+  Settings › Window and notifications switches it on and chooses whether the
+  window opens then or Kastell stays in the tray. The entry of an AppImage
+  follows the file: if it was moved or replaced, starting it once is enough.
 - Web addresses (`https://…`, `www.…`) typed or pasted into messages, event
   descriptions and signatures become links. "Remove link" in the link bar
   takes one off for good. Event descriptions over CalDAV stay plain text.

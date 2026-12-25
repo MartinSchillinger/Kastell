@@ -59,6 +59,8 @@ mod settings;
 mod sidebar;
 mod sync;
 
+pub(crate) use sync::{account_problem, sign_in_problem};
+
 /// How often the window looks for requests from AI assistants.
 pub const MCP_POLL: Duration = Duration::from_secs(2);
 
@@ -290,8 +292,8 @@ impl MainWindow {
         });
         // The user returns, perhaps from the system's settings.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() && this.settings_page == Some(SettingsPage::DefaultMail) {
-                crate::default_mail::refresh(cx);
+            if window.is_window_active() {
+                this.ask_system(cx);
             }
         });
         let mut this = Self {
@@ -771,6 +773,11 @@ impl MainWindow {
                 AccountEntry { account, mailboxes }
             })
             .collect();
+        self.count_unread(cx);
+    }
+
+    /// Tells the tray icon about the unread mail of every account.
+    pub(crate) fn count_unread(&self, cx: &mut Context<Self>) {
         for entry in &self.accounts {
             tray::set_mailboxes(entry.account.id, &entry.mailboxes, cx);
         }

@@ -1,7 +1,8 @@
 # Checks on real Windows that the setup offers Kastell as the program for
 # mail links, also when it runs over an installed Kastell like an update does,
-# and that the uninstaller takes it away again. Installs and removes Kastell
-# for the current user.
+# and that the uninstaller takes it away again. The entry that starts Kastell
+# with the system has to outlive a new version, but not Kastell. Installs and
+# removes Kastell for the current user.
 param([Parameter(Mandatory)] [string] $Setup)
 $ErrorActionPreference = 'Stop'
 
@@ -25,8 +26,12 @@ function Expect($what, $actual, $expected) {
 
 $dir = Join-Path $env:LOCALAPPDATA 'Kastell'
 $command = "`"$dir\kastell.exe`" `"%1`""
+$run = 'Software\Microsoft\Windows\CurrentVersion\Run'
+$autostart = "`"$dir\kastell.exe`" --autostart"
 
-foreach ($round in 'first installation', 'installation over it') {
+foreach ($round in 'first installation', 'installation over it', 'installation that replaces it') {
+    # What the setup does when the user lets it uninstall the old version.
+    if ($round -eq 'installation that replaces it') { Run "$dir\uninstall.exe" "/S /P _?=$dir" }
     Run $Setup '/S'
     if (-not (Test-Path "$dir\kastell.exe")) { throw "$round put no kastell.exe into $dir" }
     # The way Windows goes from the list of programs to the command.
@@ -38,6 +43,12 @@ foreach ($round in 'first installation', 'installation over it') {
     Expect 'Class' $class 'Kastell.Url.mailto'
     if ($null -eq (Entry "Software\Classes\$class" 'URL Protocol')) { throw 'The class is not one for links' }
     Expect 'Command' (Entry "Software\Classes\$class\shell\open\command" '') $command
+    if ($round -eq 'first installation') {
+        # Kastell writes this once the user wants it.
+        if (-not (Test-Path "HKCU:\$run")) { New-Item "HKCU:\$run" | Out-Null }
+        Set-ItemProperty "HKCU:\$run" 'Kastell' $autostart
+    }
+    Expect 'Start with the system' (Entry $run 'Kastell') $autostart
     Write-Output "Kastell is registered after the $round"
 }
 
@@ -45,6 +56,7 @@ foreach ($round in 'first installation', 'installation over it') {
 Run "$dir\uninstall.exe" "/S _?=$dir"
 if (Test-Path "$dir\kastell.exe") { throw 'kastell.exe is still there' }
 Expect 'Registration' (Entry 'Software\RegisteredApplications' 'Kastell') $null
+Expect 'Start with the system' (Entry $run 'Kastell') $null
 foreach ($key in $capabilities, "Software\Classes\$class", 'Software\Classes\mailto') {
     if (Test-Path "HKCU:\$key") { throw "$key is left behind" }
 }

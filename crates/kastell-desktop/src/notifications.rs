@@ -326,12 +326,11 @@ fn failed(tag: SharedString, email_id: &str, action: QuickAction, error: &Error,
     }
 }
 
-/// Without a window, nothing can be announced: says so, since otherwise it
-/// looks as if no mail came in.
-pub fn background_failed(error: &Error, cx: &mut App) {
+/// Without a window, nothing can be announced, for an account or at all:
+/// says so, since otherwise it looks as if no mail came in.
+pub fn background_failed(what: impl std::fmt::Display, body: SharedString, cx: &mut App) {
     let title = t(cx, "notify-background-failed");
-    let body = toast::error_text(error, cx);
-    show(SystemNotification { tag: "background".into(), title, body, actions: Vec::new() }, cx);
+    show(SystemNotification { tag: format!("background:{what}").into(), title, body, actions: Vec::new() }, cx);
 }
 
 fn subject(email: &Email, cx: &App) -> SharedString {

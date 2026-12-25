@@ -778,6 +778,20 @@ notify-card = Benachrichtigungen
 notify-card-hint = Kastell meldet neue Mails im Posteingang, wenn das Fenster nicht im Vordergrund ist. Erscheint der Test nicht, sind Benachrichtigungen für Kastell im System ausgeschaltet (unter Windows: Einstellungen › System › Benachrichtigungen).
 notify-test = Testbenachrichtigung senden
 
+autostart-card = Beim Systemstart
+autostart-hint = Kastell kann von selbst starten, sobald du dich an deinem Computer anmeldest.
+autostart-switch = Kastell beim Systemstart starten
+autostart-options = Was beim Systemstart erscheint
+autostart-window = Fenster öffnen
+autostart-window-hint = Du siehst deine Mails gleich nach dem Anmelden.
+autostart-tray = Nur im Infobereich
+autostart-tray-hint = Kastell bleibt im Hintergrund und meldet neue Mails. Das Fenster öffnest du über das Symbol.
+autostart-no-tray = Diese Arbeitsumgebung hat keinen Infobereich: Kastell öffnet beim Systemstart das Fenster.
+autostart-macos-hint = Startet Kastell trotzdem nicht, erlaube es in den Systemeinstellungen unter Allgemein › Anmeldeobjekte.
+autostart-unknown = Kastell konnte nicht herausfinden, ob es beim Systemstart startet: { $details }
+autostart-failed = Der Start beim Systemstart ließ sich nicht ändern: { $details }
+autostart-not-installed = Kastell läuft gerade von einem Ort, an dem dein Computer es später nicht findet. Verschiebe es in den Ordner „Programme“, öffne es dort und versuche es noch einmal.
+
 default-mail-title = Standardprogramm
 default-mail-card = Standardprogramm für E-Mails
 default-mail-hint = Klickst du im Browser oder in einem anderen Programm auf eine E-Mail-Adresse, öffnet das Standardprogramm eine neue Nachricht.

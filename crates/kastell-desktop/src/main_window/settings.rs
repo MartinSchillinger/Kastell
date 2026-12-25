@@ -75,12 +75,19 @@ impl MainWindow {
         if page == SettingsPage::Themes && self.themes.is_none() {
             self.themes = Some(cx.new(|_| ThemesView::new()));
         }
-        if page == SettingsPage::DefaultMail {
-            crate::default_mail::refresh(cx);
-        }
         self.leave_compose(cx);
         self.settings_page = Some(page);
+        self.ask_system(cx);
         cx.notify();
+    }
+
+    /// Finds out again what the page shows of the system's own settings.
+    pub(super) fn ask_system(&self, cx: &mut Context<Self>) {
+        match self.settings_page {
+            Some(SettingsPage::DefaultMail) => crate::default_mail::refresh(cx),
+            Some(SettingsPage::Window) => crate::autostart::refresh(cx),
+            _ => {}
+        }
     }
 
     /// An account moved to another protocol and its cache was emptied:

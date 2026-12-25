@@ -10,6 +10,7 @@ use gpui_kit::{AssetSource, SharedString};
 icon_assets!(
     ExtraIcons,
     [
+        AppWindow,
         Archive,
         Bell,
         Bold,

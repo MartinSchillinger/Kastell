@@ -59,11 +59,17 @@ pub struct WindowSettings {
     pub close: CloseBehavior,
     /// The buttons on notifications, at most [`MAX_BUTTONS`].
     pub notification_actions: QuickActions,
+    /// When the system starts Kastell, it stays in the tray at first.
+    pub start_in_tray: bool,
 }
 
 impl Default for WindowSettings {
     fn default() -> Self {
-        Self { close: CloseBehavior::default(), notification_actions: notifications::default_actions() }
+        Self {
+            close: CloseBehavior::default(),
+            notification_actions: notifications::default_actions(),
+            start_in_tray: false,
+        }
     }
 }
 
@@ -73,8 +79,11 @@ impl Setting for WindowSettings {
     const SECTION: &'static str = "window";
 
     fn read(section: &Section) -> Self {
-        let mut settings =
-            Self { close: section.text("close").and_then(CloseBehavior::parse).unwrap_or_default(), ..Self::default() };
+        let mut settings = Self {
+            close: section.text("close").and_then(CloseBehavior::parse).unwrap_or_default(),
+            start_in_tray: section.flag("start_in_tray").unwrap_or_default(),
+            ..Self::default()
+        };
         if let Some(chosen) = QuickActions::read(section, "notification_actions") {
             settings.notification_actions = QuickActions::new(chosen.iter().take(MAX_BUTTONS));
         }
@@ -84,6 +93,7 @@ impl Setting for WindowSettings {
     fn write(&self, section: &mut Section) {
         section.set("close", self.close.as_str());
         self.notification_actions.write(section, "notification_actions");
+        section.set("start_in_tray", self.start_in_tray);
     }
 }
 
@@ -375,11 +385,50 @@ fn render_notification_actions(cx: &mut Context<MainWindow>) -> Option<AnyElemen
     )
 }
 
-/// The settings page: what closing the window does, the buttons on
-/// notifications, and a test notification.
+/// One of several choices side by side, as a tile with an icon and a hint.
+pub fn option_tile(
+    id: impl Into<SharedString>,
+    icon: IconName,
+    label: SharedString,
+    hint: SharedString,
+    active: bool,
+    choose: impl Fn(&mut Context<MainWindow>) + 'static,
+    cx: &mut Context<MainWindow>,
+) -> AnyElement {
+    let theme = cx.theme().clone();
+    div()
+        .id(id.into())
+        .pressable(cx)
+        .role(Role::RadioButton)
+        .test_support()
+        .aria_label(label.clone())
+        .aria_selected(active)
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .p_4()
+        .rounded(theme.radius_lg)
+        .border_1()
+        .cursor_pointer()
+        .when(active, |el| el.border_color(theme.primary).bg(theme.accent))
+        .when(!active, |el| el.border_color(theme.border).hover(|el| el.bg(theme.secondary)))
+        .child(Icon::new(icon).text_color(if active { theme.primary } else { theme.muted_foreground }))
+        .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
+        .child(div().text_sm().text_color(theme.muted_foreground).child(hint))
+        .on_click(cx.listener(move |_, _, _, cx| {
+            choose(cx);
+            cx.notify();
+        }))
+        .into_any_element()
+}
+
+/// The settings page: starting with the system, what closing the window
+/// does, the buttons on notifications, and a test notification.
 pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
     let current = close_behavior(cx);
-    let theme = cx.theme().clone();
+    let mut cards: Vec<AnyElement> = crate::autostart::render_card(cx).into_iter().collect();
     let has_tray = runs_in_tray(cx);
     let options = CloseBehavior::ALL.map(|behavior| {
         let (icon, key, hint) = match behavior {
@@ -387,32 +436,9 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
             CloseBehavior::Tray => (IconName::Inbox, "close-tray", "close-tray-hint"),
             CloseBehavior::Quit => (IconName::Close, "close-quit", "close-quit-hint"),
         };
+        let id = format!("close-option-{}", behavior.as_str());
         let active = current == behavior;
-        div()
-            .id(SharedString::from(format!("close-option-{}", behavior.as_str())))
-            .pressable(cx)
-            .role(Role::RadioButton)
-            .test_support()
-            .aria_label(t(cx, key))
-            .aria_selected(active)
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .p_4()
-            .rounded(theme.radius_lg)
-            .border_1()
-            .cursor_pointer()
-            .when(active, |el| el.border_color(theme.primary).bg(theme.accent))
-            .when(!active, |el| el.border_color(theme.border).hover(|el| el.bg(theme.secondary)))
-            .child(Icon::new(icon).text_color(if active { theme.primary } else { theme.muted_foreground }))
-            .child(div().font_weight(FontWeight::SEMIBOLD).child(t(cx, key)))
-            .child(div().text_sm().text_color(theme.muted_foreground).child(t(cx, hint)))
-            .on_click(cx.listener(move |_, _, _, cx| {
-                set_close_behavior(behavior, cx);
-                cx.notify();
-            }))
+        option_tile(id, icon, t(cx, key), t(cx, hint), active, move |cx| set_close_behavior(behavior, cx), cx)
     });
     let closing = settings_card(
         "close-settings",
@@ -428,7 +454,7 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
         Button::new("notify-test").label(t(cx, "notify-test")).on_click(|_, _, cx| notifications::show_test(cx)),
         cx,
     );
-    let mut cards = vec![closing.into_any_element(), test.into_any_element()];
+    cards.extend([closing.into_any_element(), test.into_any_element()]);
     cards.extend(render_notification_actions(cx));
     let label = t(cx, "window-settings-title");
     settings_page("window-settings-page", label.clone(), label, None, cards, cx)
@@ -454,6 +480,8 @@ mod tests {
             let settings = WindowSettings { close, ..Default::default() };
             assert_eq!(saved(&settings).close, close);
         }
+        assert!(!read("close=tray\n").start_in_tray, "saved before there was a choice");
+        assert!(saved(&WindowSettings { start_in_tray: true, ..Default::default() }).start_in_tray);
     }
 
     #[test]
