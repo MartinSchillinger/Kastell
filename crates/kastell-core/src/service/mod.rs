@@ -1038,7 +1038,7 @@ mod tests {
         assert_eq!((saved.sync, saved.display_name.as_str()), (rarely, "Privat"));
         let late = kastell.set_sync(account.id, SyncSettings { poll_minutes: 5, ..rarely }, account.sync);
         assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
-        assert_eq!(kastell.accounts().unwrap(), [saved]);
+        assert!(kastell.accounts().unwrap() == [saved], "nothing was written over it");
 
         use crate::mcp::Access;
         kastell.set_mcp_access(account.id, Access::Draft).unwrap();

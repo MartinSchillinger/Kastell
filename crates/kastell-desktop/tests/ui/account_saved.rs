@@ -487,7 +487,11 @@ fn typed_text_stays_until_it_is_saved_or_discarded(cx: &mut TestAppContext) {
     click_outside(cx, window, "nav-mail");
     let text = label(cx, window, "unsaved-notice").expect("a notice with the way back");
     assert!(text.contains("Absender") && text.contains("ada@example.org"), "{text}");
-    click_outside(cx, window, "unsaved-back");
+    super::access_keys::alt(cx, window);
+    let key = ('A'..='Z').find(|key| {
+        label(cx, window, format!("access-key-{key}")).is_some_and(|label| label == format!("{key}: Zurück"))
+    });
+    super::shortcuts::press(cx, window, &key.expect("an access key").to_lowercase().to_string());
     assert_eq!(value(cx, window, "identity-name-0").as_deref(), Some("Ada Lovelace"));
     assert_eq!(label(cx, window, "unsaved-notice"), None);
     open_page(cx, window, &account, "connection");

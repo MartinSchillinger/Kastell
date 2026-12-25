@@ -89,7 +89,7 @@ impl Kastell {
             keyring.remove_secret_key(fingerprint)?;
             // Without the secret key, the own certificate is just clutter.
             if keyring.secret_keys(account)?.iter().all(|key| key.key.fingerprint() != fingerprint) {
-                keyring.remove_certificate(fingerprint)?;
+                keyring.take_openpgp(fingerprint)?;
             }
             Ok(())
         })
@@ -113,7 +113,7 @@ impl Kastell {
     /// Removes a public key and returns what [`Self::put_back_certificate`]
     /// needs, or `None` if there is none.
     pub fn remove_certificate(&self, fingerprint: &str) -> Result<Option<Removed>> {
-        self.keyring(|keyring| keyring.remove_certificate(fingerprint))
+        self.keyring(|keyring| keyring.take_openpgp(fingerprint))
     }
 
     /// Brings back a public key or S/MIME certificate that was removed, with
@@ -159,7 +159,7 @@ impl Kastell {
 
     /// See [`Self::remove_certificate`].
     pub fn remove_smime_certificate(&self, fingerprint: &str) -> Result<Option<Removed>> {
-        self.keyring(|keyring| keyring.remove_smime_certificate(fingerprint))
+        self.keyring(|keyring| keyring.take_smime(fingerprint))
     }
 
     /// The Autocrypt header for a message from the account's key, if it has

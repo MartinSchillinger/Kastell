@@ -93,9 +93,11 @@ impl MainWindow {
     pub(super) fn render_unsaved_notice(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let notice = self.unsaved_notice.as_ref()?;
         let page = notice.page;
+        let label = t(cx, "settings-go-back");
         let back = Button::new("unsaved-back")
-            .label(t(cx, "settings-go-back"))
-            .on_click(cx.listener(move |this, _, window, cx| this.show_settings(page, window, cx)));
+            .label(label.clone())
+            .on_click(cx.listener(move |this, _, window, cx| this.show_settings(page, window, cx)))
+            .access_key(label);
         Some(bottom_notice("unsaved-notice", notice.text.clone(), Some(back), cx))
     }
 
