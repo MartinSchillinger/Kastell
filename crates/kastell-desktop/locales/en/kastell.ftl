@@ -252,6 +252,7 @@ details-in-reply-to = In reply to
 details-references = References
 details-size = Size
 details-folders = Folders
+details-advanced = Advanced details
 details-keywords = Keywords
 details-headers = All header lines
 

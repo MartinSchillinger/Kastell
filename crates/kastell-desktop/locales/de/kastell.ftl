@@ -252,6 +252,7 @@ details-in-reply-to = Antwort auf
 details-references = Verweise
 details-size = Größe
 details-folders = Ordner
+details-advanced = Erweiterte Details
 details-keywords = Markierungen
 details-headers = Alle Kopfzeilen
 
