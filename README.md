@@ -59,7 +59,7 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   one, otherwise over the JMAP event source.
 - Contacts from the server's address books (JMAP for Contacts): search,
   create, edit and delete them, write to them, and get them suggested while
-  typing recipients. Cards keep everything Kastell does not edit. The
+  typing recipients (the arrow keys and Enter choose one). Cards keep everything Kastell does not edit. The
   context menu of a contact writes to it, copies its addresses and numbers,
   edits and deletes it, or acts on all chosen contacts.
 - Recipients show as pills that a click on the × or Backspace removes and a
