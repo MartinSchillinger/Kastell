@@ -13,42 +13,6 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::{DragMoveEvent, px};
 use kastell_core::service::ChangedMailboxes;
 
-/// A button of the navigation bar: an icon on a tinted square when active.
-struct RailItem {
-    id: &'static str,
-    icon: IconName,
-    /// Its name, which the open bar shows unless there is a shorter `text`.
-    label: SharedString,
-    text: Option<SharedString>,
-    active: bool,
-}
-
-impl RailItem {
-    fn render(self, open: bool, cx: &App) -> impl StatefulInteractiveElement + IntoElement + use<> {
-        let theme = cx.theme();
-        let text = self.text.unwrap_or_else(|| self.label.clone());
-        div()
-            .id(self.id)
-            .role(Role::Button)
-            .pressable(cx)
-            .test_support()
-            .aria_label(self.label)
-            .aria_selected(self.active)
-            .h(sized(40.))
-            .flex_none()
-            .flex()
-            .items_center()
-            .rounded(theme.radius_lg)
-            .cursor_pointer()
-            .when(self.active, |el| el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-            .when(!self.active, |el| el.text_color(theme.muted_foreground).hover(|el| el.bg(theme.secondary)))
-            .when(!open, |el| el.w(sized(40.)).justify_center())
-            .when(open, |el| el.px(sized(12.)).gap(sized(10.)))
-            .child(Icon::new(self.icon).flex_none())
-            .when(open, |el| el.child(div().flex_1().min_w_0().truncate().child(text)))
-    }
-}
-
 impl MainWindow {
     /// The narrow bar on the far left: the app's sections and the settings.
     /// Open, it shows their names next to the icons.
@@ -1042,4 +1006,40 @@ fn drop_line(part: RowPart, indent: f32, cx: &App) -> impl IntoElement + use<> {
         .when(part == RowPart::Below, |el| el.bottom(px(-2.)))
         .rounded_full()
         .bg(cx.theme().primary)
+}
+
+/// A button of the navigation bar: an icon on a tinted square when active.
+struct RailItem {
+    id: &'static str,
+    icon: IconName,
+    /// Its name, which the open bar shows unless there is a shorter `text`.
+    label: SharedString,
+    text: Option<SharedString>,
+    active: bool,
+}
+
+impl RailItem {
+    fn render(self, open: bool, cx: &App) -> impl StatefulInteractiveElement + IntoElement + use<> {
+        let theme = cx.theme();
+        let text = self.text.unwrap_or_else(|| self.label.clone());
+        div()
+            .id(self.id)
+            .role(Role::Button)
+            .pressable(cx)
+            .test_support()
+            .aria_label(self.label)
+            .aria_selected(self.active)
+            .h(sized(40.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .rounded(theme.radius_lg)
+            .cursor_pointer()
+            .when(self.active, |el| el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
+            .when(!self.active, |el| el.text_color(theme.muted_foreground).hover(|el| el.bg(theme.secondary)))
+            .when(!open, |el| el.w(sized(40.)).justify_center())
+            .when(open, |el| el.px(sized(12.)).gap(sized(10.)))
+            .child(Icon::new(self.icon).flex_none())
+            .when(open, |el| el.child(div().flex_1().min_w_0().truncate().child(text)))
+    }
 }
