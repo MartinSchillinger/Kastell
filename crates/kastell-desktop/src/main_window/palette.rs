@@ -156,6 +156,7 @@ impl MainWindow {
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(window, cx);
             }))
+            .on_action(cx.listener(|this, _: &ToggleNavigation, _, cx| this.toggle_navigation(cx)))
             .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| {
                 this.show_settings(SettingsPage::About, window, cx);
                 this.check_for_updates(cx);

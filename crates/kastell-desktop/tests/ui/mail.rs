@@ -2114,8 +2114,8 @@ fn copies_the_code_of_a_message(cx: &mut TestAppContext) {
 }
 
 /// The context menu of a message copies its text, shows its source and
-/// opens it in the browser; "Details" in the header lists every header
-/// field.
+/// opens it in the browser; "Details" in the header lists the main facts
+/// and, under "Erweiterte Details", every header field.
 #[gpui_kit::test]
 fn message_menu_details_and_source(cx: &mut TestAppContext) {
     use kastell_desktop::mail_view::{SourceState, SourceTab};
@@ -2167,7 +2167,7 @@ fn message_menu_details_and_source(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, |cx| cx.update(|cx| mail_view(&main, cx).read(cx).open_thread().is_some()));
 
-    // "Details" lists the metadata and, once loaded, every header field.
+    // "Details" lists the main facts, up to the folder.
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         let toggle = window.find("details-toggle-0");
@@ -2179,6 +2179,21 @@ fn message_menu_details_and_source(cx: &mut TestAppContext) {
         assert_eq!(window.find("details-0").label(), Some("Details der Nachricht"));
         assert_eq!(window.find("details-toggle-0").label(), Some("Details ausblenden"));
         assert_eq!(window.find("details-toggle-0").expanded(), Some(true));
+        let from = window.find("details-0-reader-from");
+        assert_eq!(from.label(), Some("Von: Ada <ada@kastell.test>"));
+        assert!(window.try_find("details-0-details-folders").is_some());
+        assert!(window.try_find("details-0-details-keywords").is_none());
+        assert!(window.try_find("header-0-0").is_none());
+        assert!(mail_view(&main, cx).read(cx).source(0).is_none(), "the source is not loaded before it is asked for");
+
+        // "Erweiterte Details" adds the keywords and, once loaded, every
+        // header field.
+        let advanced = window.find("details-advanced-0");
+        assert_eq!(advanced.label(), Some("Erweiterte Details"));
+        assert_eq!(advanced.expanded(), Some(false));
+        window.click("details-advanced-0", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("details-advanced-0").expanded(), Some(true));
     })
     .unwrap();
     wait_until(cx, |cx| {
@@ -2192,10 +2207,18 @@ fn message_menu_details_and_source(cx: &mut TestAppContext) {
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        let from = window.find("details-0-reader-from");
-        assert_eq!(from.label(), Some("Von: Ada <ada@kastell.test>"));
+        assert!(window.try_find("details-0-reader-from").is_some(), "the main facts stay");
         let probe = format!("X-Kastell-Probe: probe-{tag}");
         assert!(window.within("details-0").try_find_by_label(&probe).is_some(), "every header field is listed");
+
+        // Hidden and shown again, the details start with the main facts.
+        window.click("details-toggle-0", cx);
+        window.render_frame(cx);
+        assert!(window.try_find("details-0").is_none());
+        window.click("details-toggle-0", cx);
+        window.render_frame(cx);
+        assert_eq!(window.find("details-advanced-0").expanded(), Some(false));
+        assert!(window.try_find("header-0-0").is_none());
     })
     .unwrap();
 
@@ -2291,6 +2314,60 @@ fn message_menu_details_and_source(cx: &mut TestAppContext) {
     assert!(page.contains("script-src 'none'"), "{page}");
     assert!(page.contains(&format!("<title>{subject}</title>")), "{page}");
     assert!(page.contains("color:#123456"), "the sender's styles stay: {page}");
+}
+
+/// Offline the main facts still show, the advanced details say what went
+/// wrong, and opening them again tries once more.
+#[gpui_kit::test]
+fn advanced_details_say_when_the_headers_cannot_be_loaded(cx: &mut TestAppContext) {
+    use kastell_desktop::mail_view::SourceState;
+    use serde_json::json;
+    let account = offline_imap_account();
+    let folders: Vec<kastell_core::model::Mailbox> =
+        serde_json::from_value(json!([{"id": "INBOX", "name": "Inbox", "role": "inbox"}])).unwrap();
+    let email: kastell_core::model::Email = serde_json::from_value(json!({
+        "id": "a", "blobId": "a", "threadId": "a", "mailboxIds": {"INBOX": true}, "keywords": {"$seen": true},
+        "from": [{"name": "Ada", "email": "ada@example.org"}], "subject": "Offline",
+        "receivedAt": "2026-12-24T12:00:00Z", "textBody": [{"partId": "1", "type": "text/plain"}],
+        "bodyValues": {"1": {"value": "Hallo"}},
+    }))
+    .unwrap();
+    let state = AppState::in_memory_with_store(|store| {
+        store.save_account(&account).unwrap();
+        store.replace_mailboxes(account.id, &folders).unwrap();
+        store.save_emails(account.id, std::slice::from_ref(&email), true).unwrap();
+    });
+    let (window, main) = open_main_window_with(cx, state);
+    cx.update(|cx| mail_view(&main, cx).update(cx, |view, cx| view.select_thread("a".into(), cx)));
+    let click = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.click(id, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+    };
+    let wait_for_failure = |cx: &mut TestAppContext| {
+        wait_until(cx, |cx| {
+            cx.update(|cx| matches!(mail_view(&main, cx).read(cx).source(0), Some(SourceState::Failed(_))))
+        });
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let error = window.find("details-headers-error-0");
+            assert!(error.label().is_some_and(|l| l.starts_with("Der Quelltext")), "{:?}", error.label());
+            assert!(window.try_find("details-0-details-folders").is_some(), "the main facts stay");
+        })
+        .unwrap();
+    };
+    click(cx, "details-toggle-0");
+    cx.update(|cx| assert!(mail_view(&main, cx).read(cx).source(0).is_none()));
+    click(cx, "details-advanced-0");
+    wait_for_failure(cx);
+
+    click(cx, "details-advanced-0");
+    click(cx, "details-advanced-0");
+    cx.update(|cx| assert_eq!(mail_view(&main, cx).read(cx).source(0), Some(&SourceState::Loading)));
+    wait_for_failure(cx);
 }
 
 /// Right-clicking a link in a message opens a menu for the link: other

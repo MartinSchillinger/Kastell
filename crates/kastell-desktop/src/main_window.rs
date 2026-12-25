@@ -50,6 +50,7 @@ use crate::toast;
 use crate::tray;
 use crate::update::{self, Available, InstallKind};
 
+mod account_moves;
 mod current_place;
 mod deleting;
 pub mod folder_moves;
@@ -153,6 +154,8 @@ pub struct MainWindow {
     hovered_folder: Option<SharedString>,
     /// Folders that are dragged or on their way to another place.
     folder_moves: folder_moves::FolderMoves,
+    /// The account that is dragged to another place.
+    account_moves: account_moves::AccountMoves,
     mail_view: Option<(Entity<MailView>, Subscription)>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
     folder_dialog: Option<FolderDialog>,
@@ -302,6 +305,7 @@ impl MainWindow {
             opened_by_favorite: false,
             hovered_folder: None,
             folder_moves: Default::default(),
+            account_moves: Default::default(),
             mail_view: None,
             add_account: None,
             folder_dialog: None,
@@ -1112,6 +1116,7 @@ fn bottom_notice(id: &'static str, text: SharedString, undo: Option<Button>, cx:
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_mailbox(window, cx);
+        self.forget_ended_account_drag(cx);
         let sidebar_width = layout::sidebar_width(window, cx);
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
@@ -1370,7 +1375,6 @@ pub fn mailbox_icon(role: Option<MailboxRole>) -> IconName {
     }
 }
 
-/// A button of the navigation bar: an icon on a tinted square when active.
 /// Asks the release channel for a newer version, off the UI thread.
 async fn fetch_update(state: &AppState, source: update::UpdateSource) -> Result<Option<Available>, String> {
     state
@@ -1378,35 +1382,6 @@ async fn fetch_update(state: &AppState, source: update::UpdateSource) -> Result<
             tokio::task::spawn_blocking(move || update::check(&source)).await.unwrap_or_else(|e| Err(e.to_string()))
         })
         .await
-}
-
-fn rail_item(
-    id: String,
-    icon: IconName,
-    label: SharedString,
-    active: bool,
-    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    cx: &App,
-) -> AnyElement {
-    let theme = cx.theme();
-    div()
-        .id(SharedString::from(id))
-        .role(Role::Button)
-        .pressable(cx)
-        .test_support()
-        .aria_label(label)
-        .aria_selected(active)
-        .size(sized(40.))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(theme.radius_lg)
-        .cursor_pointer()
-        .when(active, |el| el.bg(theme.sidebar_accent).text_color(theme.sidebar_accent_foreground))
-        .when(!active, |el| el.text_color(theme.muted_foreground).hover(|el| el.bg(theme.secondary)))
-        .child(Icon::new(icon))
-        .on_click(on_click)
-        .into_any_element()
 }
 
 /// A small upper-case heading such as "FOLDERS".

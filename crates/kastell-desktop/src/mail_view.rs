@@ -85,8 +85,10 @@ pub struct OpenThread {
     pub invitations: HashMap<String, Invitation>,
     /// The email whose invitation is being answered.
     pub answering: Option<String>,
-    /// The messages whose header shows all details, by email id.
+    /// The messages whose header shows the details, by email id.
     pub details: HashSet<String>,
+    /// Those of them that also show the advanced details, by email id.
+    pub advanced_details: HashSet<String>,
     /// The sources of messages (raw message, header fields), by email id,
     /// as far as asked for.
     pub sources: HashMap<String, SourceState>,
@@ -111,6 +113,7 @@ impl OpenThread {
             invitations: HashMap::new(),
             answering: None,
             details: HashSet::new(),
+            advanced_details: HashSet::new(),
             sources: HashMap::new(),
         }
     }
@@ -385,7 +388,7 @@ struct MessageParts {
     attachments: Option<AnyElement>,
     /// The rendered body, if the message has one.
     body: Option<Entity<TextViewState>>,
-    /// All details of the message, when the header shows them.
+    /// The details of the message, when the header shows them.
     details: Option<AnyElement>,
 }
 

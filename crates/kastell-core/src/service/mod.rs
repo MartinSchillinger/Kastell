@@ -579,6 +579,12 @@ impl Kastell {
         Ok(self.store().rename_account(id, name)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?)
     }
 
+    /// Moves an account in the order in which all accounts are listed: in
+    /// front of `before`, or to the end.
+    pub fn move_account(&self, id: AccountId, before: Option<AccountId>) -> Result<()> {
+        if self.store().move_account(id, before)? { Ok(()) } else { Err(rusqlite::Error::QueryReturnedNoRows.into()) }
+    }
+
     /// Saves settings that need no check with the server: the account's
     /// name and how it is kept up to date.
     pub fn save_account_settings(&self, account: &Account) -> Result<()> {

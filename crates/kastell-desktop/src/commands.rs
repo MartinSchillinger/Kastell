@@ -41,6 +41,8 @@ actions!(
         ShowCalendar,
         ShowFiles,
         OpenSettings,
+        /// Shows or hides the names in the navigation bar.
+        ToggleNavigation,
         NewContact,
         NewEvent,
         CalendarPrevious,
@@ -131,6 +133,13 @@ pub fn palette_groups(cx: &App) -> Vec<CommandGroup> {
             item("nav-files", IconName::FolderOpen, ShowFiles, &["dokumente", "documents", "ablage"], cx),
             item("print", IconName::Printer, Print, &["drucken", "print", "pdf", "papier", "paper"], cx),
             item("cmd-settings", IconName::Settings, OpenSettings, &["einstellungen", "preferences"], cx),
+            item(
+                "cmd-toggle-navigation",
+                IconName::PanelLeftOpen,
+                ToggleNavigation,
+                &["menü", "leiste", "menu", "sidebar"],
+                cx,
+            ),
             item("about-check", IconName::Info, CheckForUpdates, &["update", "version", "aktualisieren"], cx),
         ]),
         CommandGroup::new().label(t(cx, "cmd-create")).items([

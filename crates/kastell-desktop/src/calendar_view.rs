@@ -394,6 +394,12 @@ impl CalendarView {
         self.sources.iter().any(|s| s.account.id == id)
     }
 
+    /// Lists the accounts in this order.
+    pub fn order_accounts(&mut self, ids: &[AccountId], cx: &mut Context<Self>) {
+        self.sources.sort_by_key(|s| ids.iter().position(|id| *id == s.account.id));
+        cx.notify();
+    }
+
     /// The account new events go to.
     pub fn set_current(&mut self, id: AccountId) {
         if self.has_account(id) {

@@ -63,18 +63,36 @@ impl MailView {
         Some(thread.shown_email(thread.emails.get(message)?))
     }
 
-    /// Shows or hides all details in the header of a message.
+    /// Shows or hides the details in the header of a message. They always
+    /// open without the advanced ones.
     pub fn toggle_details(&mut self, message: usize, cx: &mut Context<Self>) {
         let Some(thread) = &mut self.thread else { return };
         let Some(id) = thread.emails.get(message).map(|e| e.id.clone()) else { return };
+        thread.advanced_details.remove(&id);
         if !thread.details.remove(&id) {
             thread.details.insert(id);
+        }
+        cx.notify();
+    }
+
+    /// Shows or hides the advanced details: the keywords and every header
+    /// field, which come from the raw message.
+    pub fn toggle_advanced_details(&mut self, message: usize, cx: &mut Context<Self>) {
+        let Some(thread) = &mut self.thread else { return };
+        let Some(id) = thread.emails.get(message).map(|e| e.id.clone()) else { return };
+        if !thread.advanced_details.remove(&id) {
+            thread.advanced_details.insert(id);
             self.load_source(message, cx);
         }
         cx.notify();
     }
 
-    /// Whether the header of a message shows all details.
+    /// Whether the details of a message include the advanced ones.
+    pub fn shows_advanced_details(&self, message: usize) -> bool {
+        self.thread.as_ref().is_some_and(|t| t.emails.get(message).is_some_and(|e| t.advanced_details.contains(&e.id)))
+    }
+
+    /// Whether the header of a message shows the details.
     pub fn shows_details(&self, message: usize) -> bool {
         self.thread.as_ref().is_some_and(|t| t.emails.get(message).is_some_and(|e| t.details.contains(&e.id)))
     }
@@ -248,7 +266,8 @@ impl MailView {
         cx.notify();
     }
 
-    /// The details of a message, in the order the header lists them.
+    /// The details of a message, in the order the header lists them,
+    /// without the advanced ones.
     pub(super) fn detail_rows(&self, email: &Email, cx: &App) -> Vec<DetailRow> {
         let language = cx.global::<I18n>().language();
         let tz = TimeZone::system();
@@ -266,9 +285,7 @@ impl MailView {
             })
             .collect::<Vec<_>>()
             .join(", ");
-        let keywords =
-            email.keywords.iter().filter(|(k, on)| **on && !k.starts_with("$kastell")).map(|(k, _)| k.as_str());
-        let rows: [DetailRow; 13] = [
+        let rows: [DetailRow; 12] = [
             ("reader-from", addresses(email.from.as_ref())),
             ("details-reply-to", addresses(email.reply_to.as_ref())),
             ("reader-to", addresses(email.to.as_ref())),
@@ -281,12 +298,11 @@ impl MailView {
             ("details-references", ids(email.references.as_ref())),
             ("details-size", if email.size > 0 { format::file_size(email.size, language) } else { String::new() }),
             ("details-folders", folders),
-            ("details-keywords", keywords.collect::<Vec<_>>().join(", ")),
         ];
         rows.into_iter().filter(|(_, value)| !value.is_empty()).collect()
     }
 
-    /// All details of a message, below its header.
+    /// The details of a message, below its header.
     pub(super) fn render_details(&self, email: &Email, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let rows = self.detail_rows(email, cx);
@@ -321,6 +337,26 @@ impl MailView {
         for (key, value) in rows {
             list = list.child(row(format!("details-{index}-{key}"), t(cx, key), value));
         }
+        let advanced = self.shows_advanced_details(index);
+        let toggle = Button::new(SharedString::from(format!("details-advanced-{index}")))
+            .ghost()
+            .small()
+            .icon(Icon::new(if advanced { IconName::ChevronDown } else { IconName::ChevronRight }))
+            .label(t(cx, "details-advanced"))
+            .aria_expanded(advanced)
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_advanced_details(index, cx)));
+        // Moved left by its padding, so that its arrow lines up with the labels.
+        list = list.child(div().flex().ml_neg_2().child(toggle));
+        if !advanced {
+            return list.into_any_element();
+        }
+        let keywords =
+            email.keywords.iter().filter(|(k, on)| **on && !k.starts_with("$kastell")).map(|(k, _)| k.as_str());
+        let keywords = keywords.collect::<Vec<_>>().join(", ");
+        if !keywords.is_empty() {
+            let key = "details-keywords";
+            list = list.child(row(format!("details-{index}-{key}"), t(cx, key), keywords));
+        }
         let headers: AnyElement = match self.source(index) {
             Some(SourceState::Loaded(source)) => div()
                 .flex()
@@ -330,11 +366,18 @@ impl MailView {
                     row(format!("header-{index}-{i}"), SharedString::from(header.name.clone()), header.value.clone())
                 }))
                 .into_any_element(),
-            Some(SourceState::Failed(error)) => div()
-                .text_sm()
-                .text_color(theme.danger)
-                .child(t_args(cx, "source-failed", &[("details", error)]))
-                .into_any_element(),
+            Some(SourceState::Failed(error)) => {
+                let text = t_args(cx, "source-failed", &[("details", error)]);
+                div()
+                    .id(SharedString::from(format!("details-headers-error-{index}")))
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(text.clone())
+                    .text_sm()
+                    .text_color(theme.danger)
+                    .child(text)
+                    .into_any_element()
+            }
             _ => div().text_sm().text_color(theme.muted_foreground).child(t(cx, "source-loading")).into_any_element(),
         };
         list.child(

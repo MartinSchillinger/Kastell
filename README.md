@@ -49,7 +49,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Several accounts side by side, mailboxes cached locally in SQLite. Each
   can have a name of its own, which only you see; without one it goes by
   its email address. The settings list the accounts under "Accounts", with
-  an icon for how each connects, and fold their pages away.
+  an icon for how each connects, and fold their pages away. Drag an account
+  in the sidebar or in the settings to change the order; meanwhile all are
+  folded. The context menu does the same for the keyboard.
 - The cache makes room by itself: of messages older than a year, unless
   opened in the last 30 days, only the text stays on the device. The search
   still finds them, and opening one fetches the rest from the server again.
@@ -57,7 +59,7 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   one, otherwise over the JMAP event source.
 - Contacts from the server's address books (JMAP for Contacts): search,
   create, edit and delete them, write to them, and get them suggested while
-  typing recipients. Cards keep everything Kastell does not edit. The
+  typing recipients (the arrow keys and Enter choose one). Cards keep everything Kastell does not edit. The
   context menu of a contact writes to it, copies its addresses and numbers,
   edits and deletes it, or acts on all chosen contacts.
 - Recipients show as pills that a click on the × or Backspace removes and a
@@ -105,6 +107,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   it on Linux and macOS (which asks first), and opens the right page of the
   settings on Windows, where only the user may choose. Mail links open a new
   message, also when Kastell is already running.
+- The navigation bar on the far left opens to show the names of its entries
+  next to the icons, and Kastell remembers whether it is open.
 - Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on
   macOS) that lists every command with its shortcut.
 - Print with Ctrl+P (Cmd+P on macOS): the open conversation or one message of
