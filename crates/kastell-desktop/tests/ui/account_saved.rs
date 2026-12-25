@@ -374,6 +374,31 @@ fn undoing_filters_switches_the_other_script_on_again(cx: &mut TestAppContext) {
     assert!(settings.lock().unwrap().script.contains(NEWS));
 }
 
+/// A script that cannot run together with the reply is named, and "Undo"
+/// switches it on again.
+#[gpui_kit::test]
+fn the_reply_says_which_script_it_switched_off(cx: &mut TestAppContext) {
+    let (account, settings, _server, window, _main) = open(cx);
+    {
+        let mut settings = settings.lock().unwrap();
+        (settings.other_active, settings.replies_alone) = (true, true);
+    }
+    let case = &CASES[1];
+    assert_eq!(case.page, "vacation");
+    open_case(cx, window, &account, case);
+    assert!(!has(cx, window, "vacation-switched-off"));
+    (case.change)(cx, window);
+    click(cx, window, case.save);
+    wait_for_notice(cx, window, SAVED, true);
+    let find = |window: &mut Window| window.find("vacation-switched-off").label().unwrap().to_owned();
+    let text = cx.update_window(window.into(), |_, window, _| find(window)).unwrap();
+    assert!(text.contains("„other“ ist jetzt aus"), "{text}");
+    undo(cx, window);
+    wait_for_notice(cx, window, UNDONE, false);
+    assert!(settings.lock().unwrap().other_active);
+    assert!(!has(cx, window, "vacation-switched-off"));
+}
+
 /// Accounts without senders on the server keep them on this device.
 #[gpui_kit::test]
 fn senders_kept_on_the_device_can_be_undone(cx: &mut TestAppContext) {

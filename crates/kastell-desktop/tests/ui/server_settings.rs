@@ -22,6 +22,8 @@ pub struct Settings {
     pub script: String,
     /// Another program's script is active.
     pub other_active: bool,
+    /// Switching the reply on switches that script off.
+    pub replies_alone: bool,
     pub vacation: Value,
     pub identities: Vec<Value>,
     /// Goes up with every change.
@@ -83,9 +85,9 @@ impl Settings {
             ("Mailbox", "get") => json!([]),
             // The script itself arrived with the upload.
             ("SieveScript", "set") => {
-                let text = args["update"]["s"]["blobId"].as_str().unwrap().to_owned();
+                let text = args["update"]["s"]["blobId"].as_str().map(str::to_owned);
                 self.change(|settings| {
-                    settings.script = text;
+                    settings.script = text.unwrap_or_else(|| settings.script.clone());
                     if let Some(active) = args["onSuccessActivateScript"].as_str() {
                         settings.other_active = active == "o";
                     }
@@ -93,7 +95,10 @@ impl Settings {
                 Value::Null
             }
             ("VacationResponse", "set") => {
-                self.change(|settings| patch(&mut settings.vacation, &args["update"]["singleton"]));
+                self.change(|settings| {
+                    patch(&mut settings.vacation, &args["update"]["singleton"]);
+                    settings.other_active &= !settings.replies_alone;
+                });
                 Value::Null
             }
             ("Identity", "set") => {
@@ -135,6 +140,7 @@ pub fn account_with_rules() -> (AppState, Account, Shared, MockServer) {
         vacation: json!({"id": "singleton", "isEnabled": true, "subject": "Weg", "textBody": "Bin im Urlaub."}),
         identities: vec![json!({"id": "i", "name": "Ada", "email": "ada@example.org", "textSignature": "Ada"})],
         other_active: false,
+        replies_alone: false,
         state: 1,
         broken: false,
         refuses: false,

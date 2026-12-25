@@ -133,9 +133,12 @@ impl KastellMcp {
         let seen = self.core.vacation(&account).await.map_err(error)?;
         let subject = vacation.subject.clone().unwrap_or_default();
         self.confirmed(&account, Action::SetVacation { enabled: args.enabled, subject }).await?;
-        self.core.save_vacation(&account, &vacation, &seen).await.map_err(error)?;
-        let result = if args.enabled { "The vacation reply is on." } else { "The vacation reply is off." };
-        Ok(Json(Done { result: result.into() }))
+        let (_, switched_off) = self.core.change_vacation(&account, &vacation, &seen).await.map_err(error)?;
+        let mut result = format!("The vacation reply is {}.", if args.enabled { "on" } else { "off" });
+        if let Some(script) = switched_off {
+            result += &format!(" The filter script \"{script}\" is off now: it cannot run together with the reply.");
+        }
+        Ok(Json(Done { result }))
     }
 
     #[tool(description = "List the filter rules Kastell keeps on the server (sort mail into folders, mark it \

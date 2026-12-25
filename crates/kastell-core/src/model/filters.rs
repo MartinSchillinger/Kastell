@@ -21,6 +21,8 @@ const RULES_MARKER: &str = "# kastell-rules: ";
 /// The comment line that carries the vacation reply, on servers where it
 /// lives in the script too (ManageSieve).
 const VACATION_MARKER: &str = "# kastell-vacation: ";
+/// The comment line that carries the [`Includes`].
+const INCLUDES_MARKER: &str = "# kastell-includes: ";
 
 /// How a script names the folder a rule moves mail to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,11 +100,36 @@ impl Rule {
     }
 }
 
+/// Other scripts Kastell's script runs. A server runs only one script, so
+/// without this the vacation reply and the filters would switch each other
+/// off.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct Includes {
+    /// The script in which a JMAP server keeps the vacation reply.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply: Option<String>,
+    /// The script of another program that was active when the reply was
+    /// switched on. Kastell's own rules stay off next to it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other: Option<String>,
+}
+
+/// Whether `text`, the script of another program, may run together with a
+/// vacation reply. One that replies by itself would answer twice, and one
+/// that runs further scripts might.
+pub fn can_be_included(text: &str) -> bool {
+    let text = text.to_ascii_lowercase();
+    let required = text.split("require").skip(1).filter_map(|rest| rest.split(';').next());
+    !required.into_iter().any(|names| names.contains("\"vacation") || names.contains("\"include\""))
+}
+
 /// The rules as the server has them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Filters {
     pub rules: Vec<Rule>,
-    /// Whether Kastell's script is the active one.
+    /// Whether the server follows the rules: Kastell's script is the active
+    /// one and runs them.
     pub active: bool,
     /// The name of another active script, which saving would replace.
     pub other_active: Option<String>,
@@ -136,12 +163,12 @@ fn quote(text: &str) -> String {
 
 /// The Sieve script for a set of rules. Incomplete rules are left out.
 pub fn script(rules: &[Rule]) -> String {
-    script_with(rules, None, FileInto::MailboxId)
+    script_with(rules, None, &Includes::default(), FileInto::MailboxId)
 }
 
-/// The Sieve script for rules and, where the server keeps it in the
-/// script, the vacation reply.
-pub fn script_with(rules: &[Rule], vacation: Option<&Vacation>, file_into: FileInto) -> String {
+/// The Sieve script for rules, the scripts to run with them and, where the
+/// server keeps it in the script, the vacation reply.
+pub fn script_with(rules: &[Rule], vacation: Option<&Vacation>, includes: &Includes, file_into: FileInto) -> String {
     let rules: Vec<&Rule> = rules.iter().filter(|r| r.is_complete()).collect();
     let json = serde_json::to_string(&rules).expect("rules are JSON");
     let mut out = String::new();
@@ -154,6 +181,12 @@ pub fn script_with(rules: &[Rule], vacation: Option<&Vacation>, file_into: FileI
         out.push_str(&serde_json::to_string(vacation).expect("vacation is JSON"));
         out.push('\n');
     }
+    let included = *includes != Includes::default();
+    if included {
+        out.push_str(INCLUDES_MARKER);
+        out.push_str(&serde_json::to_string(includes).expect("names are JSON"));
+        out.push('\n');
+    }
     let mut extensions = vec!["fileinto"];
     if file_into == FileInto::MailboxId {
         extensions.push("mailboxid");
@@ -162,6 +195,9 @@ pub fn script_with(rules: &[Rule], vacation: Option<&Vacation>, file_into: FileI
     let vacation = vacation.filter(|v| v.is_enabled);
     if vacation.is_some() {
         extensions.extend(["vacation", "date", "relational"]);
+    }
+    if included {
+        extensions.push("include");
     }
     let list: Vec<String> = extensions.iter().map(|e| quote(e)).collect();
     out.push_str(&format!("require [{}];\n", list.join(", ")));
@@ -184,7 +220,12 @@ pub fn script_with(rules: &[Rule], vacation: Option<&Vacation>, file_into: FileI
             out.push_str(&format!("if allof ({}) {{\n    {reply}\n}}\n", tests.join(", ")));
         }
     }
-    for rule in rules {
+    // Optional, so that a script that is gone does not stop the others.
+    for name in [&includes.reply, &includes.other].into_iter().flatten() {
+        out.push_str(&format!("include :personal :optional {};\n", quote(name)));
+    }
+    let running = if includes.other.is_some() { Vec::new() } else { rules };
+    for rule in running {
         let value = quote(rule.value.trim());
         let test = match rule.field {
             RuleField::From => format!("address :contains \"from\" {value}"),
@@ -240,6 +281,14 @@ pub fn parse_vacation(text: &str) -> Result<Option<Vacation>> {
     }
 }
 
+/// Reads back which other scripts a script Kastell wrote runs.
+pub fn parse_includes(text: &str) -> Result<Includes> {
+    match text.lines().find_map(|line| line.strip_prefix(INCLUDES_MARKER)) {
+        Some(json) => serde_json::from_str(json).map_err(unreadable),
+        None => Ok(Includes::default()),
+    }
+}
+
 /// Reads the rules back from a script Kastell wrote. No script means no
 /// rules, but one without readable rules is an error, not an empty list:
 /// saving over it would delete them.
@@ -288,6 +337,33 @@ mod tests {
         assert!(text.contains("address :contains [\"to\", \"cc\"] \"team@example.org\""));
         assert!(!text.contains("ignored"));
         assert_eq!(parse_script(&text).unwrap(), rules[..3].to_vec());
+    }
+
+    #[test]
+    fn runs_other_scripts_before_or_instead_of_the_rules() {
+        let rules = [Rule { flag: true, ..rule(RuleField::From, "a") }];
+        let write = |includes: &Includes| script_with(&rules, None, includes, FileInto::MailboxId);
+        assert!(!write(&Includes::default()).contains("include"));
+
+        let reply = Includes { reply: Some("managed".into()), other: None };
+        let text = write(&reply);
+        assert!(text.contains("\"imap4flags\", \"include\"];\ninclude :personal :optional \"managed\";\nif anyof"));
+        assert_eq!(parse_includes(&text).unwrap(), reply);
+
+        // The rules were off, and stay in the script for later.
+        let other = Includes { other: Some("say \"hi\"\nkeep".into()), ..reply };
+        let text = write(&other);
+        assert!(text.contains("include :personal :optional \"say \\\"hi\\\"\nkeep\";\n"));
+        assert!(!text.contains("if anyof"));
+        assert_eq!(parse_includes(&text).unwrap(), other);
+        assert_eq!(parse_script(&text).unwrap(), rules);
+
+        assert!(matches!(parse_includes("# kastell-includes: {\"more\":1}"), Err(Error::UnreadableRules)));
+        assert!(can_be_included(
+            "# My vacation\nrequire \"fileinto\";\nif header :is \"subject\" \"vacation\" { keep; }"
+        ));
+        assert!(!can_be_included("require [\"fileinto\", \"Vacation-seconds\"];"));
+        assert!(!can_be_included("require \"fileinto\";\r\nrequire \"include\";"));
     }
 
     #[test]

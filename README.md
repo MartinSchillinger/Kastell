@@ -111,7 +111,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   time, without a restart. Dates and sizes are written as in that language.
 - Vacation reply and simple filters ("mail from … goes to folder …, mark as
   read, star"), kept on the server (JMAP VacationResponse and Sieve), so they
-  work while Kastell is closed.
+  work while Kastell is closed. Filters go on during an absence, also those
+  of another program.
 - System notifications for new mail while Kastell is in the background; a
   click opens the conversation. On Windows and Linux they have up to three
   buttons, chosen in the settings (by default mark as read, archive and
