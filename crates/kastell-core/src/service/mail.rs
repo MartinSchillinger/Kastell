@@ -687,17 +687,26 @@ impl Kastell {
             let thread_size = page.thread_sizes.get(&email.thread_id).copied().unwrap_or(1);
             entries.push(ListingEntry { email, thread_size });
         }
-        // What only the local index found (parts of words, say) may be gone
-        // from the server since the last sync: check it, and forget it if so.
         let mut local_only: Vec<ListingEntry> =
             local.into_iter().filter(|l| !entries.iter().any(|e| e.email.thread_id == l.email.thread_id)).collect();
-        while !local_only.is_empty() {
-            let ids: Vec<String> = local_only.iter().map(|e| e.email.id.clone()).collect();
+        // Without an answer what the server found is still worth showing.
+        let incomplete = self.forget_gone(account, &mut local_only).await.err();
+        entries.extend(local_only);
+        entries.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
+        entries.truncate(limit);
+        Ok(MailSearch { entries, incomplete })
+    }
+
+    /// Checks `found`, which only the local index knows (parts of words,
+    /// say): what is gone from the server since the last sync is forgotten.
+    async fn forget_gone(&self, account: &Account, found: &mut Vec<ListingEntry>) -> Result<()> {
+        while !found.is_empty() {
+            let ids: Vec<String> = found.iter().map(|e| e.email.id.clone()).collect();
             let present = match self.mail(account).await?.emails_with_bodies(&ids).await {
                 // The server search found what is in the folder now.
                 Err(Error::FolderRecreated(folder)) => {
                     self.forget_folder(account.id, &folder)?;
-                    local_only.retain(|e| !e.email.is_in(&folder));
+                    found.retain(|e| !e.email.is_in(&folder));
                     continue;
                 }
                 present => present?,
@@ -705,12 +714,10 @@ impl Kastell {
             let gone: Vec<String> = ids.into_iter().filter(|id| !present.iter().any(|e| &e.id == id)).collect();
             self.save_emails(account.id, &present, true).await?;
             self.write_large(|store| store.delete_emails(account.id, &gone))?;
-            entries.extend(local_only.into_iter().filter(|e| !gone.contains(&e.email.id)));
+            found.retain(|e| !gone.contains(&e.email.id));
             break;
         }
-        entries.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
-        entries.truncate(limit);
-        Ok(MailSearch { entries, incomplete: None })
+        Ok(())
     }
 
     /// Fetches the bodies of cached messages from the last year that the
@@ -790,12 +797,8 @@ impl Kastell {
         let query = crate::search::Query::parse(text);
         let others: Vec<AccountId> =
             self.accounts()?.into_iter().map(|a| a.id).filter(|id| !except.contains(id)).collect();
-        let hits = self.reads().search_emails(&query, Some(&others), 5000)?;
-        let mut threads: BTreeMap<AccountId, std::collections::BTreeSet<String>> = BTreeMap::new();
-        for hit in hits {
-            threads.entry(hit.account).or_default().insert(hit.email.thread_id);
-        }
-        Ok(others.into_iter().filter_map(|id| threads.get(&id).map(|t| (id, t.len()))).collect())
+        let counts = self.reads().count_matches(&query, &others)?;
+        Ok(others.into_iter().filter_map(|id| counts.get(&id).map(|count| (id, *count))).collect())
     }
 
     /// Passes on the result of a change to messages. If their folder was

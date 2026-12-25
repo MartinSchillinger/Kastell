@@ -512,7 +512,7 @@ impl MailView {
             folder.contacts = contacts;
         }
         if self.searching.is_some() {
-            self.search_account(id, cx);
+            self.search_account(id, false, cx);
             return;
         }
         if self.snoozed {

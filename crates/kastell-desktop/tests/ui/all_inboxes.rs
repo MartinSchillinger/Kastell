@@ -396,6 +396,29 @@ fn a_search_finds_messages_of_all_accounts(cx: &mut TestAppContext) {
     assert_eq!(mailbox.messages[0].folder, TRASH);
 }
 
+/// A search in one account offers the others that have something as well.
+#[gpui_kit::test]
+fn a_search_offers_the_other_accounts(cx: &mut TestAppContext) {
+    let accounts = accounts();
+    let (window, main) = accounts.open_loaded(cx);
+    click(cx, window, format!("mailbox-{}-{INBOX}", accounts.work.0.id));
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        mail_view(&main, cx).update(cx, |view, cx| view.search_for("a", window, cx));
+    })
+    .unwrap();
+    wait_until(cx, |cx| cx.update(|cx| !mail_view(&main, cx).read(cx).is_loading()));
+    let home = accounts.home.0.id;
+    click(cx, window, format!("search-in-{home}"));
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(&main, cx).read(cx);
+            view.is_searching() && !view.is_loading() && view.accounts().all(|account| account.id == home)
+        })
+    });
+    assert_eq!(cx.update(|cx| mail_view(&main, cx).read(cx).listing().len()), 1);
+}
+
 /// With one account left there is nothing to put together.
 #[gpui_kit::test]
 fn a_single_account_has_only_its_own_inbox(cx: &mut TestAppContext) {

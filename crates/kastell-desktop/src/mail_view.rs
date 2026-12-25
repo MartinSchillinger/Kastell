@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 use jiff::{Timestamp, civil::Date, tz::TimeZone};
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 use std::time::Instant;
 
 use kastell_core::account::{Account, AccountId};
@@ -24,6 +25,7 @@ use kastell_core::crypto::pgp_mime::Opened;
 use kastell_core::html::{InlineImages, RemoteImages};
 use kastell_core::list_view::{ListOptions, QuickFilter};
 use kastell_core::model::{Address, Contact, Email, Invitation, Mailbox, MailboxRole, Method, Reply, keyword};
+use kastell_core::service::Kastell;
 use kastell_core::store::ListingEntry;
 
 use crate::a11y::Pressable;
@@ -480,6 +482,8 @@ pub struct MailView {
     left_row: Option<String>,
     /// The rendered bodies of the open conversation, by email id.
     bodies: HashMap<String, Entity<TextViewState>>,
+    /// What they show, ready to draw.
+    prepared: reader::Prepared,
     /// The link under the pointer in one of them.
     pointed_link: links::PointedLink,
     /// The source of a message, shown over the mail view.
@@ -564,6 +568,7 @@ impl MailView {
             hovered_row: None,
             left_row: None,
             bodies: HashMap::new(),
+            prepared: reader::Prepared::default(),
             pointed_link: links::PointedLink::default(),
             source_dialog: None,
             last_browser_page: None,
@@ -648,45 +653,69 @@ impl MailView {
             self.clear_search_results(cx);
             return;
         }
-        // The results of another search show other conversations. What was
-        // chosen before must not stay chosen out of sight.
-        if self.searching.as_deref() != Some(text.as_str()) {
+        let is_new = self.searching.as_deref() != Some(text.as_str());
+        if is_new {
             self.checked.clear();
         }
-        let core = cx.global::<AppState>().core.clone();
-        let names: Vec<(AccountId, String)> = toast::stored(core.accounts(), cx)
-            .unwrap_or_default()
-            .into_iter()
-            .map(|a| (a.id, a.display_name))
-            .collect();
         let searched: Vec<AccountId> = self.accounts().map(|account| account.id).collect();
-        self.elsewhere = toast::stored(core.search_elsewhere(&searched, &text), cx)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|(id, count)| names.iter().find(|(n, _)| *n == id).map(|(_, name)| (id, name.clone(), count)))
-            .collect();
-        self.searching = Some(text);
-        for account in searched {
-            self.search_account(account, cx);
+        self.searching = Some(text.clone());
+        for account in &searched {
+            self.search_account(*account, is_new, cx);
         }
+        self.elsewhere.clear();
+        let query = text.clone();
+        let elsewhere = move |core: Arc<Kastell>| async move {
+            let names = core.accounts()?;
+            let counts = core.search_elsewhere(&searched, &query)?;
+            let name = |id| names.iter().find(|account| account.id == id).map(|account| account.display_name.clone());
+            Ok(counts.into_iter().filter_map(|(id, count)| Some((id, name(id)?, count))).collect::<Vec<_>>())
+        };
+        cx.core_task(elsewhere, move |this, found, cx| {
+            if this.searching.as_deref() == Some(text.as_str()) {
+                this.elsewhere = toast::stored(found, cx).unwrap_or_default();
+                cx.notify();
+            }
+        });
         cx.notify();
     }
 
-    /// Runs the search of the list in one of its accounts.
-    fn search_account(&mut self, id: AccountId, cx: &mut Context<Self>) {
+    /// Runs the search of the list in one of its accounts. Until there are
+    /// results, what the list has stays.
+    fn search_account(&mut self, id: AccountId, is_new: bool, cx: &mut Context<Self>) {
         let Some(text) = self.searching.clone() else { return };
-        let core = cx.global::<AppState>().core.clone();
-        let asked = Instant::now();
-        let found = toast::stored(core.search_local(id, &text, PAGE_SIZE), cx).unwrap_or_default();
         let Some(folder) = self.folder_mut(id) else { return };
         folder.loading = true;
-        folder.listing = core.without_leaving(id, None, asked, found);
         let account = folder.account.clone();
+        let asked = Instant::now();
         let query = text.clone();
+        cx.core_task(
+            move |core| async move { core.search_local(id, &query, PAGE_SIZE) },
+            move |this, found, cx| {
+                // Another search has taken the place of this one meanwhile.
+                if this.searching.as_deref() != Some(text.as_str()) {
+                    return;
+                }
+                // The results of another search show other conversations. What
+                // was chosen before must not stay chosen out of sight.
+                if is_new {
+                    this.checked.clear();
+                }
+                let found = toast::stored(found, cx).unwrap_or_default();
+                let core = cx.global::<AppState>().core.clone();
+                let Some(folder) = this.folder_mut(id) else { return };
+                folder.listing = core.without_leaving(id, None, asked, found);
+                this.search_server(account, text, cx);
+                cx.notify();
+            },
+        );
+    }
+
+    /// Completes the results of the cache with those of the server.
+    fn search_server(&mut self, account: Account, text: String, cx: &mut Context<Self>) {
+        let (id, asked, query) = (account.id, Instant::now(), text.clone());
         cx.core_task(
             move |core| async move { core.search(&account, &query, PAGE_SIZE).await },
             move |this, result, cx| {
-                // Ignore results of a search that was replaced meanwhile.
                 if this.searching.as_deref() != Some(text.as_str()) {
                     return;
                 }
@@ -710,11 +739,6 @@ impl MailView {
     pub fn search_for(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.search.update(cx, |state, cx| state.set_value(text.to_owned(), window, cx));
         self.run_search(cx);
-    }
-
-    /// The other accounts whose local index has matches for the search.
-    pub fn matches_elsewhere(&self) -> &[(AccountId, String, usize)] {
-        &self.elsewhere
     }
 
     pub fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
