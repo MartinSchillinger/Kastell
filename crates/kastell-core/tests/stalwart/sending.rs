@@ -344,6 +344,21 @@ async fn creates_updates_and_deletes_identities() {
     assert_eq!(found.text_signature.as_deref(), Some(format!("Neu {tag}").as_str()));
     assert_eq!(Draft::new(found).body, format!("\n\n-- \nNeu {tag}"));
 
+    // A formatted signature keeps its formatting, and goes with it when the
+    // user takes that away again.
+    identity.html_signature = Some(format!("<div><b>Neu</b> {tag}</div>"));
+    kastell.save_identity(&account, &identity).await.unwrap();
+    let signature = async || {
+        let listed = kastell.identities(&account).await.unwrap();
+        listed.into_iter().find(|i| i.id == identity.id).unwrap().html_signature.filter(|html| !html.is_empty())
+    };
+    assert_eq!(signature().await, identity.html_signature);
+    kastell
+        .save_identity(&account, &kastell_core::model::Identity { html_signature: None, ..identity.clone() })
+        .await
+        .unwrap();
+    assert_eq!(signature().await, None);
+
     kastell.delete_identity(&account, &identity.id).await.unwrap();
     assert!(kastell.identities(&account).await.unwrap().iter().all(|i| i.id != identity.id));
 }

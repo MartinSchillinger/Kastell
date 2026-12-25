@@ -28,6 +28,9 @@ impl JmapClient {
         let fields = json!({
             "name": identity.name,
             "textSignature": identity.text_signature.clone().unwrap_or_default(),
+            // Empty for a signature without formatting, so that no earlier
+            // version stays on the server.
+            "htmlSignature": identity.html_signature.clone().unwrap_or_default(),
             "replyTo": identity.reply_to,
             "bcc": identity.bcc,
         });
@@ -279,7 +282,13 @@ pub(super) fn created_id(result: &Value, creation_id: &str) -> Result<String> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use wiremock::matchers::path;
+    use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
     use super::*;
+    use crate::jmap::Credentials;
     use crate::model::Address;
 
     #[test]
@@ -288,6 +297,61 @@ mod tests {
         assert_eq!(identity.address(), Address { name: None, email: "m@x.org".into() });
         let named: Identity = serde_json::from_value(json!({"id": "b", "name": "Martin", "email": "m@x.org"})).unwrap();
         assert_eq!(named.address().name.as_deref(), Some("Martin"));
+    }
+
+    /// A server that holds the identities `list` and writes down what is
+    /// changed.
+    async fn identity_server(list: Value) -> (MockServer, JmapClient, Arc<Mutex<Vec<Value>>>) {
+        let server = MockServer::start().await;
+        let session = json!({
+            "capabilities": {}, "primaryAccounts": {capability::MAIL: "m"}, "username": "a",
+            "accounts": {"m": {"name": "a", "isPersonal": true, "isReadOnly": false, "accountCapabilities": {}}},
+            "apiUrl": format!("{}/api", server.uri()), "downloadUrl": "", "uploadUrl": "", "eventSourceUrl": "",
+            "state": "1"
+        });
+        Mock::given(path("/session"))
+            .respond_with(ResponseTemplate::new(200).set_body_json(session))
+            .mount(&server)
+            .await;
+        let changes = Arc::new(Mutex::new(Vec::new()));
+        let sent = changes.clone();
+        Mock::given(path("/api"))
+            .respond_with(move |request: &Request| {
+                let body: Value = serde_json::from_slice(&request.body).unwrap();
+                let call = &body["methodCalls"][0];
+                let args = if call[0] == "Identity/get" {
+                    json!({"accountId": "m", "state": "7", "list": list})
+                } else {
+                    sent.lock().unwrap().push(call[1].clone());
+                    json!({"accountId": "m", "created": {"i": {"id": "new"}}})
+                };
+                let answer = json!({"methodResponses": [[call[0], args, call[2]]], "sessionState": "1"});
+                ResponseTemplate::new(200).set_body_json(answer)
+            })
+            .mount(&server)
+            .await;
+        let url = format!("{}/session", server.uri()).parse().unwrap();
+        let credentials = Credentials::Bearer(uuid::Uuid::new_v4().to_string());
+        let client = JmapClient::connect(reqwest::Client::new(), &url, credentials).await.unwrap();
+        (server, client, changes)
+    }
+
+    #[tokio::test]
+    async fn formatted_signatures_reach_the_server() {
+        let old = json!({"id": "b", "name": "Ada", "email": "a@x.org", "htmlSignature": "<i>Ada</i>"});
+        let (_server, client, changes) = identity_server(json!([old])).await;
+        let mut identity = client.identities().await.unwrap().remove(0);
+        identity.text_signature = Some("Ada".into());
+        identity.html_signature = Some("<b>Ada</b>".into());
+        client.save_identity(&identity).await.unwrap();
+        client.save_identity(&Identity { id: String::new(), ..identity.clone() }).await.unwrap();
+        // Plain text now: the formatted one must not stay behind.
+        identity.html_signature = None;
+        client.save_identity(&identity).await.unwrap();
+        let changes = changes.lock().unwrap();
+        assert_eq!(changes[0]["update"]["b"]["htmlSignature"], "<b>Ada</b>");
+        assert_eq!(changes[1]["create"]["i"]["htmlSignature"], "<b>Ada</b>");
+        assert_eq!(changes[2]["update"]["b"]["htmlSignature"], "");
     }
 
     #[test]
