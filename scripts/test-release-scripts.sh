@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Checks collect-release-files.sh and update-manifest.py with fake packages.
+# Checks collect-release-files.sh and update-manifest.py with fake packages,
+# and retry-macos.sh with a fake GitHub.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 work=$(mktemp -d)
@@ -82,6 +83,26 @@ if REQUIRED_PLATFORMS=macos-x86_64 \
   python3 "$here/update-manifest.py" "$work/mac" 0.2.1 https://example.com "$work/latest.json" 2> /dev/null; then
   echo "packages must not join the manifest of another version" >&2; exit 1
 fi
+
+# A run is started again if a job got no runner, and only then.
+mkdir "$work/bin"
+cat > "$work/bin/gh" <<'GH'
+#!/usr/bin/env bash
+if [ "$2" = -X ]; then echo "started again"; else jq -r "$4" "$JOBS"; fi
+GH
+chmod +x "$work/bin/gh"
+retried() { # <jobs as JSON>
+  echo "{\"jobs\": [$1]}" > "$work/jobs.json"
+  JOBS="$work/jobs.json" GH_REPO=a/b PATH="$work/bin:$PATH" "$here/retry-macos.sh" 1 | grep -q "started again"
+}
+ok='{"name": "Tests (ubuntu)", "conclusion": "success", "runner_id": 7, "steps": [{}]}'
+waited='{"name": "Tests (macos)", "conclusion": "cancelled", "runner_id": 0, "steps": []}'
+stopped='{"name": "Tests (macos)", "conclusion": "cancelled", "runner_id": 8, "steps": [{}]}'
+failed='{"name": "Tests (windows)", "conclusion": "failure", "runner_id": 9, "steps": [{}]}'
+retried "$ok, $waited" || { echo "a job without a runner must start again" >&2; exit 1; }
+for jobs in "$ok" "$ok, $stopped" "$waited, $failed"; do
+  if retried "$jobs"; then echo "must not start again: $jobs" >&2; exit 1; fi
+done
 
 # Every action is named by its commit: a tag can be moved to other code.
 if grep -rnE '^[^#]*uses: [^.]' "$here/../.github/workflows" | grep -vE '@[0-9a-f]{40} # v'; then
