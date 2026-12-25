@@ -648,10 +648,7 @@ impl EncryptionView {
             Some(certificate) => {
                 let expires = jiff::Timestamp::from_second(certificate.not_after())
                     .map(|ts| {
-                        crate::calendar_view::format_date(
-                            ts.to_zoned_datetime(jiff::tz::TimeZone::UTC).date(),
-                            &language,
-                        )
+                        crate::format::format_date(ts.to_zoned_datetime(jiff::tz::TimeZone::UTC).date(), &language)
                     })
                     .unwrap_or_default();
                 let details =

@@ -10,6 +10,65 @@ use crate::i18n::I18n;
 /// The weekdays of the message list, Monday first.
 const WEEKDAYS: [&str; 7] = ["list-mon", "list-tue", "list-wed", "list-thu", "list-fri", "list-sat", "list-sun"];
 
+/// How a language writes dates and numbers.
+struct Style {
+    date: &'static str,
+    /// For the message list, where space is short.
+    short_date: &'static str,
+    /// Between a date and a time.
+    then: &'static str,
+    decimal: char,
+    /// The unit of a byte, which French calls "octet".
+    byte: char,
+}
+
+impl Style {
+    fn of(language: &str) -> Self {
+        let dots = Self { date: "%d.%m.%Y", short_date: "%d.%m.%y", then: ", ", decimal: ',', byte: 'B' };
+        let slashes = Self { date: "%d/%m/%Y", short_date: "%d/%m/%y", ..dots };
+        match language {
+            "de" | "pl" => dots,
+            "es" | "it" | "pt-BR" => slashes,
+            "fr" => Self { then: " ", byte: 'o', ..slashes },
+            _ => Self { date: "%Y-%m-%d", short_date: "%Y-%m-%d", then: " ", decimal: '.', byte: 'B' },
+        }
+    }
+}
+
+/// A date as the language writes it: "24.12.2026", "24/12/2026" or "2026-12-24".
+pub fn format_date(date: Date, language: &str) -> String {
+    date.strftime(Style::of(language).date).to_string()
+}
+
+/// Reads "24.12.2026", "24.12.26", "24.12." (this year) or "2026-12-24", and
+/// "24/12/2026" in languages that write it so. Elsewhere the slashes could
+/// also mean the month first, so there they are no date.
+pub fn parse_date(text: &str, language: &str, this_year: i16) -> Option<Date> {
+    let text = text.trim();
+    if let Ok(date) = text.parse::<Date>() {
+        return Some(date);
+    }
+    let slashes = text.contains('/') && Style::of(language).date.contains('/');
+    let mut parts = text.split(if slashes { '/' } else { '.' }).map(str::trim);
+    let day: i8 = parts.next()?.parse().ok()?;
+    let month: i8 = parts.next()?.parse().ok()?;
+    let year = match parts.next() {
+        None | Some("") => this_year,
+        Some(year) if year.len() == 2 => 2000 + year.parse::<i16>().ok()?,
+        Some(year) => year.parse().ok()?,
+    };
+    if parts.next().is_some() {
+        return None;
+    }
+    Date::new(year, month, day).ok()
+}
+
+/// The heading of a month, such as "November 2026" or "Noviembre de 2026".
+pub fn month_and_year(month: i8, year: i16, i18n: &I18n) -> String {
+    let month = i18n.t(&month_key(month));
+    i18n.t_args("calendar-month-year", &[("month", &month), ("year", &year.to_string())])
+}
+
 /// A short date for the message list: the time for today, then "Yesterday",
 /// the weekday for the days before it, and the date for all others.
 pub fn short_date(received_at: &str, i18n: &I18n, now: Timestamp, tz: &TimeZone) -> String {
@@ -19,8 +78,7 @@ pub fn short_date(received_at: &str, i18n: &I18n, now: Timestamp, tz: &TimeZone)
         0 => local.strftime("%H:%M").to_string(),
         1 => i18n.t("list-yesterday"),
         2..=6 => i18n.t(WEEKDAYS[local.weekday().to_monday_zero_offset() as usize]),
-        _ if i18n.language() == "de" => local.strftime("%d.%m.%y").to_string(),
-        _ => local.strftime("%Y-%m-%d").to_string(),
+        _ => local.strftime(Style::of(i18n.language()).short_date).to_string(),
     }
 }
 
@@ -82,7 +140,7 @@ impl DateGroup {
     pub fn title(self, i18n: &I18n) -> String {
         match self {
             Self::Yesterday => i18n.t("list-yesterday"),
-            Self::Month { year, month } => format!("{} {year}", i18n.t(&month_key(month))),
+            Self::Month { year, month } => month_and_year(month, year, i18n),
             _ => i18n.t(&format!("list-group-{}", self.key())),
         }
     }
@@ -92,11 +150,8 @@ impl DateGroup {
 pub fn long_date(received_at: &str, language: &str, tz: &TimeZone) -> String {
     let Ok(timestamp) = received_at.parse::<Timestamp>() else { return String::new() };
     let local = timestamp.to_zoned_datetime(tz.clone());
-    if language == "de" {
-        local.strftime("%d.%m.%Y, %H:%M").to_string()
-    } else {
-        local.strftime("%Y-%m-%d %H:%M").to_string()
-    }
+    let Style { date, then, .. } = Style::of(language);
+    local.strftime(&format!("{date}{then}%H:%M")).to_string()
 }
 
 /// A date and time to the second with its offset, for the details of a
@@ -104,19 +159,17 @@ pub fn long_date(received_at: &str, language: &str, tz: &TimeZone) -> String {
 pub fn full_date(date: &str, language: &str, tz: &TimeZone) -> String {
     let Ok(timestamp) = date.parse::<Timestamp>() else { return date.to_owned() };
     let local = timestamp.to_zoned_datetime(tz.clone());
-    if language == "de" {
-        local.strftime("%d.%m.%Y, %H:%M:%S (UTC%:z)").to_string()
-    } else {
-        local.strftime("%Y-%m-%d %H:%M:%S (UTC%:z)").to_string()
-    }
+    let Style { date, then, .. } = Style::of(language);
+    local.strftime(&format!("{date}{then}%H:%M:%S (UTC%:z)")).to_string()
 }
 
-/// A file size such as "4,2 MB" (German) or "4.2 MB" (English), in powers of
-/// 1000 like the file managers of all three platforms but Windows.
+/// A file size such as "4,2 MB" (German), "4.2 MB" (English) or "4,2 Mo"
+/// (French), in powers of 1000 like the file managers of all three platforms but Windows.
 pub fn file_size(bytes: u64, language: &str) -> String {
-    const UNITS: [&str; 4] = ["KB", "MB", "GB", "TB"];
+    const UNITS: [char; 4] = ['K', 'M', 'G', 'T'];
+    let Style { decimal, byte, .. } = Style::of(language);
     if bytes < 1000 {
-        return format!("{bytes} B");
+        return format!("{bytes} {byte}");
     }
     #[allow(clippy::cast_precision_loss)]
     let mut value = bytes as f64 / 1000.;
@@ -126,8 +179,8 @@ pub fn file_size(bytes: u64, language: &str) -> String {
         unit += 1;
     }
     let text = if value < 10. { format!("{value:.1}") } else { format!("{value:.0}") };
-    let text = if language == "de" { text.replace('.', ",") } else { text };
-    format!("{text} {}", UNITS[unit])
+    let text = text.replace('.', &decimal.to_string());
+    format!("{text} {}{byte}", UNITS[unit])
 }
 
 /// "Ada Lovelace <ada@example.org>, bob@example.org"
@@ -148,6 +201,7 @@ pub fn address_list(addresses: Option<&Vec<Address>>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::i18n::LANGUAGES;
 
     #[test]
     fn file_sizes() {
@@ -157,6 +211,9 @@ mod tests {
         assert_eq!(file_size(18_600_000, "de"), "19 MB");
         assert_eq!(file_size(999_999, "en"), "1.0 MB");
         assert_eq!(file_size(1_000, "en"), "1.0 KB");
+        assert_eq!(file_size(4_404_019, "pt-BR"), "4,4 MB");
+        assert_eq!(file_size(512, "fr"), "512 o");
+        assert_eq!(file_size(4_404_019, "fr"), "4,4 Mo");
     }
 
     #[test]
@@ -227,13 +284,37 @@ mod tests {
     }
 
     #[test]
-    fn groups_have_titles_in_both_languages() {
+    fn dates_are_written_and_read_as_the_language_does() {
+        let christmas = Date::new(2026, 12, 24).unwrap();
+        for language in LANGUAGES {
+            let written = format_date(christmas, language.id);
+            assert_eq!(parse_date(&written, language.id, 2030), Some(christmas), "{}: {written}", language.id);
+            assert_eq!(parse_date("2026-12-24", language.id, 2030), Some(christmas));
+            assert_eq!(parse_date(" 24.12.26 ", language.id, 2030), Some(christmas));
+        }
+        assert_eq!(format_date(christmas, "de"), "24.12.2026");
+        assert_eq!(format_date(christmas, "en"), "2026-12-24");
+        assert_eq!(format_date(christmas, "es"), "24/12/2026");
+        assert_eq!(format_date(christmas, "pl"), "24.12.2026");
+        assert_eq!(parse_date("24.12.", "de", 2026), Some(christmas));
+        assert_eq!(parse_date("24/12", "fr", 2026), Some(christmas));
+        assert_eq!(parse_date("24/12/26", "it", 2030), Some(christmas));
+        // Could be April or March, so Kastell asks instead of guessing.
+        assert_eq!(parse_date("03/04/2026", "en", 2026), None);
+        for wrong in ["31.02.2026", "31/02/2026", "morgen", "1.2.3.4", "1/2/3/4", "24/12.2026"] {
+            assert_eq!(parse_date(wrong, "fr", 2026), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn groups_have_titles_in_the_language() {
         let titles = |i18n: I18n| {
             let month = DateGroup::Month { year: 2026, month: 3 };
             [DateGroup::Today, DateGroup::Yesterday, DateGroup::LastWeek, month].map(|group| group.title(&i18n))
         };
         assert_eq!(titles(I18n::new("de")), ["Heute", "Gestern", "Letzte Woche", "März 2026"]);
         assert_eq!(titles(I18n::new("en")), ["Today", "Yesterday", "Last week", "March 2026"]);
+        assert_eq!(titles(I18n::new("es")), ["Hoy", "Ayer", "La semana pasada", "Marzo de 2026"]);
         for group in [DateGroup::Future, DateGroup::ThisWeek, DateGroup::ThisMonth] {
             assert!(!group.title(&I18n::new("de")).starts_with("list-"), "{group:?}");
         }
@@ -243,6 +324,7 @@ mod tests {
     fn long_date_and_addresses() {
         let tz = TimeZone::UTC;
         assert_eq!(long_date("2026-12-16T08:30:00Z", "de", &tz), "16.12.2026, 08:30");
+        assert_eq!(long_date("2026-12-16T08:30:00Z", "fr", &tz), "16/12/2026 08:30");
         let list = vec![
             Address { name: Some("Ada".into()), email: "ada@example.org".into() },
             Address { name: None, email: "bob@example.org".into() },
