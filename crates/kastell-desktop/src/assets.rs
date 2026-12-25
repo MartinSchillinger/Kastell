@@ -53,6 +53,8 @@ icon_assets!(
         MailOpen,
         MapPin,
         Monitor,
+        PanelLeftClose,
+        PanelLeftOpen,
         Paperclip,
         Pencil,
         Phone,
