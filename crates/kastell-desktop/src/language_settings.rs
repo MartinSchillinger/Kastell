@@ -71,10 +71,19 @@ impl Setting for LanguageSettings {
     }
 }
 
+/// Speaks the language of a choice from now on. The parts Kastell does not
+/// draw itself, such as the context menu of text fields, follow as far as
+/// their library is translated, and are English otherwise.
+fn speak(choice: LanguageChoice, cx: &mut App) {
+    let translations = choice.translations();
+    gpui_kit::component::set_locale(translations.language());
+    cx.set_global(translations);
+}
+
 /// Reads the saved choice and speaks that language from now on.
 pub fn init(file: &SettingsFile, cx: &mut App) {
     let settings = file.load::<LanguageSettings>();
-    cx.set_global(settings.choice.translations());
+    speak(settings.choice, cx);
     cx.set_global(settings);
 }
 
@@ -85,7 +94,7 @@ pub fn language_choice(cx: &App) -> LanguageChoice {
 
 /// Switches all of Kastell to another language at once, and remembers it.
 pub fn set_language(choice: LanguageChoice, cx: &mut App) {
-    cx.set_global(choice.translations());
+    speak(choice, cx);
     settings_file::update::<LanguageSettings>(cx, |settings| settings.choice = choice);
     tray::language_changed(cx);
     cx.refresh_windows();

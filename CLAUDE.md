@@ -11,7 +11,7 @@ one, don't copy it: fix it if it is part of your task, otherwise report it.
 ## Data and errors
 
 - **Never only log an error that affects the user's data or sending.** The user
-  has to see it, in both languages, and what they wrote has to survive it. In
+  has to see it, in every language, and what they wrote has to survive it. In
   the desktop app use `core_try` or the helpers in `toast.rs`.
 - **Don't turn an error into "nothing there".** `unwrap_or_default()`, `.ok()`
   and `let _ =` on a database or server result need a reason why the user
@@ -45,7 +45,8 @@ one, don't copy it: fix it if it is part of your task, otherwise report it.
 - The app and `kastell-mcp` open the same database at the same time, possibly
   in different versions. Add migrations at the end of `MIGRATIONS` in
   `store.rs` and never change a released one.
-- User-visible text goes into both `locales/de` and `locales/en`.
+- User-visible text goes into every language in `locales/`; a test fails if one
+  lacks it. How a language writes dates and sizes is in `format.rs`.
 - Every control has an accessible name and works with the keyboard. Clickable
   elements Kastell draws itself need `.pressable(cx)`.
 - Code must keep building on Windows, macOS and Linux. CI tests all three.

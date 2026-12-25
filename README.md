@@ -84,9 +84,10 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   Kastell itself, so every server shows them the same way. Events move
   between calendars, also to a calendar of another account (they are
   created there and deleted where they were; participants stay behind).
-- German and English: Kastell follows the language of the system, and speaks
-  English where that one is not translated yet. Settings › Language picks
-  another one at any time, without a restart.
+- German, English, Spanish, French, Italian, Polish and Brazilian Portuguese:
+  Kastell follows the language of the system, and speaks English where that
+  one is not translated yet. Settings › Language picks another one at any
+  time, without a restart. Dates and sizes are written as in that language.
 - Vacation reply and simple filters ("mail from … goes to folder …, mark as
   read, star"), kept on the server (JMAP VacationResponse and Sieve), so they
   work while Kastell is closed.
@@ -170,7 +171,6 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Text size: small, medium or large (Settings › Appearance), for all of Kastell
   including opened messages
 - Themes like in a code editor: Kastell and Stalwart (in the colors of stalw.art) in light and dark, One Dark Pro, Monokai, Dracula, Nord, GitHub, Solarized and One Light built in; import, export and customize themes as JSON files (format of Zed and GPUI).
-- German and English user interface.
 - AI assistants such as Claude can use your mail, calendars, contacts and files through MCP (see below).
 - Installers for Windows, macOS and Linux, and automatic updates (see below).
 
