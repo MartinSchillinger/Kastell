@@ -16,6 +16,7 @@ icon_assets!(
         CalendarDays,
         CalendarPlus,
         ArrowLeft,
+        AtSign,
         Check,
         Clock,
         CodeXml,

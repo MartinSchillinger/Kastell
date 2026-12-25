@@ -50,6 +50,7 @@ use crate::toast;
 use crate::tray;
 use crate::update::{self, Available, InstallKind};
 
+mod account_moves;
 mod current_place;
 mod deleting;
 pub mod folder_moves;
@@ -153,6 +154,8 @@ pub struct MainWindow {
     hovered_folder: Option<SharedString>,
     /// Folders that are dragged or on their way to another place.
     folder_moves: folder_moves::FolderMoves,
+    /// The account that is dragged to another place.
+    account_moves: account_moves::AccountMoves,
     mail_view: Option<(Entity<MailView>, Subscription)>,
     add_account: Option<(Entity<AddAccountView>, Subscription)>,
     folder_dialog: Option<FolderDialog>,
@@ -302,6 +305,7 @@ impl MainWindow {
             opened_by_favorite: false,
             hovered_folder: None,
             folder_moves: Default::default(),
+            account_moves: Default::default(),
             mail_view: None,
             add_account: None,
             folder_dialog: None,
@@ -1112,6 +1116,7 @@ fn bottom_notice(id: &'static str, text: SharedString, undo: Option<Button>, cx:
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_mailbox(window, cx);
+        self.forget_ended_account_drag(cx);
         let sidebar_width = layout::sidebar_width(window, cx);
         let theme = cx.theme();
         let (background, foreground) = (theme.background, theme.foreground);
