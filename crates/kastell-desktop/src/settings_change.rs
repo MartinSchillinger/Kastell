@@ -5,9 +5,19 @@
 //! Choices made while working, such as column widths, are saved in the same
 //! file but say nothing.
 
-use gpui_kit::{App, SharedString, Task, Window};
+use std::rc::Rc;
+use std::sync::Arc;
 
+use gpui_kit::{App, Context, SharedString, Task, Window};
+use kastell_core::Error;
+use kastell_core::account::{AccountId, SyncSettings};
+use kastell_core::mcp::Access;
+use kastell_core::service::Kastell;
+
+use crate::account_settings::AccountSettingsView;
+use crate::i18n::t;
 use crate::settings_file::{self, Section, Setting, SettingsFile};
+use crate::state::AppState;
 use crate::theme::{self, AppearanceSetting};
 use crate::theme_settings::error_text;
 use crate::themes::{self, Picks, ThemeLibrary};
@@ -32,6 +42,13 @@ impl SettingChange {
     pub fn new(control: impl Into<Option<SharedString>>, undo: Undo) -> Self {
         Self { control: control.into(), text: None, undo: Some(undo) }
     }
+
+    /// Says what happened in words of its own (a translation).
+    #[must_use]
+    pub fn saying(mut self, key: &str, cx: &App) -> Self {
+        self.text = Some(t(cx, key));
+        self
+    }
 }
 
 /// What "Undo" came to.
@@ -42,7 +59,13 @@ pub enum Undone {
     ChangedElsewhere,
     /// The user has been told why.
     Failed,
+    /// The same, but it can be tried again, for example because the server
+    /// could not be reached.
+    TryAgain,
 }
+
+/// Something that takes a change back with the core.
+type CoreWork = dyn Fn(&mut Window, &mut App) -> Task<Undone>;
 
 /// How to take a change back.
 #[derive(Clone)]
@@ -51,9 +74,58 @@ pub enum Undo {
     Theme(Box<ThemeUndo>),
     /// Switches the start with the system to this.
     Autostart(bool),
+    /// How often an account is checked for news.
+    Sync {
+        account: AccountId,
+        before: SyncSettings,
+        after: SyncSettings,
+    },
+    /// What AI assistants may do with an account.
+    Access {
+        account: AccountId,
+        before: Access,
+        after: Access,
+    },
+    /// Anything else about an account, on its server or in the database.
+    Core(Rc<CoreWork>),
 }
 
 impl Undo {
+    /// Takes a change back with `work` of the core. It has to fail with
+    /// [`Error::ChangedElsewhere`] if it would overwrite another change, and
+    /// may run several times. Then `then` shows what is saved now.
+    pub fn with_core<T, F>(
+        work: impl Fn(Arc<Kastell>) -> F + 'static,
+        then: impl Fn(T, &mut Window, &mut App) + 'static,
+    ) -> Self
+    where
+        T: Send + 'static,
+        F: Future<Output = kastell_core::Result<T>> + Send + 'static,
+    {
+        let then = Rc::new(then);
+        Self::Core(Rc::new(move |window, cx| {
+            let state = cx.global::<AppState>().clone();
+            let task = state.run(work(state.core.clone()));
+            let then = then.clone();
+            window.spawn(cx, async move |cx| {
+                let result = task.await;
+                let undone = cx.update(|window, cx| match result {
+                    Ok(value) => {
+                        then(value, window, cx);
+                        Undone::Done
+                    }
+                    Err(error) => not_undone(&error, cx),
+                });
+                undone.unwrap_or(Undone::Failed) // the window is gone, and the notice with it
+            })
+        }))
+    }
+
+    /// Whether it may take a while.
+    pub(crate) fn is_slow(&self) -> bool {
+        matches!(self, Self::Core(_))
+    }
+
     /// Also takes back an `earlier` change of the same control. `None` if
     /// everything is as it was before both.
     pub(crate) fn with(self, earlier: Self) -> Option<Self> {
@@ -61,6 +133,16 @@ impl Undo {
             (Self::Values(own), Self::Values(earlier)) => own.with(&earlier).map(Self::Values),
             (Self::Theme(own), Self::Theme(earlier)) => own.with(*earlier).map(|undo| Self::Theme(Box::new(undo))),
             (Self::Autostart(own), Self::Autostart(earlier)) if own != earlier => None,
+            (Self::Sync { account, before, after }, Self::Sync { before: first, after: between, .. })
+                if before == between =>
+            {
+                (first != after).then_some(Self::Sync { account, before: first, after })
+            }
+            (Self::Access { account, before, after }, Self::Access { before: first, after: between, .. })
+                if before == between =>
+            {
+                (first != after).then_some(Self::Access { account, before: first, after })
+            }
             (own, _) => Some(own),
         }
     }
@@ -70,8 +152,52 @@ impl Undo {
             Self::Values(undo) => Task::ready(undo.run(window, cx)),
             Self::Theme(undo) => Task::ready(undo.run(window, cx)),
             Self::Autostart(on) => autostart::switch_back(on, cx),
+            Self::Sync { account, before, after } => {
+                Task::ready(match cx.global::<AppState>().core.set_sync(account, before, after) {
+                    Ok(account) => {
+                        cx.defer(move |cx| {
+                            crate::update_main_window(cx, |main, cx| main.account_changed(&account, cx));
+                        });
+                        Undone::Done
+                    }
+                    Err(error) => not_undone(&error, cx),
+                })
+            }
+            Self::Access { account, before, after } => {
+                Task::ready(match cx.global::<AppState>().core.undo_mcp_access(account, before, after) {
+                    Ok(()) => {
+                        cx.defer(move |cx| {
+                            with_account_settings(account, cx, |view, cx| view.show_mcp_access(before, cx));
+                        });
+                        Undone::Done
+                    }
+                    Err(error) => not_undone(&error, cx),
+                })
+            }
+            Self::Core(undo) => undo(window, cx),
         }
     }
+}
+
+/// Does something with an account's settings if they were opened.
+pub fn with_account_settings(
+    account: AccountId,
+    cx: &mut App,
+    then: impl FnOnce(&mut AccountSettingsView, &mut Context<AccountSettingsView>),
+) {
+    crate::update_main_window(cx, |main, cx| {
+        if let Some(view) = main.account_settings(account).cloned() {
+            view.update(cx, then);
+        }
+    });
+}
+
+fn not_undone(error: &Error, cx: &mut App) -> Undone {
+    if matches!(error, Error::ChangedElsewhere) {
+        return Undone::ChangedElsewhere;
+    }
+    toast::failed("setting-undo-failed", error, cx);
+    Undone::TryAgain
 }
 
 /// Puts the values of a group of settings back.

@@ -132,7 +132,7 @@ impl MainWindow {
     /// Back to a section as it was left.
     fn show_section(&mut self, section: Section, cx: &mut Context<Self>) {
         self.section = section;
-        self.settings_page = None;
+        self.set_settings_page(None, cx);
         self.leave_compose(cx);
         cx.notify();
     }

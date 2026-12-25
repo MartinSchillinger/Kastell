@@ -13,6 +13,20 @@ impl Kastell {
         self.store().set_mcp_access(account, access)
     }
 
+    /// Allows what was allowed `before`, unless it is no longer `after`.
+    pub fn undo_mcp_access(
+        &self,
+        account: AccountId,
+        before: crate::mcp::Access,
+        after: crate::mcp::Access,
+    ) -> Result<()> {
+        let store = self.store();
+        if store.mcp_access(account)? != after {
+            return Err(Error::ChangedElsewhere);
+        }
+        store.set_mcp_access(account, before)
+    }
+
     /// Requests that wait for the user's confirmation, oldest first.
     /// Requests left behind by a stopped MCP server expire here.
     pub fn pending_mcp_requests(&self) -> Result<Vec<crate::mcp::Request>> {

@@ -8,8 +8,8 @@ use gpui_kit::component::checkbox::Checkbox;
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, ElementId, Entity, FontWeight, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, TestSupportExt, Window, div, prelude::*,
+    AnyElement, App, AppContext, Context, ElementId, Entity, EventEmitter, FontWeight, IntoElement, ParentElement,
+    Render, Role, SharedString, Styled, TestSupportExt, Window, div, prelude::*,
 };
 use jiff::civil::{Date, Time};
 use jiff::tz::TimeZone;
@@ -17,12 +17,14 @@ use jiff::{Timestamp, ToSpan, ZonedDateTime};
 use kastell_core::Error;
 use kastell_core::account::Account;
 use kastell_core::model::{Filters, Mailbox, Rule, RuleField, RuleMailbox, Vacation};
+use kastell_core::richtext::Document;
 
 use crate::account_settings::settings_card;
 use crate::folder_name::folder_name;
 use crate::format::{format_date, parse_date};
 use crate::i18n::{self, I18n, t, t_args};
 use crate::rich_text::RichTextEditor;
+use crate::settings_change::{SettingChange, Undo, announce, with_account_settings};
 use crate::state::{AppState, CoreTask};
 use crate::text_size::sized;
 use crate::toast;
@@ -38,8 +40,11 @@ pub enum Status {
     Unsupported,
     Ready,
     Saving,
-    Saved,
 }
+
+/// Saving failed, and only the page itself says why. The user may have left
+/// it by now.
+pub struct NotSaved(pub SharedString);
 
 fn error_text(error: &Error, cx: &App) -> SharedString {
     tracing::warn!(%error, ?error, "loading mail rules failed");
@@ -99,6 +104,15 @@ fn day_start(date: Date, zone: &TimeZone) -> Option<String> {
     Some(date.to_datetime(Time::midnight()).to_zoned_datetime(zone.clone()).ok()?.timestamp().to_string())
 }
 
+/// What the form for the vacation reply holds.
+#[derive(Clone, PartialEq)]
+struct VacationForm {
+    enabled: bool,
+    /// From, to and the subject.
+    fields: [SharedString; 3],
+    body: Document,
+}
+
 pub struct VacationView {
     account: Account,
     status: Status,
@@ -110,9 +124,13 @@ pub struct VacationView {
     error: Option<SharedString>,
     /// The server's version the form is based on.
     seen: Option<Vacation>,
+    /// The form as it was loaded or saved last.
+    saved: Option<VacationForm>,
     /// The server has another version than `seen` by now.
     conflict: bool,
 }
+
+impl EventEmitter<NotSaved> for VacationView {}
 
 impl VacationView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -145,6 +163,7 @@ impl VacationView {
             body,
             error: None,
             seen: None,
+            saved: None,
             conflict: false,
         };
         this.load(window, cx);
@@ -153,6 +172,24 @@ impl VacationView {
 
     pub fn status(&self) -> &Status {
         &self.status
+    }
+
+    pub fn set_account(&mut self, account: Account) {
+        self.account = account;
+    }
+
+    fn form(&self, cx: &App) -> VacationForm {
+        let text = |input: &Entity<InputState>| input.read(cx).value();
+        VacationForm {
+            enabled: self.enabled,
+            fields: [text(&self.from), text(&self.to), text(&self.subject)],
+            body: self.body.read(cx).document().clone(),
+        }
+    }
+
+    /// Whether the form holds something that is not saved.
+    pub fn is_unsaved(&self, cx: &App) -> bool {
+        self.saved.as_ref().is_some_and(|saved| *saved != self.form(cx))
     }
 
     pub fn is_enabled(&self) -> bool {
@@ -176,6 +213,7 @@ impl VacationView {
                 match result {
                     Ok(vacation) => {
                         this.show(&vacation, window, cx);
+                        this.saved = Some(this.form(cx));
                         this.seen = Some(vacation);
                         this.conflict = false;
                         this.error = None;
@@ -217,9 +255,6 @@ impl VacationView {
 
     pub fn toggle(&mut self, cx: &mut Context<Self>) {
         self.enabled = !self.enabled;
-        if self.status == Status::Saved {
-            self.status = Status::Ready;
-        }
         cx.notify();
     }
 
@@ -257,7 +292,7 @@ impl VacationView {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.status, Status::Ready | Status::Saved) {
+        if self.status != Status::Ready {
             return;
         }
         let Some(seen) = self.seen.clone() else { return };
@@ -273,22 +308,23 @@ impl VacationView {
         self.error = None;
         self.conflict = false;
         let account = self.account.clone();
+        let form = self.form(cx);
+        let before = seen.clone();
         cx.core_task(
-            move |core| async move { core.save_vacation(&account, &vacation, &seen).await },
+            move |core| async move { core.change_vacation(&account, &vacation, &seen).await },
             move |this, result, cx| {
+                this.status = Status::Ready;
                 match result {
-                    Ok(vacation) => {
-                        this.status = Status::Saved;
-                        this.seen = Some(vacation);
+                    Ok((vacation, switched_off)) => {
+                        this.seen = Some(vacation.clone());
+                        this.saved = Some(form);
                         this.conflict = false;
-                        toast::success(t(cx, "toast-saved"), cx);
+                        let undo = this.undo(before, vacation, switched_off);
+                        announce(SettingChange::new(None, undo), cx);
                     }
                     Err(error) => {
-                        this.status = Status::Ready;
                         this.conflict = matches!(error, Error::ChangedElsewhere);
-                        if !this.conflict {
-                            toast::failed("error-generic", &error, cx);
-                        }
+                        not_saved(&error, cx);
                     }
                 }
                 cx.notify();
@@ -296,6 +332,54 @@ impl VacationView {
         );
         cx.notify();
     }
+
+    fn undo(&self, before: Vacation, after: Vacation, switched_off: Option<String>) -> Undo {
+        let account = self.account.clone();
+        let id = account.id;
+        Undo::with_core(
+            move |core| {
+                let (account, before) = (account.clone(), before.clone());
+                let (after, switched_off) = (after.clone(), switched_off.clone());
+                async move { core.undo_vacation(&account, &before, &after, switched_off.as_deref()).await }
+            },
+            move |vacation, window, cx| {
+                with_account_settings(id, cx, |view, cx| {
+                    if let Some(view) = view.vacation_view().cloned() {
+                        view.update(cx, |view, cx| view.undone(vacation, window, cx));
+                    }
+                });
+            },
+        )
+    }
+
+    /// The server has this version again. What the user typed since stays.
+    fn undone(&mut self, vacation: Vacation, window: &mut Window, cx: &mut Context<Self>) {
+        if self.seen.is_none() || self.status != Status::Ready {
+            return;
+        }
+        if !self.is_unsaved(cx) {
+            self.show(&vacation, window, cx);
+            self.saved = Some(self.form(cx));
+        }
+        self.seen = Some(vacation);
+        self.conflict = false;
+        cx.notify();
+    }
+}
+
+/// Tells that something was not saved. A conflict shows in the form, with
+/// the way out of it.
+pub fn not_saved<V: EventEmitter<NotSaved>>(error: &Error, cx: &mut Context<V>) {
+    if matches!(error, Error::ChangedElsewhere) {
+        cx.emit(NotSaved(t(cx, "rules-changed-elsewhere")));
+    } else {
+        toast::failed("error-generic", error, cx);
+    }
+}
+
+/// What stands beside "Save" while there is something to save.
+pub fn unsaved_label(id: impl Into<ElementId>, unsaved: bool, cx: &App) -> Option<AnyElement> {
+    unsaved.then(|| message(id, t(cx, "settings-unsaved"), false, cx))
 }
 
 impl Render for VacationView {
@@ -319,17 +403,17 @@ impl Render for VacationView {
                         .child(label(t(cx, key)))
                         .child(Input::new(input).id(id).aria_label(t(cx, key)))
                 };
-                let status = match (&self.error, &self.status) {
-                    (Some(error), _) => Some(message("vacation-error", error.clone(), true, cx)),
-                    (None, _) if self.conflict => {
+                let status = match &self.error {
+                    Some(error) => Some(message("vacation-error", error.clone(), true, cx)),
+                    None if self.conflict => {
                         let load = Button::new("vacation-load-current")
                             .on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
                         Some(changed_elsewhere("vacation-changed", load, cx))
                     }
-                    (None, Status::Saved) => Some(message("vacation-saved", t(cx, "rules-saved"), false, cx)),
-                    _ => None,
+                    None => None,
                 };
                 let saving = self.status == Status::Saving;
+                let unsaved = self.is_unsaved(cx);
                 div()
                     .flex()
                     .flex_col()
@@ -361,13 +445,18 @@ impl Render for VacationView {
                     )
                     .children(status)
                     .child(
-                        div().child(
-                            Button::new("vacation-save")
-                                .primary()
-                                .label(t(cx, if saving { "contacts-saving" } else { "settings-save" }))
-                                .disabled(saving)
-                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                Button::new("vacation-save")
+                                    .primary()
+                                    .label(t(cx, if saving { "contacts-saving" } else { "settings-save" }))
+                                    .disabled(saving || !unsaved)
+                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                            )
+                            .children(unsaved_label("vacation-unsaved", unsaved && !saving, cx)),
                     )
                     .into_any_element()
             }
@@ -383,6 +472,12 @@ pub struct RuleRow {
     pub move_to: Option<RuleMailbox>,
     pub mark_read: bool,
     pub flag: bool,
+}
+
+impl RuleRow {
+    fn rule(&self, value: String) -> Rule {
+        Rule { field: self.field, value, move_to: self.move_to.clone(), mark_read: self.mark_read, flag: self.flag }
+    }
 }
 
 const FIELDS: [RuleField; 3] = [RuleField::From, RuleField::To, RuleField::Subject];
@@ -405,9 +500,13 @@ pub struct FiltersView {
     error: Option<SharedString>,
     /// The server's version the form is based on.
     seen: Option<Filters>,
+    /// The rules in the form as they were loaded or saved last.
+    saved: Option<Vec<Rule>>,
     /// The server has another version than `seen` by now.
     conflict: bool,
 }
+
+impl EventEmitter<NotSaved> for FiltersView {}
 
 impl FiltersView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -421,6 +520,7 @@ impl FiltersView {
             choosing: None,
             error: None,
             seen: None,
+            saved: None,
             conflict: false,
         };
         this.load(window, cx);
@@ -429,6 +529,22 @@ impl FiltersView {
 
     pub fn status(&self) -> &Status {
         &self.status
+    }
+
+    pub fn set_account(&mut self, account: Account) {
+        self.account = account;
+    }
+
+    /// The rules as they are in the form, finished or not. A row nobody has
+    /// filled in is none.
+    fn form(&self, cx: &App) -> Vec<Rule> {
+        let nothing = |rule: &Rule| *rule == Rule { field: rule.field, ..Rule::default() };
+        self.rows.iter().map(|row| row.rule(row.value.read(cx).value().to_string())).filter(|r| !nothing(r)).collect()
+    }
+
+    /// Whether the form holds something that is not saved.
+    pub fn is_unsaved(&self, cx: &App) -> bool {
+        self.saved.as_ref().is_some_and(|saved| *saved != self.form(cx))
     }
 
     pub fn rows(&self) -> &[RuleRow] {
@@ -446,8 +562,7 @@ impl FiltersView {
             move |this, result, window, cx| {
                 match result {
                     Ok(filters) => {
-                        this.rows = filters.rules.iter().map(|rule| this.row(rule, window, cx)).collect();
-                        this.choosing = None;
+                        this.show(&filters, window, cx);
                         this.seen = Some(filters);
                         this.conflict = false;
                         this.error = None;
@@ -469,6 +584,12 @@ impl FiltersView {
         );
     }
 
+    fn show(&mut self, filters: &Filters, window: &mut Window, cx: &mut Context<Self>) {
+        self.rows = filters.rules.iter().map(|rule| self.row(rule, window, cx)).collect();
+        self.choosing = None;
+        self.saved = Some(self.form(cx));
+    }
+
     fn row(&self, rule: &Rule, window: &mut Window, cx: &mut Context<Self>) -> RuleRow {
         let value = rule.value.clone();
         RuleRow {
@@ -483,24 +604,17 @@ impl FiltersView {
         }
     }
 
-    fn changed(&mut self, cx: &mut Context<Self>) {
-        if self.status == Status::Saved {
-            self.status = Status::Ready;
-        }
-        cx.notify();
-    }
-
     pub fn add_rule(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let row = self.row(&Rule::default(), window, cx);
         self.rows.push(row);
-        self.changed(cx);
+        cx.notify();
     }
 
     pub fn remove_rule(&mut self, index: usize, cx: &mut Context<Self>) {
         if index < self.rows.len() {
             self.rows.remove(index);
             self.choosing = None;
-            self.changed(cx);
+            cx.notify();
         }
     }
 
@@ -508,21 +622,21 @@ impl FiltersView {
         if let Some(row) = self.rows.get_mut(index) {
             let next = FIELDS.iter().position(|f| *f == row.field).map_or(0, |i| (i + 1) % FIELDS.len());
             row.field = FIELDS[next];
-            self.changed(cx);
+            cx.notify();
         }
     }
 
     pub fn toggle_read(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get_mut(index) {
             row.mark_read = !row.mark_read;
-            self.changed(cx);
+            cx.notify();
         }
     }
 
     pub fn toggle_flag(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(row) = self.rows.get_mut(index) {
             row.flag = !row.flag;
-            self.changed(cx);
+            cx.notify();
         }
     }
 
@@ -540,7 +654,7 @@ impl FiltersView {
             row.move_to = target;
         }
         self.choosing = None;
-        self.changed(cx);
+        cx.notify();
     }
 
     /// The rules of the form. Rows without text are left out; a row with
@@ -548,13 +662,7 @@ impl FiltersView {
     pub fn rules(&self, cx: &App) -> Result<Vec<Rule>, &'static str> {
         let mut rules = Vec::new();
         for row in &self.rows {
-            let rule = Rule {
-                field: row.field,
-                value: row.value.read(cx).value().trim().to_owned(),
-                move_to: row.move_to.clone(),
-                mark_read: row.mark_read,
-                flag: row.flag,
-            };
+            let rule = row.rule(row.value.read(cx).value().trim().to_owned());
             if rule.value.is_empty() {
                 continue;
             }
@@ -567,7 +675,7 @@ impl FiltersView {
     }
 
     pub fn save(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.status, Status::Ready | Status::Saved) {
+        if self.status != Status::Ready {
             return;
         }
         let Some(seen) = self.seen.clone() else { return };
@@ -583,27 +691,58 @@ impl FiltersView {
         self.error = None;
         self.conflict = false;
         let account = self.account.clone();
+        let form = self.form(cx);
+        let before = seen.clone();
         cx.core_task(
             move |core| async move { core.save_filters(&account, &rules, &seen).await },
             move |this, result, cx| {
+                this.status = Status::Ready;
                 match result {
                     Ok(filters) => {
-                        this.status = Status::Saved;
-                        this.seen = Some(filters);
+                        this.seen = Some(filters.clone());
+                        this.saved = Some(form);
                         this.conflict = false;
-                        toast::success(t(cx, "toast-saved"), cx);
+                        announce(SettingChange::new(None, this.undo(before, filters)), cx);
                     }
                     Err(error) => {
-                        this.status = Status::Ready;
                         this.conflict = matches!(error, Error::ChangedElsewhere);
-                        if !this.conflict {
-                            toast::failed("error-generic", &error, cx);
-                        }
+                        not_saved(&error, cx);
                     }
                 }
                 cx.notify();
             },
         );
+        cx.notify();
+    }
+
+    fn undo(&self, before: Filters, after: Filters) -> Undo {
+        let account = self.account.clone();
+        let id = account.id;
+        Undo::with_core(
+            move |core| {
+                let (account, before, after) = (account.clone(), before.clone(), after.clone());
+                async move { core.undo_filters(&account, &before, &after).await }
+            },
+            move |filters, window, cx| {
+                with_account_settings(id, cx, |view, cx| {
+                    if let Some(view) = view.filters_view().cloned() {
+                        view.update(cx, |view, cx| view.undone(filters, window, cx));
+                    }
+                });
+            },
+        )
+    }
+
+    /// See [`VacationView::undone`].
+    fn undone(&mut self, filters: Filters, window: &mut Window, cx: &mut Context<Self>) {
+        if self.seen.is_none() || self.status != Status::Ready {
+            return;
+        }
+        if !self.is_unsaved(cx) {
+            self.show(&filters, window, cx);
+        }
+        self.seen = Some(filters);
+        self.conflict = false;
         cx.notify();
     }
 
@@ -738,17 +877,17 @@ impl Render for FiltersView {
                 let other = self.seen.as_ref().and_then(|seen| seen.other_active.as_ref()).map(|name| {
                     message("filters-other", t_args(cx, "filters-other-active", &[("name", name)]), false, cx)
                 });
-                let status = match (&self.error, &self.status) {
-                    (Some(error), _) => Some(message("filters-error", error.clone(), true, cx)),
-                    (None, _) if self.conflict => {
+                let status = match &self.error {
+                    Some(error) => Some(message("filters-error", error.clone(), true, cx)),
+                    None if self.conflict => {
                         let load = Button::new("filters-load-current")
                             .on_click(cx.listener(|this, _, window, cx| this.load(window, cx)));
                         Some(changed_elsewhere("filters-changed", load, cx))
                     }
-                    (None, Status::Saved) => Some(message("filters-saved", t(cx, "rules-saved"), false, cx)),
-                    _ => None,
+                    None => None,
                 };
                 let saving = self.status == Status::Saving;
+                let unsaved = self.is_unsaved(cx);
                 div()
                     .flex()
                     .flex_col()
@@ -768,13 +907,18 @@ impl Render for FiltersView {
                     )
                     .children(status)
                     .child(
-                        div().child(
-                            Button::new("filters-save")
-                                .primary()
-                                .label(t(cx, if saving { "contacts-saving" } else { "settings-save" }))
-                                .disabled(saving)
-                                .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
-                        ),
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                Button::new("filters-save")
+                                    .primary()
+                                    .label(t(cx, if saving { "contacts-saving" } else { "settings-save" }))
+                                    .disabled(saving || !unsaved)
+                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                            )
+                            .children(unsaved_label("filters-unsaved", unsaved && !saving, cx)),
                     )
                     .into_any_element()
             }

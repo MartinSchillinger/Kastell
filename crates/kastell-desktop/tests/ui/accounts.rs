@@ -1,5 +1,6 @@
 //! Adding, changing, switching and removing accounts.
 
+use super::setting_saved::{notice, says};
 use super::*;
 
 #[gpui_kit::test]
@@ -492,18 +493,21 @@ fn connection_settings_override_the_found_servers(cx: &mut TestAppContext) {
     let page = view(cx);
     // Kastell knows no password for this account: the check fails.
     wait_until(cx, |cx| cx.update(|cx| matches!(page.read(cx).status(), Status::Failed(_))));
-    assert_eq!(state.core.accounts().unwrap()[0], account, "nothing saved yet");
+    let sync = kastell_core::account::SyncSettings { push: false, poll_minutes: 5 };
+    let only_sync = kastell_core::account::Account { sync, ..account.clone() };
+    assert_eq!(state.core.accounts().unwrap()[0], only_sync, "the servers are not saved yet");
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("connection-status").role(), Some(Role::Alert));
         window.click("connection-save-anyway", cx);
     })
     .unwrap();
-    wait_until(cx, |cx| cx.update(|cx| *page.read(cx).status() == Status::Saved));
+    wait_until(cx, |cx| cx.update(|cx| *page.read(cx).status() == Status::Idle));
+    assert_eq!(notice(cx, window), says("Einstellungen gespeichert.", false));
     let saved = state.core.accounts().unwrap()[0].clone();
     let Some(kastell_core::account::ImapServers { smtp, .. }) = saved.imap_servers() else { panic!() };
     assert_eq!((smtp.port, smtp.security), (587, kastell_core::account::Security::StartTls));
-    assert_eq!(saved.sync, kastell_core::account::SyncSettings { push: false, poll_minutes: 5 });
+    assert_eq!(saved.sync, sync);
     cx.update(|cx| assert_eq!(main.read(cx).accounts()[0].account.sync.poll_minutes, 5, "the window knows"));
 }
 
@@ -566,6 +570,7 @@ fn gmail_accounts_disconnect_google_calendars_and_contacts(cx: &mut TestAppConte
         assert!(window.try_find("google-dav-error").is_none());
     })
     .unwrap();
+    assert_eq!(notice(cx, window), says("Einstellungen gespeichert.", false));
     assert!(state.core.accounts().unwrap()[0].dav.is_none(), "saved without the sign-in");
 }
 
@@ -717,7 +722,9 @@ fn switches_an_account_from_jmap_to_imap(cx: &mut TestAppContext) {
         window.click("connection-save", cx);
     })
     .unwrap();
-    wait_until(cx, |cx| cx.update(|cx| *page.read(cx).status() == Status::Switched));
+    wait_until(cx, |cx| cx.update(|cx| *page.read(cx).status() == Status::Idle));
+    let text = notice(cx, window).expect("a notice").0;
+    assert!(text.contains("neue Protokoll"), "{text}");
     let saved = state.core.accounts().unwrap()[0].clone();
     assert_eq!(saved.id, account.id);
     assert!(!saved.is_jmap(), "an IMAP account now");
@@ -801,12 +808,22 @@ fn accounts_can_be_renamed(cx: &mut TestAppContext) {
         window.press("backspace", cx);
         window.input(name, cx);
     };
+    // Only the active window notices when a field is left.
+    cx.update_window(window.into(), |_, window, _| window.activate_window()).unwrap();
+    cx.run_until_parked();
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find(row.clone()).label(), Some("ada@example.org"), "named after the address");
         rename("  Arbeit ", window, cx);
-        assert_eq!(saved_name(), "ada@example.org", "not before the user saves");
-        window.click("account-name-save", cx);
+        assert_eq!(saved_name(), "ada@example.org", "not while typing");
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("tab", cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         assert_eq!(window.find("account-name").value(), Some("Arbeit"));
         assert_eq!(saved_name(), "Arbeit");
@@ -831,7 +848,7 @@ fn accounts_can_be_renamed(cx: &mut TestAppContext) {
         // The name cannot be saved: the user hears about it and keeps the text.
         rename("Privat", window, cx);
         core.remove_account(account.id).unwrap();
-        window.click("account-name-save", cx);
+        window.press("enter", cx);
         window.render_frame(cx);
         assert_eq!(window.find("account-name").value(), Some("Privat"));
         assert_eq!(main.read(cx).accounts()[0].account.display_name, "ada@example.org");

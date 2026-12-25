@@ -31,50 +31,30 @@ impl MainWindow {
     /// sidebar and the page fills the rest of the window.
     pub fn show_settings(&mut self, page: SettingsPage, window: &mut Window, cx: &mut Context<Self>) {
         if let SettingsPage::Account(account_id, account_page) = page {
-            let current = self.settings.as_ref().filter(|(view, _)| view.read(cx).account().id == account_id);
-            if let Some((view, _)) = current {
-                view.update(cx, |view, cx| view.set_page(account_page, window, cx));
+            let shown = matches!(self.settings_page, Some(SettingsPage::Account(shown, _)) if shown == account_id);
+            if let Some(view) = self.account_settings(account_id).cloned() {
+                view.update(cx, |view, cx| {
+                    if shown {
+                        view.set_page(account_page, window, cx)
+                    } else {
+                        view.come_back(account_page, window, cx)
+                    }
+                });
             } else {
                 let Some(entry) = self.accounts.iter().find(|e| e.account.id == account_id) else { return };
                 let account = entry.account.clone();
                 let view = cx.new(|cx| AccountSettingsView::new(account, account_page, window, cx));
-                let subscription = cx.subscribe(&view, |this, _, event: &SettingsEvent, cx| match event {
+                let subscription = cx.subscribe(&view, move |this, _, event: &SettingsEvent, cx| match event {
                     SettingsEvent::RemoveAccount(id) => {
                         // Back to mail, or to the welcome screen if it was the last account.
-                        this.settings = None;
-                        this.settings_page = None;
+                        this.set_settings_page(None, cx);
                         this.remove_account(*id, cx);
                         cx.notify();
                     }
-                    SettingsEvent::AccountChanged(account) => {
-                        let old = this.accounts.iter().find(|e| e.account.id == account.id).map(|e| &e.account);
-                        let dav_changed = old.is_some_and(|old| old.dav != account.dav);
-                        let switched = old.is_some_and(|old| {
-                            std::mem::discriminant(&old.server) != std::mem::discriminant(&account.server)
-                        });
-                        if let Some(entry) = this.accounts.iter_mut().find(|e| e.account.id == account.id) {
-                            entry.account = (**account).clone();
-                        }
-                        if let Some((mail, _)) = &this.mail_view {
-                            mail.update(cx, |view, cx| view.set_account(account, cx));
-                        }
-                        if let Some(calendar) = &this.calendar {
-                            calendar.update(cx, |view, cx| view.set_account(account, cx));
-                        }
-                        if switched {
-                            this.protocol_switched((**account).clone(), cx);
-                            return;
-                        }
-                        // Calendars and contacts with a sign-in of their own
-                        // (Google) arrive or leave now.
-                        if dav_changed {
-                            this.request_sync(account.id, SyncPart::Contacts, cx);
-                            this.request_sync(account.id, SyncPart::Calendars, cx);
-                        }
-                        cx.notify();
-                    }
+                    SettingsEvent::AccountChanged(account) => this.account_changed(account, cx),
+                    SettingsEvent::NotSaved(page, why) => this.setting_not_saved(account_id, *page, why, cx),
                 });
-                self.settings = Some((view, subscription));
+                self.account_settings.insert(account_id, (view, subscription));
             }
             // However the page was reached, the menu shows where it is.
             self.unfolded_accounts.insert(account_id);
@@ -86,8 +66,39 @@ impl MainWindow {
             self.shortcuts = Some(cx.new(ShortcutsView::new));
         }
         self.leave_compose(cx);
-        self.settings_page = Some(page);
+        self.set_settings_page(Some(page), cx);
         self.ask_system(cx);
+        cx.notify();
+    }
+
+    /// An account was changed in its settings and is saved.
+    pub(crate) fn account_changed(&mut self, account: &Account, cx: &mut Context<Self>) {
+        let old = self.accounts.iter().find(|e| e.account.id == account.id).map(|e| &e.account);
+        let dav_changed = old.is_some_and(|old| old.dav != account.dav);
+        let switched =
+            old.is_some_and(|old| std::mem::discriminant(&old.server) != std::mem::discriminant(&account.server));
+        if let Some(entry) = self.accounts.iter_mut().find(|e| e.account.id == account.id) {
+            entry.account = account.clone();
+        }
+        if let Some(view) = self.account_settings(account.id).cloned() {
+            view.update(cx, |view, cx| view.set_account(account, cx));
+        }
+        if let Some((mail, _)) = &self.mail_view {
+            mail.update(cx, |view, cx| view.set_account(account, cx));
+        }
+        if let Some(calendar) = &self.calendar {
+            calendar.update(cx, |view, cx| view.set_account(account, cx));
+        }
+        if switched {
+            self.protocol_switched(account.clone(), cx);
+            return;
+        }
+        // Calendars and contacts with a sign-in of their own (Google) arrive
+        // or leave now.
+        if dav_changed {
+            self.request_sync(account.id, SyncPart::Contacts, cx);
+            self.request_sync(account.id, SyncPart::Calendars, cx);
+        }
         cx.notify();
     }
 
@@ -146,6 +157,7 @@ impl MainWindow {
             }
             return;
         }
+        self.account_settings.remove(&id);
         tray::forget(id, cx);
         update_sidebar_settings(cx, |settings| settings.forget_account(id));
         if let Some(file) = cx.try_global::<crate::settings_file::SettingsFile>() {
@@ -325,15 +337,21 @@ impl MainWindow {
     pub(super) fn render_settings_nav(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let current = self.settings_page;
+        let unsaved = self.unsaved_settings(cx);
         let item =
             |id: SharedString, icon: IconName, label: SharedString, page: SettingsPage, cx: &mut Context<Self>| {
                 let active = current == Some(page);
+                let unsaved = unsaved.iter().any(|(id, own)| page == SettingsPage::Account(*id, *own));
                 div()
                     .id(id)
                     .role(Role::Tab)
                     .pressable(cx)
                     .test_support()
-                    .aria_label(label.clone())
+                    .aria_label(if unsaved {
+                        t_args(cx, "settings-nav-unsaved", &[("name", &label)])
+                    } else {
+                        label.clone()
+                    })
                     .aria_selected(active)
                     .flex()
                     .items_center()
@@ -354,6 +372,7 @@ impl MainWindow {
                         theme.muted_foreground
                     }))
                     .child(div().flex_1().min_w_0().truncate().child(label))
+                    .children(unsaved.then(|| unsaved_dot(cx)))
                     .on_click(cx.listener(move |this, _, window, cx| this.show_settings(page, window, cx)))
             };
         let general = div()
@@ -414,7 +433,9 @@ impl MainWindow {
             let unfolded = !dragging && self.unfolded_accounts.contains(&id);
             let shows_page = matches!(current, Some(SettingsPage::Account(shown, _)) if shown == id);
             let toggle = cx.listener(move |this, _, _, cx| this.toggle_account_settings(id, cx));
-            let header = render_account_header(&entry.account, unfolded, shows_page, toggle, cx);
+            // Unfolded, the page itself has the mark.
+            let marked = !unfolded && unsaved.iter().any(|(account, _)| *account == id);
+            let header = render_account_header(&entry.account, unfolded, shows_page, marked, toggle, cx);
             let block = div()
                 .relative()
                 .flex()
@@ -428,16 +449,7 @@ impl MainWindow {
             }
             let mut pages = div().flex().flex_col().gap_1().pl_4();
             for page in AccountPage::of(&entry.account) {
-                let (icon, key) = match page {
-                    AccountPage::Identities => (IconName::Signature, "settings-identities"),
-                    AccountPage::Connection => (IconName::SlidersHorizontal, "connection-title"),
-                    AccountPage::Security => (IconName::ShieldCheck, "security-title"),
-                    AccountPage::Vacation => (IconName::TreePalm, "vacation-title"),
-                    AccountPage::Filters => (IconName::Funnel, "filters-title"),
-                    AccountPage::Encryption => (IconName::Lock, "crypto-title"),
-                    AccountPage::Assistants => (IconName::Bot, "mcp-title"),
-                    AccountPage::Account => (IconName::UserCog, "settings-account"),
-                };
+                let (icon, key) = page_name(page);
                 pages = pages.child(item(
                     SharedString::from(format!("settings-nav-{id}-{}", page.id())),
                     icon,
@@ -786,6 +798,7 @@ fn render_account_header<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
     account: &Account,
     unfolded: bool,
     shows_page: bool,
+    unsaved: bool,
     on_click: F,
     cx: &App,
 ) -> impl MovableRow + use<F> {
@@ -795,12 +808,13 @@ fn render_account_header<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
     let active = shows_page && !unfolded;
     let color = if active { theme.sidebar_accent_foreground } else { theme.muted_foreground };
     let details = SharedString::from(format!("{kind} · {}", account_label(account, cx)));
+    let label = SharedString::from(format!("{}, {kind}", account.display_name));
     div()
         .id(SharedString::from(format!("settings-account-{}", account.id)))
         .pressable(cx)
         .role(Role::Button)
         .test_support()
-        .aria_label(SharedString::from(format!("{}, {kind}", account.display_name)))
+        .aria_label(if unsaved { t_args(cx, "settings-nav-unsaved", &[("name", &label)]) } else { label })
         .aria_expanded(unfolded)
         .flex()
         .items_center()
@@ -817,8 +831,28 @@ fn render_account_header<F: Fn(&ClickEvent, &mut Window, &mut App) + 'static>(
         )
         .child(icon.small().text_color(color))
         .child(div().flex_1().min_w_0().truncate().child(account.display_name.clone()))
+        .children(unsaved.then(|| unsaved_dot(cx)))
         .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(details.clone()).build(window, cx))
         .on_click(on_click)
+}
+
+/// The mark for something that is not saved.
+fn unsaved_dot(cx: &App) -> impl IntoElement + use<> {
+    div().flex_none().size(sized(8.)).rounded_full().bg(cx.theme().warning)
+}
+
+/// The icon of a page in the menu, and the key of its name.
+pub(super) fn page_name(page: AccountPage) -> (IconName, &'static str) {
+    match page {
+        AccountPage::Identities => (IconName::Signature, "settings-identities"),
+        AccountPage::Connection => (IconName::SlidersHorizontal, "connection-title"),
+        AccountPage::Security => (IconName::ShieldCheck, "security-title"),
+        AccountPage::Vacation => (IconName::TreePalm, "vacation-title"),
+        AccountPage::Filters => (IconName::Funnel, "filters-title"),
+        AccountPage::Encryption => (IconName::Lock, "crypto-title"),
+        AccountPage::Assistants => (IconName::Bot, "mcp-title"),
+        AccountPage::Account => (IconName::UserCog, "settings-account"),
+    }
 }
 
 /// The icon for how an account connects, and the key of its name.

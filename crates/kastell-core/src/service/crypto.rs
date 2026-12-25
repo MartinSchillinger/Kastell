@@ -110,8 +110,16 @@ impl Kastell {
         self.known_keys(|keyring| keyring.certificates_with_source())
     }
 
-    pub fn remove_certificate(&self, fingerprint: &str) -> Result<()> {
+    /// Removes a public key and returns what [`Self::put_back_certificate`]
+    /// needs, or `None` if there is none.
+    pub fn remove_certificate(&self, fingerprint: &str) -> Result<Option<Removed>> {
         self.keyring(|keyring| keyring.remove_certificate(fingerprint))
+    }
+
+    /// Brings back a public key or S/MIME certificate that was removed, with
+    /// where it came from and whether the user trusts it.
+    pub fn put_back_certificate(&self, removed: &Removed) -> Result<()> {
+        self.keyring(|keyring| keyring.put_back(removed))
     }
 
     /// The recipients of a draft that have no public key (or, for S/MIME,
@@ -149,7 +157,8 @@ impl Kastell {
         self.keyring(|keyring| keyring.import_smime_certificates(data))
     }
 
-    pub fn remove_smime_certificate(&self, fingerprint: &str) -> Result<()> {
+    /// See [`Self::remove_certificate`].
+    pub fn remove_smime_certificate(&self, fingerprint: &str) -> Result<Option<Removed>> {
         self.keyring(|keyring| keyring.remove_smime_certificate(fingerprint))
     }
 

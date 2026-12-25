@@ -69,8 +69,8 @@ async fn sends_over_smtp_and_takes_back_held_mail() {
     let alias = kastell.create_identity(&account, &alias).await.unwrap();
     assert!(alias.may_delete && !alias.id.is_empty());
     assert_eq!(kastell.identities(&account).await.unwrap().len(), 2);
-    assert!(kastell.delete_identity(&account, &default.id).await.is_err(), "the own address stays");
-    kastell.delete_identity(&account, &alias.id).await.unwrap();
+    assert!(kastell.delete_identity(&account, &default).await.is_err(), "the own address stays");
+    kastell.delete_identity(&account, &alias).await.unwrap();
     assert_eq!(kastell.identities(&account).await.unwrap(), [default.clone()]);
 
     let subject = format!("SMTP {}", tag());
@@ -360,11 +360,19 @@ async fn creates_updates_and_deletes_identities() {
     };
     assert_eq!(signature().await, identity.html_signature);
     let plain = kastell_core::model::Identity { html_signature: None, ..seen.clone() };
-    kastell.update_identity(&account, &plain, &seen).await.unwrap();
+    let plain = kastell.update_identity(&account, &plain, &seen).await.unwrap();
     assert_eq!(signature().await, None);
 
-    kastell.delete_identity(&account, &identity.id).await.unwrap();
+    let late = kastell.delete_identity(&account, &seen).await;
+    assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
+    kastell.delete_identity(&account, &plain).await.unwrap();
     assert!(kastell.identities(&account).await.unwrap().iter().all(|i| i.id != identity.id));
+
+    // "Undo" creates it again as it was, under another id.
+    let again = kastell.undo_delete_identity(&account, &plain).await.unwrap();
+    assert_eq!(kastell.undo_delete_identity(&account, &plain).await.unwrap(), again, "once");
+    assert_eq!(kastell_core::model::Identity { id: plain.id.clone(), ..again.clone() }, plain);
+    kastell.delete_identity(&account, &again).await.unwrap();
 }
 
 /// Kastell's filter script sorts incoming mail on the server.
@@ -420,11 +428,41 @@ async fn filters_sort_incoming_mail_and_vacation_round_trips() {
     assert!(filed.keywords.contains_key("$seen"), "marked as read");
     assert!(filed.keywords.contains_key("$flagged"), "flagged");
 
+    // "Undo" brings back the rules, and whether the script runs.
+    let other = vec![Rule { value: format!("Anders {tag}"), ..rules[0].clone() }];
+    let changed = kastell.save_filters(&account, &other, &filters).await.unwrap();
+    assert_eq!(kastell.undo_filters(&account, &filters, &changed).await.unwrap(), filters);
+    assert_eq!(kastell.filters(&account).await.unwrap(), filters);
+
     // Without rules the script stays but is switched off.
-    kastell.save_filters(&account, &[], &filters).await.unwrap();
-    let filters = kastell.filters(&account).await.unwrap();
-    assert!(filters.rules.is_empty());
-    assert!(!filters.active);
+    let off = kastell.save_filters(&account, &[], &filters).await.unwrap();
+    assert_eq!(kastell.filters(&account).await.unwrap(), off);
+    assert!(off.rules.is_empty());
+    assert!(!off.active);
+    assert_eq!(kastell.undo_filters(&account, &filters, &off).await.unwrap(), filters);
+    assert_eq!(kastell.undo_filters(&account, &filters, &off).await.unwrap(), filters, "a second time");
+    assert_eq!(kastell.filters(&account).await.unwrap(), filters);
+
+    // Stalwart runs either the vacation reply or the rules. "Undo" switches
+    // the other one on again.
+    let before = kastell.vacation(&account).await.unwrap();
+    let (away, switched_off) = kastell.change_vacation(&account, &vacation, &before).await.unwrap();
+    assert!(!kastell.filters(&account).await.unwrap().active);
+    for _ in 0..2 {
+        let undone = kastell.undo_vacation(&account, &before, &away, switched_off.as_deref()).await.unwrap();
+        assert_eq!(undone, before);
+        assert_eq!(kastell.vacation(&account).await.unwrap(), before);
+        assert_eq!(kastell.filters(&account).await.unwrap(), filters);
+    }
+    let away = kastell.save_vacation(&account, &vacation, &before).await.unwrap();
+    let with_reply = kastell.filters(&account).await.unwrap();
+    let changed = kastell.save_filters(&account, &other, &with_reply).await.unwrap();
+    assert!(!kastell.vacation(&account).await.unwrap().is_enabled);
+    kastell.undo_filters(&account, &with_reply, &changed).await.unwrap();
+    assert_eq!(kastell.filters(&account).await.unwrap(), with_reply);
+    assert_eq!(kastell.vacation(&account).await.unwrap(), away);
+    kastell.save_vacation(&account, &before, &away).await.unwrap();
+    kastell.save_filters(&account, &[], &with_reply).await.unwrap();
 }
 
 /// The same over ManageSieve for an IMAP account, where the vacation
@@ -523,6 +561,9 @@ async fn imap_accounts_keep_filters_and_vacation_over_managesieve() {
 
     kastell.save_vacation(&account, &Vacation::default(), &vacation).await.unwrap();
     let filters = kastell.filters(&account).await.unwrap();
+    let changed = kastell.save_filters(&account, &rules, &filters).await.unwrap();
+    assert_eq!(kastell.undo_filters(&account, &filters, &changed).await.unwrap(), filters);
+    assert_eq!(kastell.filters(&account).await.unwrap(), filters);
     kastell.save_filters(&account, &[], &filters).await.unwrap();
     let filters = kastell.filters(&account).await.unwrap();
     assert!(filters.rules.is_empty());

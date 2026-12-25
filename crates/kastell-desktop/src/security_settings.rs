@@ -19,6 +19,7 @@ use kastell_core::totp::Secret;
 
 use crate::account_settings::settings_card;
 use crate::i18n::{self, t, t_args};
+use crate::settings_change::{SettingChange, announce};
 use crate::state::{AppState, CoreTask};
 use crate::text_size::{SmallestText as _, sized};
 use crate::toast;
@@ -145,7 +146,8 @@ impl SecurityView {
         );
     }
 
-    /// Runs a change on the server, then reloads; `done` is the toast.
+    /// Runs a change on the server, then reloads; `done` is what the
+    /// notice says.
     fn run<T: Send + 'static>(
         &mut self,
         done: &'static str,
@@ -164,7 +166,7 @@ impl SecurityView {
                 match result {
                     Ok(value) => {
                         then(this, value, window, cx);
-                        toast::success(t(cx, done), cx);
+                        announce(SettingChange::for_good().saying(done, cx), cx);
                         this.reload(cx);
                     }
                     Err(error) => {
@@ -182,6 +184,23 @@ impl SecurityView {
         })
         .detach();
         cx.notify();
+    }
+
+    pub fn set_account(&mut self, account: Account) {
+        self.account = account;
+    }
+
+    /// Whether the page can be made anew: nothing is under way, and no
+    /// secret waits to be typed into another device.
+    pub fn is_idle(&self) -> bool {
+        !self.busy && !matches!(self.two_factor, TwoFactor::SettingUp(_))
+    }
+
+    /// Typed passwords do not wait here while the user is elsewhere.
+    pub fn forget_passwords(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [&self.password, &self.replacement] {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
     }
 
     fn take(input: &Entity<InputState>, window: &mut Window, cx: &mut Context<Self>) -> String {

@@ -611,10 +611,7 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
     .unwrap();
     let vacation_ready = |cx: &mut TestAppContext| {
         cx.update(|cx| {
-            settings(&main, cx)
-                .read(cx)
-                .vacation_view()
-                .is_some_and(|v| matches!(v.read(cx).status(), Status::Ready | Status::Saved))
+            settings(&main, cx).read(cx).vacation_view().is_some_and(|v| *v.read(cx).status() == Status::Ready)
         })
     };
     wait_until(cx, vacation_ready);
@@ -636,9 +633,7 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_until(cx, |cx| {
-        cx.update(|cx| {
-            settings(&main, cx).read(cx).vacation_view().is_some_and(|v| *v.read(cx).status() == Status::Saved)
-        })
+        cx.update(|cx| settings(&main, cx).read(cx).vacation_view().is_some_and(|v| !v.read(cx).is_unsaved(cx)))
     });
     let saved = futures_block_on(runner.run({
         let (core, account) = (core.clone(), account.clone());
@@ -657,10 +652,7 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
     .unwrap();
     wait_until(cx, |cx| {
         cx.update(|cx| {
-            settings(&main, cx)
-                .read(cx)
-                .filters_view()
-                .is_some_and(|v| matches!(v.read(cx).status(), Status::Ready | Status::Saved))
+            settings(&main, cx).read(cx).filters_view().is_some_and(|v| *v.read(cx).status() == Status::Ready)
         })
     });
     let before = cx.update(|cx| settings(&main, cx).read(cx).filters_view().unwrap().read(cx).rows().len());
@@ -700,9 +692,7 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_until(cx, |cx| {
-        cx.update(|cx| {
-            settings(&main, cx).read(cx).filters_view().is_some_and(|v| *v.read(cx).status() == Status::Saved)
-        })
+        cx.update(|cx| settings(&main, cx).read(cx).filters_view().is_some_and(|v| !v.read(cx).is_unsaved(cx)))
     });
     let filters = futures_block_on(runner.run({
         let (core, account) = (core.clone(), account.clone());

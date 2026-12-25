@@ -162,7 +162,7 @@ impl Kastell {
         account.dav = Some(access);
         self.secrets.set(account.id, SecretKind::DavOAuthTokens, &serde_json::to_string(&tokens)?)?;
         self.forget_dav(&account)?;
-        self.store().save_account_keeping_name(&account)
+        self.store().save_account_keeping_settings(&account)
     }
 
     /// Signs out of the account's own DAV sign-in: revokes the tokens where
@@ -182,7 +182,7 @@ impl Kastell {
         account.dav = None;
         self.secrets.delete(account.id, SecretKind::DavOAuthTokens)?;
         self.forget_dav(&account)?;
-        self.store().save_account_keeping_name(&account)
+        self.store().save_account_keeping_settings(&account)
     }
 
     /// Forgets where the account's calendars and contacts were and what

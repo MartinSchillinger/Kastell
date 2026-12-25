@@ -146,7 +146,6 @@ async fn accounts_switch_between_jmap_and_imap() {
         password: None,
         extra: Default::default(),
         smtp_password: None,
-        sync: account.sync,
     };
     // An account with mail can't lose it.
     let dav = Server::Dav(DavServers { calendars: Some(server.session_url.clone()), contacts: None });

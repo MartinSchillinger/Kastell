@@ -6,7 +6,6 @@ use super::*;
 /// encrypted, opens decrypted in the reader, and is answered encrypted.
 #[gpui_kit::test]
 fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
-    use kastell_desktop::encryption_settings::Notice;
     use kastell_desktop::mail_view::Protected;
     let Some((state, account)) = stalwart_account() else { return };
     let core = state.core.clone();
@@ -33,7 +32,7 @@ fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
         window.render_frame(cx);
         let shown = window.find("crypto-fingerprint").label().unwrap().replace(' ', "");
         assert_eq!(shown, fingerprint);
-        assert_eq!(window.find("crypto-notice").label(), Some("Der Schlüssel wurde erstellt."));
+        assert_eq!(window.find("setting-notice").label(), Some("Der Schlüssel wurde erstellt."));
     })
     .unwrap();
 
@@ -44,7 +43,7 @@ fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
     assert!(std::fs::read_to_string(&public).unwrap().contains("BEGIN PGP PUBLIC KEY BLOCK"));
     let backup = dir.path().join("backup.asc");
     cx.update(|cx| view.update(cx, |view, cx| view.export_backup_to(backup.clone(), cx)));
-    cx.update(|cx| assert!(matches!(view.read(cx).notice(), Some(Notice::Failed(_)))));
+    cx.update(|cx| assert!(view.read(cx).error().is_some()));
     assert!(!backup.exists());
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
@@ -65,7 +64,7 @@ fn creates_a_key_and_sends_encrypted_mail(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert_eq!(window.find("certificate-0").label(), Some("Bea <bea@kastell.test>"));
         assert!(window.find_all("certificate-0").len() == 1);
-        assert_eq!(window.find("crypto-notice").label(), Some("Importierte Schlüssel: 1"));
+        assert_eq!(window.find("setting-notice").label(), Some("Importierte Schlüssel: 1"));
         window.click("certificate-remove-0", cx);
         window.render_frame(cx);
         assert!(window.try_find("certificate-0").is_none());
@@ -333,18 +332,12 @@ fn encrypts_stored_mail_with_the_own_key(cx: &mut TestAppContext) {
     })
     .unwrap();
     wait_until(cx, |cx| {
-        let failed = cx.update(|cx| {
-            matches!(
-                encryption(&main, cx).read(cx).notice(),
-                Some(kastell_desktop::encryption_settings::Notice::Failed(_))
-            )
-        });
+        let failed = cx.update(|cx| encryption(&main, cx).read(cx).error().is_some());
         failed || matches!(storage(cx), Some(StorageEncryption::Enabled { .. }))
     });
     cx.update(|cx| {
         let view = encryption(&main, cx);
-        let notice = view.read(cx).notice().cloned();
-        assert!(!matches!(notice, Some(kastell_desktop::encryption_settings::Notice::Failed(_))), "{notice:?}");
+        assert_eq!(view.read(cx).error(), None);
     });
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);

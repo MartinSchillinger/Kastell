@@ -458,14 +458,40 @@ impl Kastell {
         Ok(saved)
     }
 
-    pub async fn delete_identity(&self, account: &Account, identity_id: &str) -> Result<()> {
-        if account.features().server_identities {
-            return self.connect(account).await?.delete_identity(identity_id).await;
+    /// Takes a change of a sender identity back, with `seen` and the result
+    /// as in [`Self::update_identity`].
+    pub async fn undo_identity(&self, account: &Account, before: &Identity, seen: &Identity) -> Result<Identity> {
+        match self.update_identity(account, before, seen).await {
+            // An earlier try got through, only its answer did not.
+            Err(Error::ChangedElsewhere) if self.identities(account).await?.contains(before) => Ok(before.clone()),
+            result => result,
         }
-        if identity_id == LOCAL_DEFAULT_IDENTITY {
+    }
+
+    /// Creates a deleted sender identity again, with all it had but its id.
+    pub async fn undo_delete_identity(&self, account: &Account, deleted: &Identity) -> Result<Identity> {
+        let same = |other: &Identity| Identity { id: deleted.id.clone(), ..other.clone() } == *deleted;
+        match self.identities(account).await?.into_iter().find(same) {
+            // An earlier try got through, only its answer did not.
+            Some(again) => Ok(again),
+            None => self.create_identity(account, deleted).await,
+        }
+    }
+
+    /// Deletes a sender identity. `seen` is the version the user knows: if
+    /// there is another one by now, nothing is deleted and the error is
+    /// [`Error::ChangedElsewhere`].
+    pub async fn delete_identity(&self, account: &Account, seen: &Identity) -> Result<()> {
+        if account.features().server_identities {
+            return self.connect(account).await?.delete_identity(seen).await;
+        }
+        if seen.id == LOCAL_DEFAULT_IDENTITY {
             return Err(Error::NotAllowed(NotAllowed::OwnAddress));
         }
-        self.store().delete_local_identity(account.id, identity_id)
+        if !self.identities(account).await?.contains(seen) {
+            return Err(Error::ChangedElsewhere);
+        }
+        self.store().delete_local_identity(account.id, &seen.id)
     }
 
     /// The id of the mailbox with a role, from the cache or the server.

@@ -6,7 +6,7 @@ use std::time::SystemTime;
 
 use url::Url;
 
-use crate::account::{Account, AccountId, AuthMethod, DavServers, EmailAddress, ImapServers, Server};
+use crate::account::{Account, AccountId, AuthMethod, DavServers, EmailAddress, ImapServers, Server, SyncSettings};
 use crate::backend::graph::GraphBackend;
 use crate::backend::imap::{ImapAuth, ImapBackend, ImapConfig};
 use crate::backend::{Capabilities, MailBackend};
@@ -25,7 +25,7 @@ use crate::model::{
 };
 use crate::oauth::{self, LoopbackRedirect, ServerMetadata, Tokens};
 use crate::secrets::{SecretKind, SecretStore};
-use crate::store::{DataKind, ListingEntry, Store, Unreadable};
+use crate::store::{DataKind, ListingEntry, Removed, Store, Unreadable};
 use crate::{Error, NotAllowed, Result};
 
 pub use deleting::{Deleted, Trashed};
@@ -182,7 +182,6 @@ pub struct ConnectionChange {
     /// A new SMTP password, where SMTP has a user name of its own; `None`
     /// keeps the stored one.
     pub smtp_password: Option<String>,
-    pub sync: crate::account::SyncSettings,
 }
 
 /// The id of the identity Kastell creates for the address of an IMAP
@@ -590,6 +589,36 @@ impl Kastell {
         Ok(self.store().rename_account(id, name)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?)
     }
 
+    /// Gives an account the name it had `before`, unless it is no longer
+    /// called `after`.
+    pub fn undo_rename(&self, id: AccountId, before: &str, after: &str) -> Result<Account> {
+        self.change_account(id, |account| {
+            if account.display_name != after {
+                return Err(Error::ChangedElsewhere);
+            }
+            account.set_name(before);
+            Ok(())
+        })
+    }
+
+    /// Changes how often Kastell checks an account for news, unless the
+    /// saved settings are no longer the `seen` ones.
+    pub fn set_sync(&self, id: AccountId, sync: SyncSettings, seen: SyncSettings) -> Result<Account> {
+        let account = self.change_account(id, |account| {
+            if account.sync != seen {
+                return Err(Error::ChangedElsewhere);
+            }
+            account.sync = sync;
+            Ok(())
+        })?;
+        self.restart_watch(id);
+        Ok(account)
+    }
+
+    fn change_account(&self, id: AccountId, change: impl FnOnce(&mut Account) -> Result<()>) -> Result<Account> {
+        Ok(self.store().change_account(id, change)?.ok_or(rusqlite::Error::QueryReturnedNoRows)?)
+    }
+
     /// Moves an account in the order in which all accounts are listed: in
     /// front of `before`, or to the end.
     pub fn move_account(&self, id: AccountId, before: Option<AccountId>) -> Result<()> {
@@ -605,7 +634,7 @@ impl Kastell {
     }
 
     /// Changes how Kastell connects to an account: servers, user names,
-    /// passwords, extra servers and sync. With `check`, signs in with the
+    /// passwords and extra servers. With `check`, signs in with the
     /// new settings first (IMAP and SMTP, or the JMAP session) and keeps
     /// the old ones if that fails. Returns the saved account.
     pub async fn update_connection(&self, account: &Account, change: ConnectionChange, check: bool) -> Result<Account> {
@@ -636,7 +665,6 @@ impl Kastell {
             *username = change.username.trim().to_owned();
         }
         updated.extra = change.extra;
-        updated.sync = change.sync;
 
         let old_password = self.secrets.get(account.id, SecretKind::Password)?;
         let old_smtp = self.secrets.get(account.id, SecretKind::SmtpPassword)?;
@@ -664,7 +692,7 @@ impl Kastell {
             // protocol: start over with an empty cache.
             self.store().clear_server_cache(account.id)?;
         }
-        let updated = self.store().save_account_keeping_name(&updated)?;
+        let updated = self.store().save_account_keeping_settings(&updated)?;
         self.forget_connections(account.id);
         let _ = self.restarts.send(account.id);
         Ok(updated)
@@ -985,9 +1013,39 @@ mod tests {
         kastell.update_identity(&account, &identity, &seen).await.unwrap();
         let late = kastell.update_identity(&account, &identity, &seen).await;
         assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
+        for _ in 0..2 {
+            assert_eq!(kastell.undo_identity(&account, &seen, &identity).await.unwrap(), seen);
+        }
+        kastell.update_identity(&account, &identity, &seen).await.unwrap();
 
         let key = kastell.create_openpgp_key(&account).await.unwrap();
         assert_eq!(key.user_ids(), [format!("Martin Schmidt <{}>", account.email)]);
+    }
+
+    #[test]
+    fn an_account_changed_elsewhere_is_not_changed_back() {
+        let (kastell, secrets) = service();
+        let account = imap_account(&kastell, &secrets);
+        let (before, after) = (account.display_name.as_str(), "Arbeit");
+        kastell.rename_account(account.id, after).unwrap();
+        assert_eq!(kastell.undo_rename(account.id, before, after).unwrap(), account);
+        kastell.rename_account(account.id, "Privat").unwrap();
+        let late = kastell.undo_rename(account.id, before, after);
+        assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
+
+        let rarely = SyncSettings { push: false, poll_minutes: 30 };
+        let saved = kastell.set_sync(account.id, rarely, account.sync).unwrap();
+        assert_eq!((saved.sync, saved.display_name.as_str()), (rarely, "Privat"));
+        let late = kastell.set_sync(account.id, SyncSettings { poll_minutes: 5, ..rarely }, account.sync);
+        assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
+        assert_eq!(kastell.accounts().unwrap(), [saved]);
+
+        use crate::mcp::Access;
+        kastell.set_mcp_access(account.id, Access::Draft).unwrap();
+        kastell.undo_mcp_access(account.id, Access::Off, Access::Draft).unwrap();
+        let late = kastell.undo_mcp_access(account.id, Access::Read, Access::Draft);
+        assert!(matches!(late, Err(Error::ChangedElsewhere)), "{late:?}");
+        assert_eq!(kastell.mcp_access(account.id).unwrap(), Access::Off);
     }
 
     #[tokio::test]
@@ -1001,7 +1059,6 @@ mod tests {
             password: Some("new".into()),
             extra: extra.clone(),
             smtp_password: Some("smtp".into()),
-            sync: crate::account::SyncSettings { push: false, poll_minutes: 5 },
         };
         // Nothing listens on port 9: the check fails and nothing changes.
         assert!(kastell.update_connection(&account, change.clone(), true).await.is_err());
@@ -1012,11 +1069,13 @@ mod tests {
         // Saved without the check, as for a server that is down right now.
         // The page still has the account from before the user renamed it.
         kastell.rename_account(account.id, "Arbeit").unwrap();
+        let sync = SyncSettings { push: false, poll_minutes: 5 };
+        kastell.set_sync(account.id, sync, account.sync).unwrap();
         let saved = kastell.update_connection(&account, change, false).await.unwrap();
         assert_eq!(saved.display_name, "Arbeit");
         assert_eq!(saved.auth, AuthMethod::Password { username: "neu".into() });
         assert_eq!(saved.extra, extra);
-        assert_eq!(saved.sync.poll_minutes, 5);
+        assert_eq!(saved.sync, sync);
         assert_eq!(kastell.accounts().unwrap(), vec![saved.clone()]);
         assert_eq!(secrets.get(account.id, SecretKind::SmtpPassword).unwrap().as_deref(), Some("smtp"));
         let config = kastell.imap_config(&saved).await.unwrap();
@@ -1031,7 +1090,6 @@ mod tests {
             password: None,
             extra: crate::account::ExtraServers::default(),
             smtp_password: None,
-            sync: saved.sync,
         };
         let saved = kastell.update_connection(&saved, change, false).await.unwrap();
         assert_eq!(secrets.get(account.id, SecretKind::SmtpPassword).unwrap(), None);

@@ -67,11 +67,19 @@ impl JmapClient {
         stored.and_then(|list| list.into_iter().find(|i| i.id == sent.id)).unwrap_or(sent)
     }
 
-    pub async fn delete_identity(&self, identity_id: &str) -> Result<()> {
+    /// Deletes an identity, unless the server's version is no longer `seen`.
+    pub async fn delete_identity(&self, seen: &Identity) -> Result<()> {
         let account = self.mail_account_id()?;
-        let args = json!({"accountId": account, "destroy": [identity_id]});
-        let responses = self.call(SUBMISSION, &[MethodCall("Identity/set".into(), args, "s".into())]).await?;
-        check_set_errors(response_args(&responses, "s")?, "notDestroyed")
+        retry_when_outdated(|| async {
+            let (identities, state) = self.identities_and_state().await?;
+            if !identities.contains(seen) {
+                return Err(Error::ChangedElsewhere);
+            }
+            let args = json!({"accountId": account, "ifInState": state, "destroy": [seen.id]});
+            let responses = self.call(SUBMISSION, &[MethodCall("Identity/set".into(), args, "s".into())]).await?;
+            check_set_errors(response_args(&responses, "s")?, "notDestroyed")
+        })
+        .await
     }
 
     /// Uploads a file for use as an attachment.

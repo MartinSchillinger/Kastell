@@ -15,7 +15,7 @@ use super::smime::{SmimeCertificate, SmimeIdentity};
 use crate::account::AccountId;
 use crate::secrets::{SecretKind, SecretStore};
 use crate::store::{
-    KeyAddress, Store, StoredCertificate, StoredSecretKey, StoredSmimeCertificate, StoredSmimeIdentity,
+    KeyAddress, Removed, Store, StoredCertificate, StoredSecretKey, StoredSmimeCertificate, StoredSmimeIdentity,
 };
 use crate::{Error, Result};
 
@@ -329,8 +329,15 @@ impl<'a> Keyring<'a> {
         Ok(missing)
     }
 
-    pub fn remove_certificate(&self, fingerprint: &str) -> Result<()> {
-        self.store.delete_certificate(fingerprint)
+    /// Removes a certificate and returns what [`Self::put_back`] needs, or
+    /// `None` if there is none.
+    pub fn remove_certificate(&self, fingerprint: &str) -> Result<Option<Removed>> {
+        self.store.take_certificate(fingerprint)
+    }
+
+    /// Brings a removed certificate of either kind back as it was.
+    pub fn put_back(&self, removed: &Removed) -> Result<()> {
+        self.store.put_back(removed)
     }
 
     // S/MIME. The private key is locked with the same keychain passphrase.
@@ -465,8 +472,9 @@ impl<'a> Keyring<'a> {
         Ok(missing)
     }
 
-    pub fn remove_smime_certificate(&self, fingerprint: &str) -> Result<()> {
-        self.store.delete_smime_certificate(fingerprint)
+    /// See [`Self::remove_certificate`].
+    pub fn remove_smime_certificate(&self, fingerprint: &str) -> Result<Option<Removed>> {
+        self.store.take_smime_certificate(fingerprint)
     }
 }
 
@@ -639,10 +647,21 @@ mod tests {
         assert!(matches!(judge(&second), SignatureStatus::ChangedKey { .. }));
         assert!(matches!(judge(&first), SignatureStatus::Unverified { .. }));
 
-        // The user can accept the change by removing the old key.
+        // The user can accept the change by removing the old key, and take
+        // that back, even if another message brought it again meanwhile.
+        for again in [false, true] {
+            let removed = keyring.remove_certificate(&first.fingerprint()).unwrap().unwrap();
+            assert_eq!(keyring.remove_certificate(&first.fingerprint()).unwrap(), None);
+            assert_eq!(current(), second.fingerprint());
+            assert!(matches!(judge(&second), SignatureStatus::Unverified { .. }));
+            if again {
+                keyring.learn(&first, Source::Autocrypt, &address).unwrap();
+            }
+            keyring.put_back(&removed).unwrap();
+            assert_eq!(current(), first.fingerprint());
+            assert!(matches!(judge(&second), SignatureStatus::ChangedKey { .. }));
+        }
         keyring.remove_certificate(&first.fingerprint()).unwrap();
-        assert_eq!(current(), second.fingerprint());
-        assert!(matches!(judge(&second), SignatureStatus::Unverified { .. }));
 
         // The domain's directory goes before keys sent along.
         keyring.learn(&published, Source::Wkd, &address).unwrap();
@@ -738,6 +757,11 @@ mod tests {
         keyring.import_smime_certificates(include_bytes!("testdata/ca.pem")).unwrap();
         assert_eq!(keyring.trusted_cas().unwrap(), ca);
 
+        let all = keyring.smime_certificates().unwrap();
+        let removed = keyring.remove_smime_certificate(&ca[0].fingerprint()).unwrap().unwrap();
+        assert!(keyring.trusted_cas().unwrap().is_empty());
+        keyring.put_back(&removed).unwrap();
+        assert_eq!(keyring.smime_certificates().unwrap(), all, "with its trust");
         keyring.remove_smime_certificate(&bob[0].fingerprint()).unwrap();
         assert!(keyring.smime_certificate_for("bob@example.org").unwrap().is_none());
         keyring.remove_smime_identity(&certificate.fingerprint()).unwrap();

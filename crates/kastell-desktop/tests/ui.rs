@@ -14,6 +14,8 @@ use kastell_desktop::state::AppState;
 
 #[path = "ui/account_order.rs"]
 mod account_order;
+#[path = "ui/account_saved.rs"]
+mod account_saved;
 #[path = "ui/accounts.rs"]
 mod accounts;
 #[path = "ui/all_inboxes.rs"]

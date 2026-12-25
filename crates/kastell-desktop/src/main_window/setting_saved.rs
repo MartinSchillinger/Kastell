@@ -10,12 +10,17 @@ pub const UNDO_SETTING: Duration = Duration::from_secs(10);
 /// How long the notice stays that says what "Undo" came to.
 const SHORT: Duration = Duration::from_secs(5);
 
+/// How long "Undo" is there again after it did not work: the server may
+/// take a while to come back.
+const RETRY_SETTING: Duration = Duration::from_secs(60);
+
 pub(super) struct SettingNotice {
     control: Option<SharedString>,
     text: SharedString,
     undo: Option<Undo>,
     shown: u64,
-    _timer: Task<()>,
+    /// `None` while "Undo" is at work.
+    _timer: Option<Task<()>>,
 }
 
 impl SettingNotice {
@@ -36,7 +41,7 @@ impl MainWindow {
             (undo, _) => undo,
         };
         let text = text.unwrap_or_else(|| t(cx, "setting-saved"));
-        self.show_setting_notice(control, text, undo, UNDO_SETTING, cx);
+        self.show_setting_notice(control, text, undo, Some(UNDO_SETTING), cx);
     }
 
     pub(crate) fn forget_setting_saved(&mut self, cx: &mut Context<Self>) {
@@ -49,13 +54,15 @@ impl MainWindow {
         control: Option<SharedString>,
         text: SharedString,
         undo: Option<Undo>,
-        duration: Duration,
+        duration: Option<Duration>,
         cx: &mut Context<Self>,
     ) {
-        let timer = cx.background_executor().timer(duration);
-        let _timer = cx.spawn(async move |this, cx| {
-            timer.await;
-            this.update(cx, |this, cx| this.forget_setting_saved(cx)).ok(); // the window is gone, and the notice with it
+        let _timer = duration.map(|duration| {
+            let timer = cx.background_executor().timer(duration);
+            cx.spawn(async move |this, cx| {
+                timer.await;
+                this.update(cx, |this, cx| this.forget_setting_saved(cx)).ok(); // the window is gone, and the notice with it
+            })
         });
         let shown = self.next_notice();
         self.setting_notice = Some(SettingNotice { control, text, undo, shown, _timer });
@@ -68,11 +75,17 @@ impl MainWindow {
         if let Some(change) = self.themes.clone().and_then(|themes| themes.update(cx, ThemesView::finish)) {
             self.show_setting_saved(change, cx);
         }
-        let Some(undo) = self.setting_notice.take_if(|notice| notice.undo.is_some()).and_then(|notice| notice.undo)
+        let Some(SettingNotice { control, text, undo: Some(undo), .. }) =
+            self.setting_notice.take_if(|notice| notice.undo.is_some())
         else {
             return;
         };
         cx.notify();
+        let again = undo.clone();
+        let working = undo.is_slow().then(|| {
+            self.show_setting_notice(None, t(cx, "setting-undoing"), None, None, cx);
+            self.setting_notice.as_ref().map(|notice| notice.shown)
+        });
         let of_theme = matches!(undo, Undo::Theme(_));
         let undone = undo.run(window, cx);
         if let Some(themes) = self.themes.clone().filter(|_| of_theme) {
@@ -81,16 +94,19 @@ impl MainWindow {
         cx.spawn(async move |this, cx| {
             let undone = undone.await;
             this.update(cx, |this, cx| {
-                let text = match undone {
-                    Undone::Done => t(cx, "setting-undone"),
-                    Undone::ChangedElsewhere => t(cx, "setting-undo-changed"),
+                // Something else was changed meanwhile: that notice stays.
+                let shown = this.setting_notice.as_ref().map(|notice| notice.shown);
+                if shown.is_some() && Some(shown) != working {
+                    return;
+                }
+                this.forget_setting_saved(cx);
+                let (control, text, undo, duration) = match undone {
+                    Undone::Done => (None, t(cx, "setting-undone"), None, SHORT),
+                    Undone::ChangedElsewhere => (None, t(cx, "setting-undo-changed"), None, UNDO_SETTING),
+                    Undone::TryAgain => (control, text, Some(again), RETRY_SETTING),
                     Undone::Failed => return,
                 };
-                // Something else was changed meanwhile: that notice stays.
-                if this.setting_notice.is_none() {
-                    let duration = if undone == Undone::Done { SHORT } else { UNDO_SETTING };
-                    this.show_setting_notice(None, text, None, duration, cx);
-                }
+                this.show_setting_notice(control, text, undo, Some(duration), cx);
             })
             .ok(); // the window is gone, and with it the place to say it
         })
