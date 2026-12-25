@@ -26,6 +26,8 @@ icon_assets!(
         CornerLeftUp,
         Download,
         ExternalLink,
+        Eye,
+        EyeOff,
         FileArchive,
         FileBraces,
         FileDown,

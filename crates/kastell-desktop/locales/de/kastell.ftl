@@ -432,6 +432,13 @@ sidebar-favorite-remove = { $folder } aus den Favoriten entfernen
 sidebar-favorite-label = { $folder } ({ $account })
 sidebar-subfolders-show = Unterordner von { $folder } anzeigen
 sidebar-subfolders-hide = Unterordner von { $folder } ausblenden
+sidebar-hidden-folders = { $count ->
+    [one] { $count } ausgeblendeter Ordner
+   *[other] { $count } ausgeblendete Ordner
+}
+sidebar-hidden-folders-short = { $count } ausgeblendet
+sidebar-hidden-folders-of = Ausgeblendete Ordner von { $account }
+sidebar-folder-unhide = { $folder } wieder einblenden
 appearance-label = Darstellung
 appearance-system = Wie das System
 appearance-light = Hell
@@ -978,6 +985,8 @@ folder-rename = Umbenennen
 folder-rename-confirm = Umbenennen
 folder-favorite-add = Zu Favoriten hinzufügen
 folder-favorite-remove = Aus Favoriten entfernen
+folder-hide = Ordner ausblenden
+folder-unhide = Ordner wieder einblenden
 folder-move-up = Nach oben verschieben
 folder-move-down = Nach unten verschieben
 folder-move-into = In Ordner verschieben

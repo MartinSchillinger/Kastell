@@ -79,6 +79,11 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   for the keyboard. JMAP accounts keep the order on the server; IMAP and
   Microsoft accounts and folders others share have none there, so Kastell
   keeps it on the device.
+- Hide folders you hardly need: "Hide folder" in the context menu takes a
+  folder and its subfolders out of the sidebar. A line below the other
+  folders shows how many are hidden and their unread mail, and opens them;
+  search, moving and filters still know them. This is kept on the device
+  only, so other mail programs still show the folder.
 - Calendars from the server (JMAP for Calendars): a week view, and events
   you can create, edit, repeat and delete. Repeating events are expanded by
   Kastell itself, so every server shows them the same way. Events move

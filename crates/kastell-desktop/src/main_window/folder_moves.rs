@@ -4,6 +4,7 @@
 use kastell_core::model::{MailboxPlace, MailboxSpot, RenamedMailboxes, check_place, mailbox_tree, place_mailbox};
 use kastell_core::service::ChangedMailboxes;
 use kastell_core::{Error, NotAllowed};
+use std::collections::HashSet;
 
 use super::*;
 use crate::state::CoreTask;
@@ -229,17 +230,27 @@ pub(super) struct MenuPlaces {
     pub into: Vec<(SharedString, Option<MailboxRole>, MailboxPlace)>,
 }
 
-/// `name` says what a folder is called in the interface.
-fn menu_places(mailboxes: &[Mailbox], id: &str, name: impl Fn(&Mailbox) -> SharedString) -> MenuPlaces {
+/// `name` says what a folder is called in the interface. Up and down pass
+/// the `hidden` folders, since a step among them would not be seen.
+fn menu_places(
+    mailboxes: &[Mailbox],
+    id: &str,
+    hidden: &HashSet<String>,
+    name: impl Fn(&Mailbox) -> SharedString,
+) -> MenuPlaces {
     let mut places = MenuPlaces { up: None, down: None, top: None, into: Vec::new() };
     let Some(mailbox) = mailboxes.iter().find(|m| m.id == id) else { return places };
     let parent = mailbox.parent_id.as_deref().filter(|parent| mailboxes.iter().any(|m| m.id == *parent));
     let siblings = kastell_core::model::mailbox_children(mailboxes, parent);
-    if let Some(at) = siblings.iter().position(|m| m.id == id) {
+    let place = siblings.iter().position(|m| m.id == id).filter(|_| !hidden.contains(id));
+    if let Some(at) = place {
+        let seen = |at: &usize| !hidden.contains(&siblings[*at].id);
         let before = |m: &&Mailbox| MailboxSpot::Before(m.id.clone());
         let to = |spot| MailboxPlace { parent: parent.map(str::to_owned), spot };
-        places.up = at.checked_sub(1).map(|above| to(before(&siblings[above])));
-        places.down = (at + 1 < siblings.len()).then(|| to(siblings.get(at + 2).map_or(MailboxSpot::Last, before)));
+        places.up = (0..at).rfind(seen).map(|above| to(before(&siblings[above])));
+        places.down = (at + 1..siblings.len())
+            .find(seen)
+            .map(|below| to(siblings.get(below + 1).map_or(MailboxSpot::Last, before)));
     }
     let allowed = |place: &MailboxPlace| check_place(mailboxes, id, place).is_ok();
     places.top = parent.map(|_| MailboxPlace::inside(None)).filter(allowed);
@@ -269,7 +280,8 @@ impl MainWindow {
     pub(super) fn menu_places(&self, account: AccountId, id: &str, cx: &App) -> Option<MenuPlaces> {
         let entry = self.accounts.iter().find(|e| e.account.id == account)?;
         let mailboxes = self.shown_mailboxes(entry);
-        Some(menu_places(&mailboxes, id, |mailbox| folder_name(mailbox, &mailboxes, cx)))
+        let hidden = sidebar_settings(cx).hidden_among(account, &mailboxes);
+        Some(menu_places(&mailboxes, id, &hidden, |mailbox| folder_name(mailbox, &mailboxes, cx)))
     }
 
     /// Follows a dragged folder over a row of the sidebar.
@@ -288,7 +300,8 @@ impl MainWindow {
         let dragged = event.drag(cx).clone();
         let Some(entry) = self.accounts.iter().find(|e| e.account.id == account) else { return };
         let mailboxes = self.shown_mailboxes(entry);
-        let has_children = mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(row));
+        let hidden = sidebar_settings(cx).hidden_among(account, &mailboxes);
+        let has_children = mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(row) && !hidden.contains(&m.id));
         let open = has_children && sidebar_settings(cx).is_expanded(account, row);
         let height = (pointer.y - event.bounds.top()) / event.bounds.size.height;
         let drop =
@@ -543,7 +556,8 @@ mod tests {
     fn the_menu_offers_only_places_that_work() {
         let list = folders();
         let names = |places: &MenuPlaces| places.into.iter().map(|(name, ..)| name.to_string()).collect::<Vec<_>>();
-        let menu_places = |id| menu_places(&list, id, |mailbox| mailbox.name.clone().into());
+        let none = HashSet::new();
+        let menu_places = |id| menu_places(&list, id, &none, |mailbox| mailbox.name.clone().into());
         let places = menu_places("z");
         assert_eq!(
             (places.up.clone(), places.down.clone(), places.top.clone()),
@@ -556,5 +570,17 @@ mod tests {
         assert_eq!(names(&places), ["Inbox", "Alpha / Clients", "Zeta"], "not where it is already");
         let places = menu_places("i");
         assert!(places.up.is_none() && places.down == Some(at(None, Some("a"))) && places.into.is_empty());
+    }
+
+    #[test]
+    fn up_and_down_pass_hidden_folders() {
+        let list = folders();
+        let hidden = HashSet::from(["t".to_owned(), "z".to_owned()]);
+        let menu_places = |id| menu_places(&list, id, &hidden, |mailbox| mailbox.name.clone().into());
+        let places = menu_places("a");
+        assert_eq!((places.up, places.down), (Some(at(None, Some("i"))), None));
+        assert_eq!(menu_places("i").down, Some(at(None, Some("z"))), "below the next one that shows");
+        let places = menu_places("z");
+        assert!(places.up.is_none() && places.down.is_none() && !places.into.is_empty());
     }
 }

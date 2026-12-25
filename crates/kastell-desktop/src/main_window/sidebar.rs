@@ -4,9 +4,11 @@
 use super::account_moves::DraggedAccount;
 use super::current_place::{CurrentPlace, current_place};
 use super::folder_moves::{DraggedFolder, RowPart, SidebarCard, WorkingGuard};
+use super::move_dialog::full_name;
 use super::*;
 use crate::commands::NewMessage;
 use crate::layout::{navigation_bar, toggle_navigation_bar};
+use crate::sidebar_settings::{SidebarSettings, can_hide};
 use crate::state::CoreTask;
 use crate::text_size::sized;
 use gpui_kit::component::button::DropdownButton;
@@ -101,7 +103,8 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// The folders of one account as a tree, under the account's heading.
+    /// The folders of one account as a tree, under the account's heading,
+    /// and the line for those the user hid.
     pub(super) fn render_folders(
         &self,
         entry: &AccountEntry,
@@ -119,26 +122,13 @@ impl MainWindow {
             .flex_col()
             .gap_0p5()
             .on_drop(cx.listener(|this, dragged: &DraggedFolder, _, cx| this.drop_folder(dragged, cx)));
-        let settings = sidebar_settings(cx);
-        let has_children = |id: &str| entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(id));
-        // Leaves keep room for the arrow when any folder of the account has one,
-        // so the folder icons line up.
-        let nested = entry.mailboxes.iter().any(|m| has_children(&m.id));
-        // Subfolders show only while every folder above them is open.
-        let mut folded_below: Option<usize> = None;
+        let hidden = sidebar_settings(cx).hidden_among(account_id, &entry.mailboxes);
+        let (hidden, shown): (Vec<Mailbox>, Vec<Mailbox>) =
+            entry.mailboxes.iter().cloned().partition(|m| hidden.contains(&m.id));
         let mut last_depth = 0;
-        for (mailbox, depth) in kastell_core::model::mailbox_tree(&entry.mailboxes) {
-            if folded_below.is_some_and(|folded| depth > folded) {
-                continue;
-            }
-            folded_below = None;
-            last_depth = depth;
-            let fold = has_children(&mailbox.id).then(|| settings.is_expanded(account_id, &mailbox.id));
-            if fold == Some(false) {
-                folded_below = Some(depth);
-            }
-            list =
-                list.child(self.render_folder_row(entry, mailbox, Some(TreeSpot { depth, fold, nested }), current, cx));
+        for (mailbox, spot) in folder_rows(account_id, &shown, false, &sidebar_settings(cx)) {
+            last_depth = spot.depth;
+            list = list.child(self.render_folder_row(entry, mailbox, Some(spot), current, cx));
         }
         // Below a subfolder at the end there is no row to drop a folder at
         // the top level next to.
@@ -153,7 +143,8 @@ impl MainWindow {
                     this.drag_folder_over_end(event, account_id, cx)
                 }))
         });
-        list.children(end)
+        let hidden = self.render_hidden_folders(entry, &hidden, current, cx);
+        div().flex().flex_col().gap_0p5().child(list.children(end)).children(hidden)
     }
 
     /// The starred folders of all accounts, in the order they were starred.
@@ -214,8 +205,16 @@ impl MainWindow {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let account_id = entry.account.id;
-        let name = folder_name(mailbox, &entry.mailboxes, cx);
         let in_favorites = tree.is_none();
+        let settings = sidebar_settings(cx);
+        let among_hidden = tree.is_some_and(|spot| spot.hidden);
+        // Hidden folders are shown without the folders they are in, so
+        // their names say where they are.
+        let name = if tree.is_some_and(|spot| spot.hidden && spot.depth == 0) {
+            full_name(mailbox, &entry.mailboxes, cx)
+        } else {
+            folder_name(mailbox, &entry.mailboxes, cx)
+        };
         let fold = tree.and_then(|spot| spot.fold);
         let prefix = if in_favorites { "favorite" } else { "mailbox" };
         let row_id = SharedString::from(format!("{prefix}-{account_id}-{}", mailbox.id));
@@ -223,10 +222,19 @@ impl MainWindow {
         let selected = current == Some(&place(account_id, mailbox.id.clone()));
         // The open folder where it is not highlighted only has a colored icon.
         let open = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
-        let favorite = sidebar_settings(cx).is_favorite(account_id, &mailbox.id);
+        let favorite = settings.is_favorite(account_id, &mailbox.id);
         let hovered = self.hovered_folder.as_ref() == Some(&row_id);
         let has_children = entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(mailbox.id.as_str()));
         let shareable = entry.account.features().folder_sharing && mailbox.may_share();
+        // What is in a hidden folder can only come back together with it.
+        let marked = settings.is_hidden(account_id, &mailbox.id);
+        let hidden = marked && tree.is_none_or(|spot| spot.hidden && spot.depth == 0);
+        let can_hide = !hidden
+            && can_hide(&entry.mailboxes, &mailbox.id)
+            && match tree {
+                Some(spot) => !spot.hidden,
+                None => !settings.hidden_among(account_id, &entry.mailboxes).contains(&mailbox.id),
+            };
         let menu_mailbox = FolderMenu {
             id: mailbox.id.clone(),
             name: mailbox.name.clone(),
@@ -234,6 +242,8 @@ impl MainWindow {
             has_children,
             shareable,
             favorite,
+            hidden,
+            can_hide,
         };
         let mailbox_id = mailbox.id.clone();
         // Folders that only hold others, such as IMAP's "Shared Folders",
@@ -241,37 +251,12 @@ impl MainWindow {
         let readable = mailbox.may_read();
         // A folded folder also counts the unread mail of its subfolders, so
         // new mail there is not missed.
-        let unread_count = if fold == Some(false) {
-            mailbox.unread_emails + unread_below(&entry.mailboxes, &mailbox.id)
-        } else {
-            mailbox.unread_emails
-        };
-        let unread = (unread_count > 0).then(|| {
-            let count = unread_count.to_string();
+        let unread_count = mailbox.unread_emails + tree.map_or(0, |spot| spot.folded_unread);
+        let unread_id = SharedString::from(format!("{prefix}-unread-{account_id}-{}", mailbox.id));
+        let unread = unread_badge(unread_id, unread_count, selected, cx);
+        let side_button = |name: &str, icon: IconName, color, label: SharedString| {
             div()
-                .id(SharedString::from(format!("{prefix}-unread-{account_id}-{}", mailbox.id)))
-                .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
-                .min_w(sized(22.))
-                .px_1p5()
-                .rounded_full()
-                .text_smallest(cx)
-                .font_weight(FontWeight::SEMIBOLD)
-                .flex()
-                .justify_center()
-                .when(selected, |el| el.bg(theme.background).text_color(theme.foreground))
-                .when(!selected, |el| el.bg(theme.secondary).text_color(theme.muted_foreground))
-                .child(count)
-        });
-        // The star shows while the pointer is on the folder; in the tree a
-        // favorite keeps its filled star, so it can be told apart.
-        let star = (hovered || (favorite && !in_favorites)).then(|| {
-            let key = if favorite { "sidebar-favorite-remove" } else { "sidebar-favorite-add" };
-            let label = t_args(cx, key, &[("folder", &name)]);
-            let (icon, color) =
-                if favorite { (IconName::StarFill, theme.warning) } else { (IconName::Star, theme.muted_foreground) };
-            let toggle_id = mailbox.id.clone();
-            div()
-                .id(SharedString::from(format!("{prefix}-star-{account_id}-{}", mailbox.id)))
+                .id(SharedString::from(format!("{prefix}-{name}-{account_id}-{}", mailbox.id)))
                 .pressable(cx)
                 .role(Role::Button)
                 .test_support()
@@ -285,12 +270,38 @@ impl MainWindow {
                 .cursor_pointer()
                 .hover(|el| el.bg(theme.background))
                 .child(Icon::new(icon).small().text_color(color))
-                .tooltip(move |window, cx| gpui_kit::component::tooltip::Tooltip::new(label.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| {
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        };
+        // The star shows while the pointer is on the folder; in the tree a
+        // favorite keeps its filled star, so it can be told apart. A hidden
+        // folder has the button that brings it back there.
+        let button = if hidden && among_hidden {
+            hovered.then(|| {
+                let label = t_args(cx, "sidebar-folder-unhide", &[("folder", &name)]);
+                let id = mailbox.id.clone();
+                side_button("unhide", IconName::Eye, theme.muted_foreground, label).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_folder_hidden(account_id, &id, false, cx);
+                    },
+                ))
+            })
+        } else {
+            (hovered || (favorite && !in_favorites)).then(|| {
+                let key = if favorite { "sidebar-favorite-remove" } else { "sidebar-favorite-add" };
+                let label = t_args(cx, key, &[("folder", &name)]);
+                let (icon, color) = if favorite {
+                    (IconName::StarFill, theme.warning)
+                } else {
+                    (IconName::Star, theme.muted_foreground)
+                };
+                let toggle_id = mailbox.id.clone();
+                side_button("star", icon, color, label).on_click(cx.listener(move |this, _, _, cx| {
                     cx.stop_propagation();
                     this.toggle_favorite(account_id, &toggle_id, cx);
                 }))
-        });
+            })
+        };
         let side_color = if selected { theme::current_place_text(&theme) } else { theme.muted_foreground };
         // Among the favorites the account is named when there are several.
         let account_name = (in_favorites && self.accounts.len() > 1).then(|| {
@@ -381,7 +392,7 @@ impl MainWindow {
             .child(Icon::new(mailbox_icon(mailbox.role)).small().text_color(icon_color))
             .child(div().flex_1().min_w_0().truncate().child(name))
             .children(account_name)
-            .children(star)
+            .children(button)
             .children(unread)
             .drag_over::<DraggedThreads>(
                 move |style, dragged, _, _| {
@@ -392,8 +403,9 @@ impl MainWindow {
                 let mailbox_id = mailbox.id.clone();
                 move |this, dragged: &DraggedThreads, _, cx| this.drop_threads(dragged, mailbox_id.clone(), cx)
             }))
-            // Among the favorites the folders have no place in the tree.
-            .when(!in_favorites, |el| {
+            // Among the favorites and the hidden ones the folders have no
+            // place in the tree.
+            .when(!in_favorites && !among_hidden, |el| {
                 let row = mailbox.id.clone();
                 el.on_drag(dragged_folder, |dragged, grabbed, _, cx| {
                     let name = dragged.name.clone();
@@ -578,6 +590,10 @@ impl MainWindow {
                 Ok(changed) => {
                     this.folder_dialog = None;
                     this.folders_changed(account.id, changed, cx);
+                    // A new folder may get the same id, and must show.
+                    if let FolderAction::Delete { id, .. } = &action {
+                        this.set_folder_hidden(account.id, id, false, cx);
+                    }
                     if let FolderAction::Delete { id, .. } = &action
                         && this.selected.as_ref().is_some_and(|(a, m)| *a == account.id && m == id)
                     {
@@ -956,7 +972,8 @@ impl MainWindow {
         let (account, mailbox) = self.selected.as_ref()?;
         let entry = self.accounts.iter().find(|e| e.account.id == *account)?;
         let mailboxes = self.shown_mailboxes(entry);
-        current_place(*account, mailbox, self.opened_by_favorite, &mailboxes, &sidebar_settings(cx))
+        let revealed = self.revealed_folders.contains(account);
+        current_place(*account, mailbox, self.opened_by_favorite, revealed, &mailboxes, &sidebar_settings(cx))
     }
 
     /// The mail sidebar: "New", the favorite folders, and every account
@@ -1007,6 +1024,53 @@ impl MainWindow {
             .child(div().pt_3().border_t_1().border_color(theme.sidebar_border).child(appearance));
         layout::resizable(sidebar, Pane::Sidebar, cx)
     }
+}
+
+/// The number of unread messages at the end of a row; `None` if there are none.
+pub(super) fn unread_badge(id: SharedString, count: u64, selected: bool, cx: &App) -> Option<impl IntoElement + use<>> {
+    let theme = cx.theme();
+    (count > 0).then(|| {
+        let count = count.to_string();
+        div()
+            .id(id)
+            .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
+            .min_w(sized(22.))
+            .px_1p5()
+            .rounded_full()
+            .text_smallest(cx)
+            .font_weight(FontWeight::SEMIBOLD)
+            .flex()
+            .justify_center()
+            .when(selected, |el| el.bg(theme.background).text_color(theme.foreground))
+            .when(!selected, |el| el.bg(theme.secondary).text_color(theme.muted_foreground))
+            .child(count)
+    })
+}
+
+/// The rows for a tree of folders: those whose folders above are all open.
+/// `hidden` says that these are the hidden folders of the account.
+pub(super) fn folder_rows<'a>(
+    account: AccountId,
+    mailboxes: &'a [Mailbox],
+    hidden: bool,
+    settings: &SidebarSettings,
+) -> Vec<(&'a Mailbox, TreeSpot)> {
+    let has_children = |id: &str| mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(id));
+    // Leaves keep room for the arrow when any folder of the account has one,
+    // so the folder icons line up.
+    let nested = mailboxes.iter().any(|m| has_children(&m.id));
+    let mut folded_below: Option<usize> = None;
+    let mut rows = Vec::new();
+    for (mailbox, depth) in kastell_core::model::mailbox_tree(mailboxes) {
+        if folded_below.is_some_and(|folded| depth > folded) {
+            continue;
+        }
+        let fold = has_children(&mailbox.id).then(|| settings.is_expanded(account, &mailbox.id));
+        folded_below = (fold == Some(false)).then_some(depth);
+        let folded_unread = if fold == Some(false) { unread_below(mailboxes, &mailbox.id) } else { 0 };
+        rows.push((mailbox, TreeSpot { depth, fold, nested, folded_unread, hidden }));
+    }
+    rows
 }
 
 /// The frame around the folder that the dragged one would go into.

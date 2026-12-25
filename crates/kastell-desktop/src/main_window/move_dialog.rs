@@ -14,7 +14,7 @@ pub(super) struct MoveDialog {
 }
 
 /// The name of a folder after those it is in, such as "Projects / 2026".
-fn full_name(mailbox: &Mailbox, all: &[Mailbox], cx: &App) -> SharedString {
+pub(super) fn full_name(mailbox: &Mailbox, all: &[Mailbox], cx: &App) -> SharedString {
     let mut names = vec![folder_name(mailbox, all, cx).to_string()];
     let mut inner = mailbox;
     // A server could name a folder as its own parent.
