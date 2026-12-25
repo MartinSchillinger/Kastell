@@ -285,7 +285,10 @@ fn mailto_links_open_a_new_message(cx: &mut TestAppContext) {
 
 /// Opens the compose pane on an account whose server cannot be reached and
 /// types a subject.
-fn write_offline(cx: &mut TestAppContext, subject: &str) -> (AppState, WindowHandle<Root>, Entity<MainWindow>) {
+pub(crate) fn write_offline(
+    cx: &mut TestAppContext,
+    subject: &str,
+) -> (AppState, WindowHandle<Root>, Entity<MainWindow>) {
     let state = AppState::in_memory_with_accounts(&[offline_gmail_account()]);
     let (window, main) = open_main_window_with(cx, state.clone());
     cx.update_window(window.into(), |_, window, cx| {
@@ -305,7 +308,7 @@ fn write_offline(cx: &mut TestAppContext, subject: &str) -> (AppState, WindowHan
     (state, window, main)
 }
 
-fn is_editing(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> bool {
+pub(crate) fn is_editing(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> bool {
     cx.update(|cx| main.read(cx).compose_view().is_some_and(|v| *v.read(cx).status() == compose_view::Status::Editing))
 }
 
@@ -438,7 +441,7 @@ fn autosave_without_a_connection_stays_on_this_device(cx: &mut TestAppContext) {
 }
 
 /// Keeps the core from beginning any work until the result is dropped.
-fn hold_core(state: &AppState) -> Vec<std::sync::mpsc::Sender<()>> {
+pub(crate) fn hold_core(state: &AppState) -> Vec<std::sync::mpsc::Sender<()>> {
     let runtime = state.runtime();
     let (started, all_started) = std::sync::mpsc::channel();
     let workers = runtime.metrics().num_workers();

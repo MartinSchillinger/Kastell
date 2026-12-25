@@ -84,9 +84,10 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   Kastell itself, so every server shows them the same way. Events move
   between calendars, also to a calendar of another account (they are
   created there and deleted where they were; participants stay behind).
-- German and English: Kastell follows the language of the system, and speaks
-  English where that one is not translated yet. Settings › Language picks
-  another one at any time, without a restart.
+- German, English, Spanish, French, Italian, Polish and Brazilian Portuguese:
+  Kastell follows the language of the system, and speaks English where that
+  one is not translated yet. Settings › Language picks another one at any
+  time, without a restart. Dates and sizes are written as in that language.
 - Vacation reply and simple filters ("mail from … goes to folder …, mark as
   read, star"), kept on the server (JMAP VacationResponse and Sieve), so they
   work while Kastell is closed.
@@ -116,7 +117,11 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - The navigation bar on the far left opens to show the names of its entries
   next to the icons, and Kastell remembers whether it is open.
 - Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on
-  macOS) that lists every command with its shortcut.
+  macOS) that lists every command with its shortcut. F1 shows all shortcuts,
+  and Settings › Keyboard shortcuts changes them. Ctrl+W closes what is on
+  top and asks before it closes something unsaved, Ctrl+Enter sends or saves,
+  Ctrl+S saves the draft, Delete, Ctrl+Shift+V and Ctrl+Shift+J delete, move
+  and report mail, Ctrl+Z brings deleted mail back, and Ctrl+Q quits.
 - Works with screen readers and the keyboard alone: every control has an
   accessible name and role, Tab reaches lists and navigation, and Enter or
   Space presses them. A UI test checks every view for this.
@@ -176,7 +181,6 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Text size: small, medium or large (Settings › Appearance), for all of Kastell
   including opened messages
 - Themes like in a code editor: Kastell and Stalwart (in the colors of stalw.art) in light and dark, One Dark Pro, Monokai, Dracula, Nord, GitHub, Solarized and One Light built in; import, export and customize themes as JSON files (format of Zed and GPUI).
-- German and English user interface.
 - AI assistants such as Claude can use your mail, calendars, contacts and files through MCP (see below).
 - Installers for Windows, macOS and Linux, and automatic updates (see below).
 

@@ -309,6 +309,9 @@ fn the_dialog_keeps_the_keyboard(cx: &mut TestAppContext) {
     });
     draw(window, cx, |window, cx| window.press("escape", cx));
     assert!(!is_open(cx));
+    draw(window, cx, |window, cx| window.press(&primary("shift-f"), cx));
+    draw(window, cx, |window, cx| window.press(&primary("w"), cx));
+    assert!(!is_open(cx), "the shortcut that closes what is on top");
     draw(window, cx, |window, cx| window.press(&primary("2"), cx));
     cx.update(|cx| assert_eq!(main.read(cx).section(), Section::Contacts, "the shortcuts are back"));
     draw(window, cx, |window, cx| window.click("nav-search", cx));

@@ -638,6 +638,7 @@ calendar-month-9 = September
 calendar-month-10 = October
 calendar-month-11 = November
 calendar-month-12 = December
+calendar-month-year = { $month } { $year }
 calendar-week-number = Week { $number }
 calendar-more = +{ $count } more
 calendar-jump = Go to date
@@ -840,6 +841,39 @@ cmd-calendar-day = Calendar: day view
 cmd-calendar-week = Calendar: week view
 cmd-calendar-month = Calendar: month view
 cmd-calendar-year = Calendar: year view
+cmd-write = Write
+cmd-window = Window and program
+cmd-undo-delete = Undo deleting
+cmd-junk = Mark as spam
+cmd-submit = Send or save
+cmd-save-draft = Save draft
+cmd-close = Close what is on top
+cmd-quit = Quit Kastell
+
+move-placeholder = Search folders …
+
+leave-draft-title = Keep the draft?
+leave-draft-text = You have not sent the message yet. As a draft you can go on writing it later.
+leave-form-title = Discard the changes?
+leave-contact-text = You have not saved your changes to the contact yet.
+leave-event-text = You have not saved your changes to the event yet.
+leave-go-on = Keep editing
+leave-keep = Keep draft
+
+shortcuts-title = Keyboard shortcuts
+shortcuts-hint = Give every command the keys you are used to. In text fields, keys such as Delete and Ctrl+Z keep their usual meaning.
+shortcuts-command = { $command }: { $keys }
+shortcuts-command-none = { $command }: no shortcut
+shortcuts-add = Add a shortcut for "{ $command }"
+shortcuts-remove = Remove { $keys } from "{ $command }"
+shortcuts-reset = Reset "{ $command }" to the default
+shortcuts-press = Press the keys you want. Esc cancels.
+shortcuts-refused = { $keys } does not work, because you need these keys for typing or moving. Use them together with Ctrl or Alt.
+shortcuts-taken = { $keys } already belongs to "{ $command }".
+shortcuts-take = Use it here
+shortcuts-reset-all = Reset all
+shortcuts-reset-all-question = Reset all shortcuts to the defaults?
+shortcuts-change = Change shortcuts
 
 list-filter = Quick filter
 list-filter-all = All

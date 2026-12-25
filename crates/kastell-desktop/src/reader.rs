@@ -224,7 +224,7 @@ pub fn thread_subject(emails: &[Email]) -> String {
 /// 10:00–11:00", or only the day(s) for all-day events.
 pub fn meeting_time(event: &Event, language: &str, local: &jiff::tz::TimeZone) -> String {
     let Some(start) = event.local_start() else { return String::new() };
-    let date = |d: jiff::civil::Date| crate::calendar_view::format_date(d, language);
+    let date = |d: jiff::civil::Date| crate::format::format_date(d, language);
     if event.is_all_day() {
         let last =
             start.date().checked_add(event.duration()).ok().and_then(|d| d.yesterday().ok()).unwrap_or(start.date());

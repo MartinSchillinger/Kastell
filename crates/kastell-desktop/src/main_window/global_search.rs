@@ -4,6 +4,7 @@
 use kastell_core::model::Email;
 
 use super::*;
+use crate::commands::COMMANDS;
 use crate::global_search::{GlobalSearchEvent, GlobalSearchView, Hit, SearchAccount};
 
 /// Where a message shows best if it is in several folders: lower is better.
@@ -31,6 +32,9 @@ impl MainWindow {
             || self.folder_dialog.is_some()
             || self.share_folder.is_some()
             || self.file_picker.is_some()
+            || self.move_dialog.is_some()
+            || self.shortcuts_dialog.is_some()
+            || self.leave_question.is_some()
             || self.close_prompt.is_some();
         if self.accounts.is_empty() || other_dialog || self.global_search.is_some() {
             return;
@@ -64,6 +68,16 @@ impl MainWindow {
             window.focus(&self.focus_handle, cx);
             cx.notify();
         }
+    }
+
+    /// While something is searched, the shortcuts must not change the message
+    /// behind the dialog, or leave for another part of the app. Only closing
+    /// and quitting go on to the window.
+    pub(super) fn without_commands(dialog: Div) -> Div {
+        COMMANDS
+            .iter()
+            .filter(|command| !matches!(command.id, "close" | "quit"))
+            .fold(dialog, |dialog, command| dialog.on_boxed_action(&*command.action(), |_, _, _| {}))
     }
 
     fn open_hit(&mut self, hit: &Hit, window: &mut Window, cx: &mut Context<Self>) {

@@ -24,11 +24,11 @@ use kastell_core::search::Query;
 use kastell_core::service::{Found, FoundContact, FoundEvent, FoundFile, FoundMail};
 
 use crate::a11y::Pressable;
-use crate::calendar_view::{format_date, owned_key, parse_color};
+use crate::calendar_view::{owned_key, parse_color};
 use crate::clock;
 use crate::contacts_view::contact_key;
 use crate::files_view::file_icon;
-use crate::format::{file_size, short_date};
+use crate::format::{file_size, format_date, short_date};
 use crate::i18n::{I18n, t, t_args};
 use crate::mail_view::one_line;
 use crate::main_window::avatar;

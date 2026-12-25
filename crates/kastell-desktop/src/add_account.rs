@@ -362,6 +362,16 @@ impl AddAccountView {
         cx.notify();
     }
 
+    /// Closes the dialog. The account exists once signed in: the summary only
+    /// finishes it.
+    pub fn close(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.flow.step(), Step::Summary { .. }) {
+            self.finish(cx);
+        } else {
+            cx.emit(AddAccountEvent::Cancelled);
+        }
+    }
+
     fn finish(&mut self, cx: &mut Context<Self>) {
         let name = self.account_name.read(cx).value().to_string();
         let Some(mut account) = self.flow.finish(&name, self.poll_minutes) else { return };
