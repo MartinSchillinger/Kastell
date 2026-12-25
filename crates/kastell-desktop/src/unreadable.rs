@@ -56,5 +56,6 @@ fn label_key(kind: DataKind) -> &'static str {
         DataKind::Contacts => "data-contacts",
         DataKind::Calendars => "data-calendars",
         DataKind::Files => "data-files",
+        DataKind::Snoozed => "data-snoozed",
     }
 }

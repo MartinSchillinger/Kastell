@@ -67,6 +67,7 @@ impl Background {
         // Subscribed first, so that nothing that happens meanwhile is missed.
         let mut events = state.sync.subscribe();
         undelivered::notify(cx);
+        announce_returned(cx);
         let listener = cx.spawn(async move |this, cx| {
             loop {
                 let event = match events.recv().await {
@@ -87,6 +88,15 @@ impl Background {
     fn on_sync_event(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
         if let SyncEvent::Undelivered { .. } = event {
             undelivered::notify(cx);
+            return;
+        }
+        if let SyncEvent::Returned { account } = event {
+            // The error is announced: nothing else says that mail is back.
+            match cx.global::<AppState>().core.cached_mailboxes(account) {
+                Ok(mailboxes) => tray::set_mailboxes(account, &mailboxes, cx),
+                Err(error) => returned_failed(&error, cx),
+            }
+            announce_returned(cx);
             return;
         }
         if let SyncEvent::Finished { account: id, errors, .. } = &event {
@@ -110,4 +120,18 @@ impl Background {
             notifications::announce(account, &mailboxes, &created, cx);
         }
     }
+}
+
+/// Tells the user which snoozed messages are back in the inbox.
+fn announce_returned(cx: &mut App) {
+    match cx.global::<AppState>().core.take_returned() {
+        Ok(returned) => notifications::announce_returned(&returned, cx),
+        Err(error) => returned_failed(&error, cx),
+    }
+}
+
+fn returned_failed(error: &kastell_core::Error, cx: &mut App) {
+    tracing::error!(%error, "could not read what is snoozed");
+    let details = toast::error_text(error, cx);
+    notifications::background_failed("snoozed", details, cx);
 }

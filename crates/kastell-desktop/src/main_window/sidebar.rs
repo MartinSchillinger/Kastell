@@ -977,6 +977,9 @@ impl MainWindow {
         if self.shows_all_inboxes(cx) {
             return Some(CurrentPlace::AllInboxes);
         }
+        if self.shows_snoozed(cx) {
+            return Some(CurrentPlace::Snoozed);
+        }
         let (account, mailbox) = self.selected.as_ref()?;
         let entry = self.accounts.iter().find(|e| e.account.id == *account)?;
         let mailboxes = self.shown_mailboxes(entry);
@@ -984,13 +987,17 @@ impl MainWindow {
         current_place(*account, mailbox, self.opened_by_favorite, revealed, &mailboxes, &sidebar_settings(cx))
     }
 
-    /// The mail sidebar: "New", all inboxes, the favorite folders, and every
+    /// The mail sidebar: "New", the lists across accounts, the favorite folders, and every
     /// account with its folders.
     pub(super) fn render_sidebar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement {
         let has_mail = self.first_mail_account().is_some();
         let current = self.current_place(cx);
         let current = current.as_ref();
-        let all_inboxes = self.render_all_inboxes(current, cx);
+        let across = [self.render_all_inboxes(current, cx), self.render_snoozed_entry(current, cx)];
+        let across = across
+            .iter()
+            .any(Option::is_some)
+            .then(|| div().flex().flex_col().gap_0p5().children(across.into_iter().flatten()));
         let favorites = has_mail.then(|| self.render_favorites(current, cx));
         let accounts = has_mail.then(|| self.render_accounts(current, cx));
         let appearance = Self::render_appearance(cx);
@@ -1027,7 +1034,7 @@ impl MainWindow {
                     .flex()
                     .flex_col()
                     .gap_5()
-                    .children(all_inboxes)
+                    .children(across)
                     .children(favorites)
                     .children(accounts),
             )
@@ -1038,23 +1045,37 @@ impl MainWindow {
 
 /// The number of unread messages at the end of a row; `None` if there are none.
 pub(super) fn unread_badge(id: SharedString, count: u64, selected: bool, cx: &App) -> Option<impl IntoElement + use<>> {
-    let theme = cx.theme();
     (count > 0).then(|| {
         let count = count.to_string();
-        div()
-            .id(id)
-            .aria_label(t_args(cx, "sidebar-unread", &[("count", &count)]))
-            .min_w(sized(22.))
-            .px_1p5()
-            .rounded_full()
-            .text_smallest(cx)
-            .font_weight(FontWeight::SEMIBOLD)
-            .flex()
-            .justify_center()
-            .when(selected, |el| el.bg(theme.background).text_color(theme.foreground))
-            .when(!selected, |el| el.bg(theme.secondary).text_color(theme.muted_foreground))
-            .child(count)
+        let label = t_args(cx, "sidebar-unread", &[("count", &count)]);
+        count_badge(id, count, label, selected, cx)
     })
+}
+
+/// A number at the end of a row, and what it counts.
+pub(super) fn count_badge(
+    id: SharedString,
+    count: String,
+    label: SharedString,
+    selected: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    let theme = cx.theme();
+    div()
+        .id(id)
+        .role(Role::Label)
+        .test_support()
+        .aria_label(label)
+        .min_w(sized(22.))
+        .px_1p5()
+        .rounded_full()
+        .text_smallest(cx)
+        .font_weight(FontWeight::SEMIBOLD)
+        .flex()
+        .justify_center()
+        .when(selected, |el| el.bg(theme.background).text_color(theme.foreground))
+        .when(!selected, |el| el.bg(theme.secondary).text_color(theme.muted_foreground))
+        .child(count)
 }
 
 /// The rows for a tree of folders: those whose folders above are all open.

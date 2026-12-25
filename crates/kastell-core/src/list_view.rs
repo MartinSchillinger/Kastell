@@ -1,7 +1,7 @@
 //! Which messages the list of a mailbox shows, and whether it groups them
 //! into conversations.
 
-use jiff::Timestamp;
+use jiff::{Timestamp, civil::DateTime};
 use serde_json::{Value, json};
 
 use crate::model::{Email, keyword};
@@ -149,31 +149,86 @@ fn received(entry: &ListingEntry) -> Timestamp {
     entry.email.received_at.parse().unwrap_or(Timestamp::MIN)
 }
 
-/// What one folder adds to a list that shows several folders at once, such
-/// as the inboxes of all accounts.
+/// A conversation (or message) that was snoozed and is in the inbox again. It
+/// stands where a message received at `at` would.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReturnedEntry {
+    pub entry: ListingEntry,
+    /// When it came back.
+    pub at: Timestamp,
+    /// The time the user chose.
+    pub until: DateTime,
+}
+
+/// What one folder adds to a list that shows one folder or several at once,
+/// such as the inboxes of all accounts.
 #[derive(Debug, Clone, Copy)]
 pub struct ListPart<'a> {
     pub pinned: &'a [ListingEntry],
+    /// What came back after it was snoozed, the last one first.
+    pub returned: &'a [ReturnedEntry],
     pub listing: &'a [ListingEntry],
     /// The folder has older messages than the listing holds, and they can
     /// be loaded.
     pub more: bool,
 }
 
-impl ListPart<'_> {
+impl<'a> ListPart<'a> {
     /// How far back the listing goes. Older messages may be missing.
     fn end(&self) -> Option<Timestamp> {
         self.listing.iter().map(received).min().filter(|_| self.more)
     }
+
+    /// The rows of the folder: the pinned ones first, then all others.
+    fn rows(&self, part: usize, options: ListOptions) -> Vec<MergedRow<'a>> {
+        let mut rows: Vec<MergedRow<'a>> = pinned_first(self.pinned, self.listing, options)
+            .into_iter()
+            .map(|(entry, pinned)| MergedRow { part, entry, pinned, returned: None })
+            .collect();
+        let end = self.end();
+        for returned in self.returned {
+            let key = row_key(&returned.entry, options.grouped);
+            let shown = rows.iter().position(|row| row_key(row.entry, options.grouped) == key);
+            // The list has the entry as it is now. If that is another message,
+            // the conversation has a new answer and is where that belongs.
+            let entry = match shown {
+                Some(at) if rows[at].entry.email.id != returned.entry.email.id => continue,
+                Some(at) if rows[at].pinned => {
+                    rows[at].returned = Some(returned);
+                    continue;
+                }
+                Some(at) => rows.remove(at).entry,
+                None if options.matches(&returned.entry.email) => &returned.entry,
+                None => continue,
+            };
+            let below = rows.iter().position(|row| !row.pinned && row.at() < returned.at);
+            match below {
+                Some(at) => rows.insert(at, MergedRow { part, entry, pinned: false, returned: Some(returned) }),
+                // Its place is further down than the list goes so far.
+                None if end.is_some_and(|end| returned.at < end) => {}
+                None => rows.push(MergedRow { part, entry, pinned: false, returned: Some(returned) }),
+            }
+        }
+        rows
+    }
 }
 
-/// A row of a list that shows several folders.
+/// A row of a list.
 #[derive(Debug, Clone, Copy)]
 pub struct MergedRow<'a> {
     /// The index of the folder the row is from.
     pub part: usize,
     pub entry: &'a ListingEntry,
     pub pinned: bool,
+    /// Set if it was snoozed and came back.
+    pub returned: Option<&'a ReturnedEntry>,
+}
+
+impl MergedRow<'_> {
+    /// The time the row is sorted by: when it was received or came back.
+    pub fn at(&self) -> Timestamp {
+        self.returned.map_or_else(|| received(self.entry), |returned| returned.at)
+    }
 }
 
 /// The parts that have to load older messages before the list can go on.
@@ -183,22 +238,23 @@ pub fn parts_to_continue(parts: &[ListPart]) -> Vec<usize> {
     parts.iter().enumerate().filter(|(_, part)| part.end() == Some(end)).map(|(index, _)| index).collect()
 }
 
-/// The rows of a list that shows several folders: the pinned ones of all
-/// folders first, then all others, each newest first.
+/// The rows of a list. One folder keeps the order its server gave; of several
+/// folders the pinned ones of all come first, then all others, each newest
+/// first.
 ///
 /// Every folder is loaded page by page. Below the oldest message loaded of
 /// one folder, messages of that folder would be missing between those of the
 /// others, so the list ends there until the folder has loaded more.
 pub fn merged<'a>(parts: &[ListPart<'a>], options: ListOptions) -> Vec<MergedRow<'a>> {
+    if let [only] = parts {
+        return only.rows(0, options);
+    }
     let end = parts.iter().filter_map(ListPart::end).max();
     let mut rows: Vec<(Timestamp, MergedRow<'a>)> = parts
         .iter()
         .enumerate()
-        .flat_map(|(part, list)| {
-            pinned_first(list.pinned, list.listing, options)
-                .into_iter()
-                .map(move |(entry, pinned)| (received(entry), MergedRow { part, entry, pinned }))
-        })
+        .flat_map(|(part, list)| list.rows(part, options))
+        .map(|row| (row.at(), row))
         .filter(|(at, row)| row.pinned || end.is_none_or(|end| *at >= end))
         .collect();
     rows.sort_by(|(a, row), (b, other)| other.pinned.cmp(&row.pinned).then(b.cmp(a)));
@@ -273,8 +329,8 @@ mod tests {
         let home = [entry("a", "t1", "2026-12-20T10:00:00Z", &[])];
         let pinned = [entry("p", "t9", "2026-01-01T10:00:00Z", &[keyword::PINNED])];
         let parts = [
-            ListPart { pinned: &[], listing: &work, more: false },
-            ListPart { pinned: &pinned, listing: &home, more: false },
+            ListPart { returned: &[], pinned: &[], listing: &work, more: false },
+            ListPart { returned: &[], pinned: &pinned, listing: &home, more: false },
         ];
         assert_eq!(merged_ids(&parts), ["1:p", "0:a", "1:a", "0:b"]);
         assert!(parts_to_continue(&parts).is_empty());
@@ -284,7 +340,7 @@ mod tests {
     fn accounts_in_different_time_zones_are_in_order() {
         let imap = [entry("later", "t1", "2026-12-21T10:30:00-05:00", &[])];
         let jmap = [entry("sooner", "t2", "2026-12-21T12:00:00Z", &[])];
-        let parts = [&jmap, &imap].map(|listing| ListPart { pinned: &[], listing, more: false });
+        let parts = [&jmap, &imap].map(|listing| ListPart { returned: &[], pinned: &[], listing, more: false });
         assert_eq!(merged_ids(&parts), ["1:later", "0:sooner"]);
     }
 
@@ -292,7 +348,7 @@ mod tests {
     fn a_merged_list_ends_where_a_folder_has_more_to_load() {
         let busy = [entry("b1", "t1", "2026-12-21T10:00:00Z", &[]), entry("b2", "t2", "2026-12-20T10:00:00Z", &[])];
         let quiet = [entry("q1", "t1", "2026-12-20T12:00:00Z", &[]), entry("q2", "t2", "2026-12-01T10:00:00Z", &[])];
-        let part = |listing, more| ListPart { pinned: &[], listing, more };
+        let part = |listing, more| ListPart { returned: &[], pinned: &[], listing, more };
         // Between b2 and q2 there may be more of the busy folder.
         let parts = [part(&busy, true), part(&quiet, true)];
         assert_eq!(merged_ids(&parts), ["0:b1", "1:q1", "0:b2"]);
@@ -325,5 +381,64 @@ mod tests {
         assert_eq!(QuickFilter::parse("other"), None);
         // Pinned is no filter the user picks, so a saved choice never holds it.
         assert_eq!(QuickFilter::parse("pinned"), None);
+    }
+
+    fn back(entry: ListingEntry, at: &str) -> ReturnedEntry {
+        ReturnedEntry { entry, at: at.parse().unwrap(), until: "2026-12-22T08:00:00".parse().unwrap() }
+    }
+
+    fn returned_ids(part: ListPart, options: ListOptions) -> Vec<String> {
+        let mark = |row: &MergedRow| if row.returned.is_some() { "*" } else { "" };
+        merged(&[part], options).iter().map(|row| format!("{}{}", row.entry.email.id, mark(row))).collect()
+    }
+
+    #[test]
+    fn what_came_back_stands_where_a_new_message_would() {
+        let listing = [
+            entry("new", "t1", "2026-12-23T10:00:00Z", &[]),
+            entry("mid", "t2", "2026-12-21T10:00:00Z", &[]),
+            entry("back", "t3", "2026-12-20T10:00:00Z", &[keyword::SEEN]),
+        ];
+        // As it was when it came back.
+        let returned = [back(entry("back", "t3", "2026-12-20T10:00:00Z", &[]), "2026-12-22T07:00:00Z")];
+        let part = ListPart { pinned: &[], returned: &returned, listing: &listing, more: false };
+        assert_eq!(returned_ids(part, ListOptions::default()), ["new", "back*", "mid"]);
+        assert!(!merged(&[part], ListOptions::default())[1].entry.email.is_unread(), "as it is now");
+
+        // It is older than what is loaded, and has no other row.
+        let part = ListPart { listing: &listing[..2], more: true, ..part };
+        assert_eq!(returned_ids(part, ListOptions::default()), ["new", "back*", "mid"]);
+        let part = ListPart { listing: &listing[..1], more: true, ..part };
+        assert_eq!(returned_ids(part, ListOptions::default()), ["new"], "its place is not loaded yet");
+        let part = ListPart { more: false, ..part };
+        assert_eq!(returned_ids(part, ListOptions::default()), ["new", "back*"]);
+
+        let flagged = ListOptions { filter: QuickFilter::Flagged, grouped: true };
+        assert!(returned_ids(ListPart { listing: &[], ..part }, flagged).is_empty());
+    }
+
+    #[test]
+    fn an_answer_or_a_pin_decides_where_a_returned_conversation_stands() {
+        let returned = [back(entry("back", "t3", "2026-12-20T10:00:00Z", &[]), "2026-12-22T07:00:00Z")];
+        let answered =
+            [entry("answer", "t3", "2026-12-23T10:00:00Z", &[]), entry("mid", "t2", "2026-12-21T10:00:00Z", &[])];
+        let part = ListPart { pinned: &[], returned: &returned, listing: &answered, more: false };
+        assert_eq!(returned_ids(part, ListOptions::default()), ["answer", "mid"]);
+
+        let pinned = [entry("back", "t3", "2026-12-20T10:00:00Z", &[keyword::PINNED])];
+        let part = ListPart { pinned: &pinned, listing: &answered[1..], ..part };
+        assert_eq!(returned_ids(part, ListOptions::default()), ["back*", "mid"]);
+    }
+
+    #[test]
+    fn what_came_back_is_sorted_among_several_accounts() {
+        let work = [entry("w", "t1", "2026-12-23T10:00:00Z", &[])];
+        let home = [entry("h", "t1", "2026-12-21T10:00:00Z", &[])];
+        let returned = [back(entry("back", "t3", "2026-12-01T10:00:00Z", &[]), "2026-12-22T07:00:00Z")];
+        let parts = [
+            ListPart { returned: &[], pinned: &[], listing: &work, more: false },
+            ListPart { returned: &returned, pinned: &[], listing: &home, more: false },
+        ];
+        assert_eq!(merged_ids(&parts), ["0:w", "1:back", "1:h"]);
     }
 }

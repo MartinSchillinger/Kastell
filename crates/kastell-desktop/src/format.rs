@@ -1,6 +1,10 @@
 //! Display helpers for dates and addresses.
 
-use jiff::{Timestamp, civil::Date, tz::TimeZone};
+use jiff::{
+    Timestamp,
+    civil::{Date, DateTime},
+    tz::TimeZone,
+};
 use kastell_core::model::Address;
 
 use crate::calendar_period::week_start;
@@ -80,6 +84,26 @@ pub fn short_date(received_at: &str, i18n: &I18n, now: Timestamp, tz: &TimeZone)
         2..=6 => i18n.t(WEEKDAYS[local.weekday().to_monday_zero_offset() as usize]),
         _ => local.strftime(Style::of(i18n.language()).short_date).to_string(),
     }
+}
+
+/// When a snoozed message comes back or came back: "Tomorrow 08:00", the
+/// weekday for the days after it, and the date for all others.
+pub fn return_time(until: DateTime, i18n: &I18n, now: Timestamp, tz: &TimeZone) -> String {
+    let Style { short_date, then, .. } = Style::of(i18n.language());
+    let day = match days_ago(until.date(), now.to_zoned_datetime(tz.clone()).date()) {
+        0 => i18n.t("list-group-today"),
+        1 => i18n.t("list-yesterday"),
+        -1 => i18n.t("snooze-tomorrow"),
+        -6..=-2 => i18n.t(WEEKDAYS[until.weekday().to_monday_zero_offset() as usize]),
+        _ => until.strftime(short_date).to_string(),
+    };
+    format!("{day}{then}{}", until.strftime("%H:%M"))
+}
+
+/// The weekday and time of a day of the next week: "Fri 08:00".
+pub fn weekday_and_time(at: DateTime, i18n: &I18n) -> String {
+    let weekday = i18n.t(WEEKDAYS[at.weekday().to_monday_zero_offset() as usize]);
+    format!("{weekday}{}{}", Style::of(i18n.language()).then, at.strftime("%H:%M"))
 }
 
 /// How many days before `today` a date is; negative for the future.
@@ -232,6 +256,24 @@ mod tests {
         assert_eq!(both("2026-12-09T08:30:00Z"), texts("09.12.26", "2026-12-09"), "not the same weekday as today");
         assert_eq!(both("2026-12-17T08:30:00Z"), texts("17.12.26", "2026-12-17"), "in the future");
         assert_eq!(both("kaputt"), texts("", ""));
+    }
+
+    #[test]
+    fn return_times_say_how_soon_it_is() {
+        let tz = TimeZone::get("Europe/Berlin").unwrap();
+        // Thursday, half past midnight in Berlin.
+        let now: Timestamp = "2026-12-23T23:30:00Z".parse().unwrap();
+        let text = |language: &str, until: &str| return_time(until.parse().unwrap(), &I18n::new(language), now, &tz);
+        for (until, de, en) in [
+            ("2026-12-24T18:00", "Heute, 18:00", "Today 18:00"),
+            ("2026-12-25T08:00", "Morgen, 08:00", "Tomorrow 08:00"),
+            ("2026-12-23T18:00", "Gestern, 18:00", "Yesterday 18:00"),
+            ("2026-12-30T08:00", "Mi., 08:00", "Wed 08:00"),
+            ("2026-12-31T08:00", "31.12.26, 08:00", "2026-12-31 08:00"),
+            ("2026-12-22T08:00", "22.12.26, 08:00", "2026-12-22 08:00"),
+        ] {
+            assert_eq!((text("de", until), text("en", until)), (de.to_owned(), en.to_owned()));
+        }
     }
 
     #[test]

@@ -56,6 +56,8 @@ mod security;
 mod server_settings;
 #[path = "ui/shortcuts.rs"]
 mod shortcuts;
+#[path = "ui/snoozing.rs"]
+mod snoozing;
 #[path = "ui/window.rs"]
 mod window;
 

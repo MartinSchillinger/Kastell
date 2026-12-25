@@ -25,6 +25,8 @@ pub enum DataKind {
     /// Requests of AI assistants that wait for an answer.
     Requests,
     Certificates,
+    /// When snoozed messages come back.
+    Snoozed,
     Folders,
     Messages,
     Contacts,
@@ -36,7 +38,7 @@ impl DataKind {
     /// Whether the server has it too, so that it can be fetched again.
     pub fn is_on_server(self) -> bool {
         match self {
-            Self::Accounts | Self::Drafts | Self::Requests | Self::Certificates => false,
+            Self::Accounts | Self::Drafts | Self::Requests | Self::Certificates | Self::Snoozed => false,
             Self::Folders | Self::Messages | Self::Contacts | Self::Calendars | Self::Files => true,
         }
     }

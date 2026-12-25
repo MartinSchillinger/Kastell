@@ -191,6 +191,7 @@ data-messages = messages
 data-contacts = contacts
 data-calendars = calendars and events
 data-files = files
+data-snoozed = snoozed emails
 settings-not-saved = This setting only lasts until you quit, it could not be saved: { $details }
 settings-damaged = Your settings were damaged, so the defaults apply again. Accounts and messages are not affected. The old file is still in the data folder as { $file }.
 settings-unreadable = Your settings could not be read, so the defaults apply for now. Accounts and messages are not affected. { $details }
@@ -879,7 +880,7 @@ cmd-calendar-month = Calendar: month view
 cmd-calendar-year = Calendar: year view
 cmd-write = Write
 cmd-window = Window and program
-cmd-undo-delete = Undo deleting
+cmd-undo-delete = Undo deleting or snoozing
 cmd-junk = Mark as spam
 cmd-submit = Send or save
 cmd-save-draft = Save draft
@@ -1324,3 +1325,36 @@ rich-link-cancel = Cancel
 rich-clear = Clear formatting
 rich-plain-caldav = This account keeps event descriptions as plain text only (CalDAV).
 rich-plain-sieve = This account keeps the vacation reply as plain text only (Sieve).
+
+# Snoozing messages
+action-snooze = Snooze …
+snooze-change = Change time …
+snooze-return-now = Bring back now
+snooze-title = Snooze until …
+snooze-change-title = New time
+snooze-this-evening = This evening
+snooze-tomorrow = Tomorrow
+snooze-weekend = This weekend
+snooze-next-week = Next week
+snooze-date = Your own date
+snooze-confirm = Snooze
+snooze-hint = On the server the message stays in the inbox, so other programs keep showing it. In Kastell it comes back at the chosen time, or at the next start if Kastell is not running then. A new answer brings it back earlier.
+snooze-error-past = This time is already over.
+snooze-only-inbox = Only messages in the inbox can be snoozed.
+snooze-failed = Snoozing could not be saved: { $details }
+snooze-undo-failed = The message could not be brought back: { $details }
+snooze-returned = Back in the inbox: { $subject }
+snooze-returned-now = Back in the inbox.
+sidebar-snoozed = Snoozed
+snoozed-count = { $count } snoozed
+snoozed-notice = Snoozed until: { $time }
+snoozed-empty = Nothing is snoozed.
+snoozed-hint = They come back to the inbox at the time shown, or when Kastell starts next.
+list-snoozed = Comes back: { $time }
+list-returned = Was snoozed until: { $time }
+notify-returned = Back again: { $sender }
+notify-returned-many = { $count ->
+    [one] A snoozed email is back
+   *[other] { $count } snoozed emails are back
+}
+notify-returned-many-body = They are at the top of the inbox.

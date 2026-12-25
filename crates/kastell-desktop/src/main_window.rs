@@ -65,6 +65,8 @@ mod palette;
 mod settings;
 mod shortcuts_dialog;
 mod sidebar;
+mod snooze_dialog;
+mod snoozing;
 mod sync;
 pub use front::{LeaveChoice, Unsaved};
 
@@ -201,6 +203,10 @@ pub struct MainWindow {
     toast: Option<Toast>,
     /// What was deleted a moment ago and can still be brought back.
     deleted: Option<deleting::DeletedNotice>,
+    /// What was snoozed a moment ago.
+    snoozed_notice: Option<snoozing::SnoozedNotice>,
+    /// How many conversations are snoozed in all accounts.
+    snoozed_count: usize,
     mcp_requests: Vec<Request>,
     /// Whether reading them failed last time.
     mcp_requests_failed: bool,
@@ -227,6 +233,8 @@ pub struct MainWindow {
     global_search: Option<(Entity<GlobalSearchView>, Subscription)>,
     /// The dialog that asks for the folder to move conversations to.
     move_dialog: Option<move_dialog::MoveDialog>,
+    /// The dialog that asks until when to snooze conversations.
+    snooze_dialog: Option<snooze_dialog::SnoozeDialog>,
     /// The overview of all shortcuts.
     shortcuts_dialog: Option<shortcuts_dialog::ShortcutsDialog>,
     /// The question what to do with something unsaved.
@@ -326,6 +334,7 @@ impl MainWindow {
             palette: None,
             global_search: None,
             move_dialog: None,
+            snooze_dialog: None,
             shortcuts_dialog: None,
             leave_question: None,
             shortcuts: None,
@@ -356,6 +365,8 @@ impl MainWindow {
             file_accounts: Default::default(),
             toast: None,
             deleted: None,
+            snoozed_notice: None,
+            snoozed_count: 0,
             mcp_requests: Vec::new(),
             mcp_requests_failed: false,
             mcp_scroll: ScrollHandle::new(),
@@ -386,6 +397,7 @@ impl MainWindow {
         }
         // From the last run, or while Kastell had no window.
         crate::undelivered::show(cx);
+        this.announce_returned(cx);
         this.refresh_kept_drafts(cx);
         // Kastell ends without asking, for example with the system.
         cx.on_app_quit(|this, cx| {
@@ -772,6 +784,11 @@ impl MainWindow {
                 }
                 MailViewEvent::Compose(account, mode) => this.compose_from(account.clone(), mode.clone(), window, cx),
                 MailViewEvent::Act(account, action) => this.run_thread_action(account.clone(), action.clone(), cx),
+                MailViewEvent::Snooze(threads) => this.open_snooze_dialog(threads, window, cx),
+                MailViewEvent::ReturnNow(threads) => {
+                    let conversations = view.read(cx).conversations(threads);
+                    this.return_now(conversations, cx);
+                }
                 MailViewEvent::Changed(account) => this.request_sync(*account, SyncPart::Mail, cx),
                 MailViewEvent::CalendarChanged(account) => this.request_sync(*account, SyncPart::Calendars, cx),
                 MailViewEvent::ShowContact(account, address) => {
@@ -819,6 +836,7 @@ impl MainWindow {
             })
             .collect();
         self.count_unread(cx);
+        self.count_snoozed(cx);
         self.follow_inboxes(cx);
     }
 
@@ -1197,7 +1215,8 @@ impl Render for MainWindow {
             bottom_notice("toast", toast.message.clone(), undo, cx)
         });
         let deleted = self.render_deleted(cx);
-        let notices = (toast.is_some() || deleted.is_some()).then(|| {
+        let snoozed = self.render_snoozed_notice(cx);
+        let notices = (toast.is_some() || deleted.is_some() || snoozed.is_some()).then(|| {
             div()
                 .absolute()
                 .bottom_4()
@@ -1208,6 +1227,7 @@ impl Render for MainWindow {
                 .items_center()
                 .gap_2()
                 .children(deleted)
+                .children(snoozed)
                 .children(toast)
         });
         let global_search = self.global_search.as_ref().map(|(view, _)| {
@@ -1221,6 +1241,7 @@ impl Render for MainWindow {
         });
         let palette = self.render_palette(cx);
         let move_dialog = self.render_move_dialog(cx);
+        let snooze_dialog = self.render_snooze_dialog(cx);
         let shortcuts_dialog = self.render_shortcuts_dialog(cx);
         let leave_question = self.render_leave_question(cx);
         let root = div().id("main-window").track_focus(&self.focus_handle).key_context(commands::CONTEXT);
@@ -1262,6 +1283,7 @@ impl Render for MainWindow {
             .children(file_picker)
             .children(global_search)
             .children(move_dialog)
+            .children(snooze_dialog)
             .children(shortcuts_dialog)
             .children(palette)
             .children(leave_question)

@@ -287,6 +287,7 @@ mod tests {
         ("kind", "E-Mails"),
         ("command", "Archivieren"),
         ("keys", "Ctrl+E"),
+        ("time", "08:00"),
     ];
 
     #[test]

@@ -11,7 +11,7 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, Weak};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use tokio::sync::{broadcast, mpsc};
 
@@ -104,6 +104,9 @@ pub enum SyncEvent {
         /// Folders other users share appeared or went away.
         shared_changed: bool,
     },
+    /// Snoozed conversations came back to the inbox:
+    /// [`Kastell::take_returned`] says which.
+    Returned { account: AccountId },
     /// The calendars are up to date; `changed` if anything differs.
     Calendars { account: AccountId, changed: bool },
     /// The address books are up to date; `changed` if anything differs.
@@ -123,6 +126,7 @@ impl SyncEvent {
             | Self::Calendars { account, .. }
             | Self::Contacts { account, .. }
             | Self::Undelivered { account }
+            | Self::Returned { account }
             | Self::Finished { account, .. } => *account,
         }
     }
@@ -147,6 +151,8 @@ pub struct SyncEngine {
     accounts: Mutex<HashMap<AccountId, Running>>,
     /// Sends the messages Kastell holds back for "Undo send".
     _outbox: AbortOnDrop,
+    /// Brings snoozed conversations back.
+    _snoozed: AbortOnDrop,
 }
 
 struct Running {
@@ -167,6 +173,7 @@ impl SyncEngine {
     pub fn new(core: Arc<Kastell>, runtime: tokio::runtime::Handle) -> Arc<Self> {
         Arc::new_cyclic(|engine| Self {
             _outbox: AbortOnDrop(runtime.spawn(send_held(core.clone(), engine.clone()))),
+            _snoozed: AbortOnDrop(runtime.spawn(return_snoozed(core.clone(), engine.clone()))),
             core,
             runtime,
             events: broadcast::channel(EVENT_BUFFER).0,
@@ -312,6 +319,61 @@ async fn send_held(core: Arc<Kastell>, engine: Weak<SyncEngine>) {
     }
 }
 
+/// Brings snoozed conversations back when their time has come, for as long as
+/// the engine runs. What was due while Kastell did not run comes back first.
+async fn return_snoozed(core: Arc<Kastell>, engine: Weak<SyncEngine>) {
+    /// Without a connection they come back as they were known here.
+    const CHECK: Duration = Duration::from_secs(10);
+    loop {
+        let returned = async {
+            let due = core.due_snoozed(&jiff::ZonedDateTime::now())?;
+            let accounts: Vec<Account> = core.accounts()?.into_iter().filter(|a| due.contains(&a.id)).collect();
+            // What was moved or deleted in another program must not come back.
+            let checks = accounts.iter().map(async |account| {
+                match tokio::time::timeout(CHECK, core.check_snoozed(account)).await {
+                    Ok(Ok(_)) => {}
+                    Ok(Err(error)) => {
+                        tracing::info!(%error, account = %account.id, "snoozed mail comes back unchecked")
+                    }
+                    Err(_) => tracing::info!(account = %account.id, "snoozed mail comes back unchecked"),
+                }
+            });
+            futures_util::future::join_all(checks).await;
+            for account in due {
+                if core.return_due(account, &jiff::ZonedDateTime::now())?
+                    && let Some(engine) = engine.upgrade()
+                {
+                    let _ = engine.events.send(SyncEvent::Returned { account });
+                }
+            }
+            Ok::<(), Error>(())
+        };
+        if let Err(error) = returned.await {
+            // They are still in the database, and the next turn tries again.
+            tracing::warn!(%error, "could not bring snoozed mail back");
+            tokio::time::sleep(Duration::from_secs(5)).await;
+        }
+        core.wait_for_snoozed().await;
+    }
+}
+
+/// Looks after the snoozed conversations of an account in a round, if
+/// anything about them may have changed. Returns whether lists have to be
+/// loaded again. An error is no reason to stop the round: the next one tries
+/// again.
+async fn check_snoozed(core: &Kastell, account: &Account, changed: bool) -> bool {
+    let result = async {
+        if !changed && !core.has_unchecked_snoozed(account.id)? {
+            return Ok(false);
+        }
+        core.check_snoozed(account).await
+    };
+    result.await.unwrap_or_else(|error: Error| {
+        tracing::warn!(%error, account = %account.id, "could not check the snoozed mail");
+        false
+    })
+}
+
 /// One round: mail, calendars and contacts side by side.
 async fn round(
     core: &Arc<Kastell>,
@@ -330,6 +392,12 @@ async fn round(
             return Ok(());
         }
         let changes = core.sync_changes(account).await?;
+        let changed = changes.reset
+            || !changes.created.is_empty()
+            || !changes.changed.is_empty()
+            || !changes.destroyed.is_empty();
+        let asked = matches!(reason, SyncReason::Start | SyncReason::Manual);
+        let changed = check_snoozed(core, account, changed || asked).await || changed;
         core.outbox().retry_delayed(account.id);
         core.upload_kept_drafts(account).await;
         let mailboxes = core.sync_mailboxes(account).await?;
@@ -348,10 +416,7 @@ async fn round(
         let _ = events.send(SyncEvent::Mail {
             account: id,
             mailboxes,
-            changed: changes.reset
-                || !changes.created.is_empty()
-                || !changes.changed.is_empty()
-                || !changes.destroyed.is_empty(),
+            changed,
             created: changes.created,
             announce: reason != SyncReason::Start,
             reset: changes.reset,

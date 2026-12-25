@@ -6,6 +6,7 @@ use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
 use gpui_kit::{Rems, px};
 
 use super::selection::RowKeys;
+use super::shown::Snooze;
 use crate::format::DateGroup;
 use crate::list_selection::{ROW_GAP, ROW_PADDING, RowClick, RowMark};
 use crate::text_size::sized;
@@ -22,11 +23,14 @@ enum RowGroup {
 fn row_groups(rows: &[ListRow], now: Timestamp, tz: &TimeZone) -> Vec<Option<RowGroup>> {
     let mut current = None;
     rows.iter()
-        .map(|ListRow { entry, pinned, .. }| {
-            let group = if *pinned {
-                RowGroup::Pinned
-            } else {
-                RowGroup::Received(DateGroup::of(&entry.email.received_at, now, tz)?)
+        .map(|ListRow { entry, pinned, snooze, .. }| {
+            let received = |at: &str| Some(RowGroup::Received(DateGroup::of(at, now, tz)?));
+            let group = match snooze {
+                _ if *pinned => RowGroup::Pinned,
+                None => received(&entry.email.received_at)?,
+                Some(Snooze::Returned { at, .. }) => received(&at.to_string())?,
+                // Its time says all there is to say.
+                Some(Snooze::Until(_)) => return None,
             };
             (current.replace(group) != Some(group)).then_some(group)
         })
@@ -104,7 +108,7 @@ impl MailView {
                 QuickAction::Flag if flagged => (IconName::StarFill, "action-unflag"),
                 QuickAction::Flag => (IconName::Star, "action-flag"),
                 // A search shows no pinned conversations on top.
-                QuickAction::Pin if self.searching.is_some() => continue,
+                QuickAction::Pin if self.searching.is_some() || self.snoozed => continue,
                 QuickAction::Pin if pinned => (IconName::PinOff, "action-unpin"),
                 QuickAction::Pin => (IconName::Pin, "action-pin"),
                 QuickAction::Archive if !has_archive => continue,
@@ -175,6 +179,35 @@ impl MailView {
             return None;
         }
         let theme = cx.theme().clone();
+        if self.snoozed {
+            // Nobody should wait for a message that comes back only once
+            // Kastell runs again.
+            let hint = t(cx, "snoozed-hint");
+            return (!self.list_rows().is_empty()).then(|| {
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .px_4()
+                    .py_2()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(self.render_select_all(cx))
+                    .child(
+                        div()
+                            .id("snoozed-hint")
+                            .role(Role::Paragraph)
+                            .test_support()
+                            .aria_label(hint.clone())
+                            .flex_1()
+                            .min_w_0()
+                            .text_smallest(cx)
+                            .text_color(theme.muted_foreground)
+                            .child(hint),
+                    )
+                    .into_any_element()
+            });
+        }
         let options = self.options;
         let mut tabs = div()
             .id("list-filter")
@@ -335,13 +368,15 @@ impl MailView {
         });
         let title: SharedString = if self.searching.is_some() {
             t(cx, "search-results")
+        } else if self.snoozed {
+            t(cx, "sidebar-snoozed")
         } else if self.unified {
             t(cx, "sidebar-all-inboxes")
         } else {
             shown.clone().next().map(|(folder, mailbox)| folder.name_of(mailbox, cx)).unwrap_or_default()
         };
         let unread: u64 = shown.map(|(_, mailbox)| mailbox.unread_emails).sum();
-        let unread = (self.searching.is_none() && unread > 0).then(|| {
+        let unread = (self.searching.is_none() && !self.snoozed && unread > 0).then(|| {
             let count = unread.to_string();
             div()
                 .id("list-unread")
@@ -404,6 +439,7 @@ impl MailView {
         } else if rows.is_empty() && self.failed_accounts().is_empty() {
             let key = match (self.searching.is_some(), self.options.filter) {
                 (true, _) => "search-empty",
+                (false, _) if self.snoozed => "snoozed-empty",
                 (false, QuickFilter::All) => "list-empty",
                 (false, QuickFilter::Unread) => "list-empty-unread",
                 (false, QuickFilter::Flagged) => "list-empty-flagged",
@@ -424,7 +460,7 @@ impl MailView {
         let one_account = self.by_account(self.checked.ids()).len() == 1;
         for (row, heading) in rows.iter().zip(headings) {
             list = list.children(heading.map(|group| render_heading(group, cx)));
-            let &ListRow { folder, entry, pinned } = row;
+            let &ListRow { folder, entry, pinned, snooze } = row;
             let email = &entry.email;
             let keys = RowKeys { thread: self.thread_key(row), email: self.key(folder.account.id, &email.id) };
             let RowKeys { thread: thread_key, email: email_key } = keys.clone();
@@ -461,7 +497,13 @@ impl MailView {
             let row_key = if single { &email_key } else { &thread_key };
             let row_id = if single { format!("list-email-{email_key}") } else { format!("thread-{thread_key}") };
             let unread = email.is_unread();
-            let date = SharedString::from(format::short_date(&email.received_at, cx.global::<I18n>(), now, &tz));
+            let i18n = cx.global::<I18n>();
+            let until = snooze.map(|snooze| format::return_time(snooze.until(), i18n, now, &tz));
+            let date = SharedString::from(match (snooze, &until) {
+                (Some(Snooze::Until(_)), Some(until)) => until.clone(),
+                (Some(Snooze::Returned { at, .. }), _) => format::short_date(&at.to_string(), i18n, now, &tz),
+                _ => format::short_date(&email.received_at, i18n, now, &tz),
+            });
             let (sender, sender_key) =
                 email.sender().map(|a| (a.display().to_owned(), a.email.clone())).unwrap_or_default();
             let subject = email.subject.clone().filter(|s| !s.trim().is_empty());
@@ -514,18 +556,33 @@ impl MailView {
                     .aria_label(t(cx, "list-pinned"))
                     .child(Icon::new(IconName::Pin).xsmall().text_color(theme.primary))
             });
+            // So does the clock, which says that the time next to it is not
+            // when the message was received.
+            let clock = until.as_ref().filter(|_| quick.is_none()).map(|until| {
+                let key = if matches!(snooze, Some(Snooze::Until(_))) { "list-snoozed" } else { "list-returned" };
+                let label = t_args(cx, key, &[("time", until)]);
+                div()
+                    .id(SharedString::from(format!("snoozed-{}", email.id)))
+                    .role(Role::Image)
+                    .test_support()
+                    .flex_none()
+                    .aria_label(label.clone())
+                    .child(Icon::new(IconName::Clock).xsmall().text_color(theme.primary))
+                    .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            });
             let just_left = self.left_row.as_deref() == Some(row_id.as_str());
             let hover_key = row_id.clone();
             // The checkbox shows while the mouse is over the row or while
             // anything is chosen, in place of the avatar.
             let check = (hovered || !self.checked.is_empty()).then(|| self.render_row_check(&keys, &row_id, cx));
-            // In the unified inbox a dot says which account the row is from: on
+            // With messages of several accounts a dot says which account the row is from: on
             // the avatar, or below the date when there is none.
-            let label = match self.unified {
+            let several = self.folders.len() > 1;
+            let label = match several {
                 true => format!("{subject}, {}", folder.account.display_name).into(),
                 false => subject.clone(),
             };
-            let account_dot = self.unified.then(|| render_account_dot(&folder.account, cx));
+            let account_dot = several.then(|| render_account_dot(&folder.account, cx));
             let (avatar_dot, line_dot) = if compact { (None, account_dot) } else { (account_dot, None) };
             let corner = theme::AVATAR_SIZE - ACCOUNT_DOT * 0.85;
             let avatar_dot = avatar_dot.map(|dot| div().absolute().top(corner).left(corner).child(dot));
@@ -626,34 +683,41 @@ impl MailView {
                                             })
                                             .children(count),
                                     )
-                                    .child(div().flex().flex_none().items_center().gap_1().children(pin).child(
-                                        match quick {
-                                            Some(actions) => actions,
-                                            None => {
-                                                let shown = div()
-                                                    .id(SharedString::from(format!("list-date-{}", email.id)))
-                                                    .role(Role::Paragraph)
-                                                    .test_support()
-                                                    .aria_label(date.clone())
-                                                    .flex_none()
-                                                    .text_smallest(cx)
-                                                    .text_color(date_color)
-                                                    .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
-                                                    .child(date);
-                                                if just_left {
-                                                    shown
-                                                        .with_animation(
-                                                            SharedString::from(format!("date-in-{}", email.id)),
-                                                            Animation::new(QUICK_FADE).with_easing(ease_in_out),
-                                                            |shown, delta| shown.opacity(delta),
-                                                        )
-                                                        .into_any_element()
-                                                } else {
-                                                    shown.into_any_element()
+                                    .child(
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .items_center()
+                                            .gap_1()
+                                            .children(pin)
+                                            .children(clock)
+                                            .child(match quick {
+                                                Some(actions) => actions,
+                                                None => {
+                                                    let shown = div()
+                                                        .id(SharedString::from(format!("list-date-{}", email.id)))
+                                                        .role(Role::Paragraph)
+                                                        .test_support()
+                                                        .aria_label(date.clone())
+                                                        .flex_none()
+                                                        .text_smallest(cx)
+                                                        .text_color(date_color)
+                                                        .when(unread, |el| el.font_weight(FontWeight::SEMIBOLD))
+                                                        .child(date);
+                                                    if just_left {
+                                                        shown
+                                                            .with_animation(
+                                                                SharedString::from(format!("date-in-{}", email.id)),
+                                                                Animation::new(QUICK_FADE).with_easing(ease_in_out),
+                                                                |shown, delta| shown.opacity(delta),
+                                                            )
+                                                            .into_any_element()
+                                                    } else {
+                                                        shown.into_any_element()
+                                                    }
                                                 }
-                                            }
-                                        },
-                                    )),
+                                            }),
+                                    ),
                             )
                             .child(
                                 div()

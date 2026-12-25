@@ -191,6 +191,7 @@ data-messages = mensajes
 data-contacts = contactos
 data-calendars = calendarios y eventos
 data-files = archivos
+data-snoozed = correos pospuestos
 settings-not-saved = Este ajuste solo dura hasta que salgas de Kastell; no se ha podido guardar: { $details }
 settings-damaged = Tus ajustes estaban dañados, así que vuelven a aplicarse los predeterminados. Las cuentas y los mensajes no se ven afectados. El archivo antiguo sigue en la carpeta de datos como { $file }.
 settings-unreadable = No se han podido leer tus ajustes, así que por ahora se aplican los predeterminados. Las cuentas y los mensajes no se ven afectados. { $details }
@@ -900,7 +901,7 @@ cmd-calendar-month = Calendario: vista de mes
 cmd-calendar-year = Calendario: vista de año
 cmd-write = Escribir
 cmd-window = Ventana y programa
-cmd-undo-delete = Deshacer la eliminación
+cmd-undo-delete = Deshacer la eliminación o el aplazamiento
 cmd-junk = Marcar como spam
 cmd-submit = Enviar o guardar
 cmd-save-draft = Guardar borrador
@@ -1345,3 +1346,39 @@ rich-link-cancel = Cancelar
 rich-clear = Borrar formato
 rich-plain-caldav = Esta cuenta guarda las descripciones de los eventos solo como texto sin formato (CalDAV).
 rich-plain-sieve = Esta cuenta guarda la respuesta automática solo como texto sin formato (Sieve).
+
+# Snoozing messages
+action-snooze = Posponer…
+snooze-change = Cambiar la hora…
+snooze-return-now = Recuperar ahora
+snooze-title = Posponer hasta…
+snooze-change-title = Nueva hora
+snooze-this-evening = Esta tarde
+snooze-tomorrow = Mañana
+snooze-weekend = Este fin de semana
+snooze-next-week = La próxima semana
+snooze-date = Otra fecha
+snooze-confirm = Posponer
+snooze-hint = En el servidor el mensaje sigue en la bandeja de entrada, así que otros programas lo siguen mostrando. En Kastell vuelve a la hora elegida, o la próxima vez que se inicie si entonces no está abierto. Una respuesta nueva lo trae de vuelta antes.
+snooze-error-past = Esa hora ya ha pasado.
+snooze-only-inbox = Solo se pueden posponer mensajes de la bandeja de entrada.
+snooze-failed = No se ha podido guardar el aplazamiento: { $details }
+snooze-undo-failed = No se ha podido recuperar el mensaje: { $details }
+snooze-returned = De nuevo en la bandeja de entrada: { $subject }
+snooze-returned-now = De nuevo en la bandeja de entrada.
+sidebar-snoozed = Pospuestos
+snoozed-count = { $count ->
+    [one] { $count } pospuesto
+   *[other] { $count } pospuestos
+}
+snoozed-notice = Pospuesto hasta: { $time }
+snoozed-empty = No hay nada pospuesto.
+snoozed-hint = Vuelven a la bandeja de entrada a la hora indicada, o la próxima vez que se inicie Kastell.
+list-snoozed = Vuelve: { $time }
+list-returned = Estaba pospuesto hasta: { $time }
+notify-returned = De vuelta: { $sender }
+notify-returned-many = { $count ->
+    [one] Ha vuelto un correo pospuesto
+   *[other] Han vuelto { $count } correos pospuestos
+}
+notify-returned-many-body = Están arriba en la bandeja de entrada.

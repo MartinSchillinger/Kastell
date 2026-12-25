@@ -14,7 +14,7 @@ kastell-core = { path = "crates/kastell-core" }
 dirs = "7"
 fluent-bundle = "0.16"
 gpui-kit = "1"
-jiff = "1"
+jiff = { version = "1", features = ["serde"] }
 open = "5"
 sys-locale = "0.3"
 unic-langid = "0.9"

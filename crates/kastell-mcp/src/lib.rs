@@ -941,6 +941,7 @@ fn incomplete(kinds: &BTreeSet<DataKind>) -> String {
             DataKind::Drafts => "drafts",
             DataKind::Requests => "requests",
             DataKind::Certificates => "certificates",
+            DataKind::Snoozed => "times of snoozed messages",
             DataKind::Folders => "mailboxes",
             DataKind::Messages => "messages",
             DataKind::Contacts => "contacts and address books",

@@ -36,10 +36,12 @@ actions!(
         Forward,
         Archive,
         Delete,
-        /// Brings back what was just deleted.
+        /// Brings back what was just deleted or snoozed.
         UndoDelete,
         /// Moves conversations to a folder chosen in a dialog.
         Move,
+        /// Asks until when to snooze conversations.
+        Snooze,
         /// Reports conversations as spam, or in the junk folder as no spam.
         Junk,
         MarkUnread,
@@ -217,6 +219,15 @@ pub static COMMANDS: &[CommandInfo] = &[
         Move,
         [primary("cmd-shift-v", "ctrl-shift-v")],
         ["verschieben", "ordner", "folder"]
+    ),
+    command!(
+        Mail,
+        "snooze",
+        "action-snooze",
+        Clock,
+        Snooze,
+        [primary("cmd-shift-h", "ctrl-shift-h")],
+        ["wiedervorlage", "erinnern", "später", "snooze", "remind", "later"]
     ),
     command!(
         Mail,

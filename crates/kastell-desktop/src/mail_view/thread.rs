@@ -33,6 +33,11 @@ impl MailView {
             tool("thread-archive", IconName::Archive, t(cx, "action-archive"))
                 .on_click(cx.listener(|this, _, _, cx| this.archive_open_thread(cx)))
         });
+        let snooze = self.can_snooze(threads).then(|| {
+            let threads = threads.to_vec();
+            tool("thread-snooze", IconName::Clock, t(cx, self.snooze_label()))
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(MailViewEvent::Snooze(threads.clone()))))
+        });
         let in_junk = self.is_open_thread_junk();
         let junk = tool(
             if in_junk { "thread-not-junk" } else { "thread-junk" },
@@ -80,6 +85,7 @@ impl MailView {
             .child(separator())
             .child(flag)
             .child(separator())
+            .children(snooze)
             .children(archive)
             .child(
                 tool("thread-move", IconName::FolderInput, t(cx, "action-move"))
