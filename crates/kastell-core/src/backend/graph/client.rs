@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use tokio::sync::Semaphore;
 use url::Url;
 
-use crate::http::HttpClient;
+use crate::http::{HttpClient, LARGE, read_within};
 use crate::{Error, Result};
 
 /// Requests Graph lets one app run at once against one mailbox.
@@ -168,6 +168,7 @@ impl GraphClient {
                 match data {
                     None => {
                         let response = request(&self.http).send().await?;
+                        let response = read_within(response, LARGE).await?;
                         (response.status(), response.headers().clone(), response.bytes().await?.to_vec())
                     }
                     Some(data) => {

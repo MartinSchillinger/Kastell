@@ -6,12 +6,12 @@ use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 
-use crate::Result;
 use crate::account::{Account, AccountId};
 use crate::mcp::{Access, Request, RequestStatus};
 use crate::model::{
     AddressBook, Calendar, Contact, Email, EmailPage, Event, Mailbox, RenamedMailboxes, sort_for_display,
 };
+use crate::{Result, private_file};
 
 mod drafts;
 mod migrate;
@@ -319,11 +319,37 @@ pub fn default_path() -> std::path::PathBuf {
         .unwrap_or_else(|| dirs::data_local_dir().unwrap_or_else(std::env::temp_dir).join("Kastell").join("kastell.db"))
 }
 
+/// Lets only the user read the database, new or already there, and what
+/// SQLite keeps next to it. SQLite gives new files of that kind the
+/// permissions of the database.
+fn keep_private(path: &Path) {
+    let protect = || {
+        // The MCP server may create it at the same moment, so what is in the
+        // file stays.
+        private_file::open(path)?;
+        for end in ["", "-wal", "-shm"] {
+            let mut name = path.as_os_str().to_owned();
+            name.push(end);
+            match private_file::protect(Path::new(&name)) {
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                done => done?,
+            }
+        }
+        Ok::<_, std::io::Error>(())
+    };
+    // Some drives have no permissions. The database works there all the same,
+    // and if it does not, opening it says why.
+    if let Err(error) = protect() {
+        tracing::warn!(%error, "could not keep the database from other users of this computer");
+    }
+}
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        keep_private(path);
         Self::init(Connection::open(path)?, Some(path.to_owned()))
     }
 

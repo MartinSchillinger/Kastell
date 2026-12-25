@@ -56,7 +56,7 @@ pub fn from_html(html: &str) -> Document {
     let clean = ammonia::Builder::default()
         .add_generic_attributes(["style", "class"])
         .add_clean_content_tags(["head", "title"])
-        .clean(html)
+        .clean(&crate::html::depth::limit(html))
         .to_string();
     let mut builder = Builder::default();
     for token in tokens(&clean) {

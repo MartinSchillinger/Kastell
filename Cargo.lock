@@ -5784,6 +5784,7 @@ dependencies = [
  "hickory-resolver",
  "hmac 0.12.1",
  "html5ever 0.40.1",
+ "http",
  "http-body",
  "jiff 1.1.1",
  "keyring",

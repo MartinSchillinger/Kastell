@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 
 use super::client::{as_stored, check_set_errors, response_args, retry_when_outdated};
 use super::{JmapClient, MethodCall, capability};
+use crate::http::{LARGE, read_within};
 use crate::model::filters::*;
 use crate::{Error, Result};
 
@@ -247,7 +248,7 @@ impl JmapClient {
         if !status.is_success() {
             return Err(Error::from_status(status.as_u16(), url.to_string()));
         }
-        Ok(response.text().await?)
+        Ok(read_within(response, LARGE).await?.text().await?)
     }
 
     /// All scripts, with the text of Kastell's.

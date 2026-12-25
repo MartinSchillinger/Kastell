@@ -8,14 +8,15 @@ use std::io::Cursor;
 
 use pgp::composed::{
     ArmorOptions, Deserializable, DetachedSignature, EncryptionCaps, KeyType, Message, MessageBuilder,
-    SecretKeyParamsBuilder, SignedPublicKey, SignedSecretKey, SubkeyParamsBuilder, VerificationResult,
+    SecretKeyParamsBuilder, SignedPublicKey, SignedPublicSubKey, SignedSecretKey, SubkeyParamsBuilder,
+    VerificationResult,
 };
 use pgp::crypto::ecc_curve::ECCCurve;
 use pgp::crypto::hash::HashAlgorithm;
 use pgp::crypto::sym::SymmetricKeyAlgorithm;
-use pgp::packet::Signature;
+use pgp::packet::{RevocationCode, Signature, SignatureType};
 use pgp::types::CompressionAlgorithm;
-use pgp::types::{KeyDetails, Password};
+use pgp::types::{KeyDetails, Password, Tag};
 use rand08::thread_rng;
 
 use super::SignatureStatus;
@@ -86,8 +87,69 @@ impl Certificate {
         hex(&self.0.fingerprint())
     }
 
+    /// The names and addresses the key stands for. Those its owner has
+    /// withdrawn are not among them.
     pub fn user_ids(&self) -> Vec<String> {
-        self.0.details.users.iter().filter_map(|user| user.id.as_str().map(str::to_owned)).collect()
+        let own = |user: &pgp::types::SignedUser, signature: &Signature| {
+            signature.verify_certification(&self.0.primary_key, Tag::UserId, &user.id).is_ok()
+        };
+        let withdrawn = |user: &pgp::types::SignedUser| {
+            // The owner's last word counts.
+            let last = user.signatures.iter().filter(|signature| own(user, signature)).max_by_key(|s| s.created());
+            last.is_some_and(|signature| signature.typ() == Some(SignatureType::CertRevocation))
+        };
+        let users = self.0.details.users.iter().filter(|user| !withdrawn(user));
+        users.filter_map(|user| user.id.as_str().map(str::to_owned)).collect()
+    }
+
+    /// Whether the owner has revoked the whole key.
+    pub fn is_revoked(&self) -> bool {
+        !self.0.details.revocation_signatures.is_empty()
+    }
+
+    /// Whether the signature by the key itself or its subkey `by` no longer
+    /// counts. If the owner only stopped using the key, what they signed
+    /// before that stays valid. Otherwise someone else may have the key, who
+    /// can put any date on a signature.
+    fn revokes(&self, signature: &Signature, by: Option<&SignedPublicSubKey>) -> bool {
+        let of_subkey = by.into_iter().flat_map(|sub| revocations(&sub.signatures));
+        self.0.details.revocation_signatures.iter().chain(of_subkey).any(|revocation| {
+            let retired = matches!(
+                revocation.revocation_reason_code(),
+                Some(RevocationCode::KeySuperseded | RevocationCode::KeyRetired)
+            );
+            !retired || signature.created().is_none_or(|created| Some(created) >= revocation.created())
+        })
+    }
+
+    /// Takes over what was revoked in `known`, an earlier copy of the same
+    /// key: a copy from before that must not bring the key back.
+    pub fn keep_revocations(&mut self, known: &Certificate) {
+        let (new, known) = (&mut self.0, &known.0);
+        if new.fingerprint() != known.fingerprint() {
+            return;
+        }
+        let add = |to: &mut Vec<Signature>, from: &mut dyn Iterator<Item = &Signature>| {
+            for signature in from {
+                if !to.contains(signature) {
+                    to.push(signature.clone());
+                }
+            }
+        };
+        add(&mut new.details.revocation_signatures, &mut known.details.revocation_signatures.iter());
+        for user in &mut new.details.users {
+            if let Some(known) = known.details.users.iter().find(|known| known.id == user.id) {
+                let withdrawn = |s: &&Signature| s.typ() == Some(SignatureType::CertRevocation);
+                add(&mut user.signatures, &mut known.signatures.iter().filter(withdrawn));
+            }
+        }
+        for sub in &mut new.public_subkeys {
+            if let Some(known) =
+                known.public_subkeys.iter().find(|known| known.key.fingerprint() == sub.key.fingerprint())
+            {
+                add(&mut sub.signatures, &mut revocations(&known.signatures));
+            }
+        }
     }
 
     /// The lower-cased email addresses named in the user ids.
@@ -107,12 +169,15 @@ impl Certificate {
         !self.encryption_keys().is_empty()
     }
 
-    fn encryption_keys(&self) -> Vec<&pgp::composed::SignedPublicSubKey> {
+    fn encryption_keys(&self) -> Vec<&SignedPublicSubKey> {
+        if self.is_revoked() {
+            return Vec::new();
+        }
         let now = pgp::types::Timestamp::now();
         self.0
             .public_subkeys
             .iter()
-            .filter(|sub| sub.key.algorithm().can_encrypt())
+            .filter(|sub| sub.key.algorithm().can_encrypt() && revocations(&sub.signatures).next().is_none())
             .filter(|sub| {
                 sub.signatures.iter().any(|sig| {
                     let flags = sig.key_flags();
@@ -131,10 +196,17 @@ impl Certificate {
         pgp::ser::Serialize::to_bytes(&self.0).map_err(crypto_error)
     }
 
-    fn verifying_keys(&self) -> Vec<&dyn pgp::types::VerifyingKey> {
-        let mut keys: Vec<&dyn pgp::types::VerifyingKey> = vec![&self.0.primary_key];
-        keys.extend(self.0.public_subkeys.iter().map(|sub| &sub.key as &dyn pgp::types::VerifyingKey));
-        keys
+    /// What the first valid signature is worth. `made_by` gets each subkey,
+    /// or `None` for the key itself, and returns the signature that key made.
+    fn judge(&self, made_by: impl Fn(Option<&SignedPublicSubKey>) -> Option<Signature>) -> Option<SignatureStatus> {
+        let mut keys = std::iter::once(None).chain(self.0.public_subkeys.iter().map(Some));
+        keys.find_map(|key| {
+            let signature = made_by(key)?;
+            Some(match self.revokes(&signature, key) {
+                true => SignatureStatus::RevokedKey { fingerprint: self.fingerprint(), emails: self.emails() },
+                false => SignatureStatus::valid(self),
+            })
+        })
     }
 
     /// Whether a signature claims to come from this key or one of its subkeys.
@@ -146,6 +218,11 @@ impl Certificate {
         signature.issuer_fingerprint().iter().any(|fp| fingerprints.contains(fp))
             || signature.issuer_key_id().iter().any(|id| ids.contains(id))
     }
+}
+
+/// The signatures with which a subkey was revoked.
+fn revocations(signatures: &[Signature]) -> impl Iterator<Item = &Signature> {
+    signatures.iter().filter(|signature| signature.typ() == Some(SignatureType::SubkeyRevocation))
 }
 
 fn expired(created: pgp::types::Timestamp, signature: &Signature, now: pgp::types::Timestamp) -> bool {
@@ -220,6 +297,40 @@ impl SecretKey {
         Self::generate_with(format!("<{first}>"), vec![format!("<{second}>")], passphrase)
     }
 
+    /// The certificate with the whole key, its subkey or its first address
+    /// revoked, as `kind` says.
+    #[cfg(test)]
+    pub(crate) fn revoked(&self, kind: SignatureType, reason: RevocationCode, passphrase: &str) -> Certificate {
+        use pgp::packet::{SignatureConfig, Subpacket, SubpacketData};
+        let (key, password) = (&self.0.primary_key, Password::from(passphrase));
+        let mut config = SignatureConfig::from_key(thread_rng(), key, kind).unwrap();
+        let data = [
+            SubpacketData::SignatureCreationTime(pgp::types::Timestamp::now()),
+            SubpacketData::IssuerFingerprint(key.fingerprint()),
+            SubpacketData::RevocationReason(reason, Default::default()),
+        ];
+        config.hashed_subpackets = data.into_iter().map(|data| Subpacket::regular(data).unwrap()).collect();
+        let mut public = self.0.to_public_key();
+        let primary = public.primary_key.clone();
+        match kind {
+            SignatureType::KeyRevocation => {
+                let signature = config.sign_key(key, &password, &primary).unwrap();
+                public.details.revocation_signatures.push(signature);
+            }
+            SignatureType::SubkeyRevocation => {
+                let sub = &mut public.public_subkeys[0];
+                sub.signatures.push(config.sign_subkey_binding(key, &primary, &password, &sub.key).unwrap());
+            }
+            _ => {
+                let user = &mut public.details.users[0];
+                let signature = config.sign_certification(key, &primary, &password, Tag::UserId, &user.id).unwrap();
+                user.signatures.push(signature);
+            }
+        }
+        // As it would arrive.
+        Certificate::parse(Certificate(public).armored().unwrap().as_bytes()).unwrap()
+    }
+
     /// Reads an armored or binary secret key, for example one exported
     /// from GnuPG or Thunderbird.
     pub fn parse(data: &[u8]) -> Result<Self> {
@@ -273,6 +384,7 @@ impl SecretKey {
         self.0
             .secret_subkeys
             .iter()
+            .filter(|sub| revocations(&sub.signatures).next().is_none())
             .find(|sub| {
                 sub.signatures.iter().any(|sig| sig.key_flags().sign() && !expired(sub.key.created_at(), sig, now))
             })
@@ -352,11 +464,15 @@ pub fn decrypt(message: &[u8], keys: &[(&SecretKey, &str)], known: &[&Certificat
 
 fn check_signed(message: &Message<'_>, known: &[&Certificate]) -> SignatureStatus {
     for certificate in known {
-        let keys = certificate.verifying_keys();
-        if let Ok(results) = message.verify_nested(&keys)
-            && results.iter().any(|result| matches!(result, VerificationResult::Valid(_)))
-        {
-            return SignatureStatus::valid(certificate);
+        let made_by = |sub: Option<&SignedPublicSubKey>| {
+            let key: &dyn pgp::types::VerifyingKey = sub.map_or(&certificate.0.primary_key, |sub| &sub.key);
+            message.verify_nested(&[key]).ok()?.into_iter().find_map(|result| match result {
+                VerificationResult::Valid(signature) => Some(signature),
+                VerificationResult::Invalid => None,
+            })
+        };
+        if let Some(status) = certificate.judge(made_by) {
+            return status;
         }
     }
     let issuer = match message {
@@ -386,10 +502,14 @@ pub fn verify_detached(data: &[u8], signature: &[u8], known: &[&Certificate]) ->
     let Some(certificate) = known.iter().find(|cert| cert.issued(&parsed.signature)) else {
         return SignatureStatus::UnknownKey { issuer: issuer_of(&parsed.signature) };
     };
-    let key = &certificate.0;
-    let valid = parsed.verify(&key.primary_key, data).is_ok()
-        || key.public_subkeys.iter().any(|sub| parsed.verify(&sub.key, data).is_ok());
-    if valid { SignatureStatus::valid(certificate) } else { SignatureStatus::Bad }
+    let made_by = |sub: Option<&SignedPublicSubKey>| {
+        let result = match sub {
+            Some(sub) => parsed.verify(&sub.key, data),
+            None => parsed.verify(&certificate.0.primary_key, data),
+        };
+        result.is_ok().then(|| parsed.signature.clone())
+    };
+    certificate.judge(made_by).unwrap_or(SignatureStatus::Bad)
 }
 
 #[cfg(test)]
@@ -487,6 +607,43 @@ mod tests {
         assert_eq!(unknown, SignatureStatus::UnknownKey { issuer: Some(alice.fingerprint()) });
         assert_eq!(verify_detached(b"x", b"garbage", &[&cert]), SignatureStatus::Bad);
         assert!(alice.sign_detached(b"x", "wrong").is_err());
+    }
+
+    #[test]
+    fn respects_revoked_keys() {
+        let alice = alice();
+        let detached = alice.sign_detached(b"Hallo", "pw-a").unwrap();
+        let bob = bob();
+        let message = encrypt(b"Hallo", &[&bob.certificate()], Some((&alice, "pw-a"))).unwrap();
+        let opened = |certificate: &Certificate| {
+            decrypt(message.as_bytes(), &[(&bob, "pw-b")], &[certificate]).unwrap().signature
+        };
+        let judged = |certificate: &Certificate| verify_detached(b"Hallo", detached.as_bytes(), &[certificate]);
+        let revoked = |kind, reason| alice.revoked(kind, reason, "pw-a");
+
+        // Someone else may have the key: nothing it signed counts any more.
+        for reason in [RevocationCode::KeyCompromised, RevocationCode::NoReason] {
+            let certificate = revoked(SignatureType::KeyRevocation, reason);
+            assert!(certificate.is_revoked() && !certificate.can_encrypt());
+            assert!(encrypt(b"x", &[&certificate], None).is_err());
+            assert!(matches!(judged(&certificate), SignatureStatus::RevokedKey { .. }));
+            assert!(matches!(opened(&certificate), SignatureStatus::RevokedKey { .. }));
+        }
+        // Only the key for encryption is gone.
+        let certificate = revoked(SignatureType::SubkeyRevocation, RevocationCode::KeyCompromised);
+        assert!(!certificate.is_revoked() && !certificate.can_encrypt());
+        assert!(matches!(judged(&certificate), SignatureStatus::Valid { .. }));
+        // The key no longer stands for this address.
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        let certificate = revoked(SignatureType::CertRevocation, RevocationCode::CertUserIdInvalid);
+        assert!(certificate.can_encrypt() && certificate.emails().is_empty());
+        // Out of use since after the signature, and since before a later one.
+        let retired = revoked(SignatureType::KeyRevocation, RevocationCode::KeyRetired);
+        assert!(!retired.can_encrypt());
+        assert!(matches!(judged(&retired), SignatureStatus::Valid { .. }));
+        let later = alice.sign_detached(b"Hallo", "pw-a").unwrap();
+        let status = verify_detached(b"Hallo", later.as_bytes(), &[&retired]);
+        assert!(matches!(status, SignatureStatus::RevokedKey { .. }), "{status:?}");
     }
 
     #[test]

@@ -1159,6 +1159,9 @@ fn signature(status: &kastell_core::crypto::SignatureStatus) -> Option<String> {
         SignatureStatus::ChangedKey { emails: e, .. } => {
             Some(format!("made with a different key than the one known for the sender{}", emails(e)))
         }
+        SignatureStatus::RevokedKey { emails: e, .. } => {
+            Some(format!("made with a key its owner has revoked; someone else may have made it{}", emails(e)))
+        }
         SignatureStatus::OtherSigner { emails: e, .. } => {
             Some(format!("made by someone other than the sender{}", emails(e)))
         }

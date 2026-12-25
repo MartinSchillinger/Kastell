@@ -189,6 +189,10 @@ impl<'a> Keyring<'a> {
         let known_better = |known: &str| Source::parse(known).is_some_and(|known: Source| known.rank() < source.rank());
         let fingerprint = certificate.fingerprint();
         let known = self.store.certificate(&fingerprint)?;
+        let mut certificate = certificate.clone();
+        if let Some(Ok(known)) = known.as_ref().map(|known| Certificate::parse(known.armored.as_bytes())) {
+            certificate.keep_revocations(&known);
+        }
         self.store.save_certificate(&StoredCertificate {
             fingerprint: fingerprint.clone(),
             armored: certificate.armored()?,
@@ -627,6 +631,26 @@ mod tests {
         // The user may vouch for the whole key.
         keyring.add_certificate(&mallory, Source::Import).unwrap();
         assert!(matches!(judge("boss@company.example"), SignatureStatus::Valid { .. }));
+    }
+
+    /// A copy of the key from before must not bring it back.
+    #[test]
+    fn a_revoked_key_stays_revoked() {
+        use pgp::packet::{RevocationCode, SignatureType};
+        let (store, secrets, _) = setup();
+        let keyring = Keyring::new(&store, &secrets);
+        let ada = SecretKey::generate("Ada", "ada@example.org", "x").unwrap();
+        let before = ada.certificate();
+        keyring.add_certificate(&before, Source::Import).unwrap();
+        for kind in [SignatureType::SubkeyRevocation, SignatureType::KeyRevocation] {
+            let revoked = ada.revoked(kind, RevocationCode::KeyCompromised, "x");
+            keyring.learn(&revoked, Source::Wkd, &revoked.emails()).unwrap();
+            assert!(keyring.certificate_for("ada@example.org").unwrap().is_none());
+            keyring.learn(&before, Source::Autocrypt, &before.emails()).unwrap();
+            keyring.add_certificate(&before, Source::Import).unwrap();
+            assert!(keyring.certificate_for("ada@example.org").unwrap().is_none(), "{kind:?}");
+        }
+        assert!(keyring.certificates().unwrap()[0].is_revoked());
     }
 
     #[test]

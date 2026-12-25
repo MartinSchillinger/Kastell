@@ -56,6 +56,10 @@ fn quote(text: &str) -> String {
     format!("\"{}\"", text.replace('\\', "\\\\").replace('"', "\\\""))
 }
 
+/// The longest line and the longest script read from a server. A script with
+/// many thousand rules has a few megabytes.
+const MAX_ANSWER: u64 = 16 * 1024 * 1024;
+
 fn literal(text: &str) -> String {
     format!("{{{}+}}\r\n{text}", text.len())
 }
@@ -74,7 +78,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Sieve<S> {
         let mut items = Vec::new();
         loop {
             let mut raw = Vec::new();
-            let read = self.stream.read_until(b'\n', &mut raw).await?;
+            let read = (&mut self.stream).take(MAX_ANSWER).read_until(b'\n', &mut raw).await? as u64;
+            if read == MAX_ANSWER {
+                return Err(sieve_error("the answer is too long"));
+            }
             if read == 0 {
                 return Err(sieve_error("the server closed the connection"));
             }
@@ -128,6 +135,9 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Sieve<S> {
                 }
             }
             let Some(size) = literal_size else { return Ok(items) };
+            if size as u64 > MAX_ANSWER {
+                return Err(sieve_error("the answer is too long"));
+            }
             let mut data = vec![0; size];
             self.stream.read_exact(&mut data).await?;
             items.push(Item::Text(String::from_utf8_lossy(&data).into_owned()));

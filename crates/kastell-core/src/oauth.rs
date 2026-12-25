@@ -15,6 +15,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use url::Url;
 
+use crate::http::{SMALL, read_within};
 use crate::jmap::require_secure;
 use crate::{Error, Result};
 
@@ -88,6 +89,7 @@ pub async fn fetch_metadata(http: &reqwest::Client, origin: &Url) -> Result<Opti
         if !response.status().is_success() {
             continue;
         }
+        let Ok(response) = read_within(response, SMALL).await else { continue };
         if let Ok(metadata) = response.json::<ServerMetadata>().await {
             // Without the browser sign-in the password one stays possible.
             if let Err(error) = metadata.require_secure() {
@@ -228,7 +230,7 @@ pub async fn register_client(
     if !response.status().is_success() {
         return Err(Error::OAuth(format!("client registration failed with HTTP {}", response.status())));
     }
-    Ok(response.json::<Registered>().await?.client_id)
+    Ok(read_within(response, SMALL).await?.json::<Registered>().await?.client_id)
 }
 
 /// Access and refresh token of an account.
@@ -280,7 +282,7 @@ async fn token_request(http: &reqwest::Client, token_endpoint: &Url, form: &[(&s
     require_secure(token_endpoint)?;
     let response = http.post(token_endpoint.clone()).form(form).send().await?;
     let status = response.status();
-    let body = response.bytes().await?;
+    let body = read_within(response, SMALL).await?.bytes().await?;
     if !status.is_success() {
         let message = serde_json::from_slice::<TokenError>(&body)
             .map(|e| format!("{}: {}", e.error, e.error_description.unwrap_or_default()))

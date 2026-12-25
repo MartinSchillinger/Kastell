@@ -5,7 +5,8 @@ use sha1::{Digest, Sha1};
 use url::Url;
 
 use super::openpgp::Certificate;
-use crate::{Error, Result};
+use crate::Result;
+use crate::http::{SMALL, read_within};
 
 const ZBASE32: &[u8; 32] = b"ybndrfg8ejkmcpqxot1uwisza345h769";
 
@@ -49,7 +50,7 @@ pub async fn fetch(http: &reqwest::Client, email: &str, urls: &[Url]) -> Result<
             // Not published there, or no such server: try the next place.
             Ok(_) | Err(_) => continue,
         };
-        let body = response.bytes().await.map_err(Error::from)?;
+        let body = read_within(response, SMALL).await?.bytes().await?;
         let found = Certificate::parse_all(&body).unwrap_or_default();
         if let Some(certificate) =
             found.into_iter().find(|certificate| certificate.has_email(email) && certificate.can_encrypt())
