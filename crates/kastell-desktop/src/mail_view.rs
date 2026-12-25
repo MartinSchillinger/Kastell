@@ -27,6 +27,7 @@ use kastell_core::model::{Address, Contact, Email, Invitation, Mailbox, MailboxR
 use kastell_core::store::ListingEntry;
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys;
 use crate::compose_view::ComposeMode;
 use crate::folder_name::folder_name;
 use crate::format;
@@ -1074,12 +1075,14 @@ impl MailView {
             let ids = ids.clone();
             action("selection-archive", IconName::Archive, "action-archive", cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.archive_threads(&ids, cx)))
+                .access_key(t(cx, "action-archive"))
         });
         let keyword_action =
             |id: &'static str, icon: IconName, key: &str, word: &'static str, value: bool, cx: &mut Context<Self>| {
                 let ids = ids.clone();
                 action(id, icon, key, cx)
                     .on_click(cx.listener(move |this, _, _, cx| this.set_threads_keyword(ids.clone(), word, value, cx)))
+                    .access_key(t(cx, key))
             };
         let read = keyword_action("selection-read", IconName::Mail, "selection-read", keyword::SEEN, true, cx);
         let unread = keyword_action("selection-unread", IconName::MailOpen, "action-unread", keyword::SEEN, false, cx);
@@ -1088,6 +1091,7 @@ impl MailView {
             let ids = ids.clone();
             action("selection-snooze", IconName::Clock, self.snooze_label(), cx)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(MailViewEvent::Snooze(ids.clone()))))
+                .access_key(t(cx, self.snooze_label()))
         });
         let junk = {
             let (ids, in_junk) = (ids.clone(), self.in_junk());
@@ -1098,11 +1102,13 @@ impl MailView {
             };
             action(id, icon, key, cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.mark_junk(ids.clone(), !in_junk, cx)))
+                .access_key(t(cx, key))
         };
         let delete = {
             let ids = ids.clone();
             action("selection-delete", IconName::Trash, "action-delete", cx)
                 .on_click(cx.listener(move |this, _, _, cx| this.delete_threads(ids.clone(), cx)))
+                .access_key(t(cx, "action-delete"))
         };
         let mut targets = div()
             .id("selection-move")
@@ -1120,8 +1126,9 @@ impl MailView {
                     .ghost()
                     .small()
                     .icon(Icon::new(crate::main_window::mailbox_icon(choice.role)))
-                    .label(choice.name)
-                    .on_click(cx.listener(move |this, _, _, cx| this.move_to(&ids, &choice.to, cx))),
+                    .label(choice.name.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.move_to(&ids, &choice.to, cx)))
+                    .access_key(choice.name),
             );
         }
         div()
@@ -1175,7 +1182,8 @@ impl MailView {
                 Button::new("selection-clear")
                     .ghost()
                     .label(t(cx, "selection-clear"))
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx)))
+                    .access_key(t(cx, "selection-clear")),
             )
             .into_any_element()
     }

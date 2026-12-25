@@ -16,6 +16,7 @@ use gpui_kit::{
 };
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys;
 use crate::account_settings::{settings_card, settings_page};
 use crate::i18n::{t, t_args};
 use crate::list_settings::{QuickAction, QuickActions};
@@ -352,7 +353,8 @@ pub fn render_prompt(main: &MainWindow, cx: &mut Context<MainWindow>) -> Option<
                                     prompt.remember = *checked;
                                 }
                                 cx.notify();
-                            })),
+                            }))
+                            .access_key(t(cx, "close-remember")),
                     )
                     .child(
                         div().text_smallest(cx).text_color(theme.muted_foreground).child(t(cx, "close-remember-hint")),
@@ -362,18 +364,33 @@ pub fn render_prompt(main: &MainWindow, cx: &mut Context<MainWindow>) -> Option<
                             .flex()
                             .justify_end()
                             .gap_2()
-                            .child(Button::new("close-cancel").ghost().label(t(cx, "dialog-cancel")).on_click(
-                                cx.listener(|this, _, _, cx| {
-                                    this.close_prompt = None;
-                                    cx.notify();
-                                }),
-                            ))
-                            .child(Button::new("close-quit").label(t(cx, "close-quit")).on_click(
-                                cx.listener(|this, _, window, cx| choose(this, CloseChoice::Quit, window, cx)),
-                            ))
-                            .child(Button::new("close-tray").primary().label(t(cx, "close-tray")).on_click(
-                                cx.listener(|this, _, window, cx| choose(this, CloseChoice::Tray, window, cx)),
-                            )),
+                            .child(
+                                Button::new("close-cancel")
+                                    .ghost()
+                                    .label(t(cx, "dialog-cancel"))
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_prompt = None;
+                                        cx.notify();
+                                    }))
+                                    .access_key(t(cx, "dialog-cancel")),
+                            )
+                            .child(
+                                Button::new("close-quit")
+                                    .label(t(cx, "close-quit"))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| choose(this, CloseChoice::Quit, window, cx)),
+                                    )
+                                    .access_key(t(cx, "close-quit")),
+                            )
+                            .child(
+                                Button::new("close-tray")
+                                    .primary()
+                                    .label(t(cx, "close-tray"))
+                                    .on_click(
+                                        cx.listener(|this, _, window, cx| choose(this, CloseChoice::Tray, window, cx)),
+                                    )
+                                    .access_key(t(cx, "close-tray")),
+                            ),
                     ),
             )
             .into_any_element(),

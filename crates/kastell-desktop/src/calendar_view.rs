@@ -28,6 +28,7 @@ use kastell_core::model::{
 };
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys;
 pub use crate::calendar_period::{CalendarMode, week_start};
 use crate::calendar_period::{lay_out_side_by_side, month_weeks, week_number};
 use crate::calendar_settings::{calendar_settings, update_calendar_settings};
@@ -740,9 +741,16 @@ impl CalendarView {
                 .selected(self.mode == mode)
                 .label(t(cx, mode.label_key()))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_mode(mode, cx)))
+                .access_key(t(cx, mode.label_key()))
         });
         let jump = self.jump.as_ref().map(|(input, _)| {
-            div().w(sized(124.)).child(Input::new(input).id("calendar-jump").small().aria_label(t(cx, "calendar-jump")))
+            div().w(sized(124.)).child(
+                Input::new(input)
+                    .id("calendar-jump")
+                    .small()
+                    .aria_label(t(cx, "calendar-jump"))
+                    .access_field(t(cx, "calendar-jump")),
+            )
         });
         let nav = div()
             .flex()
@@ -759,14 +767,16 @@ impl CalendarView {
                     .small()
                     .icon(Icon::new(IconName::ChevronLeft))
                     .tooltip(t(cx, prev_key))
-                    .on_click(cx.listener(|this, _, _, cx| this.go(-1, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.go(-1, cx)))
+                    .access_key(t(cx, prev_key)),
             )
             .child(
                 Button::new("calendar-today")
                     .ghost()
                     .small()
                     .label(t(cx, "calendar-today"))
-                    .on_click(cx.listener(|this, _, _, cx| this.go(0, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.go(0, cx)))
+                    .access_key(t(cx, "calendar-today")),
             )
             .child(
                 Button::new("calendar-next")
@@ -774,7 +784,8 @@ impl CalendarView {
                     .small()
                     .icon(Icon::new(IconName::ChevronRight))
                     .tooltip(t(cx, next_key))
-                    .on_click(cx.listener(|this, _, _, cx| this.go(1, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.go(1, cx)))
+                    .access_key(t(cx, next_key)),
             );
         div()
             .flex()
@@ -827,14 +838,16 @@ impl CalendarView {
                             .icon(Icon::new(IconName::Printer))
                             .accessibility_label(t(cx, "print"))
                             .tooltip(t(cx, "print"))
-                            .on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.print(cx)))
+                            .access_key(t(cx, "print")),
                     )
                     .child(
                         Button::new("calendar-new")
                             .primary()
                             .icon(Icon::new(IconName::Plus))
                             .label(t(cx, "calendar-new"))
-                            .on_click(cx.listener(|this, _, window, cx| this.new_event(window, cx))),
+                            .on_click(cx.listener(|this, _, window, cx| this.new_event(window, cx)))
+                            .access_key(t(cx, "calendar-new")),
                     ),
             )
     }
@@ -865,7 +878,8 @@ impl CalendarView {
                     .w_full()
                     .icon(Icon::new(IconName::CalendarPlus))
                     .label(t(cx, "calendar-new"))
-                    .on_click(cx.listener(|this, _, window, cx| this.new_event(window, cx))),
+                    .on_click(cx.listener(|this, _, window, cx| this.new_event(window, cx)))
+                    .access_key(t(cx, "calendar-new")),
             )
             .child(
                 div()
@@ -893,7 +907,8 @@ impl CalendarView {
                             .cursor_pointer()
                             .hover(|el| el.underline())
                             .child(t(cx, "calendar-show-all"))
-                            .on_click(cx.listener(|this, _, _, cx| this.show_all(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.show_all(cx)))
+                            .access_key(t(cx, "calendar-show-all")),
                     ),
             );
         let counts = self.counts();
@@ -943,7 +958,9 @@ impl CalendarView {
                             .xsmall()
                             .icon(Icon::new(IconName::Plus))
                             .tooltip(t(cx, "calendar-create"))
-                            .on_click(cx.listener(move |this, _, window, cx| this.start_create(account, window, cx))),
+                            .on_click(cx.listener(move |this, _, window, cx| this.start_create(account, window, cx)))
+                            .access_key(t(cx, "calendar-create"))
+                            .minor(),
                     ),
             );
             if let Some((creating, input, _)) = &self.creating
@@ -955,7 +972,11 @@ impl CalendarView {
                         .flex_col()
                         .gap_1()
                         .child(
-                            Input::new(input).id("calendar-create-name").small().aria_label(t(cx, "calendar-create")),
+                            Input::new(input)
+                                .id("calendar-create-name")
+                                .small()
+                                .aria_label(t(cx, "calendar-create"))
+                                .access_field(t(cx, "calendar-create")),
                         )
                         .child(
                             div()
@@ -967,14 +988,17 @@ impl CalendarView {
                                         .smallest_button(cx)
                                         .label(t(cx, "calendar-create-save"))
                                         .disabled(self.busy)
-                                        .on_click(cx.listener(|this, _, _, cx| this.create(cx))),
+                                        .on_click(cx.listener(|this, _, _, cx| this.create(cx)))
+                                        .access_key(t(cx, "calendar-create-save"))
+                                        .available(!self.busy),
                                 )
                                 .child(
                                     Button::new("calendar-create-cancel")
                                         .ghost()
                                         .smallest_button(cx)
                                         .label(t(cx, "add-account-cancel"))
-                                        .on_click(cx.listener(|this, _, _, cx| this.cancel_create(cx))),
+                                        .on_click(cx.listener(|this, _, _, cx| this.cancel_create(cx)))
+                                        .access_key(t(cx, "add-account-cancel")),
                                 ),
                         ),
                 );
@@ -1064,7 +1088,9 @@ impl CalendarView {
                                     let id = id.clone();
                                     move |this, _, _, cx| this.toggle_visible(account, &id, cx)
                                 }))
-                            }),
+                            })
+                            .access_number(format!("calendar-visible-{key}"))
+                            .available(subscribed),
                     )
                     .child(
                         Button::new(SharedString::from(format!("calendar-manage-{key}")))
@@ -1076,7 +1102,9 @@ impl CalendarView {
                             .on_click(cx.listener({
                                 let id = id.clone();
                                 move |this, _, window, cx| this.manage(account, &id, window, cx)
-                            })),
+                            }))
+                            .access_key(t_args(cx, "calendar-manage", &[("name", &calendar.name)]))
+                            .minor(),
                     );
                 group = group.child(row);
                 if let Some(managing) = managed {

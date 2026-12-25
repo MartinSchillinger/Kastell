@@ -24,6 +24,7 @@ use kastell_core::search::Query;
 use kastell_core::service::{Found, FoundContact, FoundEvent, FoundFile, FoundMail};
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys;
 use crate::calendar_view::{owned_key, parse_color};
 use crate::clock;
 use crate::contacts_view::contact_key;
@@ -428,6 +429,7 @@ impl GlobalSearchView {
                     }
                     menu
                 })
+                .access_key(t(cx, "everywhere-accounts"))
                 .into_any_element(),
         )
     }
@@ -460,6 +462,7 @@ impl GlobalSearchView {
                     .when(!active, |el| el.text_color(theme.muted_foreground).hover(|el| el.bg(theme.list_hover)))
                     .child(label)
                     .on_click(cx.listener(move |this, _, window, cx| this.set_kind(kind, window, cx)))
+                    .access_key(t(cx, &format!("everywhere-{name}")))
                     .into_any_element()
             })
             .collect();
@@ -494,6 +497,7 @@ impl GlobalSearchView {
                 .label(t(cx, "everywhere-show-all"))
                 .accessibility_label(t_args(cx, "everywhere-show-all-of", &[("kind", &name)]))
                 .on_click(cx.listener(move |this, _, window, cx| this.set_kind(Some(kind), window, cx)))
+                .access_key(t_args(cx, "everywhere-show-all-of", &[("kind", &name)]))
         });
         div()
             .flex()
@@ -537,6 +541,7 @@ impl GlobalSearchView {
             .text_color(muted)
             .children(row.side)
             .children(account.map(|name| div().max_w(sized(140.)).truncate().child(name)));
+        let number_id = id.element_id();
         div()
             .id(id.element_id())
             .pressable(cx)
@@ -569,6 +574,7 @@ impl GlobalSearchView {
             )
             .child(right)
             .on_click(cx.listener(move |this, _, _, cx| this.open(&id, cx)))
+            .access_number(number_id)
             .into_any_element()
     }
 
@@ -630,6 +636,7 @@ impl GlobalSearchView {
                 .outline()
                 .label(t(cx, "everywhere-widen"))
                 .on_click(cx.listener(|this, _, window, cx| this.set_scope(None, window, cx)))
+                .access_key(t(cx, "everywhere-widen"))
         });
         // The kind that is chosen may hide results of the others.
         let others = (self.stage == Stage::Done && self.kind.is_some() && !self.found.is_empty()).then(|| {
@@ -637,6 +644,7 @@ impl GlobalSearchView {
                 .outline()
                 .label(t(cx, "everywhere-other-kinds"))
                 .on_click(cx.listener(|this, _, window, cx| this.set_kind(None, window, cx)))
+                .access_key(t(cx, "everywhere-other-kinds"))
         });
         div()
             .flex_1()
@@ -858,7 +866,8 @@ impl Render for GlobalSearchView {
         let input = Input::new(&self.input)
             .id("everywhere-input")
             .aria_label(t(cx, "everywhere-title"))
-            .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground));
+            .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground))
+            .access_field(t(cx, "everywhere-title"));
         div()
             .id("everywhere")
             .role(Role::Dialog)
@@ -915,7 +924,8 @@ impl Render for GlobalSearchView {
                             .icon(Icon::new(IconName::Close))
                             .accessibility_label(t(cx, "everywhere-close"))
                             .tooltip(t(cx, "everywhere-close"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(GlobalSearchEvent::Closed))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(GlobalSearchEvent::Closed)))
+                            .access_key(t(cx, "everywhere-close")),
                     ),
             )
             .child(div().flex_none().px_4().pb_2().border_b_1().border_color(theme.border).child(kinds))

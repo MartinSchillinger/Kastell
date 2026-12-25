@@ -10,6 +10,7 @@
 //! recipient. The up and down arrows choose among the suggested contacts,
 //! and the focus stays in the input meanwhile.
 
+use crate::access_keys::AccessKeys;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName;
@@ -474,6 +475,7 @@ impl RecipientField {
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).truncate().child(name))
                 .child(div().text_sm().text_color(muted).truncate().child(address.email.clone()))
                 .on_click(cx.listener(move |this, _, window, cx| this.accept_suggestion(index, window, cx)))
+                .access_number(format!("suggestion-{index}"))
         });
         Some(
             div()
@@ -503,9 +505,13 @@ impl Render for RecipientField {
         let this = cx.entity().downgrade();
         let theme = cx.theme();
         let focused = self.input.focus_handle(cx).is_focused(window);
-        let input = Input::new(&self.input).id(self.id).aria_label(label.clone()).small().appearance(false).on_paste(
-            move |item, window, cx| this.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or(false),
-        );
+        let input = Input::new(&self.input)
+            .id(self.id)
+            .aria_label(label.clone())
+            .small()
+            .appearance(false)
+            .on_paste(move |item, window, cx| this.update(cx, |this, cx| this.paste(item, window, cx)).unwrap_or(false))
+            .access_field(label.clone());
         // Next to the first row of pills.
         let name = div()
             .w(sized(80.))

@@ -24,6 +24,7 @@ use kastell_core::model::{
 };
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys;
 use crate::calendar_view::{owned_key, split_key};
 use crate::i18n::{self, t, t_args};
 use crate::list_selection::{ListSelection, ROW_GAP, ROW_PADDING, Row, RowClick, RowMark, check_area};
@@ -222,6 +223,7 @@ impl ContactsView {
                 .selected(active)
                 .aria_selected(active)
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(ContactsEvent::SwitchAccount(id))))
+                .access_key(name)
         });
         Some(
             div()
@@ -805,6 +807,8 @@ impl ContactsView {
                             .tooltip(t_args(cx, "calendar-share-change", &[("name", &name)]))
                             .disabled(self.busy)
                             .on_click(cx.listener(move |this, _, _, cx| this.change_share(&principal, Some(other), cx)))
+                            .access_key(t(cx, rights_key))
+                            .available(!self.busy)
                     })
                     .child(
                         Button::new(SharedString::from(format!("contacts-share-remove-{index}")))
@@ -813,7 +817,9 @@ impl ContactsView {
                             .icon(Icon::new(IconName::Close))
                             .tooltip(t_args(cx, "calendar-share-remove", &[("name", &name)]))
                             .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, _, cx| this.change_share(&principal, None, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.change_share(&principal, None, cx)))
+                            .access_key(t_args(cx, "calendar-share-remove", &[("name", &name)]))
+                            .available(!self.busy),
                     ),
             );
         }
@@ -851,12 +857,19 @@ impl ContactsView {
                                 .xsmall()
                                 .icon(Icon::new(IconName::ChevronRight))
                                 .tooltip(t(cx, "contacts-share-next-book"))
-                                .on_click(cx.listener(|this, _, window, cx| this.cycle_shared_book(window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| this.cycle_shared_book(window, cx)))
+                                .access_key(t(cx, "contacts-share-next-book")),
                         )
                     }),
             )
             .child(list)
-            .child(Input::new(&sharing.input).id("contacts-share-email").small().aria_label(t(cx, "calendar-share")))
+            .child(
+                Input::new(&sharing.input)
+                    .id("contacts-share-email")
+                    .small()
+                    .aria_label(t(cx, "calendar-share"))
+                    .access_field(t(cx, "calendar-share")),
+            )
             .child(
                 div()
                     .flex()
@@ -867,9 +880,9 @@ impl ContactsView {
                             .smallest_button(cx)
                             .label(t(cx, "calendar-share-add-read"))
                             .disabled(self.busy)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.share_book(ShareRights::Read, window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| this.share_book(ShareRights::Read, window, cx)))
+                            .access_key(t(cx, "calendar-share-add-read"))
+                            .available(!self.busy),
                     )
                     .child(
                         Button::new("contacts-share-add-write")
@@ -879,7 +892,9 @@ impl ContactsView {
                             .disabled(self.busy)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.share_book(ShareRights::Write, window, cx)),
-                            ),
+                            )
+                            .access_key(t(cx, "calendar-share-add-write"))
+                            .available(!self.busy),
                     ),
             )
             .into_any_element()
@@ -924,6 +939,7 @@ impl ContactsView {
                 .map(|e| e.address)
                 .or_else(|| contact.organization())
                 .unwrap_or_default();
+            let number_id = format!("contact-{id}");
             list = list.child(
                 div()
                     .id(SharedString::from(format!("contact-{id}")))
@@ -975,7 +991,8 @@ impl ContactsView {
                     .on_click(cx.listener(move |this, event: &gpui_kit::ClickEvent, _, cx| {
                         this.click_row(id.clone(), RowClick::row(event.modifiers(), cx), cx)
                     }))
-                    .context_menu(move |menu, window, cx| menu::contact_menu(menu, &view, &menu_id, window, cx)),
+                    .context_menu(move |menu, window, cx| menu::contact_menu(menu, &view, &menu_id, window, cx))
+                    .access_number(number_id),
             );
         }
         // The scrollbar shows where in the list the view is, as in the mail list.
@@ -1033,7 +1050,8 @@ impl ContactsView {
                                         .icon(Icon::new(IconName::Share2))
                                         .tooltip(t(cx, "contacts-share-book"))
                                         .selected(self.sharing.is_some())
-                                        .on_click(cx.listener(|this, _, window, cx| this.toggle_sharing(window, cx))),
+                                        .on_click(cx.listener(|this, _, window, cx| this.toggle_sharing(window, cx)))
+                                        .access_key(t(cx, "contacts-share-book")),
                                 )
                             })
                             .child(
@@ -1042,7 +1060,8 @@ impl ContactsView {
                                     .small()
                                     .icon(Icon::new(IconName::UserPlus))
                                     .label(t(cx, "contacts-new"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.new_contact(window, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| this.new_contact(window, cx)))
+                                    .access_key(t(cx, "contacts-new")),
                             ),
                     ),
             )
@@ -1053,7 +1072,8 @@ impl ContactsView {
                     Input::new(&self.filter)
                         .id("contact-search")
                         .aria_label(t(cx, "contacts-search"))
-                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground)),
+                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground))
+                        .access_field(t(cx, "contacts-search")),
                 ),
             )
             .child(self.render_list(cx));
@@ -1119,7 +1139,8 @@ impl ContactsView {
                             .label(t(cx, "contacts-write"))
                             .on_click(
                                 cx.listener(move |_, _, _, cx| cx.emit(ContactsEvent::Compose(vec![address.clone()]))),
-                            ),
+                            )
+                            .access_key(t(cx, "contacts-write")),
                     )
                     .into_any_element()
             })
@@ -1155,15 +1176,20 @@ impl ContactsView {
                         .small()
                         .label(t(cx, "contacts-delete"))
                         .disabled(self.busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.delete_selected(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.delete_selected(cx)))
+                        .access_key(t(cx, "contacts-delete"))
+                        .available(!self.busy),
                 )
                 .child(
-                    Button::new("contact-delete-cancel").ghost().small().label(t(cx, "add-account-cancel")).on_click(
-                        cx.listener(|this, _, _, cx| {
+                    Button::new("contact-delete-cancel")
+                        .ghost()
+                        .small()
+                        .label(t(cx, "add-account-cancel"))
+                        .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_delete = false;
                             cx.notify();
-                        }),
-                    ),
+                        }))
+                        .access_key(t(cx, "add-account-cancel")),
                 )
                 .into_any_element()
         } else {
@@ -1173,6 +1199,7 @@ impl ContactsView {
                 .icon(Icon::new(IconName::Trash))
                 .label(t(cx, "contacts-delete"))
                 .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx)))
+                .access_key(t(cx, "contacts-delete"))
                 .into_any_element()
         };
         let display = if name.is_empty() { t(cx, "contacts-no-name").to_string() } else { name };
@@ -1244,7 +1271,8 @@ impl ContactsView {
                                                 .label(t(cx, "contacts-edit"))
                                                 .on_click(
                                                     cx.listener(|this, _, window, cx| this.edit_selected(window, cx)),
-                                                ),
+                                                )
+                                                .access_key(t(cx, "contacts-edit")),
                                         )
                                     }),
                             )
@@ -1292,7 +1320,8 @@ impl ContactsView {
                         div().flex_1().min_w_0().child(
                             Input::new(&row.input)
                                 .id(SharedString::from(format!("contact-{kind}-{index}")))
-                                .aria_label(t(cx, label_key_name)),
+                                .aria_label(t(cx, label_key_name))
+                                .access_field(t(cx, label_key_name)),
                         ),
                     )
                     .child(
@@ -1301,7 +1330,8 @@ impl ContactsView {
                             .small()
                             .w(sized(96.))
                             .label(t(cx, label_key(row.label)))
-                            .on_click(cx.listener(move |this, _, _, cx| this.cycle_label(phone, index, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.cycle_label(phone, index, cx)))
+                            .access_key(t(cx, label_key(row.label))),
                     )
                     .child(
                         Button::new(SharedString::from(format!("contact-{kind}-remove-{index}")))
@@ -1309,7 +1339,8 @@ impl ContactsView {
                             .small()
                             .icon(Icon::new(IconName::Close).text_color(theme.muted_foreground))
                             .tooltip(t(cx, "contacts-remove-field"))
-                            .on_click(cx.listener(move |this, _, _, cx| this.remove_row(phone, index, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.remove_row(phone, index, cx)))
+                            .access_key(t(cx, "contacts-remove-field")),
                     ),
             );
         }
@@ -1323,7 +1354,8 @@ impl ContactsView {
                         .label(t(cx, if phone { "contacts-add-phone" } else { "contacts-add-email" }))
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if phone { this.add_phone(window, cx) } else { this.add_email(window, cx) }
-                        })),
+                        }))
+                        .access_key(t(cx, if phone { "contacts-add-phone" } else { "contacts-add-email" })),
                 ),
             )
             .into_any_element()
@@ -1339,7 +1371,7 @@ impl ContactsView {
                 .flex_1()
                 .min_w_0()
                 .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, key)))
-                .child(Input::new(input).id(id).aria_label(t(cx, key)))
+                .child(Input::new(input).id(id).aria_label(t(cx, key)).access_field(t(cx, key)))
         };
         let theme = cx.theme().clone();
         let form = div()
@@ -1393,13 +1425,16 @@ impl ContactsView {
                                     .primary()
                                     .label(t(cx, if self.busy { "contacts-saving" } else { "settings-save" }))
                                     .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                                    .access_key(t(cx, if self.busy { "contacts-saving" } else { "settings-save" }))
+                                    .available(!self.busy),
                             )
                             .child(
                                 Button::new("contact-cancel")
                                     .ghost()
                                     .label(t(cx, "add-account-cancel"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx)))
+                                    .access_key(t(cx, "add-account-cancel")),
                             ),
                     ),
             );
@@ -1445,7 +1480,8 @@ impl ContactsView {
                                     .small()
                                     .icon(Icon::new(IconName::Close))
                                     .tooltip(t(cx, "calendar-editor-close"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx)))
+                                    .access_key(t(cx, "calendar-editor-close")),
                             ),
                     )
                     .child(form),
@@ -1462,24 +1498,29 @@ impl ContactsView {
         let addresses = self.checked_addresses();
         let deletable = self.checked_contacts().into_iter().filter(|c| self.may_edit(c)).count();
         let all_listed = self.visible(cx).len();
+        let has_addresses = !addresses.is_empty();
         let write = Button::new("contacts-selection-write")
             .outline()
             .icon(Icon::new(IconName::SquarePen))
             .label(t(cx, "contacts-selection-write"))
-            .disabled(addresses.is_empty())
-            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ContactsEvent::Compose(addresses.clone()))));
+            .disabled(!has_addresses)
+            .on_click(cx.listener(move |_, _, _, cx| cx.emit(ContactsEvent::Compose(addresses.clone()))))
+            .access_key(t(cx, "contacts-selection-write"))
+            .available(has_addresses);
         let select_all = (self.checked.len() < all_listed).then(|| {
             Button::new("contacts-selection-all")
                 .outline()
                 .icon(Icon::new(IconName::Check))
                 .label(t(cx, "contacts-selection-all"))
                 .on_click(cx.listener(|this, _, _, cx| this.select_all(cx)))
+                .access_key(t(cx, "contacts-selection-all"))
         });
         let print = Button::new("contacts-selection-print")
             .outline()
             .icon(Icon::new(IconName::Printer))
             .label(t(cx, "print"))
-            .on_click(cx.listener(|this, _, _, cx| this.print(cx)));
+            .on_click(cx.listener(|this, _, _, cx| this.print(cx)))
+            .access_key(t(cx, "print"));
         let delete = if self.confirm_delete {
             let count = deletable.to_string();
             div()
@@ -1495,7 +1536,9 @@ impl ContactsView {
                         .small()
                         .label(t(cx, "contacts-selection-delete"))
                         .disabled(self.busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.delete_checked(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.delete_checked(cx)))
+                        .access_key(t(cx, "contacts-selection-delete"))
+                        .available(!self.busy),
                 )
                 .child(
                     Button::new("contacts-selection-delete-cancel")
@@ -1505,7 +1548,8 @@ impl ContactsView {
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.confirm_delete = false;
                             cx.notify();
-                        })),
+                        }))
+                        .access_key(t(cx, "add-account-cancel")),
                 )
                 .into_any_element()
         } else {
@@ -1515,6 +1559,8 @@ impl ContactsView {
                 .label(t(cx, if self.busy { "contacts-deleting" } else { "contacts-selection-delete" }))
                 .disabled(deletable == 0 || self.busy)
                 .on_click(cx.listener(|this, _, _, cx| this.ask_delete(cx)))
+                .access_key(t(cx, if self.busy { "contacts-deleting" } else { "contacts-selection-delete" }))
+                .available(deletable > 0 && !self.busy)
                 .into_any_element()
         };
         let names: Vec<String> =
@@ -1569,7 +1615,8 @@ impl ContactsView {
                     .ghost()
                     .small()
                     .label(t(cx, "selection-clear"))
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx)))
+                    .access_key(t(cx, "selection-clear")),
             )
             .into_any_element()
     }

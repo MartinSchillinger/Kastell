@@ -74,9 +74,11 @@ impl MailView {
                     .when(failed, |icon| icon.text_color(theme.danger)),
             )
             .loading(running)
-            .accessibility_label(label)
+            .accessibility_label(label.clone())
             .tooltip(tooltip)
             .on_click(cx.listener(|this, _, _, cx| this.sync_now(cx)))
+            .access_key(label)
+            .minor()
             .into_any_element()
     }
 }

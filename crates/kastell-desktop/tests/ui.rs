@@ -12,6 +12,8 @@ use kastell_desktop::i18n::I18n;
 use kastell_desktop::main_window::MainWindow;
 use kastell_desktop::state::AppState;
 
+#[path = "ui/access_keys.rs"]
+mod access_keys;
 #[path = "ui/account_order.rs"]
 mod account_order;
 #[path = "ui/account_saved.rs"]
@@ -88,6 +90,7 @@ fn open_main_window_sized(
         cx.set_global(I18n::new("de"));
         cx.set_global(state);
         kastell_desktop::commands::bind_keys(cx);
+        kastell_desktop::access_keys::init(cx);
     });
     let mut content = None;
     let window = cx.open_window(window_size, |window: &mut Window, cx: &mut Context<Root>| {

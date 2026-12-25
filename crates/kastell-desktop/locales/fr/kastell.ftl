@@ -478,6 +478,13 @@ account-menu = Actions sur le compte
 account-move-failed = Le compte n'a pas été déplacé. { $details }
 nav-label = Sections
 nav-search = Rechercher
+# The letter that reaches each of these after Alt; every one only once.
+nav-search-key = H
+nav-mail-key = M
+nav-contacts-key = C
+nav-calendar-key = L
+nav-files-key = F
+nav-settings-key = P
 everywhere-title = Tout rechercher
 everywhere-placeholder = Tout rechercher…
 everywhere-kinds = Type de résultat
@@ -930,6 +937,7 @@ leave-go-on = Continuer la saisie
 leave-keep = Conserver le brouillon
 
 shortcuts-title = Raccourcis clavier
+shortcuts-access-keys = Appuyez sur { $keys } seule pour voir, sur chaque bouton et chaque ligne, la touche qui l'active.
 shortcuts-hint = Donnez à chaque commande les touches dont vous avez l'habitude. Dans les champs de texte, des touches comme Delete et Ctrl+Z gardent leur sens habituel.
 shortcuts-command = { $command } : { $keys }
 shortcuts-command-none = { $command } : aucun raccourci

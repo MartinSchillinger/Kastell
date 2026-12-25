@@ -346,7 +346,8 @@ impl MailView {
             .icon(Icon::new(if advanced { IconName::ChevronDown } else { IconName::ChevronRight }))
             .label(t(cx, "details-advanced"))
             .aria_expanded(advanced)
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_advanced_details(index, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_advanced_details(index, cx)))
+            .access_key(t(cx, "details-advanced"));
         // Moved left by its padding, so that its arrow lines up with the labels.
         list = list.child(div().flex().ml_neg_2().child(toggle));
         if !advanced {
@@ -415,7 +416,7 @@ impl MailView {
                 .small()
                 .label(t(cx, key))
                 .on_click(cx.listener(move |this, _, _, cx| this.set_source_tab(value, cx)));
-            if tab == value { button.primary() } else { button.ghost() }
+            if tab == value { button.primary() } else { button.ghost() }.access_key(t(cx, key))
         };
         Some(
             crate::modal::backdrop(cx)
@@ -465,7 +466,8 @@ impl MailView {
                                         .small()
                                         .icon(Icon::new(IconName::Close))
                                         .tooltip(t(cx, "dialog-close"))
-                                        .on_click(cx.listener(|this, _, _, cx| this.close_source(cx))),
+                                        .on_click(cx.listener(|this, _, _, cx| this.close_source(cx)))
+                                        .access_key(t(cx, "dialog-close")),
                                 ),
                         )
                         .child(

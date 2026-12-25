@@ -19,6 +19,7 @@ use kastell_core::microsoft::MicrosoftOAuth;
 use kastell_core::provider::Provider;
 
 use crate::a11y::Pressable;
+use crate::access_keys::AccessKeys;
 use crate::flow::{AccountKind, AddAccountFlow, FlowError, ServerFields, Step};
 use crate::i18n::{t, t_args};
 use crate::state::{AppState, CoreTask};
@@ -440,7 +441,8 @@ impl AddAccountView {
                                 .label(t(cx, "microsoft-copy-admin-link"))
                                 .on_click(move |_, _, cx| {
                                     cx.write_to_clipboard(gpui_kit::ClipboardItem::new_string(copied.clone()));
-                                }),
+                                })
+                                .access_key(t(cx, "microsoft-copy-admin-link")),
                         )
                 }))
                 .into_any_element(),
@@ -517,6 +519,7 @@ impl AddAccountView {
                     .small()
                     .label(t_args(cx, "provider-help", &[("provider", provider.name())]))
                     .on_click(move |_, _, cx| cx.open_url(url))
+                    .access_key(t_args(cx, "provider-help", &[("provider", provider.name())]))
             }))
             .into_any_element()
     }
@@ -527,7 +530,7 @@ impl AddAccountView {
             .flex_col()
             .gap_1()
             .child(div().text_sm().child(label.clone()))
-            .child(Input::new(input).id(id).aria_label(label))
+            .child(Input::new(input).id(id).aria_label(label.clone()).access_field(label))
     }
 
     fn status(text: SharedString, cx: &App) -> impl IntoElement {
@@ -605,7 +608,8 @@ impl AddAccountView {
             .on_click(cx.listener(|this, _, _, cx| {
                 this.show_advanced = !this.show_advanced;
                 cx.notify();
-            }));
+            }))
+            .access_key(t(cx, "account-kind-advanced"));
         rows.insert(AccountKind::ALL.len(), div().child(toggle).into_any_element());
         div()
             .id("account-kinds")
@@ -778,6 +782,7 @@ impl AddAccountView {
                     }
                     cx.notify();
                 }))
+                .access_key(label)
         };
         div()
             .flex()
@@ -809,8 +814,17 @@ impl AddAccountView {
                     .flex()
                     .gap_2()
                     .items_center()
-                    .child(div().flex_1().min_w_0().child(Input::new(&host).id(id).aria_label(label)))
-                    .child(div().w(sized(72.)).child(Input::new(&port).id(port_id).aria_label(port_label)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&host).id(id).aria_label(label.clone()).access_field(label)),
+                    )
+                    .child(
+                        div().w(sized(72.)).child(
+                            Input::new(&port).id(port_id).aria_label(port_label.clone()).access_field(port_label),
+                        ),
+                    )
                     .child(switch),
             )
             .into_any_element()
@@ -842,13 +856,14 @@ impl AddAccountView {
             Button::new(SharedString::from(format!("poll-{minutes}")))
                 .ghost()
                 .small()
-                .label(label)
+                .label(label.clone())
                 .selected(self.poll_minutes == minutes)
                 .aria_selected(self.poll_minutes == minutes)
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.poll_minutes = minutes;
                     cx.notify();
                 }))
+                .access_key(label)
         });
         let core = cx.global::<AppState>().core.clone();
         let google = core.offers_google_dav(account).then(|| {
@@ -878,7 +893,9 @@ impl AddAccountView {
                                 .small()
                                 .label(t(cx, "google-dav-connect"))
                                 .disabled(waiting)
-                                .on_click(cx.listener(|this, _, _, cx| this.connect_google(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.connect_google(cx)))
+                                .access_key(t(cx, "google-dav-connect"))
+                                .available(!waiting),
                         ),
                 )
         });
@@ -917,7 +934,8 @@ impl AddAccountView {
                 Button::new("finish")
                     .primary()
                     .label(t(cx, "summary-finish"))
-                    .on_click(cx.listener(|this, _, _, cx| this.finish(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.finish(cx)))
+                    .access_key(t(cx, "summary-finish")),
             )
             .into_any_element()
     }
@@ -934,7 +952,8 @@ impl AddAccountView {
                     Button::new("continue")
                         .primary()
                         .label(t(cx, "add-account-continue"))
-                        .on_click(cx.listener(|this, _, window, cx| this.submit_email(window, cx))),
+                        .on_click(cx.listener(|this, _, window, cx| this.submit_email(window, cx)))
+                        .access_key(t(cx, "add-account-continue")),
                 )
                 .into_any_element(),
             Step::Discovering { email, answered } => body
@@ -953,13 +972,16 @@ impl AddAccountView {
                                     .primary()
                                     .label(t(cx, "add-account-continue"))
                                     .disabled(!can_continue)
-                                    .on_click(cx.listener(|this, _, window, cx| this.use_selected_offer(window, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| this.use_selected_offer(window, cx)))
+                                    .access_key(t(cx, "add-account-continue"))
+                                    .available(can_continue),
                             )
                             .child(
                                 Button::new("edit-servers")
                                     .ghost()
                                     .label(t(cx, "add-account-edit-servers"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.edit_servers(window, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| this.edit_servers(window, cx)))
+                                    .access_key(t(cx, "add-account-edit-servers")),
                             ),
                     )
                     .into_any_element()
@@ -975,14 +997,19 @@ impl AddAccountView {
                     Button::new("check-server")
                         .primary()
                         .label(t(cx, "add-account-check-server"))
-                        .on_click(cx.listener(|this, _, _, cx| this.submit_server(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.submit_server(cx)))
+                        .access_key(t(cx, "add-account-check-server")),
                 )
-                .child(Button::new("enter-imap").ghost().label(t(cx, "add-account-imap-button")).on_click(cx.listener(
-                    |this, _, _, cx| {
-                        this.flow.enter_imap();
-                        cx.notify();
-                    },
-                )))
+                .child(
+                    Button::new("enter-imap")
+                        .ghost()
+                        .label(t(cx, "add-account-imap-button"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.flow.enter_imap();
+                            cx.notify();
+                        }))
+                        .access_key(t(cx, "add-account-imap-button")),
+                )
                 .into_any_element(),
             Step::ManualImap { error, .. } => {
                 let label = t(cx, "add-account-imap-label");
@@ -998,7 +1025,8 @@ impl AddAccountView {
                         Button::new("use-imap")
                             .primary()
                             .label(t(cx, "add-account-continue"))
-                            .on_click(cx.listener(|this, _, _, cx| this.submit_imap(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.submit_imap(cx)))
+                            .access_key(t(cx, "add-account-continue")),
                     )
                     .into_any_element()
             }
@@ -1016,14 +1044,19 @@ impl AddAccountView {
                     Button::new("oauth")
                         .primary()
                         .label(t(cx, "add-account-oauth-button"))
-                        .on_click(cx.listener(|this, _, _, cx| this.sign_in_with_oauth(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.sign_in_with_oauth(cx)))
+                        .access_key(t(cx, "add-account-oauth-button")),
                 )
-                .child(Button::new("use-password").ghost().label(t(cx, "add-account-use-password")).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.flow.use_password();
-                        cx.notify();
-                    }),
-                ))
+                .child(
+                    Button::new("use-password")
+                        .ghost()
+                        .label(t(cx, "add-account-use-password"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.flow.use_password();
+                            cx.notify();
+                        }))
+                        .access_key(t(cx, "add-account-use-password")),
+                )
                 .into_any_element(),
             Step::Password { error, server, .. } => {
                 let found = match &server {
@@ -1048,13 +1081,15 @@ impl AddAccountView {
                                 Button::new("sign-in")
                                     .primary()
                                     .label(t(cx, "add-account-sign-in"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.sign_in_with_password(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.sign_in_with_password(cx)))
+                                    .access_key(t(cx, "add-account-sign-in")),
                             )
                             .child(
                                 Button::new("edit-servers")
                                     .ghost()
                                     .label(t(cx, "add-account-edit-servers"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.edit_servers(window, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| this.edit_servers(window, cx)))
+                                    .access_key(t(cx, "add-account-edit-servers")),
                             ),
                     )
                     .into_any_element()
@@ -1070,7 +1105,8 @@ impl AddAccountView {
                     Button::new("sign-in")
                         .primary()
                         .label(t(cx, "add-account-sign-in"))
-                        .on_click(cx.listener(|this, _, _, cx| this.sign_in_dav(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.sign_in_dav(cx)))
+                        .access_key(t(cx, "add-account-sign-in")),
                 )
                 .into_any_element(),
             Step::SigningInDav { .. } => {
@@ -1092,7 +1128,8 @@ impl AddAccountView {
                     Button::new("microsoft-sign-in")
                         .primary()
                         .label(t(cx, "microsoft-sign-in-button"))
-                        .on_click(cx.listener(|this, _, _, cx| this.sign_in_with_microsoft(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.sign_in_with_microsoft(cx)))
+                        .access_key(t(cx, "microsoft-sign-in-button")),
                 )
                 .into_any_element(),
             Step::WaitingForMicrosoft { .. } => {
@@ -1146,18 +1183,23 @@ impl Render for AddAccountView {
                     .flex()
                     .justify_between()
                     .child(
-                        Button::new("back").ghost().label(t(cx, "add-account-back")).disabled(!can_go_back).on_click(
-                            cx.listener(|this, _, _, cx| {
+                        Button::new("back")
+                            .ghost()
+                            .label(t(cx, "add-account-back"))
+                            .disabled(!can_go_back)
+                            .on_click(cx.listener(|this, _, _, cx| {
                                 this.flow.back();
                                 cx.notify();
-                            }),
-                        ),
+                            }))
+                            .access_key(t(cx, "add-account-back"))
+                            .available(can_go_back),
                     )
                     .child(
                         Button::new("cancel")
                             .ghost()
                             .label(t(cx, "add-account-cancel"))
-                            .on_click(cx.listener(|_, _, _, cx| cx.emit(AddAccountEvent::Cancelled))),
+                            .on_click(cx.listener(|_, _, _, cx| cx.emit(AddAccountEvent::Cancelled)))
+                            .access_key(t(cx, "add-account-cancel")),
                     )
             }))
     }

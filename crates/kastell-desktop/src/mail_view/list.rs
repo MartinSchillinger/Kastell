@@ -152,6 +152,7 @@ impl MailView {
                 .small()
                 .label(t(cx, "search-clear"))
                 .on_click(cx.listener(|this, _, window, cx| this.clear_search(window, cx)))
+                .access_key(t(cx, "search-clear"))
         });
         div()
             .flex()
@@ -166,7 +167,8 @@ impl MailView {
                     Input::new(&self.search)
                         .id("search")
                         .aria_label(t(cx, "search-label"))
-                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground)),
+                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground))
+                        .access_field(t(cx, "search-label")),
                 ),
             )
             .children(clear)
@@ -240,7 +242,9 @@ impl MailView {
                     .child(label)
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.set_options(ListOptions { filter, ..this.options }, cx)),
-                    ),
+                    )
+                    .access_key(t(cx, &format!("list-filter-{}", filter.as_str())))
+                    .minor(),
             );
         }
         let label = t(cx, "list-view");
@@ -265,9 +269,11 @@ impl MailView {
                                 .small()
                                 .icon(Icon::new(IconName::SlidersHorizontal))
                                 .accessibility_label(label.clone())
-                                .tooltip(label)
+                                .tooltip(label.clone())
                                 .toggled(self.view_menu_open)
-                                .on_click(cx.listener(|this, _, _, cx| this.toggle_view_menu(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.toggle_view_menu(cx)))
+                                .access_key(label)
+                                .minor(),
                         )
                         .children(
                             menu.map(|menu| {
@@ -336,6 +342,7 @@ impl MailView {
             // Clicks and the wheel stay in the menu; the rows below it must
             // not get them.
             .occlude()
+            .child(crate::access_keys::cover())
             // A click anywhere else closes the menu.
             .on_mouse_down_out(cx.listener(|this, _, _, cx| {
                 this.view_menu_open = false;
@@ -346,15 +353,21 @@ impl MailView {
             let label = t(cx, &format!("list-density-{}", density.as_str()));
             menu = menu.child(
                 item(format!("list-density-{}", density.as_str()), label, self.density == density, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_density(density, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_density(density, cx)))
+                    .access_key(t(cx, &format!("list-density-{}", density.as_str()))),
             );
         }
         menu = menu.child(div().h(px(1.)).my_1().bg(theme.border)).child(heading("list-conversations", cx));
         for grouped in [true, false] {
             let key = if grouped { "list-grouped" } else { "list-single" };
-            menu = menu.child(item(key.to_owned(), t(cx, key), self.options.grouped == grouped, cx).on_click(
-                cx.listener(move |this, _, _, cx| this.set_options(ListOptions { grouped, ..this.options }, cx)),
-            ));
+            menu =
+                menu.child(
+                    item(key.to_owned(), t(cx, key), self.options.grouped == grouped, cx)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.set_options(ListOptions { grouped, ..this.options }, cx)
+                        }))
+                        .access_key(t(cx, key)),
+                );
         }
         menu.into_any_element()
     }
@@ -571,7 +584,7 @@ impl MailView {
                     .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             });
             let just_left = self.left_row.as_deref() == Some(row_id.as_str());
-            let hover_key = row_id.clone();
+            let (hover_key, number_id) = (row_id.clone(), row_id.clone());
             // The checkbox shows while the mouse is over the row or while
             // anything is chosen, in place of the avatar.
             let check = (hovered || !self.checked.is_empty()).then(|| self.render_row_check(&keys, &row_id, cx));
@@ -771,7 +784,8 @@ impl MailView {
                     .context_menu({
                         let (view, thread) = (view.clone(), menu_thread);
                         move |menu, window, cx| list_menu(menu, &view, &thread, window, cx)
-                    }),
+                    })
+                    .access_number(number_id),
             );
         }
         // The scrollbar shows where in the list the view is. It stays on
@@ -847,6 +861,7 @@ impl MailView {
         }
         let theme = cx.theme().clone();
         let label = t(cx, if older == Older::Loading { "list-older-loading" } else { "list-older" });
+        let key_name = label.clone();
         let view = cx.entity().downgrade();
         // Seen inside the scrolled area: load the next page.
         let watcher = gpui_kit::canvas(
@@ -883,6 +898,8 @@ impl MailView {
                 .child(label)
                 .child(watcher)
                 .on_click(cx.listener(|this, _, _, cx| this.load_older(cx)))
+                .access_key(key_name)
+                .minor()
                 .into_any_element(),
         )
     }
@@ -932,7 +949,8 @@ impl MailView {
                         .child(label)
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(MailViewEvent::SearchIn { account, text: text.clone() })
-                        })),
+                        }))
+                        .access_number(format!("search-in-{account}")),
                 );
         }
         Some(section.into_any_element())

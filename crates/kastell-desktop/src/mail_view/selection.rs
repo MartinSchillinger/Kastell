@@ -7,6 +7,7 @@
 //! for all of them. The bar is built from [`BulkAction`], so the same
 //! actions can move into a toolbar elsewhere.
 
+use crate::access_keys::AccessKeys;
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::checkbox::Checkbox;
@@ -272,10 +273,12 @@ impl MailView {
             .checked(all)
             .indeterminate(some)
             .accessibility_label(label.clone())
-            .tooltip(label)
+            .tooltip(label.clone())
             .on_click(move |_, _, cx| {
                 view.update(cx, |view, cx| view.toggle_select_all(cx)).ok();
             })
+            .access_key(label)
+            .minor()
             .into_any_element()
     }
 
@@ -302,8 +305,9 @@ impl MailView {
                     .small()
                     .icon(Icon::new(action.icon()))
                     .accessibility_label(label.clone())
-                    .tooltip(label)
-                    .on_click(cx.listener(move |this, _, _, cx| this.run_bulk_action(action, cx))),
+                    .tooltip(label.clone())
+                    .on_click(cx.listener(move |this, _, _, cx| this.run_bulk_action(action, cx)))
+                    .access_key(label),
             );
         }
         let clear = t(cx, "selection-clear");
@@ -330,8 +334,9 @@ impl MailView {
                     .small()
                     .icon(Icon::new(IconName::Close))
                     .accessibility_label(clear.clone())
-                    .tooltip(clear)
-                    .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
+                    .tooltip(clear.clone())
+                    .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx)))
+                    .access_key(clear),
             )
             .into_any_element()
     }

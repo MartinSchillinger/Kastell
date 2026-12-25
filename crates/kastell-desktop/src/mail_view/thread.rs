@@ -32,11 +32,13 @@ impl MailView {
         let archive = self.can_archive(threads).then(|| {
             tool("thread-archive", IconName::Archive, t(cx, "action-archive"))
                 .on_click(cx.listener(|this, _, _, cx| this.archive_open_thread(cx)))
+                .access_key(t(cx, "action-archive"))
         });
         let snooze = self.can_snooze(threads).then(|| {
             let threads = threads.to_vec();
             tool("thread-snooze", IconName::Clock, t(cx, self.snooze_label()))
                 .on_click(cx.listener(move |_, _, _, cx| cx.emit(MailViewEvent::Snooze(threads.clone()))))
+                .access_key(t(cx, self.snooze_label()))
         });
         let in_junk = self.is_open_thread_junk();
         let junk = tool(
@@ -44,7 +46,8 @@ impl MailView {
             if in_junk { IconName::ShieldCheck } else { IconName::ShieldAlert },
             t(cx, if in_junk { "action-not-junk" } else { "action-junk" }),
         )
-        .on_click(cx.listener(|this, _, _, cx| this.toggle_open_thread_junk(cx)));
+        .on_click(cx.listener(|this, _, _, cx| this.toggle_open_thread_junk(cx)))
+        .access_key(t(cx, if in_junk { "action-not-junk" } else { "action-junk" }));
         let flag_label = t(cx, if flagged { "action-unflag" } else { "action-flag" });
         let flag = Button::new("thread-flag")
             .ghost()
@@ -53,9 +56,10 @@ impl MailView {
                     .when(flagged, |icon| icon.text_color(theme.warning)),
             )
             .accessibility_label(flag_label.clone())
-            .tooltip(flag_label)
+            .tooltip(flag_label.clone())
             .toggled(flagged)
-            .on_click(cx.listener(move |this, _, _, cx| this.set_open_thread_keyword(keyword::FLAGGED, !flagged, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.set_open_thread_keyword(keyword::FLAGGED, !flagged, cx)))
+            .access_key(flag_label);
         let separator = || div().w(px(1.)).h(sized(20.)).mx_1().bg(theme.border);
         let row = div()
             .id("thread-toolbar")
@@ -72,15 +76,18 @@ impl MailView {
             .border_color(theme.border)
             .child(
                 tool("thread-reply", IconName::Reply, t(cx, "reader-reply"))
-                    .on_click(cx.listener(|this, _, _, cx| this.reply(false, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.reply(false, cx)))
+                    .access_key(t(cx, "reader-reply")),
             )
             .child(
                 tool("thread-reply-all", IconName::ReplyAll, t(cx, "reader-reply-all"))
-                    .on_click(cx.listener(|this, _, _, cx| this.reply(true, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.reply(true, cx)))
+                    .access_key(t(cx, "reader-reply-all")),
             )
             .child(
                 tool("thread-forward", IconName::Forward, t(cx, "reader-forward"))
-                    .on_click(cx.listener(|this, _, _, cx| this.forward(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.forward(cx)))
+                    .access_key(t(cx, "reader-forward")),
             )
             .child(separator())
             .child(flag)
@@ -93,20 +100,24 @@ impl MailView {
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.choosing_folder = !this.choosing_folder;
                         cx.notify();
-                    })),
+                    }))
+                    .access_key(t(cx, "action-move")),
             )
             .child(
                 tool("thread-unread", IconName::MailOpen, t(cx, "action-unread"))
-                    .on_click(cx.listener(|this, _, _, cx| this.set_open_thread_keyword(keyword::SEEN, false, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.set_open_thread_keyword(keyword::SEEN, false, cx)))
+                    .access_key(t(cx, "action-unread")),
             )
             .child(junk)
             .child(
                 tool("thread-print", IconName::Printer, t(cx, "print"))
-                    .on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.print(cx)))
+                    .access_key(t(cx, "print")),
             )
             .child(
                 tool("thread-delete", IconName::Trash, t(cx, "action-delete"))
-                    .on_click(cx.listener(|this, _, _, cx| this.delete_open_thread(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.delete_open_thread(cx)))
+                    .access_key(t(cx, "action-delete")),
             );
         let folders = self.choosing_folder.then(|| {
             let mut folders = div()
@@ -129,8 +140,9 @@ impl MailView {
                         .ghost()
                         .small()
                         .icon(Icon::new(crate::main_window::mailbox_icon(choice.role)))
-                        .label(choice.name)
-                        .on_click(cx.listener(move |this, _, _, cx| this.move_to(&threads, &choice.to, cx))),
+                        .label(choice.name.clone())
+                        .on_click(cx.listener(move |this, _, _, cx| this.move_to(&threads, &choice.to, cx)))
+                        .access_key(choice.name),
                 );
             }
             folders
@@ -478,7 +490,8 @@ impl MailView {
                     .small()
                     .icon(Icon::new(IconName::SquarePen))
                     .label(t(cx, "reader-edit-draft"))
-                    .on_click(compose(ComposeMode::SavedDraft(boxed, Vec::new()))),
+                    .on_click(compose(ComposeMode::SavedDraft(boxed, Vec::new())))
+                    .access_key(t(cx, "reader-edit-draft")),
             );
             return row.into_any_element();
         }
@@ -488,7 +501,8 @@ impl MailView {
                 .small()
                 .icon(Icon::new(IconName::Reply))
                 .label(t(cx, "reader-reply"))
-                .on_click(compose(ComposeMode::Reply { original: boxed.clone(), all: false })),
+                .on_click(compose(ComposeMode::Reply { original: boxed.clone(), all: false }))
+                .access_key(t(cx, "reader-reply")),
         )
         .child(
             Button::new(SharedString::from(format!("reply-all-{index}")))
@@ -496,7 +510,8 @@ impl MailView {
                 .small()
                 .icon(Icon::new(IconName::ReplyAll))
                 .label(t(cx, "reader-reply-all"))
-                .on_click(compose(ComposeMode::Reply { original: boxed.clone(), all: true })),
+                .on_click(compose(ComposeMode::Reply { original: boxed.clone(), all: true }))
+                .access_key(t(cx, "reader-reply-all")),
         )
         .child(
             Button::new(SharedString::from(format!("forward-{index}")))
@@ -504,7 +519,8 @@ impl MailView {
                 .small()
                 .icon(Icon::new(IconName::Forward))
                 .label(t(cx, "reader-forward"))
-                .on_click(compose(ComposeMode::Forward(boxed, Vec::new()))),
+                .on_click(compose(ComposeMode::Forward(boxed, Vec::new())))
+                .access_key(t(cx, "reader-forward")),
         )
         .into_any_element()
     }
@@ -582,7 +598,9 @@ impl MailView {
                             .icon(Icon::new(IconName::ExternalLink))
                             .accessibility_label(open_label.clone())
                             .tooltip(open_label.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(index, i, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.open_attachment(index, i, cx)))
+                            .access_key(open_label.clone())
+                            .minor(),
                     )
                     .child(
                         Button::new(SharedString::from(format!("attachment-save-{index}-{i}")))
@@ -591,7 +609,9 @@ impl MailView {
                             .icon(Icon::new(IconName::Download))
                             .accessibility_label(save_label.clone())
                             .tooltip(save_label.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| this.save_attachment(index, i, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.save_attachment(index, i, cx)))
+                            .access_key(save_label.clone())
+                            .minor(),
                     )
                     .children(files.then(|| {
                         Button::new(SharedString::from(format!("attachment-files-{index}-{i}")))
@@ -605,6 +625,8 @@ impl MailView {
                                 let account = thread.account.clone();
                                 cx.emit(MailViewEvent::SaveToFiles { account, message: index, index: i })
                             }))
+                            .access_key(files_label.clone())
+                            .minor()
                     }))
             })
             .collect();
@@ -639,14 +661,16 @@ impl MailView {
                             Button::new(SharedString::from(format!("attachment-risky-cancel-{index}")))
                                 .small()
                                 .label(t(cx, "attachment-risky-cancel"))
-                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_risky_attachment(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.dismiss_risky_attachment(cx)))
+                                .access_key(t(cx, "attachment-risky-cancel")),
                         )
                         .child(
                             Button::new(SharedString::from(format!("attachment-risky-open-{index}")))
                                 .small()
                                 .danger()
                                 .label(t(cx, "attachment-risky-open"))
-                                .on_click(cx.listener(move |this, _, _, cx| this.open_attachment_now(index, i, cx))),
+                                .on_click(cx.listener(move |this, _, _, cx| this.open_attachment_now(index, i, cx)))
+                                .access_key(t(cx, "attachment-risky-open")),
                         ),
                 )
         });
@@ -754,6 +778,8 @@ impl MailView {
                 .toggled(reply == Some(choice))
                 .disabled(answering)
                 .on_click(cx.listener(move |this, _, _, cx| this.answer_invitation(index, Some(choice), cx)))
+                .access_key(t(cx, key))
+                .available(!answering)
         };
         let mut buttons = Vec::new();
         if invitation.is_open() {
@@ -769,7 +795,9 @@ impl MailView {
                     .icon(IconName::Trash)
                     .label(t(cx, "invitation-remove"))
                     .disabled(answering)
-                    .on_click(cx.listener(move |this, _, _, cx| this.answer_invitation(index, None, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.answer_invitation(index, None, cx)))
+                    .access_key(t(cx, "invitation-remove"))
+                    .available(!answering),
             );
         }
         let line = |label: SharedString, value: String| {
@@ -857,6 +885,7 @@ impl MailView {
             (Body::Preview(text), _) => div().child(text.clone()).into_any_element(),
         };
         let details_label = t(cx, if details_open { "details-hide" } else { "details-show" });
+        let details_name = details_label.clone();
         let details_link = div()
             .id(SharedString::from(format!("details-toggle-{index}")))
             .role(Role::Button)
@@ -870,7 +899,9 @@ impl MailView {
             .cursor_pointer()
             .hover(|el| el.underline())
             .child(details_label)
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_details(index, cx)));
+            .on_click(cx.listener(move |this, _, _, cx| this.toggle_details(index, cx)))
+            .access_key(details_name)
+            .minor();
         let view_entity = cx.entity().downgrade();
         div()
             .id(SharedString::from(format!("message-{index}")))
@@ -1066,7 +1097,8 @@ impl MailView {
                 Button::new("load-images")
                     .small()
                     .label(t(cx, "reader-load-images"))
-                    .on_click(cx.listener(|this, _, _, cx| this.load_remote_images(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.load_remote_images(cx)))
+                    .access_key(t(cx, "reader-load-images")),
             )
         });
         let subject = reader::thread_subject(&shown);

@@ -376,7 +376,9 @@ impl CalendarView {
                     .cursor_pointer()
                     .bg(fill)
                     .when(chosen, |el| el.border_2().border_color(theme.foreground))
-                    .on_click(cx.listener(move |this, _, _, cx| this.set_color(account, &id, color, cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.set_color(account, &id, color, cx)))
+                    .access_key(t(cx, key))
+                    .minor(),
             );
         }
         let small =
@@ -398,14 +400,17 @@ impl CalendarView {
                                     .smallest_button(cx)
                                     .label(t(cx, "calendar-delete-calendar"))
                                     .disabled(self.busy)
-                                    .on_click(cx.listener(|this, _, _, cx| this.delete_managed(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.delete_managed(cx)))
+                                    .access_key(t(cx, "calendar-delete-calendar"))
+                                    .available(!self.busy),
                             )
                             .child(
                                 Button::new("calendar-delete-calendar-cancel")
                                     .ghost()
                                     .smallest_button(cx)
                                     .label(t(cx, "add-account-cancel"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.ask_delete_calendar(cx))),
+                                    .on_click(cx.listener(|this, _, _, cx| this.ask_delete_calendar(cx)))
+                                    .access_key(t(cx, "add-account-cancel")),
                             ),
                     )
                     .into_any_element()
@@ -416,6 +421,7 @@ impl CalendarView {
                     .icon(Icon::new(IconName::Trash))
                     .label(t(cx, "calendar-delete-calendar"))
                     .on_click(cx.listener(|this, _, _, cx| this.ask_delete_calendar(cx)))
+                    .access_key(t(cx, "calendar-delete-calendar"))
                     .into_any_element()
             }
         });
@@ -438,9 +444,15 @@ impl CalendarView {
                     div()
                         .flex()
                         .gap_1()
-                        .child(div().flex_1().min_w_0().child(
-                            Input::new(&managing.name).id("calendar-rename").small().aria_label(t(cx, "calendar-name")),
-                        ))
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&managing.name)
+                                    .id("calendar-rename")
+                                    .small()
+                                    .aria_label(t(cx, "calendar-name"))
+                                    .access_field(t(cx, "calendar-name")),
+                            ),
+                        )
                         .child(
                             small("calendar-rename-save", "settings-save", cx)
                                 .disabled(self.busy)
@@ -477,6 +489,7 @@ impl CalendarView {
                             .icon(Icon::new(IconName::ArrowUp))
                             .tooltip(t(cx, "calendar-move-up"))
                             .on_click(cx.listener(move |this, _, _, cx| this.move_calendar(account, &id, -1, cx)))
+                            .access_key(t(cx, "calendar-move-up"))
                     })
                     .child({
                         let id = id.clone();
@@ -486,6 +499,7 @@ impl CalendarView {
                             .icon(Icon::new(IconName::ArrowDown))
                             .tooltip(t(cx, "calendar-move-down"))
                             .on_click(cx.listener(move |this, _, _, cx| this.move_calendar(account, &id, 1, cx)))
+                            .access_key(t(cx, "calendar-move-down"))
                     }),
             )
             .when(own, |el| el.child(self.render_sharing(managing, cx)))
@@ -519,6 +533,8 @@ impl CalendarView {
                             .tooltip(t_args(cx, "calendar-share-change", &[("name", &name)]))
                             .disabled(self.busy)
                             .on_click(cx.listener(move |this, _, _, cx| this.change_share(&principal, Some(other), cx)))
+                            .access_key(t(cx, rights_key))
+                            .available(!self.busy)
                     })
                     .child(
                         Button::new(SharedString::from(format!("calendar-share-remove-{index}")))
@@ -527,7 +543,9 @@ impl CalendarView {
                             .icon(Icon::new(IconName::Close))
                             .tooltip(t_args(cx, "calendar-share-remove", &[("name", &name)]))
                             .disabled(self.busy)
-                            .on_click(cx.listener(move |this, _, _, cx| this.change_share(&principal, None, cx))),
+                            .on_click(cx.listener(move |this, _, _, cx| this.change_share(&principal, None, cx)))
+                            .access_key(t_args(cx, "calendar-share-remove", &[("name", &name)]))
+                            .available(!self.busy),
                     ),
             );
         }
@@ -540,7 +558,13 @@ impl CalendarView {
             .border_color(theme.border)
             .child(div().text_smallest(cx).font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-share")))
             .child(list)
-            .child(Input::new(&managing.share).id("calendar-share-email").small().aria_label(t(cx, "calendar-share")))
+            .child(
+                Input::new(&managing.share)
+                    .id("calendar-share-email")
+                    .small()
+                    .aria_label(t(cx, "calendar-share"))
+                    .access_field(t(cx, "calendar-share")),
+            )
             .child(
                 div()
                     .flex()
@@ -553,7 +577,9 @@ impl CalendarView {
                             .disabled(self.busy)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.share_managed(ShareRights::Read, window, cx)),
-                            ),
+                            )
+                            .access_key(t(cx, "calendar-share-add-read"))
+                            .available(!self.busy),
                     )
                     .child(
                         Button::new("calendar-share-add-write")
@@ -563,7 +589,9 @@ impl CalendarView {
                             .disabled(self.busy)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.share_managed(ShareRights::Write, window, cx)),
-                            ),
+                            )
+                            .access_key(t(cx, "calendar-share-add-write"))
+                            .available(!self.busy),
                     ),
             )
             .into_any_element()
