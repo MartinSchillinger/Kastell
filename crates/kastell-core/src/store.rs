@@ -390,30 +390,43 @@ impl Store {
         Ok(())
     }
 
-    /// Saves a changed account, but leaves it the name it has now: whoever
-    /// changed it may have read it before the user renamed it. Returns the
-    /// account as saved.
-    pub fn save_account_keeping_name(&self, account: &Account) -> Result<Account> {
+    /// Saves a changed account, but leaves it the name and the sync settings
+    /// it has now: whoever changed it may have read it before the user
+    /// changed those. Returns the account as saved.
+    pub fn save_account_keeping_settings(&self, account: &Account) -> Result<Account> {
         let tx = self.write()?;
         let mut account = account.clone();
         if let Some(current) = self.account(account.id)? {
             account.display_name = current.display_name;
+            account.sync = current.sync;
         }
         Self::put_account(&tx, &account)?;
         tx.commit()?;
         Ok(account)
     }
 
-    /// Renames an account and changes nothing else about it (see
-    /// [`Account::set_name`]). Returns the account as saved, or `None` if
-    /// it is gone.
-    pub fn rename_account(&self, id: AccountId, name: &str) -> Result<Option<Account>> {
+    /// Runs a `change` of an account on what is saved now, and saves nothing
+    /// if that fails. Returns the account as saved, or `None` if it is gone.
+    pub fn change_account(
+        &self,
+        id: AccountId,
+        change: impl FnOnce(&mut Account) -> Result<()>,
+    ) -> Result<Option<Account>> {
         let tx = self.write()?;
         let Some(mut account) = self.account(id)? else { return Ok(None) };
-        account.set_name(name);
+        change(&mut account)?;
         Self::put_account(&tx, &account)?;
         tx.commit()?;
         Ok(Some(account))
+    }
+
+    /// Renames an account and changes nothing else about it (see
+    /// [`Account::set_name`]).
+    pub fn rename_account(&self, id: AccountId, name: &str) -> Result<Option<Account>> {
+        self.change_account(id, |account| {
+            account.set_name(name);
+            Ok(())
+        })
     }
 
     /// Moves an account in the order of [`Self::accounts`]: in front of
@@ -1440,6 +1453,18 @@ pub struct StoredCertificate {
     pub source: String,
 }
 
+/// A certificate as the database had it before it was removed, for
+/// [`Store::put_back`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct Removed(Vec<RemovedRow>);
+
+#[derive(Debug, Clone, PartialEq)]
+struct RemovedRow {
+    table: &'static str,
+    columns: &'static str,
+    values: Vec<rusqlite::types::Value>,
+}
+
 /// An address a certificate counts for.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct KeyAddress {
@@ -1550,10 +1575,72 @@ impl Store {
         Ok(self.certificates_where("WHERE fingerprint = ?1", fingerprint)?.into_iter().next())
     }
 
-    pub fn delete_certificate(&self, fingerprint: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM openpgp_certificates WHERE fingerprint = ?1", [fingerprint])?;
+    /// Deletes a certificate and returns everything [`Self::put_back`]
+    /// needs, or `None` if there is none.
+    pub fn take_openpgp(&self, fingerprint: &str) -> Result<Option<Removed>> {
+        self.take(
+            fingerprint,
+            [
+                ("openpgp_certificates", "rowid, fingerprint, armored, emails, source, updated"),
+                ("openpgp_key_addresses", "rowid, fingerprint, email, source, added"),
+            ],
+        )
+    }
+
+    /// The same for an S/MIME certificate.
+    pub fn take_smime(&self, fingerprint: &str) -> Result<Option<Removed>> {
+        self.take(fingerprint, [("smime_certificates", "rowid, fingerprint, pem, emails, source, trusted, updated")])
+    }
+
+    /// The first table is the one the others belong to.
+    fn take<const N: usize>(
+        &self,
+        fingerprint: &str,
+        tables: [(&'static str, &'static str); N],
+    ) -> Result<Option<Removed>> {
+        let tx = self.write()?;
+        let mut rows = Vec::new();
+        for (table, columns) in tables {
+            let mut stmt = tx.prepare(&format!("SELECT {columns} FROM {table} WHERE fingerprint = ?1"))?;
+            let count = stmt.column_count();
+            let found = stmt.query_map([fingerprint], |row| (0..count).map(|i| row.get(i)).collect())?;
+            for values in found {
+                rows.push(RemovedRow { table, columns, values: values? });
+            }
+        }
+        let deleted = tx.execute(&format!("DELETE FROM {} WHERE fingerprint = ?1", tables[0].0), [fingerprint])?;
+        tx.commit()?;
+        Ok((deleted > 0).then_some(Removed(rows)))
+    }
+
+    /// Puts back what was removed, with its source, trust and order. If the
+    /// certificate was learned again meanwhile, what the user had wins.
+    pub fn put_back(&self, removed: &Removed) -> Result<()> {
+        let tx = self.write()?;
+        for RemovedRow { table, columns, values } in &removed.0 {
+            let places = vec!["?"; values.len() - 1].join(", ");
+            let (or_replace, on_conflict) = if *table == "openpgp_key_addresses" {
+                ("OR REPLACE", String::new())
+            } else {
+                // Replacing the certificate would delete its addresses.
+                let set: Vec<_> = columns.split(", ").skip(1).map(|c| format!("{c} = excluded.{c}")).collect();
+                ("", format!("ON CONFLICT(fingerprint) DO UPDATE SET {}", set.join(", ")))
+            };
+            tx.execute(
+                &format!(
+                    // The row says which of two came first in the same
+                    // second. A new one may have taken its number.
+                    "INSERT {or_replace} INTO {table} ({columns})
+                     VALUES ((SELECT ?1 WHERE NOT EXISTS (SELECT 1 FROM {table} WHERE rowid = ?1)), {places})
+                     {on_conflict}"
+                ),
+                rusqlite::params_from_iter(values),
+            )?;
+        }
+        tx.commit()?;
         Ok(())
     }
+
     /// Adds an S/MIME identity (certificate and locked key) of an account.
     pub fn save_smime_identity(&self, identity: &StoredSmimeIdentity) -> Result<()> {
         self.conn.execute(
@@ -1629,16 +1716,12 @@ impl Store {
         }
         Ok(certificates)
     }
-
-    pub fn delete_smime_certificate(&self, fingerprint: &str) -> Result<()> {
-        self.conn.execute("DELETE FROM smime_certificates WHERE fingerprint = ?1", [fingerprint])?;
-        Ok(())
-    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::account::SyncSettings;
     use crate::account::{AuthMethod, EmailAddress};
     use crate::model::MailboxRole;
 
@@ -1697,9 +1780,16 @@ mod tests {
         let renamed = store.rename_account(old.id, "Arbeit").unwrap().unwrap();
         assert_eq!(renamed.display_name, "Arbeit");
         let mut changed = old.clone();
-        changed.sync.poll_minutes = 5;
-        let saved = store.save_account_keeping_name(&changed).unwrap();
-        assert_eq!((saved.display_name.as_str(), saved.sync.poll_minutes), ("Arbeit", 5));
+        changed.app_password_id = Some("a".into());
+        let sync = SyncSettings { push: false, poll_minutes: 5 };
+        let slower = |account: &mut Account| {
+            account.sync = sync;
+            Ok(())
+        };
+        assert_eq!(store.change_account(old.id, slower).unwrap().unwrap().sync, sync);
+        let saved = store.save_account_keeping_settings(&changed).unwrap();
+        assert_eq!((saved.display_name.as_str(), saved.sync), ("Arbeit", sync));
+        assert_eq!(saved.app_password_id.as_deref(), Some("a"));
         assert_eq!(store.account(old.id).unwrap(), Some(saved));
 
         let renamed = store.rename_account(old.id, " ").unwrap().unwrap();
@@ -2357,7 +2447,7 @@ mod tests {
         assert_eq!(store.certificates().unwrap().len(), 3);
         let smime: Vec<_> = store.smime_certificates().unwrap().into_iter().map(|c| c.fingerprint).collect();
         assert_eq!(smime, ["S"]);
-        store.delete_certificate("A").unwrap();
+        store.take_openpgp("A").unwrap();
         assert!(store.key_addresses("a@example.org").unwrap().is_empty());
     }
 

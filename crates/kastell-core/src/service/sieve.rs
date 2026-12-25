@@ -43,16 +43,42 @@ impl Kastell {
         Ok(saved)
     }
 
+    pub(super) async fn undo_sieve_filters(
+        &self,
+        account: &Account,
+        before: &Filters,
+        seen: &Filters,
+    ) -> Result<Filters> {
+        let mut sieve = self.sieve(account).await?;
+        let now = undo_filters(&mut sieve, before, seen).await?;
+        sieve.logout().await;
+        Ok(now)
+    }
+
+    /// Also returns another program's script that was active until now.
     pub(super) async fn save_sieve_vacation(
         &self,
         account: &Account,
         vacation: &Vacation,
         seen: &Vacation,
+    ) -> Result<(Vacation, Option<String>)> {
+        let mut sieve = self.sieve(account).await?;
+        let switched_off = save_vacation(&mut sieve, vacation, seen).await?;
+        sieve.logout().await;
+        Ok((vacation.clone(), switched_off))
+    }
+
+    pub(super) async fn undo_sieve_vacation(
+        &self,
+        account: &Account,
+        before: &Vacation,
+        seen: &Vacation,
+        script: &str,
     ) -> Result<Vacation> {
         let mut sieve = self.sieve(account).await?;
-        save_vacation(&mut sieve, vacation, seen).await?;
+        undo_vacation(&mut sieve, before, seen, script).await?;
         sieve.logout().await;
-        Ok(vacation.clone())
+        Ok(before.clone())
     }
 }
 
@@ -62,6 +88,8 @@ struct Stored {
     text: String,
     active: bool,
     other_active: Option<String>,
+    /// The names of all scripts.
+    names: Vec<String>,
 }
 
 impl Stored {
@@ -73,7 +101,8 @@ impl Stored {
             None => String::new(),
         };
         let other_active = scripts.iter().find(|s| s.active && s.name != SCRIPT_NAME).map(|s| s.name.clone());
-        Ok(Self { text, active: own.is_some_and(|s| s.active), other_active })
+        let active = own.is_some_and(|s| s.active);
+        Ok(Self { text, active, other_active, names: scripts.into_iter().map(|s| s.name).collect() })
     }
 
     fn filters(&self) -> Result<Filters> {
@@ -85,6 +114,25 @@ impl Stored {
         Ok(parse_vacation(&self.text)?.unwrap_or_default())
     }
 
+    async fn put<S: AsyncRead + AsyncWrite + Unpin>(
+        &self,
+        sieve: &mut Sieve<S>,
+        rules: &[Rule],
+        vacation: &Vacation,
+    ) -> Result<()> {
+        sieve.put_script(SCRIPT_NAME, &script_with(rules, Some(vacation), FileInto::ImapName)).await
+    }
+
+    /// Fails if a script that is to be switched on again is gone: without
+    /// it, nothing would be as it was before.
+    fn check_has(&self, script: Option<&str>) -> Result<()> {
+        if script.is_none_or(|script| self.names.iter().any(|name| name == script)) {
+            Ok(())
+        } else {
+            Err(Error::ChangedElsewhere)
+        }
+    }
+
     /// Replaces the script and makes it the active one while it has
     /// something to do; otherwise it is kept but switched off. Returns
     /// whether it is active.
@@ -94,8 +142,7 @@ impl Stored {
         rules: &[Rule],
         vacation: &Vacation,
     ) -> Result<bool> {
-        let text = script_with(rules, Some(vacation), FileInto::ImapName);
-        sieve.put_script(SCRIPT_NAME, &text).await?;
+        self.put(sieve, rules, vacation).await?;
         let needed = rules.iter().any(Rule::is_complete) || vacation.is_enabled;
         if needed {
             sieve.set_active(Some(SCRIPT_NAME)).await?;
@@ -122,18 +169,52 @@ async fn save_filters<S: AsyncRead + AsyncWrite + Unpin>(
     Ok(now.after_saving(rules, active))
 }
 
-/// The same for the vacation reply, which keeps the rules.
+/// Brings back the rules and the active script from `before` a change.
+async fn undo_filters<S: AsyncRead + AsyncWrite + Unpin>(
+    sieve: &mut Sieve<S>,
+    before: &Filters,
+    seen: &Filters,
+) -> Result<Filters> {
+    let stored = Stored::read(sieve).await?;
+    stored.filters()?.check_seen(seen)?;
+    let active = before.other_active.as_deref().or(before.active.then_some(SCRIPT_NAME));
+    stored.check_has(active)?;
+    stored.put(sieve, &before.rules, &stored.vacation()?).await?;
+    sieve.set_active(active).await?;
+    Ok(before.clone())
+}
+
+/// The same for the vacation reply, which keeps the rules. Returns another
+/// program's script that was active until now.
 async fn save_vacation<S: AsyncRead + AsyncWrite + Unpin>(
     sieve: &mut Sieve<S>,
     vacation: &Vacation,
     seen: &Vacation,
-) -> Result<()> {
+) -> Result<Option<String>> {
     let stored = Stored::read(sieve).await?;
     if stored.vacation()? != *seen {
         return Err(Error::ChangedElsewhere);
     }
-    stored.replace(sieve, &parse_script(&stored.text)?, vacation).await?;
-    Ok(())
+    let active = stored.replace(sieve, &parse_script(&stored.text)?, vacation).await?;
+    Ok(stored.other_active.filter(|_| active))
+}
+
+/// Brings back the vacation reply from `before` a change that took the
+/// place of `script`, and switches that on again.
+async fn undo_vacation<S: AsyncRead + AsyncWrite + Unpin>(
+    sieve: &mut Sieve<S>,
+    before: &Vacation,
+    seen: &Vacation,
+    script: &str,
+) -> Result<()> {
+    let stored = Stored::read(sieve).await?;
+    // Another script that is active by now is someone else's choice.
+    if stored.vacation()? != *seen || stored.other_active.is_some() {
+        return Err(Error::ChangedElsewhere);
+    }
+    stored.check_has(Some(script))?;
+    stored.put(sieve, &parse_script(&stored.text)?, before).await?;
+    sieve.set_active(Some(script)).await
 }
 
 /// A server without ManageSieve has no filters, which is not a failure of
@@ -194,6 +275,52 @@ mod tests {
             commands.contains(&script_with(&[rule("a")], Some(&away("Bald da")), FileInto::ImapName)),
             "{commands}"
         );
+    }
+
+    /// `scripts` as LISTSCRIPTS shows them, with Kastell's among them.
+    async fn server_with(scripts: &str, script: &str) -> (Sieve<tokio::io::DuplexStream>, tokio::io::DuplexStream) {
+        let (client, mut server) = tokio::io::duplex(65536);
+        let answers = format!("{scripts}OK\r\n{{{}}}\r\n{script}\r\nOK\r\nOK\r\nOK\r\n", script.len());
+        server.write_all(answers.as_bytes()).await.unwrap();
+        (Sieve::new(client), server)
+    }
+
+    #[tokio::test]
+    async fn undo_switches_the_other_script_on_again() {
+        let scripts = "\"other\"\r\n\"kastell\" ACTIVE\r\n";
+        let script = script_with(&[rule("b")], Some(&away("Weg")), FileInto::ImapName);
+        let before = Filters { rules: vec![rule("a")], active: false, other_active: Some("other".into()) };
+        let seen = Filters { rules: vec![rule("b")], active: true, other_active: None };
+
+        let (mut sieve, peer) = server_with(scripts, &script).await;
+        assert_eq!(undo_filters(&mut sieve, &before, &seen).await.unwrap(), before);
+        let commands = sent(sieve, peer).await;
+        assert!(commands.contains(&script_with(&[rule("a")], Some(&away("Weg")), FileInto::ImapName)), "{commands}");
+        assert!(commands.contains("SETACTIVE \"other\""), "{commands}");
+
+        let (mut sieve, peer) = server_with(scripts, &script).await;
+        undo_vacation(&mut sieve, &away("Bald da"), &away("Weg"), "other").await.unwrap();
+        let commands = sent(sieve, peer).await;
+        assert!(commands.contains(&script_with(&[rule("b")], Some(&away("Bald da")), FileInto::ImapName)));
+        assert!(commands.contains("SETACTIVE \"other\""), "{commands}");
+
+        // Whoever saves the reply hears about the script it replaces.
+        let (mut sieve, _peer) = server_with("\"other\" ACTIVE\r\n\"kastell\"\r\n", &script).await;
+        let switched_off = save_vacation(&mut sieve, &away("Bald da"), &away("Weg")).await.unwrap();
+        assert_eq!(switched_off.as_deref(), Some("other"));
+
+        // The other script is gone, or yet another one took over: nothing
+        // would be as before.
+        for scripts in ["\"kastell\" ACTIVE\r\n", "\"other\"\r\n\"third\" ACTIVE\r\n\"kastell\"\r\n"] {
+            let (mut sieve, peer) = server_with(scripts, &script).await;
+            let error = undo_filters(&mut sieve, &before, &seen).await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error}");
+            assert!(!sent(sieve, peer).await.contains("PUTSCRIPT"));
+            let (mut sieve, peer) = server_with(scripts, &script).await;
+            let error = undo_vacation(&mut sieve, &away("Bald da"), &away("Weg"), "other").await.unwrap_err();
+            assert!(matches!(error, Error::ChangedElsewhere), "{error}");
+            assert!(!sent(sieve, peer).await.contains("PUTSCRIPT"));
+        }
     }
 
     #[tokio::test]

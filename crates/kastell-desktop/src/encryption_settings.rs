@@ -11,8 +11,8 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, FontWeight, IntoElement, ParentElement, PathPromptOptions, Render,
-    Role, SharedString, Styled, TestSupportExt, Window, div, prelude::*,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement,
+    PathPromptOptions, Render, Role, SharedString, Styled, TestSupportExt, Window, div, prelude::*,
 };
 use kastell_core::account::Account;
 use kastell_core::crypto::keys::Source;
@@ -20,20 +20,16 @@ use kastell_core::crypto::openpgp::Certificate;
 use kastell_core::crypto::smime::SmimeCertificate;
 use kastell_core::jmap::StorageEncryption;
 use kastell_core::service::StorageKey;
+use kastell_core::store::Removed;
 
 use crate::account_settings::settings_card;
 use crate::i18n::{t, t_args};
+use crate::mail_rules::NotSaved;
 use crate::reader::format_fingerprint;
+use crate::settings_change::{SettingChange, Undo, announce, with_account_settings};
 use crate::state::{AppState, CoreTask};
 use crate::text_size::SmallestText as _;
 use crate::toast;
-
-/// What the page reports after an action.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Notice {
-    Done(SharedString),
-    Failed(SharedString),
-}
 
 pub struct EncryptionView {
     account: Account,
@@ -41,7 +37,8 @@ pub struct EncryptionView {
     certificates: Vec<(Certificate, Source)>,
     busy: bool,
     confirm_remove: bool,
-    notice: Option<Notice>,
+    /// Why the last action did not work.
+    error: Option<SharedString>,
     /// The passphrase of a key backup to import.
     import_passphrase: Entity<InputState>,
     /// The passphrase that will lock an exported backup.
@@ -62,6 +59,8 @@ pub struct EncryptionView {
     suggest_storage: bool,
 }
 
+impl EventEmitter<NotSaved> for EncryptionView {}
+
 impl EncryptionView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let import_passphrase = cx.new(|cx| InputState::new(window, cx).masked(true));
@@ -73,7 +72,7 @@ impl EncryptionView {
             certificates: Vec::new(),
             busy: false,
             confirm_remove: false,
-            notice: None,
+            error: None,
             import_passphrase,
             backup_passphrase,
             smime: None,
@@ -147,7 +146,7 @@ impl EncryptionView {
             return;
         }
         self.storage_busy = true;
-        self.notice = None;
+        self.error = None;
         let account = self.account.clone();
         cx.core_task(
             move |core| async move {
@@ -160,9 +159,9 @@ impl EncryptionView {
                 let done = if key.is_some() { "storage-enabled" } else { "storage-disabled" };
                 if let Err(error) = &result {
                     this.storage_busy = false;
-                    this.notice = Some(Notice::Failed(toast::error_text(error, cx)));
+                    this.failed(error, cx);
                 } else {
-                    this.notice = Some(Notice::Done(t(cx, done)));
+                    announce(SettingChange::for_good().saying(done, cx), cx);
                     this.load_storage(cx);
                 }
                 cx.notify();
@@ -251,9 +250,8 @@ impl EncryptionView {
     }
 
     pub fn remove_smime_certificate(&mut self, fingerprint: &str, cx: &mut Context<Self>) {
-        let result =
-            cx.global::<AppState>().core.remove_smime_certificate(fingerprint).map(|()| t(cx, "crypto-removed"));
-        self.finish(result, cx);
+        let result = cx.global::<AppState>().core.take_smime(fingerprint);
+        self.removed(result, cx);
     }
 
     pub fn key(&self) -> Option<&Certificate> {
@@ -264,8 +262,19 @@ impl EncryptionView {
         &self.certificates
     }
 
-    pub fn notice(&self) -> Option<&Notice> {
-        self.notice.as_ref()
+    pub fn error(&self) -> Option<&SharedString> {
+        self.error.as_ref()
+    }
+
+    pub fn set_account(&mut self, account: Account) {
+        self.account = account;
+    }
+
+    /// Typed passwords do not wait here while the user is elsewhere.
+    pub fn forget_passwords(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [&self.import_passphrase, &self.backup_passphrase, &self.smime_password] {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
+        }
     }
 
     pub fn is_busy(&self) -> bool {
@@ -273,12 +282,51 @@ impl EncryptionView {
     }
 
     fn finish(&mut self, result: kastell_core::Result<SharedString>, cx: &mut Context<Self>) {
+        let change = |done| SettingChange { text: Some(done), ..SettingChange::for_good() };
+        self.finish_with(result.map(change), cx);
+    }
+
+    fn finish_with(&mut self, result: kastell_core::Result<SettingChange>, cx: &mut Context<Self>) {
         self.busy = false;
-        self.notice = Some(match result {
-            Ok(done) => Notice::Done(done),
-            Err(error) => Notice::Failed(toast::error_text(&error, cx)),
-        });
+        self.error = None;
+        match result {
+            Ok(change) => announce(change, cx),
+            Err(error) => self.failed(&error, cx),
+        }
         self.reload(cx);
+    }
+
+    fn failed(&mut self, error: &kastell_core::Error, cx: &mut Context<Self>) {
+        let error = toast::error_text(error, cx);
+        cx.emit(NotSaved(error.clone()));
+        self.error = Some(error);
+    }
+
+    /// Someone else's key or certificate was removed. "Undo" brings it back
+    /// with where it came from and whether it is trusted.
+    fn removed(&mut self, result: kastell_core::Result<Option<Removed>>, cx: &mut Context<Self>) {
+        let id = self.account.id;
+        let result = result.map(|removed| {
+            let change = SettingChange::for_good().saying("crypto-removed", cx);
+            // Otherwise it was gone already.
+            let undo = removed.map(|removed| {
+                Undo::with_core(
+                    move |core| {
+                        let removed = removed.clone();
+                        async move { core.put_back_certificate(&removed) }
+                    },
+                    move |(), _, cx| {
+                        with_account_settings(id, cx, |view, cx| {
+                            if let Some(view) = view.encryption_view().cloned() {
+                                view.update(cx, Self::reload);
+                            }
+                        });
+                    },
+                )
+            });
+            SettingChange { undo, ..change }
+        });
+        self.finish_with(result, cx);
     }
 
     /// Creates a new key for the account. Takes a moment, so it runs in the
@@ -288,7 +336,7 @@ impl EncryptionView {
             return;
         }
         self.busy = true;
-        self.notice = None;
+        self.error = None;
         let account = self.account.clone();
         cx.core_task(
             move |core| async move { core.create_openpgp_key(&account).await },
@@ -382,8 +430,8 @@ impl EncryptionView {
     }
 
     pub fn remove_certificate(&mut self, fingerprint: &str, cx: &mut Context<Self>) {
-        let result = cx.global::<AppState>().core.remove_certificate(fingerprint).map(|()| t(cx, "crypto-removed"));
-        self.finish(result, cx);
+        let result = cx.global::<AppState>().core.take_openpgp(fingerprint);
+        self.removed(result, cx);
     }
 
     /// Removes the own key after a second click.
@@ -978,25 +1026,21 @@ impl EncryptionView {
 impl Render for EncryptionView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        let notice = self.notice.clone().map(|notice| {
-            let (text, danger) = match notice {
-                Notice::Done(text) => (text, false),
-                Notice::Failed(text) => (text, true),
-            };
+        let error = self.error.clone().map(|text| {
             div()
-                .id("crypto-notice")
-                .role(if danger { Role::Alert } else { Role::Status })
+                .id("crypto-error")
+                .role(Role::Alert)
                 .test_support()
                 .aria_label(text.clone())
                 .text_sm()
-                .text_color(if danger { theme.danger } else { theme.muted_foreground })
+                .text_color(theme.danger)
                 .child(text)
         });
         div()
             .flex()
             .flex_col()
             .gap_6()
-            .children(notice)
+            .children(error)
             .child(self.render_key(cx))
             .child(self.render_certificates(cx))
             .child(self.render_smime(cx))

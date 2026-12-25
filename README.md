@@ -218,7 +218,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Text size: small, medium or large (Settings › Appearance), for all of Kastell
   including opened messages
 - Most settings apply at once. A short notice says that a change is saved, and
-  "Undo" takes it back for ten seconds.
+  "Undo" takes it back for ten seconds, also for senders, the absence reply
+  and filters on the server. What is typed and not saved yet stays until
+  Kastell quits, except passwords; the settings menu marks it.
 - Themes like in a code editor: Kastell and Stalwart (in the colors of stalw.art) in light and dark, One Dark Pro, Monokai, Dracula, Nord, GitHub, Solarized and One Light built in; import, export and customize themes as JSON files (format of Zed and GPUI).
 - AI assistants such as Claude can use your mail, calendars, contacts and files through MCP (see below).
 - Installers for Windows, macOS and Linux, and automatic updates (see below).

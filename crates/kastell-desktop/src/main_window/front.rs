@@ -42,6 +42,8 @@ pub enum Unsaved {
     Draft,
     Contact,
     Event,
+    /// Something in the settings of accounts.
+    Settings,
 }
 
 /// The question what to do with it.
@@ -224,7 +226,7 @@ impl MainWindow {
                 }
             }
             // What is typed in the settings stays there.
-            Front::Settings => self.settings_page = None,
+            Front::Settings => self.set_settings_page(None, cx),
             Front::Conversation => {
                 if let Some((view, _)) = &self.mail_view {
                     view.update(cx, |view, cx| view.close_thread(cx));
@@ -266,7 +268,8 @@ impl MainWindow {
     fn unsaved_forms(&self, cx: &App) -> Vec<Unsaved> {
         let contact = self.contacts.as_ref().and_then(|(view, _)| view.read(cx).editor().map(|e| e.is_changed(cx)));
         let event = self.calendar.as_ref().and_then(|view| view.read(cx).editor().map(|e| e.is_changed(cx)));
-        let forms = [(contact, Unsaved::Contact), (event, Unsaved::Event)];
+        let settings = Some(!self.unsaved_settings(cx).is_empty());
+        let forms = [(contact, Unsaved::Contact), (event, Unsaved::Event), (settings, Unsaved::Settings)];
         forms.into_iter().filter(|(changed, _)| *changed == Some(true)).map(|(_, form)| form).collect()
     }
 
@@ -274,6 +277,7 @@ impl MainWindow {
         match (form, &self.contacts, &self.calendar) {
             (Unsaved::Contact, Some((view, _)), _) => view.update(cx, |view, cx| view.cancel_edit(cx)),
             (Unsaved::Event, _, Some(view)) => view.update(cx, |view, cx| view.cancel_edit(cx)),
+            (Unsaved::Settings, ..) => self.discard_unsaved_settings(cx),
             _ => {}
         }
     }
@@ -353,11 +357,16 @@ impl MainWindow {
         if self.leave_question.is_some() {
             return true;
         }
+        self.save_account_names(window, cx);
         let Some(form) = self.unsaved_forms(cx).first().copied() else { return false };
         self.close_global_search(window, cx);
         self.leave_compose(cx);
-        self.settings_page = None;
-        self.section = if form == Unsaved::Contact { Section::Contacts } else { Section::Calendar };
+        self.set_settings_page(None, cx);
+        match form {
+            Unsaved::Contact => self.section = Section::Contacts,
+            Unsaved::Settings => self.show_unsaved_settings(window, cx),
+            _ => self.section = Section::Calendar,
+        }
         self.ask_leaving(form, then, window, cx);
         window.activate_window();
         true
@@ -430,6 +439,7 @@ impl MainWindow {
             Unsaved::Draft => (t(cx, "leave-draft-title"), t(cx, "leave-draft-text")),
             Unsaved::Contact => (t(cx, "leave-form-title"), t(cx, "leave-contact-text")),
             Unsaved::Event => (t(cx, "leave-form-title"), t(cx, "leave-event-text")),
+            Unsaved::Settings => (t(cx, "leave-form-title"), t(cx, "leave-settings-text")),
         };
         let answer = |id: &'static str, key: &str, choice: LeaveChoice, cx: &mut Context<Self>| {
             Button::new(id)

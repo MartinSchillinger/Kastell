@@ -2,7 +2,8 @@
 //! servers, the sign-in and how often Kastell checks for news. Everything
 //! the search found when the account was added can be changed here by
 //! hand, as in other mail programs. Changes are tried with the server
-//! before they are saved, unless the user saves them anyway.
+//! before they are saved, unless the user saves them anyway. How often to
+//! check is saved at once.
 //!
 //! A mail account can move to the other mail protocol (JMAP or IMAP + SMTP)
 //! here, without being added again: Kastell looks up the address's servers
@@ -26,8 +27,10 @@ use url::Url;
 
 use crate::account_settings::settings_card;
 use crate::i18n::{self, t, t_args};
+use crate::mail_rules::{NotSaved, unsaved_label};
 use crate::security_settings::AccountChanged;
-use crate::state::AppState;
+use crate::settings_change::{SettingChange, Undo, announce, withdraw};
+use crate::state::{AppState, CoreTask};
 use crate::text_size::sized;
 use crate::toast;
 
@@ -37,9 +40,6 @@ pub enum Status {
     #[default]
     Idle,
     Checking,
-    Saved,
-    /// Saved with the other protocol: the account loads anew.
-    Switched,
     /// The check failed; the settings can still be saved without it.
     Failed(SharedString),
     /// What was typed is not a valid server.
@@ -122,12 +122,13 @@ pub struct ConnectionView {
     /// The servers of an account with only calendars and contacts.
     dav_calendars: Entity<InputState>,
     dav_contacts: Entity<InputState>,
-    push: bool,
-    poll_minutes: u16,
     status: Status,
+    /// What the fields said when they were filled or saved last.
+    saved: Option<ConnectionChange>,
 }
 
 impl EventEmitter<AccountChanged> for ConnectionView {}
+impl EventEmitter<NotSaved> for ConnectionView {}
 
 impl ConnectionView {
     pub fn new(account: Account, window: &mut Window, cx: &mut Context<Self>) -> Self {
@@ -151,7 +152,7 @@ impl ConnectionView {
         };
         let imap_host = imap.as_ref().map(|e| e.host.clone()).unwrap_or_default();
         let dav = account.dav_servers().cloned().unwrap_or_default();
-        Self {
+        let mut this = Self {
             protocol: Protocol::of(&account.server),
             searching: false,
             dav_calendars: input(url(&dav.calendars), window, cx),
@@ -167,10 +168,29 @@ impl ConnectionView {
             sieve: ServerInputs::new(account.extra.sieve.as_ref(), &imap_host, window, cx),
             caldav: input(url(&account.extra.caldav), window, cx),
             carddav: input(url(&account.extra.carddav), window, cx),
-            push: account.sync.push,
-            poll_minutes: account.sync.poll_minutes,
             status: Status::Idle,
+            saved: None,
             account,
+        };
+        this.saved = this.change(cx);
+        this
+    }
+
+    /// The account was changed somewhere else in the settings.
+    pub fn set_account(&mut self, account: Account, cx: &mut Context<Self>) {
+        self.account = account;
+        cx.notify();
+    }
+
+    /// Whether the fields hold something that is not saved.
+    pub fn is_unsaved(&self, cx: &App) -> bool {
+        self.saved != self.change(cx)
+    }
+
+    /// Typed passwords do not wait here while the user is elsewhere.
+    pub fn forget_passwords(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for input in [&self.password, &self.smtp_password] {
+            input.update(cx, |input, cx| input.set_value("", window, cx));
         }
     }
 
@@ -308,7 +328,6 @@ impl ConnectionView {
             password: Self::optional_text(&self.password, cx),
             smtp_password: if self.smtp_own_sign_in { Self::optional_text(&self.smtp_password, cx) } else { None },
             extra,
-            sync: SyncSettings { push: self.push, poll_minutes: self.poll_minutes },
         })
     }
 
@@ -321,30 +340,67 @@ impl ConnectionView {
         };
         self.status = Status::Checking;
         cx.notify();
-        let state = cx.global::<AppState>().clone();
-        let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.update_connection(&account, change, check).await });
-        cx.spawn_in(window, async move |this, cx| {
-            let result = task.await;
-            this.update_in(cx, |this, window, cx| {
+        let sent = change.clone();
+        cx.core_task_in(
+            window,
+            move |core| async move { core.update_connection(&account, change, check).await },
+            move |this, result, window, cx| {
                 match result {
                     Ok(account) => {
                         let switched = Protocol::of(&account.server) != Protocol::of(&this.account.server);
                         this.account = account.clone();
-                        this.status = if switched { Status::Switched } else { Status::Saved };
-                        // Typed passwords are stored; the fields go back to "unchanged".
-                        this.password.update(cx, |state, cx| state.set_value("", window, cx));
-                        this.smtp_password.update(cx, |state, cx| state.set_value("", window, cx));
+                        this.status = Status::Idle;
+                        // Typed passwords are stored; the fields go back to
+                        // "unchanged".
+                        let passwords = [(&this.password, &sent.password), (&this.smtp_password, &sent.smtp_password)];
+                        for (input, sent) in passwords {
+                            if Self::optional_text(input, cx) == *sent {
+                                input.update(cx, |input, cx| input.set_value("", window, cx));
+                            }
+                        }
+                        this.saved = Some(ConnectionChange { password: None, smtp_password: None, ..sent });
                         cx.emit(AccountChanged(account));
+                        let change = SettingChange::for_good();
+                        announce(if switched { change.saying("connection-switched", cx) } else { change }, cx);
                     }
-                    Err(error) => this.status = Status::Failed(toast::error_text(&error, cx)),
+                    Err(error) => {
+                        let error = toast::error_text(&error, cx);
+                        cx.emit(NotSaved(error.clone()));
+                        this.status = Status::Failed(error);
+                    }
                 }
                 cx.notify();
-            })
-            .ok();
-        })
-        .detach();
+            },
+        );
+    }
+
+    /// Saves how often to check, which needs no answer from the server.
+    fn set_sync(&mut self, control: &str, sync: SyncSettings, cx: &mut Context<Self>) {
+        let (id, before) = (self.account.id, self.account.sync);
+        if sync == before {
+            return;
+        }
+        let core = cx.global::<AppState>().core.clone();
+        match core.set_sync(id, sync, before) {
+            Ok(account) => {
+                self.account = account.clone();
+                cx.emit(AccountChanged(account));
+                let control = SharedString::from(format!("{control}-{id}"));
+                announce(SettingChange::new(control, Undo::Sync { account: id, before, after: sync }), cx);
+            }
+            Err(error) => {
+                withdraw(cx);
+                toast::failed("error-generic", &error, cx);
+                // Show what another Kastell saved meanwhile.
+                let accounts = toast::stored(core.accounts(), cx).unwrap_or_default();
+                if let Some(account) = accounts.into_iter().find(|account| account.id == id) {
+                    self.account = account.clone();
+                    cx.emit(AccountChanged(account));
+                }
+            }
+        }
+        cx.notify();
     }
 
     fn security_switch(&self, id: &'static str, current: Security, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -566,6 +622,7 @@ impl ConnectionView {
 
     fn render_sync(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let sync = self.account.sync;
         let polls = POLL_CHOICES.map(|minutes| {
             let label = if minutes == 0 {
                 t(cx, "sync-manual")
@@ -576,14 +633,15 @@ impl ConnectionView {
                 .ghost()
                 .small()
                 .label(label)
-                .selected(self.poll_minutes == minutes)
-                .aria_selected(self.poll_minutes == minutes)
+                .selected(sync.poll_minutes == minutes)
+                .aria_selected(sync.poll_minutes == minutes)
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    this.poll_minutes = minutes;
-                    cx.notify();
+                    let sync = SyncSettings { poll_minutes: minutes, ..this.account.sync };
+                    this.set_sync("poll", sync, cx);
                 }))
         });
-        let push = match self.protocol {
+        // As the account is now, not as it will be after "Save".
+        let push = match Protocol::of(&self.account.server) {
             Protocol::Jmap => Some("connection-push-jmap"),
             Protocol::Imap => Some("connection-push-imap"),
             Protocol::Graph => Some("connection-push-graph"),
@@ -591,10 +649,10 @@ impl ConnectionView {
             Protocol::Dav => None,
         }
         .map(|key| {
-            Checkbox::new("connection-push").label(t(cx, key)).checked(self.push).on_click(cx.listener(
+            Checkbox::new("connection-push").label(t(cx, key)).checked(sync.push).on_click(cx.listener(
                 |this, _, _, cx| {
-                    this.push = !this.push;
-                    cx.notify();
+                    let sync = this.account.sync;
+                    this.set_sync("push", SyncSettings { push: !sync.push, ..sync }, cx);
                 },
             ))
         });
@@ -620,11 +678,10 @@ impl ConnectionView {
     fn render_actions(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let checking = self.status == Status::Checking;
+        let unsaved = self.is_unsaved(cx);
         let message = match &self.status {
             Status::Idle => None,
             Status::Checking => Some((t(cx, "connection-checking"), false)),
-            Status::Saved => Some((t(cx, "connection-saved"), false)),
-            Status::Switched => Some((t(cx, "connection-switched"), false)),
             Status::Failed(error) => Some((t_args(cx, "connection-failed", &[("details", error)]), true)),
             Status::Invalid => Some((t(cx, "error-invalid-server"), true)),
         };
@@ -652,15 +709,17 @@ impl ConnectionView {
             .child(
                 div()
                     .flex()
+                    .items_center()
                     .gap_2()
                     .child(
                         Button::new("connection-save")
                             .primary()
                             .label(t(cx, "connection-save"))
-                            .disabled(checking || self.searching)
+                            .disabled(checking || self.searching || !unsaved)
                             .on_click(cx.listener(|this, _, window, cx| this.save(true, window, cx))),
                     )
-                    .children(anyway),
+                    .children(anyway)
+                    .children(unsaved_label("connection-unsaved", unsaved && !checking, cx)),
             )
             .into_any_element()
     }
@@ -673,6 +732,7 @@ impl Render for ConnectionView {
         let extra = self.render_extra(cx);
         let sync = self.render_sync(cx);
         let actions = self.render_actions(cx);
-        div().flex().flex_col().gap_6().child(servers).children(sign_in).children(extra).child(sync).child(actions)
+        // "Save" belongs to the cards above it; the last one saves at once.
+        div().flex().flex_col().gap_6().child(servers).children(sign_in).children(extra).child(actions).child(sync)
     }
 }

@@ -3,6 +3,8 @@
 //! through MCP, and the account itself.
 //! Also the card and page frames that every settings page uses.
 
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName;
 use gpui_kit::component::Disableable;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -10,7 +12,7 @@ use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{ActiveTheme, Icon};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, FontWeight, IntoElement, ParentElement, Render, Role,
-    SharedString, Styled, TestSupportExt, Window, div, prelude::*, relative,
+    SharedString, Styled, Subscription, TestSupportExt, Window, div, prelude::*, relative,
 };
 use kastell_core::Error;
 use kastell_core::account::{Account, AccountId, AuthMethod, EmailAddress};
@@ -19,13 +21,16 @@ use kastell_core::google::{self, GoogleOAuth};
 use kastell_core::jmap::{Quota, StorageEncryption};
 use kastell_core::mcp::Access;
 use kastell_core::model::{Identity, format_addresses};
+use kastell_core::richtext::Document;
+use kastell_core::service::Kastell;
 
-use crate::connection_settings::ConnectionView;
+use crate::connection_settings::{self, ConnectionView};
 use crate::encryption_settings::EncryptionView;
 use crate::i18n::{t, t_args};
-use crate::mail_rules::{FiltersView, VacationView, changed_elsewhere};
+use crate::mail_rules::{FiltersView, NotSaved, Status, VacationView, changed_elsewhere, unsaved_label};
 use crate::rich_text::RichTextEditor;
 use crate::security_settings::{AccountChanged, SecurityView};
+use crate::settings_change::{SettingChange, Undo, announce, with_account_settings, withdraw};
 use crate::state::{AppState, CoreTask};
 use crate::text_size::{SmallestText as _, sized};
 use crate::toast;
@@ -35,6 +40,8 @@ pub enum SettingsEvent {
     RemoveAccount(AccountId),
     /// The account was changed and saved, for example its sign-in.
     AccountChanged(Box<Account>),
+    /// Something was not saved, and only its page says why.
+    NotSaved(AccountPage, SharedString),
 }
 
 /// The pages of an account's settings, as the settings menu lists them.
@@ -111,10 +118,25 @@ struct IdentityRow {
     /// Where answers go (`Reply-To`), as typed: addresses separated by commas.
     reply_to: Entity<InputState>,
     signature: Entity<RichTextEditor>,
+    /// The form as it was filled or saved last.
+    saved: IdentityForm,
     busy: bool,
-    saved: bool,
     /// The server has another version than `identity` by now.
     conflict: bool,
+}
+
+/// What the form for a sender holds: name, reply-to address and signature.
+type IdentityForm = (SharedString, SharedString, Document);
+
+impl IdentityRow {
+    fn form(&self, cx: &App) -> IdentityForm {
+        let signature = self.signature.read(cx).document().clone();
+        (self.name.read(cx).value(), self.reply_to.read(cx).value(), signature)
+    }
+
+    fn is_unsaved(&self, cx: &App) -> bool {
+        self.saved != self.form(cx)
+    }
 }
 
 pub struct AccountSettingsView {
@@ -129,11 +151,11 @@ pub struct AccountSettingsView {
     mcp_access: Access,
     config_copied: bool,
     page: AccountPage,
-    vacation: Option<Entity<VacationView>>,
-    filters: Option<Entity<FiltersView>>,
-    encryption: Option<Entity<EncryptionView>>,
-    security: Option<(Entity<SecurityView>, gpui_kit::Subscription)>,
-    connection: Option<(Entity<ConnectionView>, gpui_kit::Subscription)>,
+    vacation: Option<(Entity<VacationView>, Subscription)>,
+    filters: Option<(Entity<FiltersView>, Subscription)>,
+    encryption: Option<(Entity<EncryptionView>, Subscription)>,
+    security: Option<(Entity<SecurityView>, Subscription)>,
+    connection: Option<(Entity<ConnectionView>, [Subscription; 2])>,
     /// The account's storage limits; `None` while loading or if the
     /// server could not tell.
     quotas: Option<Vec<Quota>>,
@@ -142,7 +164,7 @@ pub struct AccountSettingsView {
     /// The sign-in to Google for calendars and contacts, while it runs or
     /// after it failed.
     google: GoogleSignIn,
-    _rename_on_enter: gpui_kit::Subscription,
+    _rename: Subscription,
 }
 
 /// Where the sign-in to Google for calendars and contacts stands.
@@ -164,8 +186,8 @@ impl AccountSettingsView {
         let default_name = SharedString::from(account.default_name());
         let current_name = account.display_name.clone();
         let name = cx.new(|cx| InputState::new(window, cx).placeholder(default_name).default_value(current_name));
-        let rename_on_enter = cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { .. } = event {
+        let rename = cx.subscribe_in(&name, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { .. } | InputEvent::Blur = event {
                 this.rename(window, cx);
             }
         });
@@ -190,7 +212,7 @@ impl AccountSettingsView {
             quotas: None,
             storage_encryption: None,
             google: GoogleSignIn::Idle,
-            _rename_on_enter: rename_on_enter,
+            _rename: rename,
         };
         this.load(window, cx);
         this.load_quotas(window, cx);
@@ -209,18 +231,137 @@ impl AccountSettingsView {
     /// Saves the account's name as typed. If that fails, the user hears
     /// about it and the text stays.
     pub fn rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.is_renamed(cx) {
+            return;
+        }
+        let (id, before) = (self.account.id, self.account.display_name.clone());
         let typed = self.name.read(cx).value();
-        match cx.global::<AppState>().core.rename_account(self.account.id, &typed) {
+        match cx.global::<AppState>().core.rename_account(id, &typed) {
             Ok(account) => {
-                let name = account.display_name.clone();
-                self.name.update(cx, |input, cx| input.set_value(name, window, cx));
-                self.account = account.clone();
+                let after = account.display_name.clone();
+                self.show_name(&after, window, cx);
                 cx.emit(SettingsEvent::AccountChanged(Box::new(account)));
-                toast::success(t(cx, "toast-saved"), cx);
+                if after != before {
+                    let undo = Undo::with_core(
+                        move |core| {
+                            let (before, after) = (before.clone(), after.clone());
+                            async move { core.undo_rename(id, &before, &after) }
+                        },
+                        move |account, window, cx| {
+                            with_account_settings(id, cx, |view, cx| {
+                                if !view.is_renamed(cx) {
+                                    view.show_name(&account.display_name, window, cx);
+                                }
+                            });
+                            crate::update_main_window(cx, |main, cx| main.account_changed(&account, cx));
+                        },
+                    );
+                    announce(SettingChange::new(None, undo), cx);
+                }
             }
             Err(error) => toast::failed("error-generic", &error, cx),
         }
         cx.notify();
+    }
+
+    /// Whether the typed name is not the saved one.
+    fn is_renamed(&self, cx: &App) -> bool {
+        self.name.read(cx).value() != self.account.display_name
+    }
+
+    fn show_name(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.account.display_name = name.to_owned();
+        let name = SharedString::from(name.to_owned());
+        self.name.update(cx, |input, cx| input.set_value(name, window, cx));
+    }
+
+    /// The account was changed, here or somewhere else.
+    pub fn set_account(&mut self, account: &Account, cx: &mut Context<Self>) {
+        self.account = account.clone();
+        let account = || account.clone();
+        if let Some((view, _)) = &self.vacation {
+            view.update(cx, |view, _| view.set_account(account()));
+        }
+        if let Some((view, _)) = &self.filters {
+            view.update(cx, |view, _| view.set_account(account()));
+        }
+        if let Some((view, _)) = &self.encryption {
+            view.update(cx, |view, _| view.set_account(account()));
+        }
+        if let Some((view, _)) = &self.security {
+            view.update(cx, |view, _| view.set_account(account()));
+        }
+        if let Some((view, _)) = &self.connection {
+            view.update(cx, |view, cx| view.set_account(account(), cx));
+        }
+        cx.notify();
+    }
+
+    /// The pages with something typed or chosen that is not saved.
+    pub fn unsaved(&self, cx: &App) -> Vec<AccountPage> {
+        AccountPage::ALL.into_iter().filter(|page| self.is_unsaved(*page, cx)).collect()
+    }
+
+    fn is_unsaved(&self, page: AccountPage, cx: &App) -> bool {
+        match page {
+            AccountPage::Identities => {
+                !self.new_email.read(cx).value().trim().is_empty() || self.rows.iter().any(|row| row.is_unsaved(cx))
+            }
+            AccountPage::Connection => self.connection.as_ref().is_some_and(|(view, _)| view.read(cx).is_unsaved(cx)),
+            AccountPage::Vacation => self.vacation.as_ref().is_some_and(|(view, _)| view.read(cx).is_unsaved(cx)),
+            AccountPage::Filters => self.filters.as_ref().is_some_and(|(view, _)| view.read(cx).is_unsaved(cx)),
+            AccountPage::Account => self.is_renamed(cx),
+            AccountPage::Security | AccountPage::Encryption | AccountPage::Assistants => false,
+        }
+    }
+
+    /// The user goes to another account or leaves the settings. What they
+    /// typed stays here, but no password.
+    pub fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.rename(window, cx);
+        if let Some((view, _)) = &self.connection {
+            view.update(cx, |view, cx| view.forget_passwords(window, cx));
+        }
+        if let Some((view, _)) = &self.security {
+            view.update(cx, |view, cx| view.forget_passwords(window, cx));
+        }
+        if let Some((view, _)) = &self.encryption {
+            view.update(cx, |view, cx| view.forget_passwords(window, cx));
+        }
+    }
+
+    /// The user comes back: everything is read again, except where something
+    /// is not saved or still under way.
+    pub fn come_back(&mut self, page: AccountPage, window: &mut Window, cx: &mut Context<Self>) {
+        self.load_again(window, cx);
+        let access = cx.global::<AppState>().core.mcp_access(self.account.id);
+        if let Some(access) = toast::stored(access, cx) {
+            self.mcp_access = access;
+        }
+        self.google = match &self.google {
+            GoogleSignIn::Waiting => GoogleSignIn::Waiting,
+            _ => GoogleSignIn::Idle,
+        };
+        self.config_copied = false;
+        self.set_page(page, window, cx);
+    }
+
+    fn load_again(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let unsaved = self.unsaved(cx);
+        let keeps = |page| unsaved.contains(&page);
+        self.vacation.take_if(|(view, _)| !keeps(AccountPage::Vacation) && *view.read(cx).status() != Status::Saving);
+        self.filters.take_if(|(view, _)| !keeps(AccountPage::Filters) && *view.read(cx).status() != Status::Saving);
+        self.encryption.take_if(|(view, _)| !view.read(cx).is_busy() && !view.read(cx).is_storage_busy());
+        self.security.take_if(|(view, _)| view.read(cx).is_idle());
+        self.connection.take_if(|(view, _)| {
+            !keeps(AccountPage::Connection) && *view.read(cx).status() != connection_settings::Status::Checking
+        });
+        if !keeps(AccountPage::Identities) && !self.is_busy() {
+            self.error = None;
+            self.loading = true;
+            self.load(window, cx);
+        }
+        self.load_quotas(window, cx);
     }
 
     pub fn set_page(&mut self, page: AccountPage, window: &mut Window, cx: &mut Context<Self>) {
@@ -235,31 +376,34 @@ impl AccountSettingsView {
         let account = self.account.clone();
         match self.page {
             AccountPage::Vacation if self.vacation.is_none() => {
-                self.vacation = Some(cx.new(|cx| VacationView::new(account, window, cx)));
+                let view = cx.new(|cx| VacationView::new(account, window, cx));
+                self.vacation = Some((view.clone(), Self::on_not_saved(&view, self.page, cx)));
             }
             AccountPage::Filters if self.filters.is_none() => {
-                self.filters = Some(cx.new(|cx| FiltersView::new(account, window, cx)));
+                let view = cx.new(|cx| FiltersView::new(account, window, cx));
+                self.filters = Some((view.clone(), Self::on_not_saved(&view, self.page, cx)));
             }
             AccountPage::Encryption if self.encryption.is_none() => {
-                self.encryption = Some(cx.new(|cx| EncryptionView::new(account, window, cx)));
+                let view = cx.new(|cx| EncryptionView::new(account, window, cx));
+                self.encryption = Some((view.clone(), Self::on_not_saved(&view, self.page, cx)));
             }
             AccountPage::Connection if self.connection.is_none() => {
                 let view = cx.new(|cx| ConnectionView::new(account, window, cx));
-                let subscription = cx.subscribe_in(&view, window, |this, _, AccountChanged(account), window, cx| {
+                let changed = cx.subscribe_in(&view, window, |this, _, AccountChanged(account), window, cx| {
                     let switched =
                         std::mem::discriminant(&account.server) != std::mem::discriminant(&this.account.server);
-                    this.account = account.clone();
+                    this.set_account(account, cx);
                     if switched {
                         this.protocol_switched(window, cx);
                     }
                     cx.emit(SettingsEvent::AccountChanged(Box::new(account.clone())));
                 });
-                self.connection = Some((view, subscription));
+                self.connection = Some((view.clone(), [changed, Self::on_not_saved(&view, self.page, cx)]));
             }
             AccountPage::Security if self.security.is_none() => {
                 let view = cx.new(|cx| SecurityView::new(account, window, cx));
                 let subscription = cx.subscribe(&view, |this, _, AccountChanged(account), cx| {
-                    this.account = account.clone();
+                    this.set_account(account, cx);
                     cx.emit(SettingsEvent::AccountChanged(Box::new(account.clone())));
                 });
                 self.security = Some((view, subscription));
@@ -269,20 +413,25 @@ impl AccountSettingsView {
         }
     }
 
-    /// The account moved to another protocol: the pages that asked the old
-    /// one load again when shown.
+    fn on_not_saved<V: EventEmitter<NotSaved>>(
+        view: &Entity<V>,
+        page: AccountPage,
+        cx: &mut Context<Self>,
+    ) -> Subscription {
+        cx.subscribe(view, move |_, _, NotSaved(why), cx| cx.emit(SettingsEvent::NotSaved(page, why.clone())))
+    }
+
+    /// The account moved to another protocol: the pages ask the new server.
+    /// Something that is not saved stays; the server refuses it if it no
+    /// longer fits.
     fn protocol_switched(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.vacation = None;
-        self.filters = None;
-        self.encryption = None;
-        self.security = None;
         self.quotas = None;
         self.storage_encryption = None;
-        self.rows.clear();
-        self.loading = true;
-        self.error = None;
-        self.load(window, cx);
-        self.load_quotas(window, cx);
+        if !self.is_unsaved(AccountPage::Identities, cx) {
+            self.rows.clear();
+        }
+        self.load_again(window, cx);
+        self.open_page(window, cx);
         cx.notify();
     }
 
@@ -295,15 +444,15 @@ impl AccountSettingsView {
     }
 
     pub fn vacation_view(&self) -> Option<&Entity<VacationView>> {
-        self.vacation.as_ref()
+        self.vacation.as_ref().map(|(view, _)| view)
     }
 
     pub fn filters_view(&self) -> Option<&Entity<FiltersView>> {
-        self.filters.as_ref()
+        self.filters.as_ref().map(|(view, _)| view)
     }
 
     pub fn encryption_view(&self) -> Option<&Entity<EncryptionView>> {
-        self.encryption.as_ref()
+        self.encryption.as_ref().map(|(view, _)| view)
     }
 
     pub fn identities(&self) -> Vec<&Identity> {
@@ -317,10 +466,27 @@ impl AccountSettingsView {
     /// Changes what assistants may do with this account. Takes effect at
     /// once, also for a running MCP server.
     pub fn set_mcp_access(&mut self, access: Access, cx: &mut Context<Self>) {
-        match cx.global::<AppState>().core.set_mcp_access(self.account.id, access) {
-            Ok(()) => self.mcp_access = access,
-            Err(error) => toast::failed("error-generic", &error, cx),
+        let (account, before) = (self.account.id, self.mcp_access);
+        if access == before {
+            return;
         }
+        match cx.global::<AppState>().core.set_mcp_access(account, access) {
+            Ok(()) => {
+                self.mcp_access = access;
+                let control = SharedString::from(format!("mcp-access-{account}"));
+                announce(SettingChange::new(control, Undo::Access { account, before, after: access }), cx);
+            }
+            Err(error) => {
+                withdraw(cx);
+                toast::failed("error-generic", &error, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Shows what assistants may do since a change was taken back.
+    pub fn show_mcp_access(&mut self, access: Access, cx: &mut Context<Self>) {
+        self.mcp_access = access;
         cx.notify();
     }
 
@@ -438,12 +604,15 @@ impl AccountSettingsView {
                 match result {
                     Ok(account) => {
                         this.google = GoogleSignIn::Idle;
-                        this.account = account.clone();
+                        this.set_account(&account, cx);
                         cx.emit(SettingsEvent::AccountChanged(Box::new(account)));
+                        announce(SettingChange::for_good(), cx);
                     }
                     Err(error) => {
                         tracing::warn!(%error, "Google sign-in for calendars and contacts failed");
-                        this.google = GoogleSignIn::Failed(toast::error_text(&error, cx));
+                        let error = toast::error_text(&error, cx);
+                        cx.emit(SettingsEvent::NotSaved(AccountPage::Account, error.clone()));
+                        this.google = GoogleSignIn::Failed(error);
                     }
                 }
                 cx.notify();
@@ -537,6 +706,8 @@ impl AccountSettingsView {
             move |this, result, window, cx| {
                 this.loading = false;
                 match result {
+                    // The user began to type while they were read again.
+                    Ok(_) if this.rows.iter().any(|row| row.busy || row.is_unsaved(cx)) => {}
                     Ok(identities) => {
                         this.rows = identities.into_iter().map(|i| Self::row(i, window, cx)).collect();
                     }
@@ -637,20 +808,21 @@ impl AccountSettingsView {
         let html = identity.html_signature.clone().filter(|h| !h.trim().is_empty());
         let text = identity.text_signature.clone().unwrap_or_default();
         let reply_to = format_addresses(identity.reply_to.as_deref().unwrap_or_default());
+        let signature = cx.new(|cx| {
+            let mut editor = RichTextEditor::new(index, "settings-signature", window, cx);
+            match &html {
+                Some(html) => editor.set_html(html, cx),
+                None => editor.set_text(&text, cx),
+            }
+            editor
+        });
         IdentityRow {
+            saved: (name.clone().into(), reply_to.clone().into(), signature.read(cx).document().clone()),
             name: cx.new(|cx| InputState::new(window, cx).default_value(name)),
             reply_to: cx.new(|cx| InputState::new(window, cx).default_value(reply_to)),
-            signature: cx.new(|cx| {
-                let mut editor = RichTextEditor::new(index, "settings-signature", window, cx);
-                match &html {
-                    Some(html) => editor.set_html(html, cx),
-                    None => editor.set_text(&text, cx),
-                }
-                editor
-            }),
+            signature,
             identity,
             busy: false,
-            saved: false,
             conflict: false,
         }
     }
@@ -681,10 +853,12 @@ impl AccountSettingsView {
             identity.text_signature = Some(signature.text());
             identity.html_signature = (!signature.is_plain()).then(|| signature.html());
         }
+        let form = row.form(cx);
         row.busy = true;
-        row.saved = false;
         row.conflict = false;
+        self.error = None;
         let seen = row.identity.clone();
+        let before = seen.clone();
         let id = seen.id.clone();
         let account = self.account.clone();
         cx.core_task(
@@ -694,12 +868,14 @@ impl AccountSettingsView {
                     row.busy = false;
                     row.conflict = matches!(result, Err(Error::ChangedElsewhere));
                     match result {
-                        Err(Error::ChangedElsewhere) => {}
+                        Err(Error::ChangedElsewhere) => {
+                            let why = t(cx, "rules-changed-elsewhere");
+                            cx.emit(SettingsEvent::NotSaved(AccountPage::Identities, why));
+                        }
                         Ok(identity) => {
-                            row.identity = identity;
-                            row.saved = true;
-                            this.error = None;
-                            toast::success(t(cx, "toast-saved"), cx);
+                            row.identity = identity.clone();
+                            row.saved = form;
+                            announce(SettingChange::new(None, this.undo_identity(before, identity)), cx);
                         }
                         Err(error) => toast::failed("error-generic", &error, cx),
                     }
@@ -708,6 +884,30 @@ impl AccountSettingsView {
             },
         );
         cx.notify();
+    }
+
+    fn undo_identity(&self, before: Identity, after: Identity) -> Undo {
+        let account = self.account.clone();
+        let id = account.id;
+        Undo::with_core(
+            move |core| {
+                let (account, before, after) = (account.clone(), before.clone(), after.clone());
+                async move { core.undo_identity(&account, &before, &after).await }
+            },
+            move |identity: Identity, window, cx| {
+                with_account_settings(id, cx, |view, cx| {
+                    let Some(row) = view.rows.iter_mut().find(|row| row.identity.id == identity.id) else { return };
+                    if row.is_unsaved(cx) {
+                        // What the user typed since stays.
+                        row.identity = identity;
+                        row.conflict = false;
+                    } else {
+                        *row = Self::row(identity, window, cx);
+                    }
+                    cx.notify();
+                });
+            },
+        )
     }
 
     /// Shows the server's version of the identity in row `index` instead of
@@ -769,6 +969,7 @@ impl AccountSettingsView {
                         this.rows.push(Self::row(identity, window, cx));
                         this.new_email.update(cx, |state, cx| state.set_value("", window, cx));
                         this.error = None;
+                        announce(SettingChange::for_good(), cx);
                     }
                     Err(error) => toast::failed("error-generic", &error, cx),
                 }
@@ -780,25 +981,36 @@ impl AccountSettingsView {
         cx.notify();
     }
 
+    /// Deletes a sender at once; "Undo" creates it again.
     pub fn delete_identity(&mut self, index: usize, cx: &mut Context<Self>) {
         let Some(row) = self.rows.get_mut(index) else { return };
         row.busy = true;
-        let id = row.identity.id.clone();
-        let account = self.account.clone();
+        row.conflict = false;
+        let deleted = row.identity.clone();
+        let (id, account) = (deleted.id.clone(), self.account.clone());
         let work = {
-            let id = id.clone();
-            move |core: std::sync::Arc<kastell_core::service::Kastell>| async move {
-                core.delete_identity(&account, &id).await
-            }
+            let (deleted, account) = (deleted.clone(), account.clone());
+            move |core: Arc<Kastell>| async move { core.delete_identity(&account, &deleted).await }
         };
         cx.core_task(work, move |this, result, cx| {
             match result {
-                Ok(()) => this.rows.retain(|r| r.identity.id != id),
+                Ok(()) => {
+                    this.rows.retain(|row| row.identity.id != id);
+                    let change = SettingChange::new(None, Self::undo_delete(account, deleted, index));
+                    announce(change.saying("settings-identity-deleted", cx), cx);
+                }
                 Err(error) => {
-                    if let Some(row) = this.rows.iter_mut().find(|r| r.identity.id == id) {
+                    let conflict = matches!(error, Error::ChangedElsewhere);
+                    if let Some(row) = this.rows.iter_mut().find(|row| row.identity.id == id) {
                         row.busy = false;
+                        row.conflict = conflict;
                     }
-                    toast::failed("error-generic", &error, cx);
+                    if conflict {
+                        let why = t(cx, "rules-changed-elsewhere");
+                        cx.emit(SettingsEvent::NotSaved(AccountPage::Identities, why));
+                    } else {
+                        toast::failed("error-generic", &error, cx);
+                    }
                 }
             }
             cx.notify();
@@ -806,12 +1018,33 @@ impl AccountSettingsView {
         cx.notify();
     }
 
+    fn undo_delete(account: Account, deleted: Identity, index: usize) -> Undo {
+        let id = account.id;
+        Undo::with_core(
+            move |core| {
+                let (account, deleted) = (account.clone(), deleted.clone());
+                async move { core.undo_delete_identity(&account, &deleted).await }
+            },
+            move |identity: Identity, window, cx| {
+                with_account_settings(id, cx, |view, cx| {
+                    // The list may have been read again meanwhile.
+                    if view.rows.iter().all(|row| row.identity.id != identity.id) {
+                        let row = Self::row(identity, window, cx);
+                        view.rows.insert(index.min(view.rows.len()), row);
+                        cx.notify();
+                    }
+                });
+            },
+        )
+    }
+
     fn render_row(&self, index: usize, row: &IdentityRow, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme();
         let (muted, row_bg, theme_radius) = (theme.muted_foreground, theme.sidebar, theme.radius_lg);
         let name_label = t(cx, "settings-name");
         let reply_to_label = t(cx, "settings-reply-to");
-        let saved = row.saved.then(|| div().text_sm().text_color(muted).child(t(cx, "settings-saved")));
+        let unsaved = row.is_unsaved(cx) && !row.busy;
+        let hint = unsaved_label(SharedString::from(format!("identity-unsaved-{index}")), unsaved, cx);
         let conflict = row.conflict.then(|| {
             let load = Button::new(SharedString::from(format!("identity-load-current-{index}")))
                 .disabled(row.busy)
@@ -888,11 +1121,11 @@ impl AccountSettingsView {
             )
             .children(conflict)
             .child(
-                div().flex().items_center().justify_end().gap_2().children(saved).children(delete).child(
+                div().flex().items_center().justify_end().gap_2().children(hint).children(delete).child(
                     Button::new(SharedString::from(format!("identity-save-{index}")))
                         .primary()
                         .label(t(cx, "settings-save"))
-                        .disabled(row.busy)
+                        .disabled(!unsaved)
                         .on_click(cx.listener(move |this, _, _, cx| this.save(index, cx))),
                 ),
             )
@@ -1126,22 +1359,7 @@ impl AccountSettingsView {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(Input::new(&self.name).id("account-name").aria_label(name_label)),
-                            )
-                            .child(
-                                Button::new("account-name-save")
-                                    .label(t(cx, "settings-save"))
-                                    .on_click(cx.listener(|this, _, window, cx| this.rename(window, cx))),
-                            ),
-                    )
+                    .child(Input::new(&self.name).id("account-name").aria_label(name_label))
                     .child(div().text_smallest(cx).text_color(theme.muted_foreground).child(t_args(
                         cx,
                         "settings-account-name-hint",
@@ -1247,12 +1465,7 @@ impl Render for AccountSettingsView {
         });
         let (title, card) = match self.page {
             AccountPage::Identities => (t(cx, "settings-identities"), self.render_identities(cx)),
-            AccountPage::Connection => (
-                t(cx, "connection-title"),
-                self.connection
-                    .as_ref()
-                    .map_or_else(|| div().into_any_element(), |(v, _)| v.clone().into_any_element()),
-            ),
+            AccountPage::Connection => (t(cx, "connection-title"), shown(self.connection_view())),
             AccountPage::Security => (
                 t(cx, "security-title"),
                 div()
@@ -1263,18 +1476,9 @@ impl Render for AccountSettingsView {
                     .children(self.security.as_ref().map(|(v, _)| v.clone()))
                     .into_any_element(),
             ),
-            AccountPage::Vacation => (
-                t(cx, "vacation-title"),
-                self.vacation.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),
-            ),
-            AccountPage::Filters => (
-                t(cx, "filters-title"),
-                self.filters.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),
-            ),
-            AccountPage::Encryption => (
-                t(cx, "crypto-title"),
-                self.encryption.clone().map_or_else(|| div().into_any_element(), |v| v.into_any_element()),
-            ),
+            AccountPage::Vacation => (t(cx, "vacation-title"), shown(self.vacation_view())),
+            AccountPage::Filters => (t(cx, "filters-title"), shown(self.filters_view())),
+            AccountPage::Encryption => (t(cx, "crypto-title"), shown(self.encryption_view())),
             AccountPage::Assistants => (t(cx, "mcp-title"), self.render_mcp(cx)),
             AccountPage::Account => (t(cx, "settings-account"), self.render_account_details(cx)),
         };
@@ -1288,6 +1492,10 @@ impl Render for AccountSettingsView {
         };
         settings_page("account-settings", label, title, Some(subtitle.into()), cards, cx)
     }
+}
+
+fn shown<V: Render>(view: Option<&Entity<V>>) -> AnyElement {
+    view.map_or_else(|| div().into_any_element(), |view| view.clone().into_any_element())
 }
 
 /// Where `kastell-mcp` is: next to the running Kastell program.

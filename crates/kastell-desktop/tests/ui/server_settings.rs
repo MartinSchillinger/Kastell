@@ -2,6 +2,7 @@
 //! What the user has not seen must never be overwritten.
 
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use kastell_core::account::{Account, EmailAddress};
 use kastell_desktop::account_settings::AccountSettingsView;
@@ -12,25 +13,31 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 use super::*;
 
-const NEWS: &str = r#"[{"field":"from","value":"news@example.org","moveTo":null,"markRead":true,"flag":false}]"#;
+pub const NEWS: &str = r#"[{"field":"from","value":"news@example.org","moveTo":null,"markRead":true,"flag":false}]"#;
 const SHOP: &str = r#"[{"field":"from","value":"shop@example.org","moveTo":null,"markRead":true,"flag":false}]"#;
 
 /// What the stand-in for a JMAP server keeps.
-struct Settings {
+pub struct Settings {
     /// Kastell's filter script.
-    script: String,
-    vacation: Value,
-    identity: Value,
+    pub script: String,
+    /// Another program's script is active.
+    pub other_active: bool,
+    pub vacation: Value,
+    pub identities: Vec<Value>,
     /// Goes up with every change.
     state: u32,
     /// Every request fails, as if the server had trouble.
-    broken: bool,
+    pub broken: bool,
+    /// The server refuses every change.
+    pub refuses: bool,
+    /// How long the server takes for each answer.
+    pub delay: Duration,
     /// Another device changes this right before the next change arrives.
-    race: Option<fn(&mut Settings)>,
+    pub race: Option<fn(&mut Settings)>,
 }
 
 impl Settings {
-    fn change(&mut self, change: impl FnOnce(&mut Self)) {
+    pub fn change(&mut self, change: impl FnOnce(&mut Self)) {
         change(self);
         self.state += 1;
     }
@@ -44,58 +51,89 @@ impl Settings {
             if args["ifInState"].as_str().is_some_and(|state| state != self.state.to_string()) {
                 return ("error".into(), json!({"type": "stateMismatch"}));
             }
+            if self.refuses {
+                return ("error".into(), json!({"type": "forbidden"}));
+            }
         }
-        let patch = |kept: &mut Value, id: &str| {
-            for (key, value) in args["update"][id].as_object().into_iter().flatten() {
+        let patch = |kept: &mut Value, change: &Value| {
+            for (key, value) in change.as_object().into_iter().flatten() {
                 kept[key] = value.clone();
             }
         };
+        let mut created = json!({});
         let list = match (kind, action) {
-            ("SieveScript", "get") => json!([{"id": "s", "name": "kastell", "blobId": "now", "isActive": true}]),
+            ("SieveScript", "get") => json!([
+                {"id": "s", "name": "kastell", "blobId": "now", "isActive": !self.other_active},
+                {"id": "o", "name": "other", "blobId": "other", "isActive": self.other_active},
+            ]),
             ("VacationResponse", "get") => json!([self.vacation]),
-            ("Identity", "get") => json!([self.identity]),
+            ("Identity", "get") => json!(self.identities),
             ("Mailbox", "get") => json!([]),
             // The script itself arrived with the upload.
             ("SieveScript", "set") => {
                 let text = args["update"]["s"]["blobId"].as_str().unwrap().to_owned();
-                self.change(|settings| settings.script = text);
+                self.change(|settings| {
+                    settings.script = text;
+                    if let Some(active) = args["onSuccessActivateScript"].as_str() {
+                        settings.other_active = active == "o";
+                    }
+                });
                 Value::Null
             }
             ("VacationResponse", "set") => {
-                self.change(|settings| patch(&mut settings.vacation, "singleton"));
+                self.change(|settings| patch(&mut settings.vacation, &args["update"]["singleton"]));
                 Value::Null
             }
             ("Identity", "set") => {
-                self.change(|settings| patch(&mut settings.identity, "i"));
+                self.change(|settings| {
+                    for identity in &mut settings.identities {
+                        let id = identity["id"].as_str().unwrap().to_owned();
+                        patch(identity, &args["update"][id]);
+                    }
+                    let gone = args["destroy"].as_array().cloned().unwrap_or_default();
+                    settings.identities.retain(|identity| !gone.contains(&identity["id"]));
+                    if let Some(new) = args["create"]["i"].as_object() {
+                        let mut new = Value::Object(new.clone());
+                        new["id"] = json!(format!("new-{}", settings.state));
+                        new["mayDelete"] = json!(true);
+                        created = json!({"i": {"id": new["id"]}});
+                        settings.identities.push(new);
+                    }
+                });
                 Value::Null
             }
             _ => return ("error".into(), json!({"type": "unknownMethod"})),
         };
         (
             method.into(),
-            json!({"accountId": "a", "state": self.state.to_string(), "newState": self.state.to_string(), "list": list}),
+            json!({"accountId": "a", "state": self.state.to_string(), "newState": self.state.to_string(), "list": list,
+                   "created": created}),
         )
     }
 }
 
-type Shared = Arc<Mutex<Settings>>;
+pub type Shared = Arc<Mutex<Settings>>;
 
 /// An account on such a server.
-fn account_with_rules() -> (AppState, Account, Shared, MockServer) {
+pub fn account_with_rules() -> (AppState, Account, Shared, MockServer) {
     let state = AppState::in_memory();
     let core = state.core.clone();
     let settings = Arc::new(Mutex::new(Settings {
         script: format!("# kastell-rules: {NEWS}\nkeep;\n"),
         vacation: json!({"id": "singleton", "isEnabled": true, "subject": "Weg", "textBody": "Bin im Urlaub."}),
-        identity: json!({"id": "i", "name": "Ada", "email": "ada@example.org", "textSignature": "Ada"}),
+        identities: vec![json!({"id": "i", "name": "Ada", "email": "ada@example.org", "textSignature": "Ada"})],
+        other_active: false,
         state: 1,
         broken: false,
+        refuses: false,
+        delay: Duration::ZERO,
         race: None,
     }));
     let (account, server) = futures_block_on(state.run({
         let settings = settings.clone();
         async move {
-            let server = MockServer::start().await;
+            // One that really stops when it is dropped.
+            let server = MockServer::builder().start().await;
             let uri = server.uri();
             let kinds = ["core", "mail", "submission", "sieve", "vacationresponse"];
             let kinds = kinds.map(|kind| format!("urn:ietf:params:jmap:{kind}"));
@@ -140,7 +178,9 @@ fn account_with_rules() -> (AppState, Account, Shared, MockServer) {
                         json!([name, args, call[2]])
                     });
                     let answers: Vec<Value> = answers.collect();
-                    ResponseTemplate::new(200).set_body_json(json!({"methodResponses": answers, "sessionState": "1"}))
+                    ResponseTemplate::new(200)
+                        .set_delay(settings.delay)
+                        .set_body_json(json!({"methodResponses": answers, "sessionState": "1"}))
                 })
                 .mount(&server)
                 .await;
@@ -153,11 +193,11 @@ fn account_with_rules() -> (AppState, Account, Shared, MockServer) {
     (state, account.unwrap(), settings, server)
 }
 
-fn view(main: &Entity<MainWindow>, cx: &gpui_kit::App) -> Entity<AccountSettingsView> {
+pub fn view(main: &Entity<MainWindow>, cx: &gpui_kit::App) -> Entity<AccountSettingsView> {
     main.read(cx).settings_view().expect("account settings are open").clone()
 }
 
-fn open_page(cx: &mut TestAppContext, window: WindowHandle<Root>, account: &Account, page: &str) {
+pub fn open_page(cx: &mut TestAppContext, window: WindowHandle<Root>, account: &Account, page: &str) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         show_account_page(window, account, page, cx);
@@ -165,7 +205,7 @@ fn open_page(cx: &mut TestAppContext, window: WindowHandle<Root>, account: &Acco
     .unwrap();
 }
 
-fn has(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) -> bool {
+pub fn has(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) -> bool {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.try_find(id).is_some()
@@ -174,7 +214,7 @@ fn has(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) ->
 }
 
 /// Clicks a control, after scrolling to it if the window is too small.
-fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
+pub fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) {
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         for way in [-10_000., 10_000.] {
@@ -185,6 +225,18 @@ fn click(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str) 
             }
         }
         window.click(id, cx);
+        window.render_frame(cx);
+    })
+    .unwrap();
+}
+
+/// Replaces what a field holds.
+pub fn type_into(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &'static str, text: &str) {
+    click(cx, window, id);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press(if cfg!(target_os = "macos") { "cmd-a" } else { "ctrl-a" }, cx);
+        window.press("backspace", cx);
+        window.input(text, cx);
         window.render_frame(cx);
     })
     .unwrap();
@@ -231,9 +283,11 @@ fn nothing_can_be_saved_while_the_rules_did_not_load(cx: &mut TestAppContext) {
         click(cx, window, retry);
         wait_until(cx, |cx| has(cx, window, save));
         assert!(!has(cx, window, error));
+        if page == "filters" {
+            let rules = cx.update(|cx| view(&main, cx).read(cx).filters_view().unwrap().read(cx).rules(cx).unwrap());
+            assert_eq!(rules[0].value, "news@example.org");
+        }
     }
-    let rules = cx.update(|cx| view(&main, cx).read(cx).filters_view().unwrap().read(cx).rules(cx).unwrap());
-    assert_eq!(rules[0].value, "news@example.org");
     let shown = cx.update(|cx| view(&main, cx).read(cx).vacation_view().unwrap().read(cx).vacation(cx).unwrap());
     assert_eq!(shown.text_body.as_deref(), Some("Bin im Urlaub."));
 }
@@ -325,23 +379,17 @@ fn a_signature_changed_elsewhere_is_not_overwritten(cx: &mut TestAppContext) {
     let (window, main) = open_main_window_with(cx, state);
     open_page(cx, window, &account, "identities");
     wait_until(cx, |cx| has(cx, window, "identity-save-0"));
-    settings.lock().unwrap().change(|settings| settings.identity["textSignature"] = json!("Ada, unterwegs"));
+    settings.lock().unwrap().change(|settings| settings.identities[0]["textSignature"] = json!("Ada, unterwegs"));
+    type_into(cx, window, "identity-name-0", "Ada B.");
     try_to_save(cx, window, &main, "identity-save-0");
-    assert_eq!(settings.lock().unwrap().identity["textSignature"], "Ada, unterwegs");
+    assert_eq!(settings.lock().unwrap().identities[0]["textSignature"], "Ada, unterwegs");
     click(cx, window, "identity-load-current-0");
     let signature =
         |cx: &mut TestAppContext| cx.update(|cx| view(&main, cx).read(cx).identities()[0].text_signature.clone());
     wait_until(cx, |cx| signature(cx).as_deref() == Some("Ada, unterwegs"));
     for name in ["Ada L.", "Ada Lovelace"] {
-        cx.update_window(window.into(), |_, window, cx| {
-            window.render_frame(cx);
-            window.click("identity-name-0", cx);
-            window.press("ctrl-a", cx);
-            window.press("cmd-a", cx);
-            window.input(name, cx);
-        })
-        .unwrap();
+        type_into(cx, window, "identity-name-0", name);
         try_to_save(cx, window, &main, "identity-save-0");
-        assert_eq!(settings.lock().unwrap().identity["name"], name);
+        assert_eq!(settings.lock().unwrap().identities[0]["name"], name);
     }
 }

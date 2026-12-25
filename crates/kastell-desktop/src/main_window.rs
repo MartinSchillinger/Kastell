@@ -7,7 +7,7 @@ use gpui_kit::component::command::{Command, CommandState};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Icon, Sizable};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::time::Duration;
 
 use gpui_kit::component::Disableable;
@@ -70,6 +70,7 @@ mod sidebar;
 mod snooze_dialog;
 mod snoozing;
 mod sync;
+mod unsaved_settings;
 pub use front::{LeaveChoice, Unsaved};
 
 pub(crate) use sync::{account_problem, sign_in_problem};
@@ -184,7 +185,10 @@ pub struct MainWindow {
     busy_compose: Vec<(Entity<ComposeView>, Subscription)>,
     /// Drafts whose latest text is only on this device.
     kept_drafts: Vec<KeptDraft>,
-    settings: Option<(Entity<AccountSettingsView>, Subscription)>,
+    /// The settings of accounts that were opened. They keep what was typed
+    /// and not saved.
+    account_settings: HashMap<AccountId, (Entity<AccountSettingsView>, Subscription)>,
+    unsaved_notice: Option<unsaved_settings::UnsavedNotice>,
     settings_page: Option<SettingsPage>,
     /// The accounts whose pages the settings menu shows. All are folded
     /// away at first.
@@ -225,7 +229,7 @@ pub struct MainWindow {
     _update_checks: Option<Task<()>>,
     update_check: UpdateCheck,
     _manual_check: Option<Task<()>>,
-    storage: std::collections::HashMap<AccountId, StorageCheck>,
+    storage: HashMap<AccountId, StorageCheck>,
     _sync_events: Task<()>,
     _unreadable: Task<()>,
     _appearance: Subscription,
@@ -362,7 +366,8 @@ impl MainWindow {
             compose: None,
             busy_compose: Vec::new(),
             kept_drafts: Vec::new(),
-            settings: None,
+            account_settings: HashMap::new(),
+            unsaved_notice: None,
             settings_page: None,
             unfolded_accounts: BTreeSet::new(),
             revealed_folders: BTreeSet::new(),
@@ -434,8 +439,7 @@ impl MainWindow {
         else {
             return;
         };
-        self.settings = None;
-        self.settings_page = None;
+        self.set_settings_page(None, cx);
         self.leave_compose(cx);
         self.select_mailbox(id, inbox, window, cx);
         if !thread.is_empty()
@@ -486,8 +490,17 @@ impl MainWindow {
         self.compose.as_ref().map(|(view, _)| view)
     }
 
+    /// The settings of the account whose page is shown.
     pub fn settings_view(&self) -> Option<&Entity<AccountSettingsView>> {
-        self.settings.as_ref().map(|(view, _)| view)
+        match self.settings_page {
+            Some(SettingsPage::Account(id, _)) => self.account_settings(id),
+            _ => None,
+        }
+    }
+
+    /// The settings of an account, once they were opened.
+    pub fn account_settings(&self, id: AccountId) -> Option<&Entity<AccountSettingsView>> {
+        self.account_settings.get(&id).map(|(view, _)| view)
     }
 
     /// The themes page, once it was opened.
@@ -593,7 +606,7 @@ impl MainWindow {
             cx.notify();
         });
         self.compose = Some((view, subscription));
-        self.settings_page = None;
+        self.set_settings_page(None, cx);
         cx.notify();
     }
 
@@ -618,7 +631,7 @@ impl MainWindow {
         let left = self.busy_compose.remove(index);
         if self.compose.is_none() {
             self.compose = Some(left);
-            self.settings_page = None;
+            self.set_settings_page(None, cx);
         } else {
             if let Some(error) = view.read(cx).error() {
                 toast::error(error, cx);
@@ -822,7 +835,7 @@ impl MainWindow {
             });
         self.mail_view = Some((view, subscription));
         self.leave_compose(cx);
-        self.settings_page = None;
+        self.set_settings_page(None, cx);
         self.section = Section::Mail;
         cx.notify();
     }
@@ -894,7 +907,7 @@ impl MainWindow {
     pub fn show_calendar(&mut self, cx: &mut Context<Self>) {
         let Some(account) = self.current_account() else { return };
         self.section = Section::Calendar;
-        self.settings_page = None;
+        self.set_settings_page(None, cx);
         self.leave_compose(cx);
         let accounts: Vec<Account> = self.accounts.iter().map(|entry| entry.account.clone()).collect();
         let ids: Vec<AccountId> = accounts.iter().map(|a| a.id).collect();
@@ -933,7 +946,7 @@ impl MainWindow {
             return;
         };
         self.section = Section::Contacts;
-        self.settings_page = None;
+        self.set_settings_page(None, cx);
         self.leave_compose(cx);
         let current = self.contacts.as_ref().is_some_and(|(view, _)| view.read(cx).account().id == account.id);
         let choices = self.contact_accounts();
@@ -986,7 +999,7 @@ impl MainWindow {
             return;
         }
         self.section = Section::Files;
-        self.settings_page = None;
+        self.set_settings_page(None, cx);
         self.leave_compose(cx);
         if !self.files.as_ref().is_some_and(|view| view.read(cx).account().id == account.id) {
             self.files = Some(cx.new(|cx| FilesView::new(account, window, cx)));
@@ -997,7 +1010,7 @@ impl MainWindow {
     /// Back to the mail of the current account.
     pub fn show_mail(&mut self, cx: &mut Context<Self>) {
         self.section = Section::Mail;
-        self.settings_page = None;
+        self.set_settings_page(None, cx);
         cx.notify();
     }
 
@@ -1110,7 +1123,7 @@ impl MainWindow {
                 }
             }
             Some(SettingsPage::Account(..)) => {
-                if let Some((view, _)) = &self.settings {
+                if let Some(view) = self.settings_view() {
                     return view.clone().into_any_element();
                 }
             }
@@ -1235,7 +1248,8 @@ impl Render for MainWindow {
         let deleted = self.render_deleted(cx);
         let snoozed = self.render_snoozed_notice(cx);
         let setting = self.render_setting_notice(cx);
-        let notices = [setting, deleted, snoozed, toast];
+        let unsaved = self.render_unsaved_notice(cx);
+        let notices = [unsaved, setting, deleted, snoozed, toast];
         let notices = notices.iter().any(Option::is_some).then(|| {
             div()
                 .absolute()

@@ -40,7 +40,6 @@ async fn imap_connection_changes_are_checked() {
         password: None,
         extra: ExtraServers { smtp_username: smtp_username.map(str::to_owned), ..ExtraServers::default() },
         smtp_password: smtp_password.map(str::to_owned),
-        sync: kastell_core::account::SyncSettings { push: true, poll_minutes: 2 },
     };
     let wrong = kastell.update_connection(&account, change(Some("niemand@kastell.test"), Some("x")), true).await;
     assert!(matches!(wrong, Err(Error::Unauthorized)), "{wrong:?}");
@@ -48,7 +47,6 @@ async fn imap_connection_changes_are_checked() {
 
     let right = change(Some(&server.email), Some(&server.password));
     let saved = kastell.update_connection(&account, right, true).await.unwrap();
-    assert_eq!(saved.sync.poll_minutes, 2);
     assert_eq!(saved.extra.smtp_username.as_deref(), Some(server.email.as_str()));
     assert!(!kastell.sync_mailboxes(&saved).await.unwrap().is_empty(), "still connected");
 }
