@@ -111,7 +111,11 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - The navigation bar on the far left opens to show the names of its entries
   next to the icons, and Kastell remembers whether it is open.
 - Keyboard shortcuts and a command palette (Ctrl+K or Ctrl+Shift+P, Cmd on
-  macOS) that lists every command with its shortcut.
+  macOS) that lists every command with its shortcut. F1 shows all shortcuts,
+  and Settings › Keyboard shortcuts changes them. Ctrl+W closes what is on
+  top and asks before it closes something unsaved, Ctrl+Enter sends or saves,
+  Ctrl+S saves the draft, Delete, Ctrl+Shift+V and Ctrl+Shift+J delete, move
+  and report mail, Ctrl+Z brings deleted mail back, and Ctrl+Q quits.
 - Works with screen readers and the keyboard alone: every control has an
   accessible name and role, Tab reaches lists and navigation, and Enter or
   Space presses them. A UI test checks every view for this.

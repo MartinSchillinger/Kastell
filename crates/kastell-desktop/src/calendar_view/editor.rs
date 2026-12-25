@@ -20,6 +20,25 @@ struct CalendarEntry {
     chosen: bool,
 }
 
+impl Editor {
+    fn typed(&self, cx: &App) -> Typed {
+        let inputs = [&self.title, &self.start_date, &self.start_time, &self.end_date, &self.end_time, &self.location];
+        let mut fields: Vec<String> = inputs.map(|input| input.read(cx).value().to_string()).into();
+        fields.push(self.description.read(cx).html());
+        Typed {
+            fields,
+            all_day: self.all_day,
+            repeat: self.repeat,
+            calendar: (Some(self.account), self.owner.clone(), self.calendar_id.clone()),
+        }
+    }
+
+    /// Whether the user changed anything in the form.
+    pub fn is_changed(&self, cx: &App) -> bool {
+        self.typed(cx) != self.opened
+    }
+}
+
 impl CalendarView {
     pub(super) fn open_editor(
         &mut self,
@@ -54,7 +73,7 @@ impl CalendarView {
             editor
         });
         window.focus(&title.focus_handle(cx), cx);
-        self.editor = Some(Editor {
+        let mut editor = Editor {
             event,
             account,
             owner,
@@ -71,7 +90,10 @@ impl CalendarView {
             repeat: draft.repeat,
             calendar_id: draft.calendar_id,
             time_zone: draft.time_zone,
-        });
+            opened: Typed::default(),
+        };
+        editor.opened = editor.typed(cx);
+        self.editor = Some(editor);
         self.confirm_delete = false;
         self.error = None;
         cx.notify();
@@ -178,9 +200,16 @@ impl CalendarView {
         (!source.account.html_event_descriptions()).then_some("rich-plain-caldav")
     }
 
+    /// Whether the event is in a calendar the user may only read.
+    pub(super) fn is_read_only(&self, editor: &Editor) -> bool {
+        self.source(editor.account)
+            .and_then(|s| s.calendar(&owned_key(&editor.owner, &editor.calendar_id)))
+            .is_some_and(|c| !c.may_write())
+    }
+
     pub fn save(&mut self, cx: &mut Context<Self>) {
         let Some(editor) = &self.editor else { return };
-        if self.busy {
+        if self.busy || self.is_read_only(editor) {
             return;
         }
         let this_year = ZonedDateTime::now().with_time_zone(self.zone.clone()).year();
@@ -367,7 +396,7 @@ impl CalendarView {
         // so not among the calendars to choose from.
         let current =
             self.source(editor.account).and_then(|s| s.calendar(&owned_key(&editor.owner, &editor.calendar_id)));
-        let read_only = current.is_some_and(|c| !c.may_write());
+        let read_only = self.is_read_only(editor);
         let color_of = |c: &Calendar| c.color.as_deref().and_then(parse_color).unwrap_or(theme.primary);
         let tint = current.map(color_of).filter(|_| calendar_settings(cx).tinted_editor);
         // Saving into another account (or another user's calendar) moves

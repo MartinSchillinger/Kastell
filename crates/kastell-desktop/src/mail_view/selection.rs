@@ -16,7 +16,7 @@ use gpui_kit::{
     TestSupportExt, div, prelude::*,
 };
 
-use kastell_core::model::{Email, keyword};
+use kastell_core::model::{Email, Mailbox, keyword};
 
 use super::MailView;
 use crate::i18n::{t, t_args};
@@ -147,6 +147,24 @@ impl MailView {
         } else {
             self.thread.iter().map(|t| t.thread_id.clone()).collect()
         }
+    }
+
+    /// Reports the targets of a shortcut as spam, or in the junk folder as
+    /// no spam.
+    pub fn toggle_junk(&mut self, cx: &mut Context<Self>) {
+        if self.checked.is_empty() {
+            self.toggle_open_thread_junk(cx);
+        } else {
+            let junk = self.bulk_actions().contains(&BulkAction::Junk);
+            self.run_bulk_action(if junk { BulkAction::Junk } else { BulkAction::NotJunk }, cx);
+        }
+    }
+
+    /// The folders conversations can be moved to: all but the one they are in.
+    pub fn move_targets(&self, thread_ids: &[String]) -> Vec<&Mailbox> {
+        let sources = self.by_source(thread_ids);
+        let only = |id: &str| sources.iter().all(|(source, _)| source == id);
+        self.mailboxes.iter().filter(|mailbox| !only(&mailbox.id)).collect()
     }
 
     /// The rows of the list. A row is a conversation, or a message when the

@@ -790,7 +790,8 @@ fn accounts_can_be_renamed(cx: &mut TestAppContext) {
     let account = offline_imap_account();
     let state = AppState::in_memory_with_accounts(std::slice::from_ref(&account));
     let core = state.core.clone();
-    let (window, main) = open_main_window_with(cx, state);
+    // Tall enough for the last page of the account in the menu.
+    let (window, main) = open_main_window_sized(cx, state, size(px(1100.), px(900.)));
     let row = gpui_kit::SharedString::from(format!("account-{}", account.id));
     let saved_name = || core.accounts().unwrap()[0].display_name.clone();
     let rename = |name: &str, window: &mut Window, cx: &mut gpui_kit::App| {
