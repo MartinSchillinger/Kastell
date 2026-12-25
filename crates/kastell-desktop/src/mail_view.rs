@@ -35,7 +35,7 @@ use crate::list_settings::{Density, QuickAction, list_settings, update_list_sett
 use crate::loading;
 use crate::main_window::avatar;
 use crate::open_files;
-use crate::reader::{self, Body, MessageView};
+use crate::reader::{self, Body, MessageView, message_view};
 use crate::state::{AppState, CoreTask};
 use crate::text_size::{SmallestText as _, sized};
 use crate::theme;
@@ -46,6 +46,7 @@ mod bar;
 mod inline_images;
 mod links;
 mod list;
+mod printing;
 mod selection;
 mod source;
 mod thread;

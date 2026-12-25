@@ -104,6 +104,11 @@ pub(super) fn contact_menu(
             item("contacts-menu-copy-emails", IconName::Copy, cx).disabled(recipients.is_empty()).on_click(copy(text)),
         );
     }
+    let printed = keys.clone();
+    menu = menu.item(
+        item("print", IconName::Printer, cx)
+            .on_click(act(Box::new(move |this, _, cx| this.print_contacts(&printed, cx)))),
+    );
     menu.separator().item(
         item(if one { "contacts-delete" } else { "contacts-selection-delete" }, IconName::Trash, cx)
             .danger()

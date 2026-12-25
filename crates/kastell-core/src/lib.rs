@@ -14,6 +14,7 @@
 //! * [`crypto`] signs, encrypts and decrypts mail with OpenPGP.
 //! * [`sync`] keeps every account in step with its server and reports what
 //!   changed.
+//! * [`print`] lays out what is printed and hands it to the web browser.
 //! * [`secrets`] keeps passwords and tokens in the operating system keychain.
 
 pub mod account;
@@ -35,6 +36,7 @@ pub mod microsoft;
 pub mod model;
 pub mod oauth;
 pub mod pacc;
+pub mod print;
 pub mod provider;
 pub mod richtext;
 pub mod search;

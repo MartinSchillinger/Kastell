@@ -41,6 +41,7 @@ pub mod main_window;
 pub mod modal;
 pub mod notifications;
 pub mod open_files;
+pub mod printing;
 pub mod reader;
 pub mod recipient_field;
 pub mod remote_images;

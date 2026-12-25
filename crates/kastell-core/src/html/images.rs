@@ -6,6 +6,10 @@
 
 use std::time::Duration;
 
+use futures_util::StreamExt as _;
+use url::Url;
+
+use super::{RemoteCopies, data_url};
 use crate::{Error, Result};
 
 /// The HTTP client for remote images.
@@ -36,7 +40,7 @@ impl ImageFetcher {
     }
 
     pub async fn fetch(&self, url: &str) -> Result<FetchedImage> {
-        let parsed = url::Url::parse(url)?;
+        let parsed = Url::parse(url)?;
         if !matches!(parsed.scheme(), "http" | "https") {
             return Err(invalid(std::io::ErrorKind::InvalidInput, format!("no images from {}: URLs", parsed.scheme())));
         }
@@ -54,6 +58,54 @@ impl ImageFetcher {
         }
         Ok(FetchedImage { status, bytes })
     }
+
+    /// Downloads images to embed them in a page, a few at a time. Those
+    /// that do not load, or not within `limit` all together, are left out,
+    /// as the reader leaves them out.
+    pub async fn copies(&self, urls: &[Url], limit: Duration) -> RemoteCopies {
+        let mut copies = RemoteCopies::new();
+        let downloads = futures_util::stream::iter(urls.iter().cloned())
+            .map(|url| async move {
+                let image = match self.fetch(url.as_str()).await {
+                    Ok(image) if image.status == 200 => image,
+                    Ok(image) => {
+                        tracing::info!(status = image.status, "a remote image did not load");
+                        return None;
+                    }
+                    Err(error) => {
+                        tracing::info!(%error, "a remote image did not load");
+                        return None;
+                    }
+                };
+                Some((url, data_url(media_type_of(&image.bytes)?, &image.bytes)))
+            })
+            .buffer_unordered(8);
+        let mut downloads = std::pin::pin!(downloads);
+        let collect = async {
+            while let Some(copy) = downloads.next().await {
+                copies.extend(copy);
+            }
+        };
+        if tokio::time::timeout(limit, collect).await.is_err() {
+            tracing::info!("not every remote image loaded in time");
+        }
+        copies
+    }
+}
+
+/// The type of an image by its first bytes: servers are often wrong about it.
+fn media_type_of(bytes: &[u8]) -> Option<&'static str> {
+    let start = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
+    Some(match bytes {
+        [0x89, b'P', b'N', b'G', ..] => "image/png",
+        [0xff, 0xd8, 0xff, ..] => "image/jpeg",
+        [b'G', b'I', b'F', b'8', ..] => "image/gif",
+        [b'R', b'I', b'F', b'F', _, _, _, _, b'W', b'E', b'B', b'P', ..] => "image/webp",
+        [_, _, _, _, b'f', b't', b'y', b'p', b'a', b'v', b'i', ..] => "image/avif",
+        [b'B', b'M', ..] => "image/bmp",
+        _ if start.contains("<svg") => "image/svg+xml",
+        _ => return None,
+    })
 }
 
 fn too_large(url: &str) -> Error {
@@ -98,5 +150,20 @@ mod tests {
             .mount(&server)
             .await;
         assert!(fetcher.fetch(&format!("{}/big.png", server.uri())).await.is_err());
+    }
+    #[tokio::test]
+    async fn copies_what_loads_in_time() {
+        let server = MockServer::start().await;
+        let answer = |name: &'static str, answer: ResponseTemplate| {
+            Mock::given(method("GET")).and(path(name)).respond_with(answer).mount(&server)
+        };
+        let gif = || ResponseTemplate::new(200).set_body_bytes(b"GIF89a".to_vec());
+        answer("/ok.gif", gif()).await;
+        answer("/page", ResponseTemplate::new(200).set_body_string("<html>Sign in</html>")).await;
+        answer("/slow.gif", gif().set_delay(Duration::from_secs(20))).await;
+        let url = |name: &str| Url::parse(&format!("{}{name}", server.uri())).unwrap();
+        let urls = ["/slow.gif", "/ok.gif", "/page", "/gone.gif"].map(url);
+        let copies = ImageFetcher::new().unwrap().copies(&urls, Duration::from_secs(2)).await;
+        assert_eq!(copies, RemoteCopies::from([(url("/ok.gif"), data_url("image/gif", b"GIF89a"))]));
     }
 }

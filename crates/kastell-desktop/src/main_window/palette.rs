@@ -63,6 +63,32 @@ impl MainWindow {
         self.contacts.as_ref().map(|(view, _)| view.clone()).filter(|view| view.read(cx).editor().is_none())
     }
 
+    /// Prints what the window shows: the open conversation, the calendar or
+    /// contacts.
+    pub fn print(&mut self, cx: &mut Context<Self>) {
+        if self.settings_page.is_none() && self.compose.is_none() {
+            match self.section {
+                Section::Mail => {
+                    if let Some(view) = self.shown_mail() {
+                        return view.update(cx, |view, cx| view.print(cx));
+                    }
+                }
+                Section::Contacts => {
+                    if let Some((view, _)) = &self.contacts {
+                        return view.clone().update(cx, |view, cx| view.print(cx));
+                    }
+                }
+                Section::Calendar => {
+                    if let Some(view) = &self.calendar {
+                        return view.clone().update(cx, |view, cx| view.print(cx));
+                    }
+                }
+                Section::Files => {}
+            }
+        }
+        toast::info(t(cx, "print-none"), cx);
+    }
+
     pub(super) fn on_mail_command(
         &mut self,
         cx: &mut Context<Self>,
@@ -122,6 +148,7 @@ impl MainWindow {
                 }
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.sync_now(None, cx)))
+            .on_action(cx.listener(|this, _: &Print, _, cx| this.print(cx)))
             .on_action(cx.listener(|this, _: &ShowMail, _, cx| this.show_mail(cx)))
             .on_action(cx.listener(|this, _: &ShowContacts, window, cx| this.show_contacts(window, cx)))
             .on_action(cx.listener(|this, _: &ShowCalendar, _, cx| this.show_calendar(cx)))

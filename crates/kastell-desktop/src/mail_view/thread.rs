@@ -9,6 +9,18 @@ use crate::text_size::sized;
 use crate::{incoming, remote_images};
 use gpui_kit::px;
 
+/// How a message is protected, in words.
+pub(super) fn protection_text(protected: &Protected, cx: &App) -> SharedString {
+    match protected {
+        Protected::Opening => t(cx, "crypto-opening"),
+        Protected::Failed(details) => t_args(cx, "crypto-failed", &[("details", details)]),
+        Protected::Opened(opened) => {
+            let (key, signer) = reader::protection_text(opened);
+            t_args(cx, key, &[("signer", &signer)])
+        }
+    }
+}
+
 impl MailView {
     pub(super) fn render_toolbar(&self, thread: &OpenThread, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
@@ -84,6 +96,10 @@ impl MailView {
             )
             .child(junk)
             .child(
+                tool("thread-print", IconName::Printer, t(cx, "print"))
+                    .on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+            )
+            .child(
                 tool("thread-delete", IconName::Trash, t(cx, "action-delete"))
                     .on_click(cx.listener(|this, _, _, cx| this.delete_open_thread(cx))),
             );
@@ -132,6 +148,15 @@ impl MailView {
         }
     }
 
+    /// Shows how a message of the open conversation is protected, and what
+    /// was in it.
+    pub fn set_protection(&mut self, email_id: &str, state: Protected, cx: &mut Context<Self>) {
+        if let Some(thread) = &mut self.thread {
+            thread.protected.insert(email_id.to_owned(), state);
+            cx.notify();
+        }
+    }
+
     /// Decrypts and checks the signed or encrypted messages of the open
     /// conversation in the background.
     pub(super) fn open_protected(&mut self, cx: &mut Context<Self>) {
@@ -157,8 +182,7 @@ impl MailView {
                         }
                         Err(error) => Protected::Failed(error.to_string()),
                     };
-                    thread.protected.insert(id, state);
-                    cx.notify();
+                    this.set_protection(&id, state, cx);
                 })
                 .ok();
             })
@@ -653,13 +677,11 @@ impl MailView {
     /// The line that says whether a message is encrypted and who signed it.
     pub(super) fn render_protection(protected: &Protected, index: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let (icon, text, color) = match protected {
-            Protected::Opening => (IconName::Lock, t(cx, "crypto-opening"), theme.muted_foreground),
-            Protected::Failed(details) => {
-                (IconName::ShieldAlert, t_args(cx, "crypto-failed", &[("details", details)]), theme.danger)
-            }
+        let text = protection_text(protected, cx);
+        let (icon, color) = match protected {
+            Protected::Opening => (IconName::Lock, theme.muted_foreground),
+            Protected::Failed(_) => (IconName::ShieldAlert, theme.danger),
             Protected::Opened(opened) => {
-                let (key, detail) = reader::protection_text(opened);
                 let (color, safe) = match opened.signature {
                     SignatureStatus::Bad => (theme.danger, false),
                     SignatureStatus::UnknownKey { .. }
@@ -676,7 +698,7 @@ impl MailView {
                     (false, true) => IconName::ShieldCheck,
                     (false, false) => IconName::ShieldAlert,
                 };
-                (icon, t_args(cx, key, &[("signer", &detail)]), color)
+                (icon, color)
             }
         };
         div()
