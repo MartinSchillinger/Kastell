@@ -21,6 +21,7 @@ mod stream;
 pub(crate) mod test_server;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -64,7 +65,8 @@ const TRACKED_ROLES: [MailboxRole; 5] =
 
 /// An IMAP account.
 pub struct ImapBackend {
-    config: ImapConfig,
+    /// How the next connection signs in: OAuth tokens only last an hour.
+    config: std::sync::Mutex<Arc<ImapConfig>>,
     /// The connection, opened on first use and again after errors.
     connection: tokio::sync::Mutex<Option<Connection>>,
     /// The connection for background work: sync, folder counts, the
@@ -90,7 +92,20 @@ impl Envelope {
 
 impl ImapBackend {
     pub fn new(config: ImapConfig) -> Self {
-        Self { config, connection: tokio::sync::Mutex::new(None), background: tokio::sync::Mutex::new(None) }
+        Self {
+            config: std::sync::Mutex::new(Arc::new(config)),
+            connection: tokio::sync::Mutex::new(None),
+            background: tokio::sync::Mutex::new(None),
+        }
+    }
+
+    /// Uses `config` for new connections. Open ones stay.
+    pub fn reconfigure(&self, config: ImapConfig) {
+        *self.config.lock().expect("imap config") = Arc::new(config);
+    }
+
+    fn config(&self) -> Arc<ImapConfig> {
+        self.config.lock().expect("imap config").clone()
     }
 
     /// Signs in to IMAP and SMTP once, to check the settings before an
@@ -108,11 +123,11 @@ impl ImapBackend {
     }
 
     async fn connection(&self) -> Result<tokio::sync::MutexGuard<'_, Option<Connection>>> {
-        lock_connection(&self.connection, &self.config).await
+        lock_connection(&self.connection, &self.config()).await
     }
 
     async fn background_connection(&self) -> Result<tokio::sync::MutexGuard<'_, Option<Connection>>> {
-        lock_connection(&self.background, &self.config).await
+        lock_connection(&self.background, &self.config()).await
     }
 
     /// The draft as a whole message: to send (without Bcc) and to keep in
@@ -164,7 +179,7 @@ impl ImapBackend {
         draft_copy: Option<&String>,
         sent: &str,
     ) -> Result<String, DeliveryError> {
-        smtp::submit(&self.config, &envelope.from, &envelope.recipients, raw).await?;
+        smtp::submit(&self.config(), &envelope.from, &envelope.recipients, raw).await?;
         let mut guard = match self.connection().await {
             Ok(guard) => guard,
             Err(error) => {

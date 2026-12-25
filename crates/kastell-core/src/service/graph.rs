@@ -180,7 +180,7 @@ impl Kastell {
         tokens: Tokens,
     ) -> Result<Account> {
         let account = Account::new(email, microsoft.server(), microsoft.auth());
-        self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
+        let tokens = serde_json::to_string(&tokens)?;
         let saved = async {
             let backend = self.graph(&account).await?;
             // The owner's name is what recipients see, not what the account
@@ -193,13 +193,8 @@ impl Kastell {
             store.save_account(&account)?;
             store.save_local_identity(account.id, &identity)?;
             store.replace_mailboxes(account.id, &mailboxes)
-        }
-        .await;
-        if let Err(error) = saved {
-            self.forget_connections(account.id);
-            self.secrets.delete_all(account.id).ok();
-            return Err(error);
-        }
+        };
+        self.with_secret(account.id, SecretKind::OAuthTokens, &tokens, saved).await?;
         Ok(account)
     }
 

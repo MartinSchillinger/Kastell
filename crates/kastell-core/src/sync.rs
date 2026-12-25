@@ -171,6 +171,13 @@ impl Drop for Running {
 impl SyncEngine {
     /// An engine that runs its tasks on `runtime`.
     pub fn new(core: Arc<Kastell>, runtime: tokio::runtime::Handle) -> Arc<Self> {
+        let left = core.clone();
+        runtime.spawn(async move {
+            if let Err(error) = left.delete_left_secrets() {
+                // The user heard about it when the account was removed.
+                tracing::warn!(%error, "secrets of removed accounts are still in the keychain");
+            }
+        });
         Arc::new_cyclic(|engine| Self {
             _outbox: AbortOnDrop(runtime.spawn(send_held(core.clone(), engine.clone()))),
             _snoozed: AbortOnDrop(runtime.spawn(return_snoozed(core.clone(), engine.clone()))),

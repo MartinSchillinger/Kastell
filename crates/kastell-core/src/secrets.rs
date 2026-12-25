@@ -39,18 +39,17 @@ pub trait SecretStore: Send + Sync {
     fn set(&self, account: AccountId, kind: SecretKind, secret: &str) -> Result<()>;
     fn delete(&self, account: AccountId, kind: SecretKind) -> Result<()>;
 
-    /// Deletes every secret of an account.
+    /// Deletes every secret of an account. One that stays does not keep the
+    /// others.
     fn delete_all(&self, account: AccountId) -> Result<()> {
-        for kind in [
+        let kinds = [
             SecretKind::Password,
             SecretKind::OAuthTokens,
             SecretKind::DavOAuthTokens,
             SecretKind::OpenPgpPassphrase,
             SecretKind::SmtpPassword,
-        ] {
-            self.delete(account, kind)?;
-        }
-        Ok(())
+        ];
+        kinds.map(|kind| self.delete(account, kind)).into_iter().collect()
     }
 }
 

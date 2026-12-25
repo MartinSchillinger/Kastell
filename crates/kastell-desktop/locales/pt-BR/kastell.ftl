@@ -169,6 +169,7 @@ error-database-busy = Outro programa está usando os dados do Kastell agora. Ten
 error-database-damaged = O banco de dados do Kastell neste dispositivo está danificado. O que está no servidor não foi afetado.
 error-stored = Não foi possível ler alguns dados salvos, então pode faltar algo aqui. { $details }
 account-error-remove = A conta não foi removida: { $details }
+account-secrets-left = A conta foi removida, mas não foi possível excluir os dados de acesso dela do chaveiro. O Kastell tentará de novo na próxima vez que iniciar: { $details }
 account-error-save = Não foi possível salvar as configurações da nova conta: { $details }
 not-allowed-own-app-password = O próprio Kastell entra com esta senha de app, então ela não pode ser excluída aqui.
 not-allowed-system-folder = Pastas como a caixa de entrada e a lixeira não podem ser renomeadas, excluídas nem movidas para outras pastas.

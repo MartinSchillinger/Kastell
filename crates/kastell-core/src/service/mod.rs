@@ -95,7 +95,7 @@ pub struct Kastell {
     /// Connected clients, so that not every operation fetches the session.
     clients: Mutex<std::collections::HashMap<AccountId, CachedClient>>,
     /// The IMAP backends of IMAP accounts, each with its connection.
-    imap: Mutex<std::collections::HashMap<AccountId, Arc<ImapBackend>>>,
+    imap: Mutex<std::collections::HashMap<AccountId, CachedImap>>,
     /// The Graph backends of Microsoft accounts.
     graph: Mutex<std::collections::HashMap<AccountId, Arc<GraphBackend>>>,
     /// Accounts whose search index is being filled right now.
@@ -139,6 +139,17 @@ struct CachedClient {
     connected: std::time::Instant,
     /// When the access token expires, for OAuth accounts.
     expires: Option<SystemTime>,
+}
+
+struct CachedImap {
+    backend: Arc<ImapBackend>,
+    /// When the access token for new connections expires, for OAuth accounts.
+    expires: Option<SystemTime>,
+}
+
+/// Whether an access token still works for the next request.
+fn still_valid(expires: Option<SystemTime>) -> bool {
+    expires.is_none_or(|expires| SystemTime::now() + std::time::Duration::from_secs(60) < expires)
 }
 
 /// Counts work that is going on.
@@ -352,11 +363,8 @@ impl Kastell {
         let credentials = Credentials::Basic { username: username.clone(), password: password.clone() };
         let client = JmapClient::connect(self.http.clone(), &session_url, credentials).await?;
         let account = Account::new(email, Server::Jmap { session_url }, AuthMethod::Password { username });
-        self.secrets.set(account.id, SecretKind::Password, &password)?;
-        if let Err(e) = self.save_new_account(&account, &client).await {
-            self.secrets.delete_all(account.id).ok();
-            return Err(e);
-        }
+        let saved = self.save_new_account(&account, &client);
+        self.with_secret(account.id, SecretKind::Password, &password, saved).await?;
         Ok(account)
     }
 
@@ -411,12 +419,47 @@ impl Kastell {
                 client_secret: None,
             },
         );
-        self.secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&tokens)?)?;
-        if let Err(e) = self.save_new_account(&account, &client).await {
-            self.secrets.delete_all(account.id).ok();
-            return Err(e);
-        }
+        let tokens = serde_json::to_string(&tokens)?;
+        let saved = self.save_new_account(&account, &client);
+        self.with_secret(account.id, SecretKind::OAuthTokens, &tokens, saved).await?;
         Ok(account)
+    }
+
+    /// Puts the secret of a new account into the keychain and saves the
+    /// account with `save`. If that fails, the secret goes away again, at
+    /// the latest when Kastell starts the next time.
+    pub(super) async fn with_secret(
+        &self,
+        id: AccountId,
+        kind: SecretKind,
+        secret: &str,
+        save: impl Future<Output = Result<()>>,
+    ) -> Result<()> {
+        self.store().note_left_secrets(id)?;
+        let saved = match self.secrets.set(id, kind, secret) {
+            Ok(()) => save.await,
+            Err(error) => Err(error),
+        };
+        if saved.is_err() {
+            self.forget_connections(id);
+            if let Err(error) = self.delete_secrets(id) {
+                // The user hears why there is no account; this is tried again.
+                tracing::warn!(%error, account = %id, "could not delete the secrets of an account that was not saved");
+            }
+        }
+        saved
+    }
+
+    fn delete_secrets(&self, id: AccountId) -> Result<()> {
+        self.secrets.delete_all(id)?;
+        self.store().forget_left_secrets(id)
+    }
+
+    /// Deletes the secrets that stayed in the keychain when their account
+    /// was removed or could not be saved.
+    pub fn delete_left_secrets(&self) -> Result<()> {
+        let left = self.store().left_secrets()?;
+        left.into_iter().map(|id| self.delete_secrets(id)).collect::<Vec<_>>().into_iter().collect()
     }
 
     async fn save_new_account(&self, account: &Account, client: &JmapClient) -> Result<()> {
@@ -439,11 +482,10 @@ impl Kastell {
         if !account.is_jmap() {
             return Err(Error::MissingCapability("JMAP".into()));
         }
-        let soon = SystemTime::now() + std::time::Duration::from_secs(60);
         if let Some(cached) = self.clients.lock().expect("clients mutex").get(&account.id)
             && cached.connected.elapsed() < SESSION_TTL
             && !cached.client.session_is_stale()
-            && cached.expires.is_none_or(|expires| soon < expires)
+            && still_valid(cached.expires)
         {
             return Ok(cached.client.clone());
         }
@@ -464,11 +506,22 @@ impl Kastell {
         match &account.server {
             Server::Jmap { .. } => Ok(Arc::new(self.connect(account).await?)),
             Server::Imap(_) => {
-                if let Some(backend) = self.imap.lock().expect("imap mutex").get(&account.id) {
-                    return Ok(backend.clone());
+                if let Some(cached) = self.imap.lock().expect("imap mutex").get(&account.id)
+                    && still_valid(cached.expires)
+                {
+                    return Ok(cached.backend.clone());
                 }
-                let backend = Arc::new(ImapBackend::new(self.imap_config(account).await?));
-                self.imap.lock().expect("imap mutex").insert(account.id, backend.clone());
+                let (config, expires) = self.imap_sign_in(account).await?;
+                let mut known = self.imap.lock().expect("imap mutex");
+                let backend = match known.get(&account.id) {
+                    // Its connections go on: only new ones need the token.
+                    Some(cached) => {
+                        cached.backend.reconfigure(config);
+                        cached.backend.clone()
+                    }
+                    None => Arc::new(ImapBackend::new(config)),
+                };
+                known.insert(account.id, CachedImap { backend: backend.clone(), expires });
                 Ok(backend)
             }
             Server::Graph { .. } => Ok(self.graph(account).await?),
@@ -478,20 +531,18 @@ impl Kastell {
 
     /// How to reach the IMAP server of an account.
     async fn imap_config(&self, account: &Account) -> Result<ImapConfig> {
+        Ok(self.imap_sign_in(account).await?.0)
+    }
+
+    /// Like [`Self::imap_config`], and until when an OAuth token in it works.
+    async fn imap_sign_in(&self, account: &Account) -> Result<(ImapConfig, Option<SystemTime>)> {
         let Some(ImapServers { imap, smtp }) = account.imap_servers() else {
             return Err(Error::MissingCapability("IMAP".into()));
         };
-        let (username, auth) = match &account.auth {
-            AuthMethod::Password { username } => {
-                let password = self.secrets.get(account.id, SecretKind::Password)?.ok_or(Error::Unauthorized)?;
-                (username.clone(), ImapAuth::Password(password))
-            }
-            AuthMethod::OAuth { .. } => {
-                let Credentials::Bearer(token) = self.credentials(account).await? else {
-                    return Err(Error::Unauthorized);
-                };
-                (account.email.to_string(), ImapAuth::Bearer(token))
-            }
+        let (credentials, expires) = self.sign_ins.credentials(account).await?;
+        let (username, auth) = match credentials {
+            Credentials::Basic { username, password } => (username, ImapAuth::Password(password)),
+            Credentials::Bearer(token) => (account.email.to_string(), ImapAuth::Bearer(token)),
         };
         let (smtp_username, smtp_auth) = match &account.extra.smtp_username {
             Some(smtp_username) => {
@@ -507,7 +558,7 @@ impl Kastell {
             Some(sieve) => (sieve.host.clone(), sieve.port),
             None => (imap.host.clone(), crate::backend::imap::sieve::PORT),
         };
-        Ok(ImapConfig {
+        let config = ImapConfig {
             host: imap.host.clone(),
             port: imap.port,
             security: imap.security,
@@ -518,7 +569,8 @@ impl Kastell {
             smtp_auth,
             sieve,
             accept_invalid_certs: self.accept_invalid_certs,
-        })
+        };
+        Ok((config, expires))
     }
 
     /// Signs in to an IMAP server with a password and saves the account.
@@ -531,7 +583,6 @@ impl Kastell {
         password: String,
     ) -> Result<Account> {
         let account = Account::new(email, Server::Imap(server), AuthMethod::Password { username });
-        self.secrets.set(account.id, SecretKind::Password, &password)?;
         let saved = async {
             let config = self.imap_config(&account).await?;
             ImapBackend::check(&config).await?;
@@ -539,12 +590,8 @@ impl Kastell {
             let store = self.store();
             store.save_account(&account)?;
             store.replace_mailboxes(account.id, &mailboxes)
-        }
-        .await;
-        if let Err(e) = saved {
-            self.secrets.delete_all(account.id).ok();
-            return Err(e);
-        }
+        };
+        self.with_secret(account.id, SecretKind::Password, &password, saved).await?;
         Ok(account)
     }
 
@@ -564,16 +611,11 @@ impl Kastell {
         let mut account = Account::new(email, Server::Dav(servers), AuthMethod::Password { username });
         // Nothing to wait for: calendar servers have no push.
         account.sync.push = false;
-        self.secrets.set(account.id, SecretKind::Password, &password)?;
         let saved = async {
             self.check_dav(&account).await?;
             self.store().save_account(&account)
-        }
-        .await;
-        if let Err(e) = saved {
-            self.secrets.delete_all(account.id).ok();
-            return Err(e);
-        }
+        };
+        self.with_secret(account.id, SecretKind::Password, &password, saved).await?;
         Ok(account)
     }
 
@@ -668,32 +710,38 @@ impl Kastell {
 
         let old_password = self.secrets.get(account.id, SecretKind::Password)?;
         let old_smtp = self.secrets.get(account.id, SecretKind::SmtpPassword)?;
-        if let Some(password) = &change.password {
-            self.secrets.set(account.id, SecretKind::Password, password)?;
+        let saved = async {
+            if let Some(password) = &change.password {
+                self.secrets.set(account.id, SecretKind::Password, password)?;
+            }
+            match (&updated.extra.smtp_username, &change.smtp_password) {
+                (None, _) => self.secrets.delete(account.id, SecretKind::SmtpPassword)?,
+                (Some(_), Some(password)) => self.secrets.set(account.id, SecretKind::SmtpPassword, password)?,
+                (Some(_), None) => {}
+            }
+            self.forget_connections(account.id);
+            if check {
+                self.check_connection(&updated).await?;
+            }
+            if switched {
+                // Ids of folders, messages, events and cards belong to the
+                // protocol: start over with an empty cache.
+                self.store().clear_server_cache(account.id)?;
+            }
+            self.store().save_account_keeping_settings(&updated)
         }
-        match (&updated.extra.smtp_username, &change.smtp_password) {
-            (None, _) => self.secrets.delete(account.id, SecretKind::SmtpPassword)?,
-            (Some(_), Some(password)) => self.secrets.set(account.id, SecretKind::SmtpPassword, password)?,
-            (Some(_), None) => {}
-        }
+        .await;
         self.forget_connections(account.id);
-        if check && let Err(error) = self.check_connection(&updated).await {
+        if saved.is_err() {
+            // The old settings only work with the old passwords.
             let restore = |kind, old: &Option<String>| match old {
                 Some(old) => self.secrets.set(account.id, kind, old),
                 None => self.secrets.delete(account.id, kind),
             };
-            restore(SecretKind::Password, &old_password)?;
-            restore(SecretKind::SmtpPassword, &old_smtp)?;
-            self.forget_connections(account.id);
-            return Err(error);
+            let password = restore(SecretKind::Password, &old_password);
+            restore(SecretKind::SmtpPassword, &old_smtp).and(password)?;
         }
-        if switched {
-            // Ids of folders, messages, events and cards belong to the
-            // protocol: start over with an empty cache.
-            self.store().clear_server_cache(account.id)?;
-        }
-        let updated = self.store().save_account_keeping_settings(&updated)?;
-        self.forget_connections(account.id);
+        let updated = saved?;
         let _ = self.restarts.send(account.id);
         Ok(updated)
     }
@@ -740,8 +788,10 @@ impl Kastell {
         self.connect(account).await?.principal_names(ids).await
     }
 
-    /// Removes an account, its cache and its secrets.
-    pub fn remove_account(&self, id: AccountId) -> Result<()> {
+    /// Removes an account, its cache and its secrets. If the keychain does
+    /// not let go of those, the account is gone all the same: the reason is
+    /// returned, and Kastell tries again when it starts the next time.
+    pub fn remove_account(&self, id: AccountId) -> Result<Option<Error>> {
         // The folders others share with the account go with it.
         for shared in self.accounts()?.into_iter().filter(|a| a.shared.as_ref().is_some_and(|s| s.parent == id)) {
             self.forget_connections(shared.id);
@@ -749,9 +799,8 @@ impl Kastell {
         }
         self.forget_connections(id);
         self.store().delete_account(id)?;
-        self.secrets.delete_all(id)?;
         self.sign_ins.forget(id);
-        Ok(())
+        Ok(self.delete_secrets(id).err())
     }
 }
 
@@ -1177,6 +1226,127 @@ mod tests {
             serde_json::from_str(&secrets.get(account.id, SecretKind::OAuthTokens).unwrap().unwrap()).unwrap();
         assert_eq!(stored.access_token, "fresh");
         assert_eq!(stored.refresh_token.as_deref(), Some("rt-2"));
+    }
+
+    /// A token lasts an hour, the connections of an account much longer.
+    /// Those that are open go on, new ones sign in with a new token.
+    #[tokio::test]
+    async fn imap_signs_in_with_a_token_that_still_works() {
+        let tokens = MockServer::start().await;
+        let number = std::sync::atomic::AtomicUsize::new(1);
+        let renew = move |_: &wiremock::Request| {
+            let n = number.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            // So short that it is renewed for the next command.
+            ResponseTemplate::new(200)
+                .set_body_json(json!({"access_token": format!("at-{n}"), "refresh_token": "rt", "expires_in": 30}))
+        };
+        Mock::given(method("POST")).and(path("/token")).respond_with(renew).mount(&tokens).await;
+        let server = crate::backend::imap::test_server::TestServer::start("UIDPLUS MOVE").await;
+        let (kastell, secrets) = service();
+        let kastell = kastell.accepting_invalid_certs(true);
+        let auth = AuthMethod::OAuth {
+            client_id: "app".into(),
+            token_endpoint: Url::parse(&format!("{}/token", tokens.uri())).unwrap(),
+            revocation_endpoint: None,
+            client_secret: None,
+        };
+        let account = Account::new(email(), Server::Imap(server.servers()), auth);
+        kastell.store().save_account(&account).unwrap();
+        let expired = Tokens { access_token: "at-0".into(), refresh_token: Some("rt".into()), expires_at: Some(1) };
+        secrets.set(account.id, SecretKind::OAuthTokens, &serde_json::to_string(&expired).unwrap()).unwrap();
+
+        let used = || -> Vec<String> {
+            let tokens = server.state().tokens.clone();
+            tokens.iter().map(|t| t.split("Bearer ").nth(1).unwrap().trim_end_matches('\u{1}').to_owned()).collect()
+        };
+        kastell.sync_mailboxes(&account).await.unwrap();
+        kastell.sync_mailboxes(&account).await.unwrap();
+        assert_eq!(used(), ["at-1"], "one connection");
+        // The one for what the user does is opened later.
+        kastell.create_mailbox(&account, "New", None).await.unwrap();
+        assert_eq!(used().len(), 2);
+        assert_ne!(used()[1], "at-1");
+    }
+
+    /// A keychain that lets go of nothing while it is locked.
+    #[derive(Default)]
+    struct Stubborn {
+        secrets: MemoryStore,
+        locked: std::sync::atomic::AtomicBool,
+    }
+
+    impl Stubborn {
+        fn lock(&self, locked: bool) {
+            self.locked.store(locked, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    impl SecretStore for Stubborn {
+        fn get(&self, account: AccountId, kind: SecretKind) -> Result<Option<String>> {
+            self.secrets.get(account, kind)
+        }
+        fn set(&self, account: AccountId, kind: SecretKind, secret: &str) -> Result<()> {
+            self.secrets.set(account, kind, secret)
+        }
+        fn delete(&self, account: AccountId, kind: SecretKind) -> Result<()> {
+            // Only the first kind, which must not keep the others.
+            if kind == SecretKind::Password && self.locked.load(std::sync::atomic::Ordering::SeqCst) {
+                return Err(Error::Secrets("locked".into()));
+            }
+            self.secrets.delete(account, kind)
+        }
+    }
+
+    #[tokio::test]
+    async fn secrets_that_stayed_are_deleted_later() {
+        let secrets = Arc::new(Stubborn::default());
+        let kastell = Kastell::new(reqwest::Client::new(), Store::open_in_memory().unwrap(), secrets.clone());
+        let removed = imap_account(&kastell, &secrets.secrets);
+        secrets.set(removed.id, SecretKind::SmtpPassword, "smtp").unwrap();
+        secrets.lock(true);
+        assert!(matches!(kastell.remove_account(removed.id), Ok(Some(Error::Secrets(_)))));
+        assert!(kastell.accounts().unwrap().is_empty());
+        assert_eq!(secrets.get(removed.id, SecretKind::SmtpPassword).unwrap(), None);
+
+        // Nothing listens on port 9, so this account is not saved.
+        let kept = imap_account(&kastell, &secrets.secrets);
+        let Server::Imap(servers) = kept.server.clone() else { unreachable!() };
+        let failed = kastell.add_imap_account(email(), servers, "martin".into(), test_password()).await;
+        assert!(failed.is_err());
+        let left = kastell.store().left_secrets().unwrap();
+        assert_eq!(left.len(), 2);
+
+        assert!(kastell.delete_left_secrets().is_err());
+        secrets.lock(false);
+        kastell.delete_left_secrets().unwrap();
+        for id in left {
+            assert_eq!(secrets.get(id, SecretKind::Password).unwrap(), None);
+        }
+        assert!(kastell.store().left_secrets().unwrap().is_empty());
+        assert!(secrets.get(kept.id, SecretKind::Password).unwrap().is_some(), "another account keeps its own");
+    }
+
+    /// New passwords without the settings that go with them would lock the
+    /// user out.
+    #[tokio::test]
+    async fn a_connection_that_cannot_be_saved_keeps_the_old_passwords() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("kastell.db");
+        let secrets = Arc::new(MemoryStore::default());
+        let kastell = Kastell::new(reqwest::Client::new(), Store::open(&file).unwrap(), secrets.clone());
+        let account = imap_account(&kastell, &secrets);
+        let refuse = "CREATE TRIGGER refuse BEFORE UPDATE ON accounts BEGIN SELECT RAISE(ABORT, 'full'); END";
+        rusqlite::Connection::open(&file).unwrap().execute_batch(refuse).unwrap();
+        let change = ConnectionChange {
+            server: None,
+            username: "neu".into(),
+            password: Some("new".into()),
+            extra: crate::account::ExtraServers { smtp_username: Some("smtp-user".into()), ..Default::default() },
+            smtp_password: Some("smtp".into()),
+        };
+        assert!(kastell.update_connection(&account, change, false).await.is_err());
+        assert_eq!(secrets.get(account.id, SecretKind::Password).unwrap().as_deref(), Some("old"));
+        assert_eq!(secrets.get(account.id, SecretKind::SmtpPassword).unwrap(), None);
     }
 
     #[test]
