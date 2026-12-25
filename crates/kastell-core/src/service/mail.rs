@@ -1053,7 +1053,21 @@ impl Kastell {
                 return;
             }
             // Settings may have changed since the last round.
-            let Ok(Some(account)) = self.store().account(id) else { return };
+            let account = match self.store().account(id) {
+                Ok(Some(account)) => Some(account),
+                Ok(None) => return,
+                Err(error) => {
+                    tracing::warn!(%error, account = %id, "could not read the account to listen for changes");
+                    None
+                }
+            };
+            let Some(account) = account else {
+                tokio::time::sleep(pause).await;
+                pause = (pause * 2).min(PUSH_RETRY_MAX);
+                // The round this starts tells the user.
+                let _ = notify.send(id);
+                continue;
+            };
             let started = std::time::Instant::now();
             let poll = async {
                 match account.sync.poll_every() {

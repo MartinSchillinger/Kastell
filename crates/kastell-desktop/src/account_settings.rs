@@ -667,7 +667,7 @@ impl AccountSettingsView {
         let account = self.account.clone();
         self.google = GoogleSignIn::Waiting;
         cx.notify();
-        let task = state.run(async move {
+        let task = state.run_try(async move {
             core.connect_google_dav(&account, &google, |url| {
                 if let Err(error) = open::that_detached(url.as_str()) {
                     tracing::warn!(%error, "could not open the browser");
@@ -686,7 +686,7 @@ impl AccountSettingsView {
         let account = self.account.clone();
         self.google = GoogleSignIn::Waiting;
         cx.notify();
-        let task = state.run(async move { core.disconnect_dav(&account).await });
+        let task = state.run_try(async move { core.disconnect_dav(&account).await });
         self.await_google(task, cx);
     }
 
@@ -803,7 +803,7 @@ impl AccountSettingsView {
         cx.notify();
         let state = cx.global::<AppState>().clone();
         let (core, account) = (state.core.clone(), self.account.clone());
-        let task = state.run(async move { core.identities(&account).await });
+        let task = state.run_try(async move { core.identities(&account).await });
         self._identities = cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {
@@ -832,7 +832,7 @@ impl AccountSettingsView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.storage_encryption(&account).await });
+        let task = state.run_try(async move { core.storage_encryption(&account).await });
         self._storage = cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -909,7 +909,7 @@ impl AccountSettingsView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.quotas(&account).await });
+        let task = state.run_try(async move { core.quotas(&account).await });
         self._quotas = cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
@@ -1081,7 +1081,7 @@ impl AccountSettingsView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.create_identity(&account, &identity).await });
+        let task = state.run_try(async move { core.create_identity(&account, &identity).await });
         cx.spawn_in(window, async move |this, cx| {
             let result = task.await;
             this.update_in(cx, |this, window, cx| {

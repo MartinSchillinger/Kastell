@@ -17,6 +17,8 @@ pub struct AppState {
     pub sync: Arc<SyncEngine>,
     /// Where to look for new versions; `None` turns update checks off.
     pub updates: Option<crate::update::UpdateSource>,
+    /// Tells the app that core work crashed whose view cannot be told.
+    crashed: Arc<tokio::sync::Notify>,
     runtime: Arc<tokio::runtime::Runtime>,
 }
 
@@ -77,7 +79,7 @@ impl AppState {
         let core = Kastell::new(http::client(http)?, store, secrets).accepting_invalid_certs(http.accept_invalid_certs);
         let core = Arc::new(core);
         let sync = SyncEngine::new(core.clone(), runtime.handle().clone());
-        Ok(Self { core, sync, updates: None, runtime: Arc::new(runtime) })
+        Ok(Self { core, sync, updates: None, crashed: Arc::default(), runtime: Arc::new(runtime) })
     }
 
     /// The Tokio runtime the core runs on.
@@ -85,17 +87,47 @@ impl AppState {
         self.runtime.handle().clone()
     }
 
+    /// Tells the user whenever core work crashed that somebody still waits
+    /// for. Called once at the start.
+    pub fn report_crashes(&self, cx: &mut gpui_kit::App) {
+        let crashed = self.crashed.clone();
+        cx.spawn(async move |cx| {
+            loop {
+                crashed.notified().await;
+                cx.update(|cx| crate::toast::error(crate::i18n::t(cx, "task-crashed"), cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Like [`Self::run`] for work that may fail. If it crashes, the caller
+    /// gets that as an error, so it can stop waiting. Prefer it to `run`.
+    pub fn run_try<T: Send + 'static>(
+        &self,
+        future: impl Future<Output = kastell_core::Result<T>> + Send + 'static,
+    ) -> impl Future<Output = kastell_core::Result<T>> + 'static {
+        self.run(async move {
+            match tokio::spawn(future).await {
+                Ok(result) => result,
+                Err(error) if error.is_panic() => Err(kastell_core::Error::Crashed),
+                // The runtime shuts down with the app, see `QuietSender`.
+                Err(_) => std::future::pending().await,
+            }
+        })
+    }
+
     /// Runs a core future on the Tokio runtime. The returned future can be
-    /// awaited from GPUI tasks, which do not run on Tokio.
+    /// awaited from GPUI tasks, which do not run on Tokio. If the work
+    /// crashes, that future never ends, and the user is told.
     pub fn run<T: Send + 'static>(
         &self,
         future: impl Future<Output = T> + Send + 'static,
     ) -> impl Future<Output = T> + 'static {
         let (tx, rx) = tokio::sync::oneshot::channel();
-        let mut sender = QuietSender(Some(tx));
+        let mut sender = QuietSender { sender: Some(tx), crashed: self.crashed.clone() };
         self.runtime.spawn(async move {
             let value = future.await;
-            if let Some(tx) = sender.0.take() {
+            if let Some(tx) = sender.sender.take() {
                 let _ = tx.send(value);
             }
         });
@@ -125,13 +157,7 @@ pub trait CoreTask<V: 'static> {
         then: impl FnOnce(&mut V, T, &mut gpui_kit::Context<V>) + 'static,
     ) where
         T: Send + 'static,
-        F: Future<Output = kastell_core::Result<T>> + Send + 'static,
-    {
-        self.core_task(work, move |view, result, cx| match result {
-            Ok(value) => then(view, value, cx),
-            Err(error) => crate::toast::failed(key, &error, cx),
-        });
-    }
+        F: Future<Output = kastell_core::Result<T>> + Send + 'static;
 
     /// Like [`Self::core_task`] for results that need the window, for
     /// example to make input fields.
@@ -163,6 +189,29 @@ impl<V: 'static> CoreTask<V> for gpui_kit::Context<'_, V> {
         .detach();
     }
 
+    fn core_try<T, F>(
+        &mut self,
+        work: impl FnOnce(Arc<Kastell>) -> F,
+        key: &'static str,
+        then: impl FnOnce(&mut V, T, &mut gpui_kit::Context<V>) + 'static,
+    ) where
+        T: Send + 'static,
+        F: Future<Output = kastell_core::Result<T>> + Send + 'static,
+    {
+        let state = self.global::<AppState>().clone();
+        let task = state.run_try(work(state.core.clone()));
+        self.spawn(async move |this, cx| {
+            match task.await {
+                Ok(value) => {
+                    this.update(cx, |view, cx| then(view, value, cx)).ok();
+                }
+                // The user hears about it even if the view is gone.
+                Err(error) => cx.update(|cx| crate::toast::failed(key, &error, cx)),
+            }
+        })
+        .detach();
+    }
+
     fn core_task_in<T, F>(
         &mut self,
         window: &gpui_kit::Window,
@@ -185,13 +234,20 @@ impl<V: 'static> CoreTask<V> for gpui_kit::Context<'_, V> {
 /// Holds the sender of a core result. Tasks are only cancelled when the
 /// runtime shuts down with the app; dropping the sender then would wake the
 /// waiting GPUI task from a Tokio thread while GPUI is shutting down too.
-/// So a sender that never sent is leaked instead, and nobody is woken.
-struct QuietSender<T>(Option<tokio::sync::oneshot::Sender<T>>);
+/// So a sender that never sent is leaked instead, and nobody is woken. If it
+/// never sent because the task crashed, the user hears about it.
+struct QuietSender<T> {
+    sender: Option<tokio::sync::oneshot::Sender<T>>,
+    crashed: Arc<tokio::sync::Notify>,
+}
 
 impl<T> Drop for QuietSender<T> {
     fn drop(&mut self) {
-        if let Some(tx) = self.0.take() {
+        if let Some(tx) = self.sender.take() {
             std::mem::forget(tx);
+            if std::thread::panicking() {
+                self.crashed.notify_one();
+            }
         }
     }
 }

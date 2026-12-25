@@ -760,7 +760,7 @@ impl MainWindow {
         };
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task = state.run({
+        let task = state.run_try({
             let (account, sent) = (account.clone(), sent.clone());
             async move { core.cancel_send(&account, &sent).await }
         });
@@ -1584,7 +1584,7 @@ fn export_report(cx: &mut App) {
     let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_default();
     let chosen = cx.prompt_for_new_path(&folder, Some(&logging::report_file_name()));
     cx.spawn(async move |cx| {
-        let Ok(Ok(Some(path))) = chosen.await else { return };
+        let Some(path) = toast::chosen(chosen, cx).await else { return };
         let written = logging::export_report(&logging::default_dir(), &path);
         cx.update(|cx| match written {
             Ok(()) => {

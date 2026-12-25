@@ -598,7 +598,7 @@ impl ComposeView {
         let sending = draft.clone();
         let state = cx.global::<AppState>();
         // Called here and not in the task: quitting has to know of it at once.
-        let result = state.run(state.core.send_draft(&account, &key, revision, &sending, UNDO_SECS));
+        let result = state.run_try(state.core.send_draft(&account, &key, revision, &sending, UNDO_SECS));
         let (id, subject) = (account.id, sending.subject);
         cx.spawn(async move |this, cx| {
             let result = result.await;
@@ -709,7 +709,7 @@ impl ComposeView {
         let saved_as = self.draft.saved_as.take();
         let state = cx.global::<AppState>();
         // Called here and not in the task: quitting has to know of it at once.
-        let discarded = state.run(state.core.discard_kept(&self.account, &self.key, saved_as));
+        let discarded = state.run_try(state.core.discard_kept(&self.account, &self.key, saved_as));
         cx.spawn(async move |_, cx| {
             if let Err(error) = discarded.await {
                 cx.update(|cx| toast::failed("draft-error-discard", &error, cx));
@@ -735,7 +735,7 @@ impl ComposeView {
             prompt: Some(t(cx, "compose-attach")),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
+            if let Some(paths) = toast::chosen(paths, cx).await {
                 this.update(cx, |this, cx| this.attach(paths, cx)).ok();
             }
         })
@@ -750,7 +750,7 @@ impl ComposeView {
             let core = state.core.clone();
             let account = self.account.clone();
             let encrypted = self.draft.encrypt;
-            let task = state.run(async move {
+            let task = state.run_try(async move {
                 match encrypted {
                     // The server only gets it encrypted.
                     true => core.attach_file_here(&path).await,

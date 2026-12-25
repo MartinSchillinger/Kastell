@@ -86,7 +86,7 @@ impl ShareFolderView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.principal_names(&account, &ids).await });
+        let task = state.run_try(async move { core.principal_names(&account, &ids).await });
         cx.spawn(async move |this, cx| {
             // Without names the list shows the ids; nothing else to report.
             let Ok(names) = task.await else { return };
@@ -111,7 +111,7 @@ impl ShareFolderView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let (account, id) = (self.account.clone(), self.mailbox.id.clone());
-        self.run(state.run(async move { core.share_mailbox(&account, &id, &email, Some(rights)).await }), cx);
+        self.run(state.run_try(async move { core.share_mailbox(&account, &id, &email, Some(rights)).await }), cx);
     }
 
     /// Changes what someone may do, or stops sharing with them (`None`).
@@ -119,7 +119,7 @@ impl ShareFolderView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let (account, id, principal) = (self.account.clone(), self.mailbox.id.clone(), principal.to_owned());
-        self.run(state.run(async move { core.set_mailbox_share(&account, &id, &principal, rights).await }), cx);
+        self.run(state.run_try(async move { core.set_mailbox_share(&account, &id, &principal, rights).await }), cx);
     }
 
     fn run(

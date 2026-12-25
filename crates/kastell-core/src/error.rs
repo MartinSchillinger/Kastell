@@ -141,6 +141,11 @@ pub enum Error {
     /// Passwords and tokens only go over encrypted connections.
     #[error("refusing to send credentials over an unencrypted connection to {0}")]
     Insecure(String),
+
+    /// A bug in Kastell ended the work halfway. The log and a crash report
+    /// say where.
+    #[error("Kastell ran into an internal error")]
+    Crashed,
 }
 
 /// Why Kastell does not do something, without asking the server.

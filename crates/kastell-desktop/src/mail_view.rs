@@ -941,7 +941,7 @@ impl MailView {
             self.error = None;
         }
         cx.notify();
-        let task = state.run({
+        let task = state.run_try({
             let (account, thread_id) = (account.clone(), thread_id.clone());
             async move {
                 let emails: Vec<Email> = core.open_thread(&account, &thread_id).await?;

@@ -184,7 +184,7 @@ impl AddAccountView {
         let password = self.password.read(cx).value().to_string();
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task = state.run(async move { core.add_dav_account(email, servers, username, password).await });
+        let task = state.run_try(async move { core.add_dav_account(email, servers, username, password).await });
         self.await_sign_in(task, cx);
     }
 
@@ -203,7 +203,7 @@ impl AddAccountView {
         };
         let state = cx.global::<AppState>().clone();
         let http = state.core.http().clone();
-        let probe = state.run(async move { Discoverer::new(http, NoSrv).probe(&url).await.map(Found::Jmap) });
+        let probe = state.run_try(async move { Discoverer::new(http, NoSrv).probe(&url).await.map(Found::Jmap) });
         cx.spawn(async move |this, cx| {
             let result = probe.await;
             this.update(cx, |this, cx| {
@@ -249,7 +249,7 @@ impl AddAccountView {
         let Some((email, server)) = self.flow.start_password_sign_in() else { return };
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task = state.run(async move {
+        let task = state.run_try(async move {
             match server {
                 Found::Jmap(discovery) => {
                     core.add_password_account(email, discovery.session_url, username, password).await
@@ -264,7 +264,7 @@ impl AddAccountView {
         let Some((email, discovery, metadata)) = self.flow.start_oauth() else { return };
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task = state.run(async move {
+        let task = state.run_try(async move {
             core.add_oauth_account(email, &discovery, &metadata, |url| {
                 if let Err(error) = open::that_detached(url.as_str()) {
                     tracing::warn!(%error, "could not open the browser");
@@ -284,7 +284,7 @@ impl AddAccountView {
         let microsoft = microsoft.expect("checked by the flow");
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task = state.run(async move {
+        let task = state.run_try(async move {
             core.add_microsoft_account(email, &microsoft, |url| {
                 if let Err(error) = open::that_detached(url.as_str()) {
                     tracing::warn!(%error, "could not open the browser");
@@ -340,7 +340,7 @@ impl AddAccountView {
         let core = state.core.clone();
         let account = account.clone();
         self.google = GoogleState::Waiting;
-        let task = state.run(async move {
+        let task = state.run_try(async move {
             core.connect_google_dav(&account, &google, |url| {
                 if let Err(error) = open::that_detached(url.as_str()) {
                     tracing::warn!(%error, "could not open the browser");
