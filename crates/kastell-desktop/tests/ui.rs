@@ -300,6 +300,15 @@ fn update_server(
     (server, source)
 }
 
+/// The [`accessibility_problems`] below the title bar. On Windows and macOS
+/// Kastell draws a bar whose buttons belong to the system and are out of
+/// Tab's reach.
+fn content_accessibility_problems(window: &Window, view: &str) -> Vec<String> {
+    let mut problems = accessibility_problems(window, view);
+    problems.retain(|problem| !problem.contains("Name(\"title-bar\")"));
+    problems
+}
+
 /// Problems a screen reader or keyboard user would meet in the current
 /// frame: controls without an accessible name or out of the keyboard's
 /// reach, and observed elements without a role.

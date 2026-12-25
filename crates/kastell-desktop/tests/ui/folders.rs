@@ -502,7 +502,7 @@ fn folders_can_be_hidden_and_brought_back(cx: &mut TestAppContext) {
         assert_eq!(rows(window, cx, id, &all), ["INBOX", "Alpha", "Zeta", "Alpha/Beta"]);
         let hidden = window.find(row(id, "Alpha/Beta"));
         assert_eq!((hidden.label().unwrap(), hidden.selected()), ("Alpha / Beta", Some(true)));
-        assert_eq!(accessibility_problems(window, "hidden folders"), Vec::<String>::new());
+        assert_eq!(content_accessibility_problems(window, "hidden folders"), Vec::<String>::new());
         // It can only come back together with the folder it is in.
         window.click(gpui_kit::SharedString::from(format!("mailbox-fold-{id}-Alpha/Beta")), cx);
         assert_eq!(rows(window, cx, id, &all).last().unwrap(), "Alpha/Beta/Old");
