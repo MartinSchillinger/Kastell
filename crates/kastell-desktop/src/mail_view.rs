@@ -813,6 +813,11 @@ impl MailView {
         &self.mailbox_id
     }
 
+    /// The folders of the account.
+    pub fn mailboxes(&self) -> &[Mailbox] {
+        &self.mailboxes
+    }
+
     pub fn listing(&self) -> &[ListingEntry] {
         &self.listing
     }
@@ -833,6 +838,22 @@ impl MailView {
 
     pub fn open_thread(&self) -> Option<&OpenThread> {
         self.thread.as_ref()
+    }
+
+    /// Whether a conversation is open, or about to be.
+    pub fn has_open_thread(&self) -> bool {
+        self.thread.is_some() || self.opening.is_some()
+    }
+
+    /// Closes the open conversation; the list stays as it is.
+    pub fn close_thread(&mut self, cx: &mut Context<Self>) {
+        self.thread = None;
+        self.opening = None;
+        self.pending_reply = None;
+        self.selected_email = None;
+        self.choosing_folder = false;
+        self.source_dialog = None;
+        cx.notify();
     }
 
     /// The newest message of the open conversation that is not a draft,

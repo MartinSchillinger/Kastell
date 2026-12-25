@@ -847,6 +847,7 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
         SettingsPage::Themes,
         SettingsPage::Language,
         SettingsPage::Window,
+        SettingsPage::Shortcuts,
         SettingsPage::About,
     ] {
         cx.update_window(window.into(), |_, window, cx| {
@@ -881,6 +882,18 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     })
     .unwrap();
     audit(cx, "palette");
+    cx.update_window(window.into(), |_, window, cx| window.press("escape", cx)).unwrap();
+    cx.update_window(window.into(), |_, window, cx| window.press("f1", cx)).unwrap();
+    audit(cx, "shortcuts");
+    cx.update_window(window.into(), |_, window, cx| window.press("f1", cx)).unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press(&primary("a"), cx);
+        window.press(&primary("shift-v"), cx);
+        window.render_frame(cx);
+        assert!(window.try_find("move-dialog").is_some());
+    })
+    .unwrap();
+    audit(cx, "move dialog");
     cx.update_window(window.into(), |_, window, cx| window.press("escape", cx)).unwrap();
 
     cx.update_window(window.into(), |_, window, cx| main.update(cx, |main, cx| main.open_add_account(window, cx)))
@@ -990,7 +1003,9 @@ fn toasts_show_errors_and_confirmations(cx: &mut TestAppContext) {
 
 /// A state over a database file, and a second connection to it to break
 /// something there.
-fn breakable_state(accounts: &[kastell_core::account::Account]) -> (tempfile::TempDir, AppState, rusqlite::Connection) {
+pub(crate) fn breakable_state(
+    accounts: &[kastell_core::account::Account],
+) -> (tempfile::TempDir, AppState, rusqlite::Connection) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("kastell.db");
     let store = kastell_core::store::Store::open(&path).unwrap();

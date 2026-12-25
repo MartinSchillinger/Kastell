@@ -200,6 +200,8 @@ mod tests {
         ("done", "500"),
         ("total", "620"),
         ("file", "settings.damaged.json"),
+        ("command", "Archivieren"),
+        ("keys", "Ctrl+E"),
     ];
 
     #[test]

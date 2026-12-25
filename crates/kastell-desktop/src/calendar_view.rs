@@ -162,6 +162,17 @@ pub struct Editor {
     pub repeat: Repeat,
     pub calendar_id: String,
     pub time_zone: Option<String>,
+    /// What the form showed when it opened.
+    opened: Typed,
+}
+
+/// Everything the user can change in the form.
+#[derive(Debug, Clone, PartialEq, Default)]
+struct Typed {
+    fields: Vec<String>,
+    all_day: bool,
+    repeat: Repeat,
+    calendar: (Option<AccountId>, String, String),
 }
 
 /// Why the form cannot be saved yet.
