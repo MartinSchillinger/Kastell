@@ -125,6 +125,9 @@ fn wait_for_notice(cx: &mut TestAppContext, window: Handle, text: &str, button: 
 fn clear_toasts(cx: &mut TestAppContext, window: Handle) {
     use gpui_kit::component::WindowExt;
     cx.update_window(window.into(), |_, window, cx| window.clear_notifications(cx)).unwrap();
+    // They count until they have moved out.
+    cx.executor().advance_clock(Duration::from_millis(300));
+    assert_eq!(toast_count(cx, window), 0);
 }
 
 /// The pages of the account the menu marks as not saved.
