@@ -44,6 +44,9 @@ pub enum SignatureStatus {
     /// The signature is valid, but the S/MIME certificate does not lead to
     /// a trusted authority (or has expired, or is not meant for email).
     Untrusted { fingerprint: String, emails: Vec<String> },
+    /// The signature is valid, but the owner has revoked the key: someone
+    /// else may have it.
+    RevokedKey { fingerprint: String, emails: Vec<String> },
     /// The signature was made by a key Kastell does not know (yet).
     UnknownKey { issuer: Option<String> },
     /// The signature does not match the content or the key.

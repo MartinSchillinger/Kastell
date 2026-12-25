@@ -17,8 +17,14 @@ use html5ever::buffer_queue::BufferQueue;
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
 
-const VOID: &[&str] =
+pub(super) const VOID: &[&str] =
     &["area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "source", "track", "wbr"];
+
+/// How deep the elements of a message are nested at most. Mail programs stay
+/// far below it. All that works on a message goes a step deeper for each
+/// level, the interface with a lot of memory for each, so without a limit a
+/// message could stop Kastell.
+const MAX_DEPTH: usize = 64;
 
 /// Elements that start a block of their own, inside a cell or anywhere.
 pub(super) const BLOCK: &[&str] = &[
@@ -86,6 +92,8 @@ pub fn flatten(html: &str) -> String {
     out
 }
 
+/// Elements nested deeper than [`MAX_DEPTH`] are left out, but not what they
+/// hold: it goes to the element around them, with a new line for each block.
 pub(super) fn parse(html: &str) -> Vec<Node> {
     struct Sink(RefCell<Vec<Token>>);
     impl TokenSink for Sink {
@@ -105,6 +113,8 @@ pub(super) fn parse(html: &str) -> Vec<Node> {
 
     // The open elements; index 0 is a root that collects the top level.
     let mut stack = vec![Element::new("", Vec::new())];
+    // The names of the open elements that are left out.
+    let mut left_out: Vec<String> = Vec::new();
     for token in tokens {
         match token {
             Token::CharacterTokens(text) => {
@@ -123,13 +133,23 @@ pub(super) fn parse(html: &str) -> Vec<Node> {
                 };
                 if tag.self_closing || VOID.contains(&element.name.as_str()) {
                     stack.last_mut().expect("root").children.push(Node::Element(element));
+                } else if stack.len() > MAX_DEPTH {
+                    if element.is(BLOCK) {
+                        end_line(&mut stack.last_mut().expect("root").children);
+                    }
+                    left_out.push(element.name);
                 } else {
                     stack.push(element);
                 }
             }
             Token::TagToken(tag) => {
                 let name = tag.name.to_string();
-                if stack.len() > 1 && stack.iter().skip(1).any(|e| e.name == name) {
+                if let Some(at) = left_out.iter().rposition(|open| *open == name) {
+                    if left_out[at..].iter().any(|open| BLOCK.contains(&open.as_str())) {
+                        end_line(&mut stack.last_mut().expect("root").children);
+                    }
+                    left_out.truncate(at);
+                } else if stack.len() > 1 && stack.iter().skip(1).any(|e| e.name == name) {
                     while stack.len() > 1 {
                         let element = stack.pop().expect("open element");
                         let done = element.name == name;
@@ -148,6 +168,13 @@ pub(super) fn parse(html: &str) -> Vec<Node> {
         stack.last_mut().expect("root").children.push(Node::Element(element));
     }
     stack.pop().expect("root").children
+}
+
+/// What follows starts a new line.
+fn end_line(nodes: &mut Vec<Node>) {
+    if matches!(nodes.last(), Some(Node::Text(_))) {
+        nodes.push(Node::Element(Element::new("br", Vec::new())));
+    }
 }
 
 fn transform(nodes: Vec<Node>) -> Vec<Node> {
@@ -292,7 +319,7 @@ pub(super) fn write_nodes(nodes: &[Node], out: &mut String) {
     }
 }
 
-fn escape(text: &str, attribute: bool, out: &mut String) {
+pub(super) fn escape(text: &str, attribute: bool, out: &mut String) {
     for c in text.chars() {
         match c {
             '&' => out.push_str("&amp;"),

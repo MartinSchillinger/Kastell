@@ -7,7 +7,7 @@ use reqwest::{Method, StatusCode};
 use roxmltree::{Document, Node};
 use url::Url;
 
-use crate::http::HttpClient;
+use crate::http::{HttpClient, LARGE, read_within};
 use crate::jmap::Credentials;
 use crate::jmap::require_secure;
 use crate::{Error, Result};
@@ -263,7 +263,7 @@ impl DavClient {
         if status == StatusCode::UNAUTHORIZED {
             return Err(Error::Unauthorized);
         }
-        Ok((status, response.text().await?))
+        Ok((status, read_within(response, LARGE).await?.text().await?))
     }
 
     async fn multistatus(

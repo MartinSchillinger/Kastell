@@ -718,7 +718,7 @@ impl MailView {
             Protected::Failed(_) => (IconName::ShieldAlert, theme.danger),
             Protected::Opened(opened) => {
                 let (color, safe) = match opened.signature {
-                    SignatureStatus::Bad => (theme.danger, false),
+                    SignatureStatus::Bad | SignatureStatus::RevokedKey { .. } => (theme.danger, false),
                     SignatureStatus::UnknownKey { .. }
                     | SignatureStatus::Untrusted { .. }
                     | SignatureStatus::OtherSigner { .. }

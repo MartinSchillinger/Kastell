@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Email, EmailPage, Mailbox, Session, Thread, capability, mailbox::sort_for_display};
 use crate::backend::MailboxMove;
-use crate::http::HttpClient;
+use crate::http::{HttpClient, LARGE, SMALL, read_within};
 use crate::{Error, Result};
 
 /// Email properties fetched for list entries.
@@ -207,7 +207,7 @@ impl JmapClient {
         if !status.is_success() {
             // RFC 8620 section 3.6.1: request-level errors are problem details.
             let url = response.url().to_string();
-            let body: Value = response.json().await.unwrap_or(Value::Null);
+            let body: Value = read_within(response, SMALL).await?.json().await.unwrap_or(Value::Null);
             return match body.get("type").and_then(Value::as_str) {
                 Some(kind) => Err(Error::Jmap {
                     kind: kind.to_owned(),
@@ -216,7 +216,7 @@ impl JmapClient {
                 None => Err(Error::from_status(status.as_u16(), url)),
             };
         }
-        let response: Response = response.json().await?;
+        let response: Response = read_within(response, LARGE).await?.json().await?;
         if !response.session_state.is_empty()
             && !self.session.state.is_empty()
             && response.session_state != self.session.state
@@ -832,7 +832,7 @@ pub(crate) async fn fetch_session(
     if !status.is_success() {
         return Err(Error::from_status(status.as_u16(), response.url().to_string()));
     }
-    Ok(response.json().await?)
+    Ok(read_within(response, SMALL).await?.json().await?)
 }
 
 /// Sends a request, waiting and retrying when the server answers

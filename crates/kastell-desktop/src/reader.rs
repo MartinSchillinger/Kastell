@@ -182,6 +182,7 @@ pub fn protection_text(opened: &Opened) -> (&'static str, String) {
         SignatureStatus::Valid { emails, fingerprint }
         | SignatureStatus::Unverified { emails, fingerprint }
         | SignatureStatus::ChangedKey { emails, fingerprint }
+        | SignatureStatus::RevokedKey { emails, fingerprint }
         | SignatureStatus::Untrusted { emails, fingerprint } => {
             emails.first().cloned().unwrap_or_else(|| format_fingerprint(fingerprint))
         }
@@ -197,6 +198,8 @@ pub fn protection_text(opened: &Opened) -> (&'static str, String) {
         (SignatureStatus::Unverified { .. }, false) => "crypto-unverified-signer",
         (SignatureStatus::ChangedKey { .. }, true) => "crypto-encrypted-changed-key",
         (SignatureStatus::ChangedKey { .. }, false) => "crypto-changed-key",
+        (SignatureStatus::RevokedKey { .. }, true) => "crypto-encrypted-revoked-key",
+        (SignatureStatus::RevokedKey { .. }, false) => "crypto-revoked-key",
         (SignatureStatus::OtherSigner { .. }, true) => "crypto-encrypted-other-signer",
         (SignatureStatus::OtherSigner { .. }, false) => "crypto-other-signer",
         (SignatureStatus::Untrusted { .. }, true) => "crypto-encrypted-untrusted-signer",
@@ -376,6 +379,8 @@ mod tests {
         assert_eq!(protection_text(&opened(false, unverified)), ("crypto-unverified-signer", "b@example.org".into()));
         let changed = SignatureStatus::ChangedKey { fingerprint: fingerprint.clone(), emails: emails.clone() };
         assert_eq!(protection_text(&opened(true, changed)).0, "crypto-encrypted-changed-key");
+        let revoked = SignatureStatus::RevokedKey { fingerprint: fingerprint.clone(), emails: emails.clone() };
+        assert_eq!(protection_text(&opened(false, revoked)), ("crypto-revoked-key", "b@example.org".into()));
         let other = SignatureStatus::OtherSigner { fingerprint, emails };
         assert_eq!(
             protection_text(&opened(false, other)),

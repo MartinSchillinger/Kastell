@@ -28,7 +28,7 @@ use hickory_resolver::proto::rr::{RData, RecordType};
 use url::Url;
 
 use crate::account::{EmailAddress, Endpoint};
-use crate::http::HttpClient;
+use crate::http::{HttpClient, SMALL, read_within};
 use crate::jmap::{Session, capability};
 use crate::mail_settings::{self, ImapSettings};
 use crate::oauth::{self, ServerMetadata};
@@ -289,7 +289,7 @@ impl<R: SrvResolver> Discoverer<R> {
         if !response.status().is_success() {
             return None;
         }
-        response.text().await.ok()
+        read_within(response, SMALL).await.ok()?.text().await.ok()
     }
 
     /// Checks a session URL entered by hand or found by [`Self::discover`].
@@ -302,7 +302,7 @@ impl<R: SrvResolver> Discoverer<R> {
         let response = self.http.get(session_url.clone()).header("Accept", "application/json").send().await?;
         let status = response.status();
         let capabilities = if status.is_success() {
-            let session: Session = response.json().await?;
+            let session: Session = read_within(response, SMALL).await?.json().await?;
             if !session.has_capability(capability::CORE) {
                 return Err(Error::ServerNotFound(session_url.to_string()));
             }
@@ -328,7 +328,7 @@ impl<R: SrvResolver> Discoverer<R> {
         if !response.status().is_success() {
             return None;
         }
-        autoconfig_host(&response.text().await.ok()?)
+        autoconfig_host(&read_within(response, SMALL).await.ok()?.text().await.ok()?)
     }
 }
 
@@ -618,7 +618,7 @@ impl<R: SrvResolver> Discoverer<R> {
             if !response.status().is_success() {
                 return None;
             }
-            response.bytes().await.ok()
+            read_within(response, SMALL).await.ok()?.bytes().await.ok()
         };
         let name = pacc::digest_name(domain);
         let (body, records) = futures_util::join!(fetch, self.resolver.lookup_txt(&name));

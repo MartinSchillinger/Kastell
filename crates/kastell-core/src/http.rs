@@ -9,7 +9,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use reqwest::header::HeaderMap;
 use reqwest::redirect::{Attempt, Policy};
-use reqwest::{RequestBuilder, StatusCode};
+use reqwest::{RequestBuilder, Response, StatusCode};
 use tokio::sync::watch;
 use tokio::time::timeout;
 use url::Url;
@@ -31,6 +31,34 @@ const SILENCE_AFTER_UPLOAD: Duration = Duration::from_secs(300);
 
 /// How much of an upload is handed over at a time.
 const PIECE: usize = 64 * 1024;
+
+/// How much one answer of an account's own server may have, such as a list of
+/// events or a message with its text.
+pub const LARGE: usize = 512 * 1024 * 1024;
+
+/// How much an answer may have that is a short description or a key. Servers
+/// that anyone can name in a message are only asked for those.
+pub const SMALL: usize = 4 * 1024 * 1024;
+
+/// The answer with its whole content, which was read up to `limit` bytes. A
+/// longer one is an error: it could fill the memory.
+pub async fn read_within(mut response: Response, limit: usize) -> Result<Response> {
+    let mut body = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if body.len() + chunk.len() > limit {
+            return Err(too_long());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    let mut read = http::Response::new(body);
+    *read.status_mut() = response.status();
+    *read.headers_mut() = std::mem::take(response.headers_mut());
+    Ok(read.into())
+}
+
+fn too_long() -> Error {
+    Error::Io(io::Error::new(io::ErrorKind::InvalidData, "the answer of the server is too long"))
+}
 
 /// Options for the HTTP client used by discovery, OAuth and JMAP.
 #[derive(Debug, Clone, Default)]
@@ -119,6 +147,9 @@ impl HttpClient {
         };
         let mut body = Vec::new();
         while let Some(chunk) = timeout(silence, response.chunk()).await.map_err(|_| silent())?? {
+            if body.len() + chunk.len() > LARGE {
+                return Err(too_long());
+            }
             body.extend_from_slice(&chunk);
         }
         Ok(UploadAnswer { status: response.status(), headers: std::mem::take(response.headers_mut()), body })
@@ -325,6 +356,24 @@ mod tests {
         })
         .await;
         assert!(timed_out(upload(url, SHORT).await));
+    }
+
+    #[tokio::test]
+    async fn reads_only_so_much() {
+        let server = MockServer::start().await;
+        let answer = ResponseTemplate::new(201).set_body_raw("0123456789", "text/x-test");
+        Mock::given(path("/")).respond_with(answer).mount(&server).await;
+        let http = client(&HttpOptions::default()).unwrap();
+        let get = async || http.get(server.uri()).send().await.unwrap();
+        let read = read_within(get().await, 10).await.unwrap();
+        assert_eq!(
+            (read.status(), read.headers()["content-type"].as_bytes()),
+            (StatusCode::CREATED, &b"text/x-test"[..])
+        );
+        assert_eq!(read.text().await.unwrap(), "0123456789");
+        assert!(
+            matches!(read_within(get().await, 9).await, Err(Error::Io(error)) if error.kind() == io::ErrorKind::InvalidData)
+        );
     }
 
     #[tokio::test]

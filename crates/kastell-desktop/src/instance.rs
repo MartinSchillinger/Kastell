@@ -7,7 +7,7 @@
 //! gets its arguments accepted with that token, so other local programs
 //! cannot drive Kastell this way.
 
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -18,6 +18,9 @@ use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 pub type Requests = UnboundedReceiver<Vec<String>>;
 
 const TIMEOUT: Duration = Duration::from_millis(500);
+
+/// The longest request. A `mailto:` link can hold a whole text.
+const MAX_REQUEST: u64 = 1024 * 1024;
 
 /// The file that names the running instance.
 pub fn lock_path(data_dir: &Path) -> PathBuf {
@@ -59,7 +62,7 @@ fn serve(listener: TcpListener, token: String, sender: UnboundedSender<Vec<Strin
         if stream.set_read_timeout(Some(TIMEOUT)).is_err() {
             continue;
         }
-        let mut reader = BufReader::new(&stream);
+        let mut reader = BufReader::new((&stream).take(MAX_REQUEST));
         let mut lines = Vec::new();
         let mut line = String::new();
         while reader.read_line(&mut line).is_ok_and(|n| n > 0) {
@@ -69,6 +72,10 @@ fn serve(listener: TcpListener, token: String, sender: UnboundedSender<Vec<Strin
                 break;
             }
             lines.push(text);
+            // Whoever does not know the token does not keep Kastell busy.
+            if lines.first() != Some(&token) {
+                break;
+            }
         }
         if lines.first() != Some(&token) {
             continue;
@@ -92,7 +99,7 @@ pub fn claim(data_dir: &Path, args: &[String]) -> std::io::Result<Claim> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     let port = listener.local_addr()?.port();
     let token: String = rand::random::<[u8; 16]>().iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(&lock, format!("{port} {token}"))?;
+    kastell_core::private_file::create(&lock)?.write_all(format!("{port} {token}").as_bytes())?;
     let (sender, requests) = unbounded_channel();
     let thread_sender = sender.clone();
     std::thread::Builder::new().name("kastell-instance".into()).spawn(move || serve(listener, token, thread_sender))?;
@@ -125,6 +132,20 @@ mod tests {
         // The forward fails, so this start becomes a new first instance.
         assert!(matches!(claim(dir.path(), &["x".to_owned()]).unwrap(), Claim::First { .. }));
         assert!(requests.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_token() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        // As an older Kastell left it.
+        std::fs::write(lock_path(dir.path()), "1 abc and more than the new one has, which has to go").unwrap();
+        std::fs::set_permissions(lock_path(dir.path()), std::fs::Permissions::from_mode(0o644)).unwrap();
+        let Claim::First { requests: _running, .. } = claim(dir.path(), &[]).unwrap() else { panic!() };
+        let mode = std::fs::metadata(lock_path(dir.path())).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o600);
+        assert!(matches!(claim(dir.path(), &[]).unwrap(), Claim::Forwarded));
     }
 
     #[test]

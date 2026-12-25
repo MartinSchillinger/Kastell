@@ -16,6 +16,7 @@ use url::Url;
 use crate::model::{BodyPart, Email};
 
 pub mod codes;
+pub(crate) mod depth;
 pub mod images;
 mod layout;
 pub(crate) mod page;
@@ -169,7 +170,7 @@ pub fn sanitize_with(html: &str, remote_images: RemoteImages, inline: &InlineIma
             (_, "href") if safe_link(value).is_none() => None,
             _ => Some(value.into()),
         });
-    let html = layout::flatten(&builder.clean(html).to_string());
+    let html = layout::flatten(&builder.clean(&depth::limit(html)).to_string());
     let remote_images = std::mem::take(&mut *allowed.lock().unwrap_or_else(PoisonError::into_inner));
     SafeHtml { html, blocked_images: blocked.load(Ordering::Relaxed), remote_images }
 }
@@ -196,7 +197,7 @@ pub fn to_text(html: &str) -> String {
         }
     }
     marked.push_str(&html[rest..]);
-    let stripped = ammonia::Builder::empty().clean(&marked).to_string();
+    let stripped = ammonia::Builder::empty().clean(&depth::limit(&marked)).to_string();
     let decoded = stripped
         .replace("&nbsp;", " ")
         .replace("&lt;", "<")
@@ -480,6 +481,27 @@ mod tests {
         let html = "<html><head><style>p{color:red}</style><script>alert(1)</script></head>\
             <body><h1>Hello</h1><p>One &amp; <b>two</b></p><div>3&nbsp;&lt;4</div><ul><li>a</li><li>b</li></ul></body></html>";
         assert_eq!(to_text(html), "Hello\nOne & two\n3 <4\na\nb");
+    }
+
+    /// Runs with the memory the main thread has on Windows for its calls.
+    fn on_a_small_stack(test: impl FnOnce() + Send + 'static) {
+        std::thread::Builder::new().stack_size(1024 * 1024).spawn(test).unwrap().join().unwrap();
+    }
+
+    #[test]
+    fn deeply_nested_messages_stay_readable() {
+        on_a_small_stack(|| {
+            for tag in ["div", "b", "span", "blockquote", "table><tr><td"] {
+                let end = tag.rsplit('<').next().unwrap();
+                let html = format!("<{}>Your code: 482913</{end}><p>after</p>", vec![tag; 20_000].join("><"));
+                let safe = sanitize(&html, RemoteImages::Block).html;
+                assert!(safe.contains("482913") && safe.contains("after"), "{tag}");
+                let code = codes::mark(&safe, "", "").map(|marked| marked.code);
+                assert_eq!(code.as_deref(), Some("482913"), "{tag}");
+                assert!(to_text(&html).contains("482913"), "{tag}");
+                assert!(crate::richtext::html_to_text(&html).contains("482913"), "{tag}");
+            }
+        });
     }
 
     #[test]

@@ -37,6 +37,7 @@ pub mod model;
 pub mod oauth;
 pub mod pacc;
 pub mod print;
+pub mod private_file;
 pub mod provider;
 pub mod richtext;
 pub mod search;

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rusqlite::{Connection, ErrorCode, OpenFlags, Transaction, TransactionBehavior};
 
 use super::{MIGRATIONS, SEARCH_INDEX_VERSION, index_all};
-use crate::{Error, Result};
+use crate::{Error, Result, private_file};
 
 /// How long opening waits for another Kastell that updates the same
 /// database right now. Copying and indexing a large one takes its time.
@@ -121,8 +121,7 @@ fn back_up(path: &Path, version: usize) -> Result<PathBuf> {
 }
 
 fn copy(from: &Path, to: &Path) -> Result<()> {
-    // Whoever cannot read the database cannot read the copy either.
-    std::fs::File::create(to)?.set_permissions(std::fs::metadata(from)?.permissions())?;
+    private_file::create(to)?;
     let source = Connection::open_with_flags(from, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     let mut target = Connection::open(to)?;
     rusqlite::backup::Backup::new(&source, &mut target)?.run_to_completion(1000, Duration::ZERO, None)?;
@@ -184,6 +183,32 @@ mod tests {
         names.retain(|name| !name.ends_with("-wal") && !name.ends_with("-shm"));
         names.sort();
         names
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn only_the_user_can_read_the_database_and_its_copies() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let dir = tempfile::tempdir().unwrap();
+        let modes = || {
+            let mode = |entry: std::fs::DirEntry| entry.metadata().unwrap().permissions().mode() & 0o777;
+            std::fs::read_dir(dir.path()).unwrap().map(|entry| mode(entry.unwrap())).collect::<Vec<_>>()
+        };
+        // As an older Kastell left it.
+        let path = dir.path().join("kastell.db");
+        old_database(&path, MIGRATIONS.len() - 1);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let store = Store::open(&path).unwrap();
+        assert!(modes().len() > 2, "with the copy and the log");
+        assert!(modes().iter().all(|mode| *mode == 0o600), "{:?}", modes());
+        assert_eq!(store.accounts().unwrap().len(), 1);
+        drop(store);
+
+        let new = tempfile::tempdir().unwrap();
+        let _store = Store::open(&new.path().join("kastell.db")).unwrap();
+        for entry in std::fs::read_dir(new.path()).unwrap() {
+            assert_eq!(entry.unwrap().metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        }
     }
 
     #[test]
