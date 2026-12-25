@@ -1190,6 +1190,8 @@ fn bottom_notice(id: &'static str, text: SharedString, undo: Option<Button>, cx:
         .rounded_lg()
         .shadow_lg()
         .bg(theme.popover)
+        // Clicks do not reach what lies below.
+        .occlude()
         .text_color(theme.popover_foreground)
         .border_1()
         .border_color(theme.border)
