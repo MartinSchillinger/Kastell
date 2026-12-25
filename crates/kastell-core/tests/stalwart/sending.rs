@@ -443,26 +443,31 @@ async fn filters_sort_incoming_mail_and_vacation_round_trips() {
     assert_eq!(kastell.undo_filters(&account, &filters, &off).await.unwrap(), filters, "a second time");
     assert_eq!(kastell.filters(&account).await.unwrap(), filters);
 
-    // Stalwart runs either the vacation reply or the rules. "Undo" switches
-    // the other one on again.
+    // The vacation reply and the rules run together, whichever is changed.
     let before = kastell.vacation(&account).await.unwrap();
     let (away, switched_off) = kastell.change_vacation(&account, &vacation, &before).await.unwrap();
-    assert!(!kastell.filters(&account).await.unwrap().active);
+    assert_eq!(switched_off, None);
+    assert_eq!(kastell.vacation(&account).await.unwrap(), away);
+    assert_eq!(kastell.filters(&account).await.unwrap(), filters);
+    let subject = format!("Filter {tag} mit Abwesenheit");
+    let draft = draft_to_self(&kastell, &account, &server, &subject).await;
+    kastell.send(&account, &draft, 0).await.unwrap();
+    wait_for(&kastell, &account, MailboxRole::Trash, &subject).await;
     for _ in 0..2 {
-        let undone = kastell.undo_vacation(&account, &before, &away, switched_off.as_deref()).await.unwrap();
+        let undone = kastell.undo_vacation(&account, &before, &away, None).await.unwrap();
         assert_eq!(undone, before);
         assert_eq!(kastell.vacation(&account).await.unwrap(), before);
         assert_eq!(kastell.filters(&account).await.unwrap(), filters);
     }
     let away = kastell.save_vacation(&account, &vacation, &before).await.unwrap();
-    let with_reply = kastell.filters(&account).await.unwrap();
-    let changed = kastell.save_filters(&account, &other, &with_reply).await.unwrap();
-    assert!(!kastell.vacation(&account).await.unwrap().is_enabled);
-    kastell.undo_filters(&account, &with_reply, &changed).await.unwrap();
-    assert_eq!(kastell.filters(&account).await.unwrap(), with_reply);
+    let changed = kastell.save_filters(&account, &other, &filters).await.unwrap();
     assert_eq!(kastell.vacation(&account).await.unwrap(), away);
+    kastell.undo_filters(&account, &filters, &changed).await.unwrap();
+    assert_eq!(kastell.vacation(&account).await.unwrap(), away);
+    let none = kastell.save_filters(&account, &[], &filters).await.unwrap();
+    assert_eq!(kastell.filters(&account).await.unwrap(), none);
+    assert_eq!(kastell.vacation(&account).await.unwrap(), away, "without rules");
     kastell.save_vacation(&account, &before, &away).await.unwrap();
-    kastell.save_filters(&account, &[], &with_reply).await.unwrap();
 }
 
 /// The same over ManageSieve for an IMAP account, where the vacation

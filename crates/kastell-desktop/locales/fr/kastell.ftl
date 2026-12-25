@@ -802,6 +802,7 @@ vacation-body = Texte
 vacation-error-date = Saisissez les jours au format JJ/MM/AAAA ou laissez-les vides.
 vacation-error-order = Le dernier jour doit être après le premier.
 vacation-error-body = Saisissez un texte pour la réponse.
+vacation-switched-off = Le script de filtrage « { $name } » est maintenant désactivé, car il ne peut pas fonctionner en même temps que la réponse automatique. Kastell ne le réactive pas de lui-même.
 filters-title = Filtres
 filters-description = Le serveur trie les nouveaux e-mails selon ces règles avant qu'ils n'arrivent dans la boîte de réception.
 filters-unsupported = Votre serveur ne propose pas de filtres (Sieve) par JMAP.

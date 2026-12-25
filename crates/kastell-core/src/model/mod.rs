@@ -28,8 +28,8 @@ pub use contact::{
 pub use email::{Address, BodyPart, BodyValue, Email, EmailPage, Thread, format_addresses, keyword};
 pub use file::{FileKind, FileNode, OnExists, file_path, sort_files};
 pub use filters::{
-    FileInto, Filters, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, parse_script, parse_vacation, script,
-    script_with,
+    FileInto, Filters, Includes, Rule, RuleField, RuleMailbox, SCRIPT_NAME, Vacation, can_be_included, parse_includes,
+    parse_script, parse_vacation, script, script_with,
 };
 pub use invitation::{Invitation, Method, Reply, invitation_part};
 pub use mailbox::{

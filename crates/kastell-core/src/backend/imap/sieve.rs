@@ -217,6 +217,10 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Sieve<S> {
             .collect())
     }
 
+    pub fn has_extension(&self, name: &str) -> bool {
+        self.extensions.iter().any(|extension| extension.eq_ignore_ascii_case(name))
+    }
+
     pub async fn script(&mut self, name: &str) -> Result<String> {
         let lines = self.expect_ok(&format!("GETSCRIPT {}", quote(name))).await?;
         Ok(lines.into_iter().flatten().map(|i| i.text().to_owned()).collect())

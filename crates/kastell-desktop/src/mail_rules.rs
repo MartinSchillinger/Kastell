@@ -133,6 +133,8 @@ pub struct VacationView {
     saved: Option<VacationForm>,
     /// The server has another version than `seen` by now.
     conflict: bool,
+    /// A filter script that saving the reply switched off.
+    switched_off: Option<String>,
 }
 
 impl EventEmitter<NotSaved> for VacationView {}
@@ -170,6 +172,7 @@ impl VacationView {
             seen: None,
             saved: None,
             conflict: false,
+            switched_off: None,
         };
         this.load(window, cx);
         this
@@ -324,6 +327,9 @@ impl VacationView {
                         this.seen = Some(vacation.clone());
                         this.saved = Some(form);
                         this.conflict = false;
+                        if switched_off.is_some() {
+                            this.switched_off.clone_from(&switched_off);
+                        }
                         let undo = this.undo(before, vacation, switched_off);
                         announce(SettingChange::new(None, undo), cx);
                     }
@@ -368,6 +374,7 @@ impl VacationView {
         }
         self.seen = Some(vacation);
         self.conflict = false;
+        self.switched_off = None;
         cx.notify();
     }
 }
@@ -417,6 +424,9 @@ impl Render for VacationView {
                     }
                     None => None,
                 };
+                let switched_off = self.switched_off.as_ref().map(|name| {
+                    message("vacation-switched-off", t_args(cx, "vacation-switched-off", &[("name", name)]), false, cx)
+                });
                 let saving = self.status == Status::Saving;
                 let unsaved = self.is_unsaved(cx);
                 div()
@@ -451,6 +461,7 @@ impl Render for VacationView {
                         ),
                     )
                     .children(status)
+                    .children(switched_off)
                     .child(
                         div()
                             .flex()
