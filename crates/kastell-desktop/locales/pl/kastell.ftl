@@ -816,6 +816,20 @@ notify-card = Powiadomienia
 notify-card-hint = Kastell powiadamia o nowej poczcie w skrzynce odbiorczej, gdy jego okno nie jest na pierwszym planie. Jeśli test się nie pojawia, powiadomienia Kastell są wyłączone w systemie (w Windows: Ustawienia › System › Powiadomienia).
 notify-test = Wyślij powiadomienie testowe
 
+autostart-card = Przy uruchamianiu systemu
+autostart-hint = Kastell może uruchamiać się sam, gdy tylko zalogujesz się do komputera.
+autostart-switch = Uruchamiaj Kastell razem z systemem
+autostart-options = Co pojawia się przy uruchamianiu systemu
+autostart-window = Otwórz okno
+autostart-window-hint = Widzisz swoją pocztę zaraz po zalogowaniu.
+autostart-tray = Tylko w obszarze powiadomień
+autostart-tray-hint = Kastell działa w tle i powiadamia o nowej poczcie. Okno otworzysz jego ikoną.
+autostart-no-tray = To środowisko nie ma obszaru powiadomień: Kastell otwiera okno przy uruchamianiu systemu.
+autostart-macos-hint = Jeśli Kastell mimo to się nie uruchamia, zezwól na to w Ustawieniach systemowych, w sekcji Ogólne › Rzeczy otwierane podczas logowania.
+autostart-unknown = Nie udało się sprawdzić, czy Kastell uruchamia się razem z systemem: { $details }
+autostart-failed = Nie udało się zmienić uruchamiania razem z systemem: { $details }
+autostart-not-installed = Kastell działa teraz z miejsca, w którym komputer później go nie znajdzie. Przenieś go do folderu „Aplikacje”, otwórz go tam i spróbuj ponownie.
+
 default-mail-title = Program domyślny
 default-mail-card = Domyślny program pocztowy
 default-mail-hint = Gdy klikniesz adres e-mail w przeglądarce lub innym programie, program domyślny otworzy nową wiadomość.
