@@ -8,6 +8,10 @@ use crate::model::{MailboxPlace, MailboxSpot, RenamedMailboxes, check_place, mai
 /// How many conversations of a folder are loaded after it was created again.
 const RELOAD: usize = 50;
 
+/// How long writing waits for the server's sender identities if those of the
+/// last time are known.
+const IDENTITIES_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The folders of an account after one was renamed or moved.
 #[derive(Debug, Clone)]
 pub struct ChangedMailboxes {
@@ -414,7 +418,12 @@ impl Kastell {
             return Box::pin(self.identities(&parent)).await;
         }
         if account.features().server_identities {
-            return self.connect(account).await?.identities().await;
+            let identities = self.connect(account).await?.identities().await?;
+            if let Err(error) = self.store().save_server_identities(account.id, &identities) {
+                // Nothing is lost: they are asked for again.
+                tracing::warn!(%error, "could not keep the sender identities");
+            }
+            return Ok(identities);
         }
         if !account.has_mail() {
             return Ok(Vec::new());
@@ -427,6 +436,56 @@ impl Kastell {
             identities.push(default);
         }
         Ok(identities)
+    }
+
+    /// The sender identities to write a message with. Writing also works
+    /// without the server: then they are those it had last, or one for the
+    /// account's address.
+    pub async fn sender_identities(&self, account: &Account) -> Result<Vec<Identity>> {
+        if let Some(shared) = &account.shared {
+            let parent = self.reads().account(shared.parent)?.ok_or(Error::Unauthorized)?;
+            return Box::pin(self.sender_identities(&parent)).await;
+        }
+        if !account.features().server_identities {
+            return self.identities(account).await;
+        }
+        let known = self.reads().server_identities(account.id)?;
+        let asked = self.identities(account);
+        let asked = match known.is_empty() {
+            true => asked.await,
+            // The user waits to write.
+            false => tokio::time::timeout(IDENTITIES_WAIT, asked)
+                .await
+                .unwrap_or_else(|_| Err(Error::Io(std::io::ErrorKind::TimedOut.into()))),
+        };
+        match asked {
+            Ok(identities) => Ok(identities),
+            Err(error) => {
+                tracing::info!(%error, "writing with the sender identities of this device");
+                let unknown = || Identity { id: String::new(), ..local_default_identity(account, "") };
+                Ok(if known.is_empty() { vec![unknown()] } else { known })
+            }
+        }
+    }
+
+    /// A draft begun without the server may not know its identity there yet.
+    async fn with_identity(&self, account: &Account, draft: &mut Draft) -> Result<()> {
+        if !account.features().server_identities || !draft.identity_id.is_empty() {
+            return Ok(());
+        }
+        let own = draft.from.as_ref().map(|from| from.email.to_ascii_lowercase()).unwrap_or_default();
+        let identities = self.identities(account).await?;
+        let identity = identities.iter().find(|identity| identity.email.to_ascii_lowercase() == own);
+        // Without one the server refuses the message, and the user hears why:
+        // Kastell does not choose another sender.
+        let Some(identity) = identity else { return Ok(()) };
+        draft.identity_id = identity.id.clone();
+        if let Some(from) = &mut draft.from
+            && from.name.is_none()
+        {
+            *from = identity.address();
+        }
+        Ok(())
     }
 
     /// Creates a sender identity; its id is chosen here.
@@ -589,6 +648,7 @@ impl Kastell {
         let drafts = self.mailbox_with_role(account, MailboxRole::Drafts).await?;
         let sent = self.mailbox_with_role(account, MailboxRole::Sent).await?;
         let mut draft = draft.clone();
+        self.with_identity(account, &mut draft).await?;
         draft.autocrypt = self.autocrypt_header(account, &draft);
         let draft = &draft;
         let raw = match draft.sign || draft.encrypt {
@@ -1582,5 +1642,51 @@ pub(super) mod tests {
             assert!(names(&kastell.cached_mailboxes(account.id).unwrap()).contains(&"Old/Work"));
             kastell.move_mailbox(&account, "Old/Work", &MailboxPlace::inside(None)).await.unwrap();
         }
+    }
+
+    /// Writing works without the server: with the identities it had last, or
+    /// with one that is completed when the message is sent.
+    #[tokio::test]
+    async fn sender_identities_without_the_server() {
+        use serde_json::json;
+        use wiremock::matchers::method;
+        use wiremock::{Mock, MockServer, ResponseTemplate};
+        let ada = json!({"id": "i7", "name": "Ada", "email": "martin@example.org", "textSignature": "Best, Ada"});
+        let session = json!({
+            "capabilities": {"urn:ietf:params:jmap:core": {}},
+            "accounts": {"b": {"name": "martin@example.org", "isPersonal": true}},
+            "primaryAccounts": {"urn:ietf:params:jmap:mail": "b", "urn:ietf:params:jmap:submission": "b"},
+            "username": "martin", "apiUrl": "/jmap/", "state": "1"
+        });
+        let answer = json!({"methodResponses": [
+            ["Identity/get", {"accountId": "b", "state": "s", "notFound": [], "list": [ada]}, "i"]
+        ], "sessionState": "1"});
+        let server = MockServer::builder().start().await;
+        let respond = |body: serde_json::Value| ResponseTemplate::new(200).set_body_json(body);
+        Mock::given(method("GET")).respond_with(respond(session)).mount(&server).await;
+        Mock::given(method("POST")).respond_with(respond(answer)).mount(&server).await;
+        let online = Account::jmap(
+            EmailAddress::parse("martin@example.org").unwrap(),
+            Url::parse(&format!("{}/jmap/session", server.uri())).unwrap(),
+            AuthMethod::Password { username: "martin".into() },
+        );
+        let nowhere = Server::Jmap { session_url: "http://127.0.0.1:1/".parse().unwrap() };
+        let offline = Account { server: nowhere, ..online.clone() };
+        let store = Store::open_in_memory().unwrap();
+        store.save_account(&online).unwrap();
+        let secrets = MemoryStore::default();
+        secrets.set(online.id, SecretKind::Password, &uuid::Uuid::new_v4().to_string()).unwrap();
+        let kastell = Kastell::new(reqwest::Client::new(), store, Arc::new(secrets));
+
+        let unknown = kastell.sender_identities(&offline).await.unwrap();
+        assert_eq!((unknown[0].id.as_str(), unknown[0].email.as_str()), ("", "martin@example.org"));
+        let mut draft = Draft::new(&unknown[0]);
+        assert!(kastell.with_identity(&offline, &mut draft).await.is_err());
+        kastell.with_identity(&online, &mut draft).await.unwrap();
+        assert_eq!((draft.identity_id.as_str(), draft.from.unwrap().name.as_deref()), ("i7", Some("Ada")));
+
+        kastell.forget_connections(online.id);
+        let known = kastell.sender_identities(&offline).await.unwrap();
+        assert_eq!((known[0].id.as_str(), known[0].text_signature.as_deref()), ("i7", Some("Best, Ada")));
     }
 }

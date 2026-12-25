@@ -290,7 +290,12 @@ pub(crate) fn write_offline(
     subject: &str,
 ) -> (AppState, WindowHandle<Root>, Entity<MainWindow>) {
     let state = AppState::in_memory_with_accounts(&[offline_gmail_account()]);
-    let (window, main) = open_main_window_with(cx, state.clone());
+    let (window, main) = write_with(cx, state.clone(), subject);
+    (state, window, main)
+}
+
+fn write_with(cx: &mut TestAppContext, state: AppState, subject: &str) -> (WindowHandle<Root>, Entity<MainWindow>) {
+    let (window, main) = open_main_window_with(cx, state);
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
         window.click("compose-button", cx);
@@ -305,7 +310,7 @@ pub(crate) fn write_offline(
         })
         .unwrap();
     }
-    (state, window, main)
+    (window, main)
 }
 
 pub(crate) fn is_editing(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> bool {
@@ -558,4 +563,58 @@ fn a_send_that_fails_without_a_window_is_announced(cx: &mut TestAppContext) {
     let kept = state.core.kept_drafts().unwrap();
     assert_eq!(kept.iter().map(|kept| kept.draft.subject.as_str()).collect::<Vec<_>>(), ["Angebot"]);
     assert!(state.core.outbox().take_undelivered().unwrap().is_empty(), "it is said once");
+}
+
+/// A JMAP server keeps the senders of an account. Writing and going on with
+/// a draft also work while it cannot be reached.
+#[gpui_kit::test]
+fn writes_without_a_jmap_server(cx: &mut TestAppContext) {
+    use kastell_core::account::{Account, AuthMethod, EmailAddress};
+    let account = Account::jmap(
+        EmailAddress::parse("ada@example.org").unwrap(),
+        "http://127.0.0.1:1/jmap/session".parse().unwrap(),
+        AuthMethod::Password { username: "ada".into() },
+    );
+    let (window, main) = write_with(cx, AppState::in_memory_with_accounts(&[account]), "Angebot");
+    let written =
+        |cx: &mut TestAppContext| cx.update(|cx| main.read(cx).compose_view().unwrap().read(cx).current_draft(cx));
+    assert_eq!(written(cx).from.unwrap().email, "ada@example.org");
+    cx.update(|cx| main.update(cx, |main, cx| main.leave_compose(cx)));
+    wait_until(cx, |cx| cx.update(|cx| main.read(cx).kept_drafts().len() == 1));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("open-kept-draft", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| is_editing(&main, cx));
+    assert_eq!(written(cx).subject, "Angebot");
+}
+
+/// If the keys cannot be read, the message might go out unencrypted though
+/// it should not.
+#[gpui_kit::test]
+fn does_not_send_before_the_keys_are_known(cx: &mut TestAppContext) {
+    let (_dir, state, database) = window::breakable_state(&[offline_gmail_account()]);
+    database.execute_batch("ALTER TABLE openpgp_secret_keys RENAME TO elsewhere").unwrap();
+    let (window, main) = write_with(cx, state, "Angebot");
+    let send = |cx: &mut TestAppContext| {
+        cx.update(|cx| {
+            let view = main.read(cx).compose_view().unwrap().clone();
+            view.update(cx, |view, cx| view.send(cx));
+            view.read(cx).status().clone()
+        })
+    };
+    let error = |cx: &mut TestAppContext| {
+        cx.update(|cx| main.read(cx).compose_view().unwrap().read(cx).error().unwrap_or_default().to_string())
+    };
+    assert!(error(cx).contains("Schlüssel"), "{}", error(cx));
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click("compose-to", cx);
+        window.input("bea@example.org", cx);
+    })
+    .unwrap();
+    assert_eq!(send(cx), compose_view::Status::Editing);
+    assert!(error(cx).contains("Schlüssel"), "{}", error(cx));
+    database.execute_batch("ALTER TABLE elsewhere RENAME TO openpgp_secret_keys").unwrap();
+    assert_eq!(send(cx), compose_view::Status::Sending);
 }

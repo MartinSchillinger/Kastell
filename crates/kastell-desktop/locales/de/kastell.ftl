@@ -1097,6 +1097,7 @@ crypto-untrusted-signer = Signiert von { $signer }, aber das Zertifikat ist nich
 crypto-encrypted-untrusted-signer = Verschlüsselt. Signiert von { $signer }, aber das Zertifikat ist nicht vertrauenswürdig
 crypto-bad-signature = Die Signatur ist ungültig. Die Nachricht wurde womöglich verändert.
 crypto-unsigned = Nicht signiert
+compose-keys-unread = Kastell konnte nicht lesen, welche Schlüssel dieses Konto hat, und sendet deshalb nicht. Versuche es noch einmal: { $details }
 crypto-missing-keys = Für diese Empfänger fehlt ein öffentlicher Schlüssel: { $addresses }
 compose-sign = Signieren
 compose-sign-hint = Mit deinem OpenPGP-Schlüssel signieren

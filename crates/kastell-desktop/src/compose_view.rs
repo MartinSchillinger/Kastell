@@ -115,6 +115,8 @@ pub struct ComposeView {
     /// Bumped on every change, so a save knows whether it is still current.
     revision: u64,
     autosave: Option<Task<()>>,
+    /// How to protect the message, until the keys of the account are read.
+    protection: Option<Protection>,
     /// Whether the account has an OpenPGP key to sign and decrypt with.
     has_pgp: bool,
     /// Whether the account has an S/MIME certificate with its key.
@@ -133,6 +135,14 @@ pub struct ComposeView {
     subject: Entity<InputState>,
     body: Entity<RichTextEditor>,
     _subscriptions: Vec<Subscription>,
+}
+
+/// What decides how a message is protected at first.
+struct Protection {
+    /// The draft has it already.
+    restored: bool,
+    answers_smime: bool,
+    answers_encrypted: bool,
 }
 
 impl EventEmitter<ComposeEvent> for ComposeView {}
@@ -175,6 +185,7 @@ impl ComposeView {
             leaving: false,
             revision: 0,
             autosave: None,
+            protection: None,
             has_pgp: false,
             has_smime: false,
             files: false,
@@ -232,7 +243,7 @@ impl ComposeView {
         let account = self.account.clone();
         cx.core_task_in(
             window,
-            move |core| async move { core.identities(&account).await },
+            move |core| async move { core.sender_identities(&account).await },
             move |this, result, window, cx| {
                 match result {
                     Ok(identities) if !identities.is_empty() => {
@@ -259,8 +270,6 @@ impl ComposeView {
         };
         let language = i18n.language();
         let core = cx.global::<AppState>().core.clone();
-        self.has_pgp = matches!(core.openpgp_key(self.account.id), Ok(Some(_)));
-        self.has_smime = matches!(core.smime_identity(self.account.id), Ok(Some(_)));
         let answers_smime = matches!(
             &self.mode,
             Some(ComposeMode::Reply { original, .. } | ComposeMode::Forward(original, _))
@@ -311,15 +320,6 @@ impl ComposeView {
         };
         core.share_files(&self.account, &mut draft);
         let restored = draft.saved_as.is_some() || draft.sign || draft.encrypt;
-        if !restored {
-            // S/MIME when that is all the account has, or the original used it.
-            draft.smime = self.has_smime && (!self.has_pgp || answers_smime);
-        }
-        if answers_encrypted && self.key_for(draft.smime) {
-            // An encrypted message is answered encrypted.
-            draft.sign = true;
-            draft.encrypt = true;
-        }
         self.show_cc = !draft.cc.is_empty() || !draft.bcc.is_empty();
         for (field, addresses) in [(&self.to, &draft.to), (&self.cc, &draft.cc), (&self.bcc, &draft.bcc)] {
             field.update(cx, |field, cx| field.fill(addresses, cx));
@@ -330,9 +330,41 @@ impl ComposeView {
             None => editor.set_text(&draft.body, cx),
         });
         self.draft = draft;
+        self.protection = Some(Protection { restored, answers_smime, answers_encrypted });
+        self.choose_protection(cx);
         self.status = Status::Editing;
         let focus = if self.draft.to.is_empty() { self.to.focus_handle(cx) } else { self.body.focus_handle(cx) };
         window.focus(&focus, cx);
+    }
+
+    /// Reads which keys the account has and protects the message as fits.
+    /// Returns whether that worked: until then the message is not sent, since
+    /// it might have to be encrypted. The pane says what is wrong.
+    fn choose_protection(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(protection) = &self.protection else { return true };
+        let core = &cx.global::<AppState>().core;
+        let keys = core.openpgp_key(self.account.id).and_then(|pgp| Ok((pgp, core.smime_identity(self.account.id)?)));
+        let (pgp, smime) = match keys {
+            Ok(keys) => keys,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the keys of the account");
+                self.error = Some(t_args(cx, "compose-keys-unread", &[("details", &toast::error_text(&error, cx))]));
+                cx.notify();
+                return false;
+            }
+        };
+        (self.has_pgp, self.has_smime) = (pgp.is_some(), smime.is_some());
+        if !protection.restored {
+            // S/MIME when that is all the account has, or the original used it.
+            self.draft.smime = self.has_smime && (!self.has_pgp || protection.answers_smime);
+        }
+        if protection.answers_encrypted && self.has_key() {
+            // An encrypted message is answered encrypted.
+            self.draft.sign = true;
+            self.draft.encrypt = true;
+        }
+        self.protection = None;
+        true
     }
 
     fn on_input(&mut self, event: &InputEvent, cx: &mut Context<Self>) {
@@ -515,21 +547,27 @@ impl ComposeView {
         });
     }
 
-    /// Looks up which recipients have no public key yet.
-    fn check_keys(&mut self, cx: &mut Context<Self>) {
+    /// Looks up which recipients have no public key yet. Returns whether that
+    /// is known; if not, a toast says why.
+    fn check_keys(&mut self, cx: &mut Context<Self>) -> bool {
         self.key_check = None;
-        self.missing_keys = if self.draft.encrypt {
+        let missing = if self.draft.encrypt {
             let draft = self.current_draft(cx);
-            let missing = cx.global::<AppState>().core.missing_certificates(&draft);
-            toast::stored(missing, cx).unwrap_or_default()
+            toast::stored(cx.global::<AppState>().core.missing_certificates(&draft), cx)
         } else {
-            Vec::new()
+            Some(Vec::new())
         };
+        let known = missing.is_some();
+        self.missing_keys = missing.unwrap_or_default();
+        known
     }
 
     /// Checks the recipients and sends the message.
     pub fn send(&mut self, cx: &mut Context<Self>) {
         if self.status != Status::Editing || self.uploading > 0 {
+            return;
+        }
+        if !self.choose_protection(cx) {
             return;
         }
         let invalid: Vec<String> =
@@ -545,7 +583,9 @@ impl ComposeView {
             cx.notify();
             return;
         }
-        self.check_keys(cx);
+        if !self.check_keys(cx) {
+            return;
+        }
         if !self.missing_keys.is_empty() {
             self.error = Some(t_args(cx, "crypto-missing-keys", &[("addresses", &self.missing_keys.join(", "))]));
             cx.notify();
