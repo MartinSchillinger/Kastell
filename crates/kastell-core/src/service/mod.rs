@@ -125,6 +125,11 @@ pub struct Kastell {
     leaving: Arc<Mutex<leaving::Leaving>>,
     /// How many changes that move or delete messages are going on.
     changing_mail: Counter,
+    /// A conversation was snoozed, or its time changed.
+    snoozed_changed: tokio::sync::Notify,
+    /// Accounts whose snoozed conversations the server has to be asked about
+    /// again, because that failed.
+    snoozed_unchecked: Mutex<std::collections::HashSet<AccountId>>,
     /// Kastell is about to quit, and its windows with it.
     quitting: std::sync::atomic::AtomicBool,
 }
@@ -216,11 +221,13 @@ mod outbox;
 mod security;
 mod sieve;
 mod sign_in;
+mod snooze;
 
 pub use drafts::KeptDraft;
 pub use global_search::{Found, FoundContact, FoundEvent, FoundFile, FoundMail};
 pub use mail::{ChangedMailboxes, MailSearch};
 pub use outbox::Outbox;
+pub use snooze::{SnoozeChange, SnoozeSuggestion, snooze_suggestions};
 
 use database::Database;
 use sign_in::SignIns;
@@ -252,6 +259,8 @@ impl Kastell {
             outbox,
             leaving: Default::default(),
             changing_mail: Counter::default(),
+            snoozed_changed: tokio::sync::Notify::new(),
+            snoozed_unchecked: Mutex::new(Default::default()),
             quitting: Default::default(),
         }
     }

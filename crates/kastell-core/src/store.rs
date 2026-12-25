@@ -16,10 +16,12 @@ use crate::model::{
 mod drafts;
 mod migrate;
 mod outbox;
+mod snoozed;
 mod unreadable;
 
 pub use drafts::LocalDraft;
 pub use outbox::{OutboxEntry, SendProblem, Undelivered};
+pub use snoozed::Snoozed;
 pub use unreadable::DataKind;
 pub(crate) use unreadable::Unreadable;
 
@@ -262,6 +264,15 @@ const MIGRATIONS: &[&str] = &[
         PRIMARY KEY (account_id, mailbox_id)
     );
 ",
+    // Conversations the user put aside until a chosen time. They stay in the
+    // inbox on the server; only this device knows about the time.
+    "
+    CREATE TABLE snoozed (
+        id         TEXT PRIMARY KEY,
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        data       TEXT NOT NULL
+    );
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -497,6 +508,7 @@ impl Store {
              WHERE account_id = ?1 AND json_valid(draft)",
             [&id],
         )?;
+        self.change_snoozed_in_transaction(Some(account), |list| list.iter_mut().for_each(|s| s.lost = true))?;
         tx.commit()?;
         Ok(())
     }
@@ -887,7 +899,8 @@ impl Store {
     }
 
     /// Removes conversations from the cached lists of a mailbox, in every
-    /// view, after they were moved away or deleted.
+    /// view, after they were moved away or deleted. Those that left the inbox
+    /// do not come back to it at a chosen time any more.
     pub fn remove_from_listing(&self, account: AccountId, mailbox_id: &str, thread_ids: &[String]) -> Result<()> {
         let tx = self.write()?;
         let views = crate::list_view::view_prefix(mailbox_id);
@@ -898,6 +911,11 @@ impl Store {
                      AND email_id IN (SELECT id FROM emails WHERE account_id = ?1 AND thread_id = ?3)",
                 params![account.to_string(), mailbox_id, thread, views],
             )?;
+        }
+        if self.inbox(account)?.as_deref() == Some(mailbox_id) {
+            self.change_snoozed_in_transaction(Some(account), |list| {
+                list.retain(|snoozed| !thread_ids.iter().any(|thread| thread == snoozed.thread_id()));
+            })?;
         }
         tx.commit()?;
         Ok(())
@@ -1639,7 +1657,7 @@ mod tests {
     /// Takes back a migration, for a database as an older Kastell left it.
     const UNDO_BODY_INDEXES: &str = "DROP INDEX emails_without_body; DROP INDEX emails_pinned;
         DROP INDEX emails_with_large_body; ALTER TABLE emails DROP COLUMN body_saved_at;
-        DROP TABLE mailbox_order;";
+        DROP TABLE mailbox_order; DROP TABLE snoozed;";
 
     #[test]
     fn migrates_to_latest_version() {

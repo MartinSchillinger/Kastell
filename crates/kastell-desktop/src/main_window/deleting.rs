@@ -90,7 +90,7 @@ impl MainWindow {
 
     /// Loads the mail list again if it shows this account. What it hid comes
     /// back at once if the action failed, even without a connection.
-    fn refresh_mail_of(&self, account: AccountId, failed: bool, cx: &mut Context<Self>) {
+    pub(super) fn refresh_mail_of(&self, account: AccountId, failed: bool, cx: &mut Context<Self>) {
         if let Some((view, _)) = &self.mail_view {
             view.update(
                 cx,
@@ -151,6 +151,7 @@ impl MainWindow {
             })
         });
         self.deleted = Some(DeletedNotice { undo, text, _timer });
+        self.snoozed_before();
         cx.notify();
     }
 

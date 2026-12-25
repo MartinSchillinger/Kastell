@@ -16,6 +16,7 @@ use gpui_kit::{
 use kastell_core::account::{Account, AccountId};
 use kastell_core::model::{Email, Mailbox, MailboxRole, keyword};
 use kastell_core::service::MessageAction;
+use kastell_core::store::Snoozed;
 use kastell_core::sync::SyncPart;
 use kastell_core::{Error, Result};
 
@@ -144,6 +145,39 @@ pub fn announce(account: &Account, mailboxes: &[Mailbox], created: &[Email], cx:
     }
 }
 
+/// Shows system notifications for conversations that were snoozed and are
+/// back in the inbox.
+pub fn announce_returned(returned: &[Snoozed], cx: &mut App) {
+    if returned.is_empty() {
+        return;
+    }
+    tracing::info!(count = returned.len(), "announcing snoozed mail");
+    if returned.len() > MAX_SINGLE {
+        let count = returned.len().to_string();
+        let title = t_args(cx, "notify-returned-many", &[("count", &count)]);
+        // A click opens the inbox of the first.
+        let (tag, body) = (tag(returned[0].account, ""), t(cx, "notify-returned-many-body"));
+        return show(SystemNotification { tag, title, body, actions: Vec::new() }, cx);
+    }
+    for snoozed in returned {
+        let email = snoozed.latest();
+        // Without the folders there are no buttons, but still the news.
+        let mailboxes = cx.global::<AppState>().core.cached_mailboxes(snoozed.account).unwrap_or_default();
+        let actions = offered(&mailboxes, cx);
+        let sender = sender(email);
+        let notification = SystemNotification {
+            tag: tag(snoozed.account, &email.thread_id),
+            title: match sender.is_empty() {
+                true => t_args(cx, "notify-returned-many", &[("count", "1")]),
+                false => t_args(cx, "notify-returned", &[("sender", &sender)]),
+            },
+            body: subject(email, cx),
+            actions: actions.iter().map(|action| button(*action, &email.id, cx)).collect(),
+        };
+        show(notification, cx);
+    }
+}
+
 /// The new messages worth a notification: unread, in the inbox, no drafts.
 pub fn arrivals<'a>(created: &'a [Email], inbox: &str) -> Vec<&'a Email> {
     created
@@ -172,8 +206,8 @@ pub fn show_test(cx: &mut App) {
 
 /// The tag of a notification: which account, and which conversation (empty
 /// for a summary).
-pub fn tag(account: &Account, thread_id: &str) -> SharedString {
-    format!("mail:{}:{thread_id}", account.id).into()
+pub fn tag(account: AccountId, thread_id: &str) -> SharedString {
+    format!("mail:{account}:{thread_id}").into()
 }
 
 /// The account id (as text) and conversation of a tag, if it is one of ours.
@@ -333,7 +367,15 @@ pub fn background_failed(what: impl std::fmt::Display, body: SharedString, cx: &
     show(SystemNotification { tag: format!("background:{what}").into(), title, body, actions: Vec::new() }, cx);
 }
 
-fn subject(email: &Email, cx: &App) -> SharedString {
+/// The name of the sender, else the address.
+fn sender(email: &Email) -> String {
+    let sender = email.sender();
+    sender
+        .map(|a| a.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| a.email.clone()))
+        .unwrap_or_default()
+}
+
+pub(crate) fn subject(email: &Email, cx: &App) -> SharedString {
     let subject = email.subject.clone().filter(|s| !s.trim().is_empty());
     subject.map_or_else(|| t(cx, "list-no-subject"), SharedString::from)
 }
@@ -349,7 +391,7 @@ pub fn notifications(
     if arrivals.len() > MAX_SINGLE {
         let count = arrivals.len().to_string();
         return vec![SystemNotification {
-            tag: tag(account, ""),
+            tag: tag(account.id, ""),
             title: t_args(cx, "notify-many", &[("count", &count)]),
             body: account.email.to_string().into(),
             actions: Vec::new(),
@@ -358,12 +400,9 @@ pub fn notifications(
     arrivals
         .iter()
         .map(|email| {
-            let sender = email
-                .sender()
-                .map(|a| a.name.clone().filter(|n| !n.trim().is_empty()).unwrap_or_else(|| a.email.clone()))
-                .unwrap_or_default();
+            let sender = sender(email);
             SystemNotification {
-                tag: tag(account, &email.thread_id),
+                tag: tag(account.id, &email.thread_id),
                 title: if sender.is_empty() { t(cx, "notify-new") } else { sender.into() },
                 body: subject(email, cx),
                 actions: actions.iter().map(|action| button(*action, &email.id, cx)).collect(),

@@ -26,8 +26,11 @@ pub struct MailSearch {
 }
 
 impl Kastell {
+    /// The cached folders. The unread count of the inbox leaves out what is
+    /// snoozed.
     pub fn cached_mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>> {
-        self.reads().mailboxes(account)
+        let mailboxes = self.reads().mailboxes(account)?;
+        self.without_snoozed_unread(account, mailboxes)
     }
 
     /// Fetches the mailboxes from the server and updates the cache.
@@ -46,7 +49,8 @@ impl Kastell {
             // The list may be from before a change that is done by now.
             if self.folder_changes(account.id) == before || attempt == ATTEMPTS {
                 store.replace_mailboxes(account.id, &mailboxes)?;
-                return store.mailboxes(account.id);
+                drop(store);
+                return self.cached_mailboxes(account.id);
             }
             drop(store);
             attempt += 1;
@@ -190,7 +194,7 @@ impl Kastell {
             store.change_mailboxes(account.id, &ids, order, change)?;
             store.delete_emails(account.id, &gone)
         })?;
-        Ok(ChangedMailboxes { mailboxes: self.reads().mailboxes(account.id)?, ids })
+        Ok(ChangedMailboxes { mailboxes: self.cached_mailboxes(account.id)?, ids })
     }
 
     /// Points the filter rules at the new ids of folders, on servers where
@@ -1160,10 +1164,16 @@ pub(super) mod tests {
                 smime,
                 ..Draft::default()
             };
-            let reads: [(&str, &dyn Fn() -> Result<()>); 23] = [
+            let reads: [(&str, &dyn Fn() -> Result<()>); 24] = [
                 ("accounts", &|| core.accounts().map(drop)),
                 ("folders", &|| core.cached_mailboxes(id).map(drop)),
                 ("list", &|| core.cached_view(id, "in", Default::default(), 9).map(drop)),
+                ("snoozed", &|| {
+                    core.snoozed(id)?;
+                    core.returned(id, "in", true)?;
+                    core.hide_snoozed(id, "in", &mut Vec::new())?;
+                    core.snoozed_count(id, "in").map(drop)
+                }),
                 ("pinned", &|| core.cached_pinned(id, "in", true).map(drop)),
                 ("conversation", &|| core.cached_thread(id, "t").map(drop)),
                 ("message", &|| core.cached_email(id, "e").map(drop)),
@@ -1191,7 +1201,7 @@ pub(super) mod tests {
             }
         });
         let mut last = "nothing";
-        for _ in 0..22 {
+        for _ in 0..24 {
             match finished.recv_timeout(std::time::Duration::from_secs(10)) {
                 Ok(name) => last = name,
                 Err(_) => panic!("what comes after \"{last}\" waits for the sync"),

@@ -194,6 +194,7 @@ data-messages = mensagens
 data-contacts = contatos
 data-calendars = calendários e eventos
 data-files = arquivos
+data-snoozed = e-mails adiados
 settings-not-saved = Esta configuração só vale até você sair; não foi possível salvá-la: { $details }
 settings-damaged = Suas configurações estavam danificadas, então as padrão voltaram a valer. Contas e mensagens não foram afetadas. O arquivo antigo continua na pasta de dados como { $file }.
 settings-unreadable = Não foi possível ler suas configurações, então as padrão valem por enquanto. Contas e mensagens não foram afetadas. { $details }
@@ -903,7 +904,7 @@ cmd-calendar-month = Calendário: visão do mês
 cmd-calendar-year = Calendário: visão do ano
 cmd-write = Escrever
 cmd-window = Janela e programa
-cmd-undo-delete = Desfazer exclusão
+cmd-undo-delete = Desfazer exclusão ou adiamento
 cmd-junk = Denunciar spam
 cmd-submit = Enviar ou salvar
 cmd-save-draft = Salvar rascunho
@@ -1348,3 +1349,39 @@ rich-link-cancel = Cancelar
 rich-clear = Limpar formatação
 rich-plain-caldav = Esta conta guarda as descrições de eventos somente como texto sem formatação (CalDAV).
 rich-plain-sieve = Esta conta guarda a resposta automática somente como texto sem formatação (Sieve).
+
+# Snoozing messages
+action-snooze = Adiar…
+snooze-change = Alterar horário…
+snooze-return-now = Trazer de volta agora
+snooze-title = Adiar até…
+snooze-change-title = Novo horário
+snooze-this-evening = Hoje à noite
+snooze-tomorrow = Amanhã
+snooze-weekend = Neste fim de semana
+snooze-next-week = Na próxima semana
+snooze-date = Outra data
+snooze-confirm = Adiar
+snooze-hint = No servidor, a mensagem continua na caixa de entrada, então outros programas ainda a mostram. No Kastell, ela volta no horário escolhido, ou na próxima vez que ele for iniciado, se não estiver aberto nessa hora. Uma nova resposta a traz de volta antes.
+snooze-error-past = Esse horário já passou.
+snooze-only-inbox = Só é possível adiar mensagens da caixa de entrada.
+snooze-failed = Não foi possível salvar o adiamento: { $details }
+snooze-undo-failed = Não foi possível trazer a mensagem de volta: { $details }
+snooze-returned = De volta à caixa de entrada: { $subject }
+snooze-returned-now = De volta à caixa de entrada.
+sidebar-snoozed = Adiadas
+snoozed-count = { $count ->
+    [one] { $count } adiada
+   *[other] { $count } adiadas
+}
+snoozed-notice = Adiada até: { $time }
+snoozed-empty = Nada foi adiado.
+snoozed-hint = Elas voltam à caixa de entrada no horário indicado, ou na próxima vez que o Kastell for iniciado.
+list-snoozed = Volta: { $time }
+list-returned = Estava adiada até: { $time }
+notify-returned = De volta: { $sender }
+notify-returned-many = { $count ->
+    [one] Um e-mail adiado voltou
+   *[other] { $count } e-mails adiados voltaram
+}
+notify-returned-many-body = Eles estão no topo da caixa de entrada.

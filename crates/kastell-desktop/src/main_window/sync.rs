@@ -62,6 +62,8 @@ impl MainWindow {
                         self.watch(child, cx);
                     }
                 }
+                // An answer or another program may have ended a snooze.
+                self.count_snoozed(cx);
                 tray::set_mailboxes(id, &mailboxes, cx);
                 if let Some(entry) = self.accounts.iter_mut().find(|e| e.account.id == id) {
                     entry.mailboxes = mailboxes.clone();
@@ -85,6 +87,7 @@ impl MainWindow {
                 self.check_storage(account, cx);
                 self.refresh_kept_drafts(cx);
             }
+            SyncEvent::Returned { .. } => self.on_returned(id, cx),
             SyncEvent::Calendars { changed, .. } => {
                 if changed && let Some(view) = self.calendar.as_ref().filter(|view| view.read(cx).has_account(id)) {
                     view.update(cx, |view, cx| view.reload_account(id, cx));

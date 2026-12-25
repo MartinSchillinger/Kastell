@@ -1,14 +1,16 @@
 //! The folders whose messages the list shows: the one that is open, or the
-//! inboxes of several accounts at once. How they are loaded, and how the list
-//! keeps their messages apart.
+//! inboxes of several accounts at once, or what is snoozed in them. How they
+//! are loaded, and how the list keeps their messages apart.
 //!
 //! Ids of conversations and messages are only unique within an account. The
-//! mail view therefore works with keys: in the unified inbox the account
-//! stands in front of the id. The list of a single folder has nothing to mix
+//! mail view therefore works with keys: in the unified inbox and the list of
+//! what is snoozed the account stands in front of the id. The list of a single folder has nothing to mix
 //! up, and its keys are the ids themselves.
 
-use kastell_core::list_view::{ListPart, merged, parts_to_continue};
+use jiff::civil::DateTime;
+use kastell_core::list_view::{ListPart, ReturnedEntry, merged, parts_to_continue};
 use kastell_core::model::RenamedMailboxes;
+use kastell_core::service::Kastell;
 
 use super::*;
 
@@ -32,6 +34,14 @@ pub(super) struct ShownFolder {
     /// The pinned conversations of the folder (or pinned messages, when the
     /// list shows every message on its own), shown above all others.
     pub pinned: Vec<ListingEntry>,
+    /// What was snoozed in the folder and came back.
+    pub returned: Vec<ReturnedEntry>,
+    /// The ids of the messages that would be among those of the listing if
+    /// they were not snoozed.
+    hidden: HashSet<String>,
+    /// Set in the list of what is snoozed: when each conversation comes back.
+    /// The listing has these conversations then.
+    waiting: Option<HashMap<String, DateTime>>,
     pub loading: bool,
     /// How many conversations the list asks for: a page more each time it
     /// is scrolled to its end.
@@ -50,6 +60,25 @@ pub(super) struct ListRow<'a> {
     pub folder: &'a ShownFolder,
     pub entry: &'a ListingEntry,
     pub pinned: bool,
+    pub snooze: Option<Snooze>,
+}
+
+/// What a row says about being snoozed.
+#[derive(Debug, Clone, Copy)]
+pub(super) enum Snooze {
+    /// It comes back when the clock shows this.
+    Until(DateTime),
+    /// It came back `at` that moment and stands in the list where a message
+    /// received then would.
+    Returned { until: DateTime, at: Timestamp },
+}
+
+impl Snooze {
+    pub fn until(self) -> DateTime {
+        match self {
+            Self::Until(until) | Self::Returned { until, .. } => until,
+        }
+    }
 }
 
 fn inbox(mailboxes: &[Mailbox]) -> Option<&Mailbox> {
@@ -61,8 +90,15 @@ fn newest_first(list: &mut [ListingEntry]) {
 }
 
 impl ShownFolder {
-    /// A folder as the cache has it. `None` stands for the inbox.
-    pub fn new(account: Account, mailbox_id: Option<String>, options: ListOptions, cx: &mut App) -> Self {
+    /// A folder as the cache has it. `None` stands for the inbox. `snoozed`
+    /// shows only what is snoozed there.
+    pub fn new(
+        account: Account,
+        mailbox_id: Option<String>,
+        snoozed: bool,
+        options: ListOptions,
+        cx: &mut App,
+    ) -> Self {
         let core = cx.global::<AppState>().core.clone();
         let mailboxes = toast::stored(core.cached_mailboxes(account.id), cx).unwrap_or_default();
         let contacts = toast::stored(core.cached_contacts(account.id), cx).unwrap_or_default();
@@ -76,6 +112,9 @@ impl ShownFolder {
             contacts,
             listing: Vec::new(),
             pinned: Vec::new(),
+            returned: Vec::new(),
+            hidden: HashSet::new(),
+            waiting: snoozed.then(HashMap::new),
             loading: false,
             limit: PAGE_SIZE,
             older: Older::None,
@@ -83,14 +122,19 @@ impl ShownFolder {
             error: None,
         };
         folder.read_cache(options, cx);
-        folder.loading = folder.listing.is_empty();
-        folder.older = if folder.listing.len() >= PAGE_SIZE { Older::Maybe } else { Older::None };
+        if !snoozed {
+            folder.loading = folder.listing.is_empty();
+            folder.older = if folder.position() >= PAGE_SIZE { Older::Maybe } else { Older::None };
+        }
         folder
     }
 
     /// Shows what the cache has in the view shown, to have something right
     /// away while the server is asked.
     pub fn read_cache(&mut self, options: ListOptions, cx: &mut App) {
+        if self.waiting.is_some() {
+            return self.read_snoozed(cx);
+        }
         let core = cx.global::<AppState>().core.clone();
         let (account, mailbox) = (self.account.id, self.mailbox_id.as_str());
         let listing = toast::stored(core.cached_view(account, mailbox, options, self.limit), cx);
@@ -98,8 +142,96 @@ impl ShownFolder {
         // The cache keeps pages one after the other: see `MailView::sort_older`.
         newest_first(&mut listing);
         let pinned = toast::stored(core.cached_pinned(account, mailbox, options.grouped), cx).unwrap_or_default();
-        self.listing = core.without_leaving(account, Some(mailbox), Instant::now(), listing);
+        let listing = core.without_leaving(account, Some(mailbox), Instant::now(), listing);
         self.pinned = core.without_leaving(account, Some(mailbox), Instant::now(), pinned);
+        self.set_listing(listing, usize::MAX, cx);
+        self.apply_snoozes(options, cx);
+    }
+
+    /// Shows what is snoozed in the inbox. Only this device knows, so there
+    /// is nothing to ask the server for.
+    fn read_snoozed(&mut self, cx: &mut App) {
+        let core = cx.global::<AppState>().core.clone();
+        let account = self.account.id;
+        let read = |core: &Kastell| {
+            let snoozed = core.snoozed(account)?;
+            let entries = snoozed.iter().map(|s| core.snoozed_entry(s)).collect::<kastell_core::Result<Vec<_>>>()?;
+            let times = snoozed.iter().map(|s| (s.thread_id().to_owned(), s.until)).collect();
+            Ok((entries, times))
+        };
+        // What is shown stays if it cannot be read.
+        let Some((entries, times)) = toast::stored(read(&core), cx) else { return };
+        self.listing = core.without_leaving(account, Some(&self.mailbox_id), Instant::now(), entries);
+        self.waiting = Some(times);
+    }
+
+    /// Takes over a list of the server or the cache without what is snoozed,
+    /// up to `limit`, and returns whether it has more.
+    fn set_listing(&mut self, mut listing: Vec<ListingEntry>, limit: usize, cx: &mut App) -> bool {
+        let order: Vec<String> = listing.iter().map(|entry| entry.email.id.clone()).collect();
+        let hidden = self.hide_snoozed(&mut listing, cx);
+        let more = listing.len() > limit;
+        listing.truncate(limit);
+        let end = listing.last().filter(|_| more).and_then(|last| order.iter().position(|id| *id == last.email.id));
+        let before_end = order.into_iter().take(end.unwrap_or(usize::MAX));
+        self.hidden = before_end.filter(|id| hidden.contains(id)).collect();
+        self.listing = listing;
+        more
+    }
+
+    /// Takes what is snoozed out of a list of the folder, and returns the ids
+    /// of those messages.
+    fn hide_snoozed(&self, list: &mut Vec<ListingEntry>, cx: &mut App) -> HashSet<String> {
+        let core = cx.global::<AppState>().core.clone();
+        let hidden = core.hide_snoozed(self.account.id, &self.mailbox_id, list);
+        toast::stored(hidden, cx).unwrap_or_default().into_iter().collect()
+    }
+
+    /// Follows what was snoozed or came back since the lists were loaded.
+    fn apply_snoozes(&mut self, options: ListOptions, cx: &mut App) {
+        let core = cx.global::<AppState>().core.clone();
+        let (mut listing, mut pinned) = (std::mem::take(&mut self.listing), std::mem::take(&mut self.pinned));
+        let hidden = self.hide_snoozed(&mut listing, cx);
+        self.hidden.extend(hidden);
+        self.hide_snoozed(&mut pinned, cx);
+        (self.listing, self.pinned) = (listing, pinned);
+        let returned = core.returned(self.account.id, &self.mailbox_id, options.grouped);
+        let Some(mut returned) = toast::stored(returned, cx) else { return };
+        // Those that are leaving the folder are not shown any more.
+        let entries = returned.iter().map(|returned| returned.entry.clone()).collect();
+        let left = core.without_leaving(self.account.id, Some(&self.mailbox_id), Instant::now(), entries);
+        returned.retain(|returned| left.iter().any(|entry| entry.email.id == returned.entry.email.id));
+        self.returned = returned;
+    }
+
+    /// The rows of what is snoozed, each with the time it comes back.
+    fn snoozed_rows(&self) -> impl Iterator<Item = (DateTime, ListRow<'_>)> {
+        self.listing.iter().filter_map(|entry| {
+            let until = *self.waiting.as_ref()?.get(&entry.email.thread_id)?;
+            Some((until, ListRow { folder: self, entry, pinned: false, snooze: Some(Snooze::Until(until)) }))
+        })
+    }
+
+    /// Where the listing ends in the list of the server.
+    fn position(&self) -> usize {
+        self.listing.len() + self.hidden.len()
+    }
+
+    /// Takes conversations out of the lists.
+    pub fn remove(&mut self, thread_ids: &HashSet<String>) {
+        self.listing.retain(|e| !thread_ids.contains(&e.email.thread_id));
+        self.pinned.retain(|e| !thread_ids.contains(&e.email.thread_id));
+        self.returned.retain(|e| !thread_ids.contains(&e.entry.email.thread_id));
+    }
+
+    /// Every message the lists show, some of them twice.
+    pub fn emails_mut(&mut self) -> impl Iterator<Item = &mut Email> {
+        let returned = self.returned.iter_mut().map(|returned| &mut returned.entry);
+        self.listing.iter_mut().chain(&mut self.pinned).chain(returned).map(|entry| &mut entry.email)
+    }
+
+    pub fn inbox(&self) -> Option<&Mailbox> {
+        inbox(&self.mailboxes)
     }
 
     pub fn mailbox_with_role(&self, role: MailboxRole) -> Option<&Mailbox> {
@@ -135,7 +267,12 @@ impl ShownFolder {
 impl MailView {
     /// Whether the list shows the inboxes of several accounts.
     pub fn is_unified(&self) -> bool {
-        self.unified
+        self.unified && !self.snoozed
+    }
+
+    /// Whether the list shows what is snoozed in all accounts.
+    pub fn is_snoozed(&self) -> bool {
+        self.snoozed
     }
 
     /// The accounts whose messages the list shows.
@@ -215,6 +352,7 @@ impl MailView {
         let searching = self.searching.is_some();
         let parts = self.folders.iter().map(|folder| ListPart {
             pinned: if searching { &[] } else { &folder.pinned },
+            returned: if searching { &[] } else { &folder.returned },
             listing: &folder.listing,
             // An account that fails is named above the list, and does not
             // keep the others from going on.
@@ -224,21 +362,21 @@ impl MailView {
     }
 
     /// The rows of the list in the order shown: pinned ones first, unless
-    /// the list shows a search.
+    /// the list shows a search. What is snoozed is in the order it comes back.
     pub(super) fn list_rows(&self) -> Vec<ListRow<'_>> {
-        if self.unified {
-            let rows = merged(&self.parts(), self.options).into_iter();
-            return rows
-                .map(|row| ListRow { folder: &self.folders[row.part], entry: row.entry, pinned: row.pinned })
-                .collect();
+        if self.snoozed && self.searching.is_none() {
+            let mut rows: Vec<(DateTime, ListRow)> = self.folders.iter().flat_map(ShownFolder::snoozed_rows).collect();
+            rows.sort_by_key(|(until, _)| *until);
+            return rows.into_iter().map(|(_, row)| row).collect();
         }
-        let Some(folder) = self.folders.first() else { return Vec::new() };
-        let rows = if self.searching.is_some() {
-            folder.listing.iter().map(|entry| (entry, false)).collect()
-        } else {
-            kastell_core::list_view::pinned_first(&folder.pinned, &folder.listing, self.options)
-        };
-        rows.into_iter().map(|(entry, pinned)| ListRow { folder, entry, pinned }).collect()
+        let rows = merged(&self.parts(), self.options).into_iter();
+        rows.map(|row| ListRow {
+            folder: &self.folders[row.part],
+            entry: row.entry,
+            pinned: row.pinned,
+            snooze: row.returned.map(|returned| Snooze::Returned { until: returned.until, at: returned.at }),
+        })
+        .collect()
     }
 
     /// The rows of the list in the order shown, each with whether it is
@@ -283,7 +421,8 @@ impl MailView {
     /// The last sync of an account failed. The unified inbox says so, as its
     /// rows alone do not show that some are missing.
     pub fn sync_failed(&mut self, account: AccountId, error: &kastell_core::Error, cx: &mut Context<Self>) {
-        if !self.unified {
+        // What is snoozed is all there without a connection.
+        if !self.is_unified() {
             return;
         }
         let details = toast::error_text(error, cx).to_string();
@@ -329,6 +468,16 @@ impl MailView {
         cx.notify();
     }
 
+    /// Something in the account was snoozed, or came back. The rest of the
+    /// list stays.
+    pub fn follow_snoozes(&mut self, account: AccountId, cx: &mut Context<Self>) {
+        let (options, searching) = (self.options, self.searching.is_some());
+        if let Some(folder) = self.folder_mut(account).filter(|_| !searching) {
+            if folder.waiting.is_some() { folder.read_snoozed(cx) } else { folder.apply_snoozes(options, cx) }
+        }
+        cx.notify();
+    }
+
     /// Shows the list as the cache has it, for conversations that did not
     /// leave the folder after all, and loads it again.
     pub fn bring_back(&mut self, account: AccountId, cx: &mut Context<Self>) {
@@ -366,6 +515,9 @@ impl MailView {
             self.search_account(id, cx);
             return;
         }
+        if self.snoozed {
+            return self.follow_snoozes(id, cx);
+        }
         self.refresh_pinned(id, cx);
         let options = self.options;
         let Some(folder) = self.folder_mut(id) else { return };
@@ -378,11 +530,13 @@ impl MailView {
         let older_pages = folder.older_pages;
         let asked = Instant::now();
         // One more than shown tells whether older ones follow. Those that are
-        // leaving the folder may still be among them.
-        let leaving = cx.global::<AppState>().core.leaving_count(id, &mailbox);
+        // leaving the folder may still be among them, and what is snoozed is.
+        let core = cx.global::<AppState>().core.clone();
+        let snoozed = toast::stored(core.snoozed_count(id, &mailbox), cx).unwrap_or_default();
+        let hidden = core.leaving_count(id, &mailbox) + snoozed;
         let shown = mailbox.clone();
         cx.core_task(
-            move |core| async move { core.list_mailbox(&account, &mailbox, options, limit + 1 + leaving).await },
+            move |core| async move { core.list_mailbox(&account, &mailbox, options, limit + 1 + hidden).await },
             move |this, result, cx| {
                 // Ignore a listing for a search or for other options, or one
                 // older than the last page loaded at the end.
@@ -399,16 +553,15 @@ impl MailView {
                         if options.filter == QuickFilter::All {
                             core.note_gone(id, &shown, asked, &listing);
                         }
-                        let mut listing = core.without_leaving(id, Some(&shown), asked, listing);
-                        let more = listing.len() > limit;
-                        listing.truncate(limit);
+                        let listing = core.without_leaving(id, Some(&shown), asked, listing);
+                        let more = folder.set_listing(listing, limit, cx);
+                        folder.apply_snoozes(options, cx);
                         // A page loading at the end goes on and is added
                         // below this listing when it comes.
                         if folder.older != Older::Loading {
                             folder.older = if more { Older::Maybe } else { Older::None };
                         }
                         folder.limit = limit.max(PAGE_SIZE);
-                        folder.listing = listing;
                         folder.error = None;
                         this.error = None;
                     }
@@ -462,7 +615,9 @@ impl MailView {
                 match result {
                     Ok(pinned) => {
                         let core = &cx.global::<AppState>().core;
-                        folder.pinned = core.without_leaving(id, Some(&shown), asked, pinned);
+                        let mut pinned = core.without_leaving(id, Some(&shown), asked, pinned);
+                        folder.hide_snoozed(&mut pinned, cx);
+                        folder.pinned = pinned;
                     }
                     // The list itself reports what fails; the pinned ones
                     // stay as the cache had them.
@@ -511,7 +666,7 @@ impl MailView {
         let Some(folder) = self.folder_mut(id) else { return };
         folder.older = Older::Loading;
         let (account, mailbox) = (folder.account.clone(), folder.mailbox_id.clone());
-        let (shown, position) = (mailbox.clone(), folder.listing.len());
+        let (shown, position) = (mailbox.clone(), folder.position());
         let asked = Instant::now();
         cx.notify();
         cx.core_task(
@@ -528,7 +683,9 @@ impl MailView {
                     Ok(page) => {
                         folder.older = if page.len() >= PAGE_SIZE { Older::Maybe } else { Older::None };
                         let core = &cx.global::<AppState>().core;
-                        let page = core.without_leaving(id, Some(&shown), asked, page);
+                        let mut page = core.without_leaving(id, Some(&shown), asked, page);
+                        let hidden = folder.hide_snoozed(&mut page, cx);
+                        folder.hidden.extend(hidden);
                         folder.add_page(page, options.grouped);
                         folder.limit = folder.listing.len().max(PAGE_SIZE);
                         folder.older_pages += 1;

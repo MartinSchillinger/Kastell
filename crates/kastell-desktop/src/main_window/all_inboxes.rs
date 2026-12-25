@@ -36,23 +36,41 @@ impl MainWindow {
             return;
         }
         let accounts: Vec<Account> = self.inbox_accounts().map(|entry| entry.account.clone()).collect();
+        self.prefer_all_inboxes(true, cx);
+        self.open_across_accounts(accounts, MailView::unified, window, cx);
+    }
+
+    /// Shows a list with messages of several accounts.
+    pub(super) fn open_across_accounts(
+        &mut self,
+        accounts: Vec<Account>,
+        list: fn(Vec<Account>, &mut Window, &mut Context<MailView>) -> MailView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // Contacts, calendar and new messages stay with the account they
         // were with. None of its folders is open.
         let current = self.selected.as_ref().map(|(id, _)| *id).filter(|id| self.account(*id).is_some());
         let current = current.or_else(|| accounts.first().map(|account| account.id));
         self.selected = current.map(|id| (id, String::new()));
         self.opened_by_favorite = false;
-        self.prefer_all_inboxes(true, cx);
-        let view = cx.new(|cx| MailView::unified(accounts, window, cx));
+        let view = cx.new(|cx| list(accounts, window, cx));
         self.show_mail_view(view, window, cx);
     }
 
     /// Accounts came or went. Their inboxes are put together again when the
     /// mail is shown.
     pub(super) fn follow_inboxes(&mut self, cx: &mut Context<Self>) {
-        let Some((view, _)) = self.mail_view.as_ref().filter(|(view, _)| view.read(cx).is_unified()) else { return };
-        let shown: BTreeSet<AccountId> = view.read(cx).accounts().map(|account| account.id).collect();
-        let now: BTreeSet<AccountId> = self.inbox_accounts().map(|entry| entry.account.id).collect();
+        let Some((view, _)) = &self.mail_view else { return };
+        let view = view.read(cx);
+        let now: BTreeSet<AccountId> = if view.is_unified() {
+            self.inbox_accounts().map(|entry| entry.account.id).collect()
+        } else if view.is_snoozed() {
+            self.accounts.iter().map(|entry| &entry.account).filter(|a| a.has_mail()).map(|a| a.id).collect()
+        } else {
+            return;
+        };
+        let shown: BTreeSet<AccountId> = view.accounts().map(|account| account.id).collect();
         if shown != now {
             self.mail_view = None;
             cx.notify();
@@ -67,41 +85,47 @@ impl MainWindow {
         if !self.has_all_inboxes() {
             return None;
         }
-        let theme = cx.theme().clone();
-        let name = t(cx, "sidebar-all-inboxes");
         let selected = current == Some(&CurrentPlace::AllInboxes);
-        let color = if selected { theme::current_place_text(&theme) } else { theme.muted_foreground };
         let unread = self
             .inbox_accounts()
             .filter_map(|entry| entry.mailboxes.iter().find(|m| m.role == Some(MailboxRole::Inbox)))
             .map(|inbox| inbox.unread_emails)
             .sum();
-        Some(
-            div()
-                .id("all-inboxes")
-                .pressable(cx)
-                .role(Role::Button)
-                .test_support()
-                .aria_label(name.clone())
-                .aria_selected(selected)
-                .flex()
-                .items_center()
-                .gap_2()
-                .flex_none()
-                .h(sized(34.))
-                .pl(sized(12.))
-                .pr_2()
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .when(selected, |el| {
-                    el.bg(theme::current_place(&theme)).text_color(color).font_weight(FontWeight::MEDIUM)
-                })
-                .when(!selected, |el| el.hover(|el| el.bg(theme.secondary)))
-                .child(Icon::new(IconName::Inbox).small().text_color(color))
-                .child(div().flex_1().min_w_0().truncate().child(name))
-                .children(unread_badge("all-inboxes-unread".into(), unread, selected, cx))
-                .on_click(cx.listener(|this, _, window, cx| this.open_all_inboxes(window, cx)))
-                .into_any_element(),
-        )
+        let row = place("all-inboxes", IconName::Inbox, t(cx, "sidebar-all-inboxes"), selected, cx)
+            .children(unread_badge("all-inboxes-unread".into(), unread, selected, cx))
+            .on_click(cx.listener(|this, _, window, cx| this.open_all_inboxes(window, cx)));
+        Some(row.into_any_element())
     }
+}
+
+/// An entry at the top of the sidebar for a list across the accounts.
+pub(super) fn place(
+    id: &'static str,
+    icon: IconName,
+    name: SharedString,
+    selected: bool,
+    cx: &App,
+) -> impl StatefulInteractiveElement + ParentElement + IntoElement + use<> {
+    let theme = cx.theme().clone();
+    let color = if selected { theme::current_place_text(&theme) } else { theme.muted_foreground };
+    div()
+        .id(id)
+        .pressable(cx)
+        .role(Role::Button)
+        .test_support()
+        .aria_label(name.clone())
+        .aria_selected(selected)
+        .flex()
+        .items_center()
+        .gap_2()
+        .flex_none()
+        .h(sized(34.))
+        .pl(sized(12.))
+        .pr_2()
+        .rounded(theme.radius)
+        .cursor_pointer()
+        .when(selected, |el| el.bg(theme::current_place(&theme)).text_color(color).font_weight(FontWeight::MEDIUM))
+        .when(!selected, |el| el.hover(|el| el.bg(theme.secondary)))
+        .child(Icon::new(icon).small().text_color(color))
+        .child(div().flex_1().min_w_0().truncate().child(name))
 }

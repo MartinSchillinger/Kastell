@@ -1,4 +1,5 @@
-//! Message list and reader for one mailbox, or for the inboxes of all accounts.
+//! Message list and reader for one mailbox, for the inboxes of all accounts, or
+//! for what is snoozed in them.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::button::{Button, ButtonVariants};
@@ -147,6 +148,11 @@ pub enum MailViewEvent {
     /// Move, delete or report conversations of an account. The list no
     /// longer shows them.
     Act(Account, ThreadAction),
+    /// Ask until when to snooze these conversations of the list, by their
+    /// keys, or for another time if they are snoozed.
+    Snooze(Vec<String>),
+    /// Bring snoozed conversations back now.
+    ReturnNow(Vec<String>),
     /// Messages of this account were marked; unread counts may differ.
     Changed(AccountId),
     /// Show the contact of this address in the account, or start one.
@@ -204,6 +210,7 @@ fn list_menu(
     let all_pinned = !targets.is_empty() && targets.iter().all(|key| this.is_pinned(key));
     let can_archive = this.can_archive(&targets);
     let in_junk = this.in_junk();
+    let (can_snooze, is_snoozed) = (this.can_snooze(&targets), this.is_snoozed() && !this.is_searching());
     let folders = this.move_choices(&targets, cx);
     let item = |key: &str, icon: IconName, cx: &App| PopupMenuItem::new(t(cx, key)).icon(Icon::new(icon));
     let act = {
@@ -242,11 +249,29 @@ fn list_menu(
     }))));
     let (pin_key, pin_icon, pin_value) =
         if all_pinned { ("action-unpin", IconName::PinOff, false) } else { ("action-pin", IconName::Pin, true) };
-    let ids = targets.clone();
-    menu = menu.item(item(pin_key, pin_icon, cx).on_click(act(Box::new(move |this, cx| {
-        this.set_threads_keyword(ids.clone(), keyword::PINNED, pin_value, cx)
-    }))));
+    if !is_snoozed {
+        let ids = targets.clone();
+        menu = menu.item(item(pin_key, pin_icon, cx).on_click(act(Box::new(move |this, cx| {
+            this.set_threads_keyword(ids.clone(), keyword::PINNED, pin_value, cx)
+        }))));
+    }
     menu = menu.separator();
+    if can_snooze {
+        let ids = targets.clone();
+        let key = if is_snoozed { "snooze-change" } else { "action-snooze" };
+        menu = menu.item(
+            item(key, IconName::Clock, cx)
+                .on_click(act(Box::new(move |_, cx| cx.emit(MailViewEvent::Snooze(ids.clone()))))),
+        );
+    }
+    if is_snoozed {
+        let ids = targets.clone();
+        menu = menu.item(
+            item("snooze-return-now", IconName::Inbox, cx)
+                .on_click(act(Box::new(move |_, cx| cx.emit(MailViewEvent::ReturnNow(ids.clone()))))),
+        );
+        menu = menu.separator();
+    }
     let move_ids = targets.clone();
     let move_act = act.clone();
     menu = menu.submenu_with_icon(
@@ -415,8 +440,10 @@ fn sender_tooltip(
 pub struct MailView {
     /// The folders whose messages the list shows, at most one per account.
     folders: Vec<ShownFolder>,
-    /// The list shows the inboxes of several accounts, not one folder.
+    /// The list shows messages of several accounts, not one folder.
     unified: bool,
+    /// They are those that are snoozed, and not the inboxes.
+    snoozed: bool,
     /// Why a conversation could not be opened.
     error: Option<String>,
     thread: Option<OpenThread>,
@@ -483,24 +510,30 @@ fn local_day(cx: &App) -> Date {
 impl MailView {
     /// A folder of an account.
     pub fn new(account: Account, mailbox_id: String, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_folders(vec![(account, Some(mailbox_id))], false, window, cx)
+        Self::with_folders(vec![(account, Some(mailbox_id))], false, false, window, cx)
     }
 
     /// The inboxes of several accounts in one list.
     pub fn unified(accounts: Vec<Account>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::with_folders(accounts.into_iter().map(|account| (account, None)).collect(), true, window, cx)
+        Self::with_folders(accounts.into_iter().map(|account| (account, None)).collect(), true, false, window, cx)
+    }
+
+    /// What is snoozed in the accounts, in the order it comes back.
+    pub fn snoozed(accounts: Vec<Account>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self::with_folders(accounts.into_iter().map(|account| (account, None)).collect(), true, true, window, cx)
     }
 
     fn with_folders(
         folders: Vec<(Account, Option<String>)>,
         unified: bool,
+        snoozed: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = list_settings(cx);
         let folders = folders
             .into_iter()
-            .map(|(account, mailbox_id)| ShownFolder::new(account, mailbox_id, settings.options, cx))
+            .map(|(account, mailbox_id)| ShownFolder::new(account, mailbox_id, snoozed, settings.options, cx))
             .collect();
         let search = cx.new(|cx| i18n::placeholder(InputState::new(window, cx), "search-placeholder", window, cx));
         let subscription = cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
@@ -511,6 +544,7 @@ impl MailView {
         let mut this = Self {
             folders,
             unified,
+            snoozed,
             error: None,
             thread: None,
             opening: None,
@@ -911,9 +945,8 @@ impl MailView {
                             email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
                         }
                         if let Some(folder) = this.folder_mut(account.id) {
-                            let entries = folder.listing.iter_mut().chain(&mut folder.pinned);
-                            for entry in entries.filter(|e| unread.contains(&e.email.id)) {
-                                entry.email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
+                            for email in folder.emails_mut().filter(|email| unread.contains(&email.id)) {
+                                email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
                             }
                         }
                         let pending = this.pending_reply.take_if(|pending| pending.thread == key);
@@ -962,9 +995,9 @@ impl MailView {
     }
 
     /// Whether the list shows every message on its own (and not a search,
-    /// which always groups).
+    /// which always groups, or what is snoozed, which is whole conversations).
     fn single_messages(&self) -> bool {
-        !self.options.grouped && self.searching.is_none()
+        !self.options.grouped && self.searching.is_none() && !self.snoozed
     }
 
     /// Replies to or forwards the open conversation.
@@ -1051,6 +1084,11 @@ impl MailView {
         let read = keyword_action("selection-read", IconName::Mail, "selection-read", keyword::SEEN, true, cx);
         let unread = keyword_action("selection-unread", IconName::MailOpen, "action-unread", keyword::SEEN, false, cx);
         let flag = keyword_action("selection-flag", IconName::Star, "action-flag", keyword::FLAGGED, true, cx);
+        let snooze = self.can_snooze(&ids).then(|| {
+            let ids = ids.clone();
+            action("selection-snooze", IconName::Clock, self.snooze_label(), cx)
+                .on_click(cx.listener(move |_, _, _, cx| cx.emit(MailViewEvent::Snooze(ids.clone()))))
+        });
         let junk = {
             let (ids, in_junk) = (ids.clone(), self.in_junk());
             let (id, icon, key) = if in_junk {
@@ -1118,6 +1156,7 @@ impl MailView {
                     .child(read)
                     .child(unread)
                     .child(flag)
+                    .children(snooze)
                     .children(archive)
                     .child(junk)
                     .child(delete),

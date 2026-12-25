@@ -18,7 +18,7 @@ use gpui_kit::{
 
 use kastell_core::model::keyword;
 
-use super::{ListRow, MailView};
+use super::{ListRow, MailView, MailViewEvent};
 use crate::i18n::{t, t_args};
 use crate::list_selection::{Row, RowClick, check_area};
 use crate::text_size::sized;
@@ -32,6 +32,7 @@ pub enum BulkAction {
     Unflag,
     Pin,
     Unpin,
+    Snooze,
     Archive,
     Junk,
     NotJunk,
@@ -48,6 +49,7 @@ impl BulkAction {
             Self::Unflag => "bulk-unflag",
             Self::Pin => "bulk-pin",
             Self::Unpin => "bulk-unpin",
+            Self::Snooze => "bulk-snooze",
             Self::Archive => "bulk-archive",
             Self::Junk => "bulk-junk",
             Self::NotJunk => "bulk-not-junk",
@@ -63,6 +65,7 @@ impl BulkAction {
             Self::Unflag => IconName::StarFill,
             Self::Pin => IconName::Pin,
             Self::Unpin => IconName::PinOff,
+            Self::Snooze => IconName::Clock,
             Self::Archive => IconName::Archive,
             Self::Junk => IconName::ShieldAlert,
             Self::NotJunk => IconName::ShieldCheck,
@@ -79,6 +82,7 @@ impl BulkAction {
             Self::Unflag => "action-unflag",
             Self::Pin => "action-pin",
             Self::Unpin => "action-unpin",
+            Self::Snooze => "action-snooze",
             Self::Archive => "action-archive",
             Self::Junk => "action-junk",
             Self::NotJunk => "action-not-junk",
@@ -111,9 +115,12 @@ impl MailView {
             if any_unread { BulkAction::Read } else { BulkAction::Unread },
             if any && all_flagged { BulkAction::Unflag } else { BulkAction::Flag },
         ];
-        if self.searching.is_none() {
+        if self.searching.is_none() && !self.snoozed {
             let all_pinned = self.checked.ids().iter().all(|id| self.is_pinned(id));
             actions.push(if all_pinned { BulkAction::Unpin } else { BulkAction::Pin });
+        }
+        if self.can_snooze(self.checked.ids()) {
+            actions.push(BulkAction::Snooze);
         }
         if self.can_archive(self.checked.ids()) {
             actions.push(BulkAction::Archive);
@@ -136,6 +143,7 @@ impl MailView {
             BulkAction::Unflag => self.set_threads_keyword(ids, keyword::FLAGGED, false, cx),
             BulkAction::Pin => self.set_threads_keyword(ids, keyword::PINNED, true, cx),
             BulkAction::Unpin => self.set_threads_keyword(ids, keyword::PINNED, false, cx),
+            BulkAction::Snooze => cx.emit(MailViewEvent::Snooze(ids)),
             BulkAction::Archive => self.archive_threads(&ids, cx),
             BulkAction::Junk => self.mark_junk(ids, true, cx),
             BulkAction::NotJunk => self.mark_junk(ids, false, cx),
@@ -286,7 +294,8 @@ impl MailView {
             .items_center()
             .gap_0p5();
         for action in self.bulk_actions() {
-            let label = t(cx, action.label_key());
+            let key = if action == BulkAction::Snooze { self.snooze_label() } else { action.label_key() };
+            let label = t(cx, key);
             actions = actions.child(
                 Button::new(action.id())
                     .ghost()
@@ -341,6 +350,7 @@ mod tests {
             BulkAction::Unflag,
             BulkAction::Pin,
             BulkAction::Unpin,
+            BulkAction::Snooze,
             BulkAction::Archive,
             BulkAction::Junk,
             BulkAction::NotJunk,

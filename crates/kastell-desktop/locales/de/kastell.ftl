@@ -191,6 +191,7 @@ data-messages = Nachrichten
 data-contacts = Kontakte
 data-calendars = Kalender und Termine
 data-files = Dateien
+data-snoozed = zurückgestellte E-Mails
 settings-not-saved = Die Einstellung gilt nur bis zum Beenden, sie konnte nicht gespeichert werden: { $details }
 settings-damaged = Deine Einstellungen waren beschädigt, deshalb gelten jetzt wieder die Vorgaben. Konten und Nachrichten sind nicht betroffen. Die alte Datei liegt noch als { $file } im Datenordner.
 settings-unreadable = Deine Einstellungen konnten nicht gelesen werden, deshalb gelten vorerst die Vorgaben. Konten und Nachrichten sind nicht betroffen. { $details }
@@ -879,7 +880,7 @@ cmd-calendar-month = Kalender: Monatsansicht
 cmd-calendar-year = Kalender: Jahresansicht
 cmd-write = Schreiben
 cmd-window = Fenster und Programm
-cmd-undo-delete = Löschen rückgängig machen
+cmd-undo-delete = Löschen oder Zurückstellen rückgängig machen
 cmd-junk = Als Spam markieren
 cmd-submit = Senden oder speichern
 cmd-save-draft = Entwurf speichern
@@ -1324,3 +1325,36 @@ rich-link-cancel = Abbrechen
 rich-clear = Formatierung entfernen
 rich-plain-caldav = Dieses Konto speichert Terminbeschreibungen über CalDAV nur als reinen Text.
 rich-plain-sieve = Dieses Konto speichert die Abwesenheitsnotiz über Sieve nur als reinen Text.
+
+# Snoozing messages
+action-snooze = Zurückstellen …
+snooze-change = Zeitpunkt ändern …
+snooze-return-now = Jetzt zurückholen
+snooze-title = Zurückstellen bis …
+snooze-change-title = Neuer Zeitpunkt
+snooze-this-evening = Heute Abend
+snooze-tomorrow = Morgen
+snooze-weekend = Am Wochenende
+snooze-next-week = Nächste Woche
+snooze-date = Eigenes Datum
+snooze-confirm = Zurückstellen
+snooze-hint = Auf dem Server bleibt die Nachricht im Posteingang, andere Programme zeigen sie also weiter. In Kastell kommt sie zur gewählten Zeit zurück, oder beim nächsten Start, falls Kastell dann nicht läuft. Eine neue Antwort holt sie früher zurück.
+snooze-error-past = Dieser Zeitpunkt ist schon vorbei.
+snooze-only-inbox = Zurückstellen geht nur mit Nachrichten im Posteingang.
+snooze-failed = Das Zurückstellen konnte nicht gespeichert werden: { $details }
+snooze-undo-failed = Die Nachricht konnte nicht zurückgeholt werden: { $details }
+snooze-returned = Wieder im Posteingang: { $subject }
+snooze-returned-now = Wieder im Posteingang.
+sidebar-snoozed = Zurückgestellt
+snoozed-count = { $count } zurückgestellt
+snoozed-notice = Zurückgestellt bis: { $time }
+snoozed-empty = Nichts zurückgestellt.
+snoozed-hint = Kommen zur angezeigten Zeit in den Posteingang zurück, oder beim nächsten Start von Kastell.
+list-snoozed = Kommt zurück: { $time }
+list-returned = War zurückgestellt bis: { $time }
+notify-returned = Wieder da: { $sender }
+notify-returned-many = { $count ->
+    [one] Eine zurückgestellte E-Mail ist wieder da
+   *[other] { $count } zurückgestellte E-Mails sind wieder da
+}
+notify-returned-many-body = Sie stehen oben im Posteingang.

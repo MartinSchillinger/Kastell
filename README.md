@@ -59,6 +59,15 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   cannot be reached is named above the list, and the others go on. Folders
   others share stay out of it. Kastell starts with this list if it was
   open last.
+- Snooze messages: "Snooze …" (Ctrl+Shift+H) takes messages out of the inbox
+  until this evening, tomorrow, the weekend, next week or any date and
+  time. Then they are back on top of the inbox, marked, with a notification.
+  "Snoozed" in the sidebar lists them with their time, where it can be
+  changed or cancelled. The times are kept on this device only and nothing
+  changes on the server: other programs still show the messages in the
+  inbox. Kastell has to run for them to return, in the tray is enough;
+  otherwise they return the next time it starts. A new answer brings the
+  conversation back early.
 - The cache makes room by itself: of messages older than a year, unless
   opened in the last 30 days, only the text stays on the device. The search
   still finds them, and opening one fetches the rest from the server again.

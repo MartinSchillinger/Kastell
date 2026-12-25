@@ -14,6 +14,8 @@ use crate::sidebar_settings::SidebarSettings;
 pub(super) enum CurrentPlace {
     /// The inboxes of all accounts.
     AllInboxes,
+    /// What is snoozed in all accounts.
+    Snoozed,
     /// The folder among the favorites.
     Favorite(AccountId, String),
     /// A folder in the tree: the open one, or the one it is folded away in.

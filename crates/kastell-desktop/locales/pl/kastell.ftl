@@ -196,6 +196,7 @@ data-messages = wiadomości
 data-contacts = kontakty
 data-calendars = kalendarze i wydarzenia
 data-files = pliki
+data-snoozed = odłożone e-maile
 settings-not-saved = To ustawienie działa tylko do zamknięcia programu, nie udało się go zapisać: { $details }
 settings-damaged = Twoje ustawienia były uszkodzone, więc znów obowiązują domyślne. Nie dotyczy to kont ani wiadomości. Stary plik nadal znajduje się w folderze danych jako { $file }.
 settings-unreadable = Nie udało się odczytać ustawień, więc na razie obowiązują domyślne. Nie dotyczy to kont ani wiadomości. { $details }
@@ -921,7 +922,7 @@ cmd-calendar-month = Kalendarz: widok miesiąca
 cmd-calendar-year = Kalendarz: widok roku
 cmd-write = Pisanie
 cmd-window = Okno i program
-cmd-undo-delete = Cofnij usunięcie
+cmd-undo-delete = Cofnij usunięcie lub odłożenie
 cmd-junk = Zgłoś spam
 cmd-submit = Wyślij lub zapisz
 cmd-save-draft = Zapisz wersję roboczą
@@ -1368,3 +1369,41 @@ rich-link-cancel = Anuluj
 rich-clear = Wyczyść formatowanie
 rich-plain-caldav = To konto przechowuje opisy wydarzeń tylko jako zwykły tekst (CalDAV).
 rich-plain-sieve = To konto przechowuje autoodpowiedź tylko jako zwykły tekst (Sieve).
+
+# Snoozing messages
+action-snooze = Odłóż…
+snooze-change = Zmień termin…
+snooze-return-now = Przywróć teraz
+snooze-title = Odłóż do…
+snooze-change-title = Nowy termin
+snooze-this-evening = Dziś wieczorem
+snooze-tomorrow = Jutro
+snooze-weekend = W weekend
+snooze-next-week = W przyszłym tygodniu
+snooze-date = Własna data
+snooze-confirm = Odłóż
+snooze-hint = Na serwerze wiadomość pozostaje w skrzynce odbiorczej, więc inne programy nadal ją pokazują. W Kastell wraca o wybranej porze, a jeśli Kastell wtedy nie działa, przy następnym uruchomieniu. Nowa odpowiedź przywraca ją wcześniej.
+snooze-error-past = Ten termin już minął.
+snooze-only-inbox = Odłożyć można tylko wiadomości ze skrzynki odbiorczej.
+snooze-failed = Nie udało się zapisać odłożenia: { $details }
+snooze-undo-failed = Nie udało się przywrócić wiadomości: { $details }
+snooze-returned = Znów w skrzynce odbiorczej: { $subject }
+snooze-returned-now = Znów w skrzynce odbiorczej.
+sidebar-snoozed = Odłożone
+snoozed-count = { $count ->
+    [one] { $count } odłożona
+    [few] { $count } odłożone
+   *[many] { $count } odłożonych
+}
+snoozed-notice = Odłożono do: { $time }
+snoozed-empty = Nic nie jest odłożone.
+snoozed-hint = Wracają do skrzynki odbiorczej o podanej porze albo przy następnym uruchomieniu Kastell.
+list-snoozed = Wraca: { $time }
+list-returned = Odłożona do: { $time }
+notify-returned = Wraca: { $sender }
+notify-returned-many = { $count ->
+    [one] Wróciła odłożona wiadomość
+    [few] Wróciły { $count } odłożone wiadomości
+   *[many] Wróciło { $count } odłożonych wiadomości
+}
+notify-returned-many-body = Są na górze skrzynki odbiorczej.

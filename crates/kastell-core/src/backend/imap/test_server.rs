@@ -367,6 +367,10 @@ fn meets_next<'a>(mail: &Mail, criteria: &'a str, headers: bool) -> (bool, &'a s
                 .any(|(name, content)| name.eq_ignore_ascii_case(field) && content.contains(value));
             (headers && found, rest)
         }
+        "TEXT" => {
+            let (text, rest) = word(rest);
+            (mail.raw.contains(text), rest)
+        }
         "X-GM-RAW" => {
             let (query, rest) = word(rest);
             let id = message_id_of(mail.raw.as_bytes());

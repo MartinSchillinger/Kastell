@@ -194,6 +194,7 @@ data-messages = messages
 data-contacts = contacts
 data-calendars = calendriers et événements
 data-files = fichiers
+data-snoozed = e-mails en attente
 settings-not-saved = Ce réglage ne vaut que jusqu'à la fermeture de Kastell, il n'a pas pu être enregistré : { $details }
 settings-damaged = Vos paramètres étaient endommagés ; les valeurs par défaut s'appliquent à nouveau. Les comptes et les messages ne sont pas touchés. L'ancien fichier se trouve toujours dans le dossier de données sous le nom { $file }.
 settings-unreadable = Vos paramètres n'ont pas pu être lus ; les valeurs par défaut s'appliquent pour le moment. Les comptes et les messages ne sont pas touchés. { $details }
@@ -903,7 +904,7 @@ cmd-calendar-month = Calendrier : vue du mois
 cmd-calendar-year = Calendrier : vue de l'année
 cmd-write = Écrire
 cmd-window = Fenêtre et programme
-cmd-undo-delete = Annuler la suppression
+cmd-undo-delete = Annuler la suppression ou la mise en attente
 cmd-junk = Signaler comme indésirable
 cmd-submit = Envoyer ou enregistrer
 cmd-save-draft = Enregistrer le brouillon
@@ -1348,3 +1349,36 @@ rich-link-cancel = Annuler
 rich-clear = Effacer la mise en forme
 rich-plain-caldav = Ce compte n'enregistre les descriptions d'événements qu'en texte brut (CalDAV).
 rich-plain-sieve = Ce compte n'enregistre la réponse automatique qu'en texte brut (Sieve).
+
+# Snoozing messages
+action-snooze = Mettre en attente…
+snooze-change = Changer l'heure…
+snooze-return-now = Faire revenir maintenant
+snooze-title = Mettre en attente jusqu'à…
+snooze-change-title = Nouvelle heure
+snooze-this-evening = Ce soir
+snooze-tomorrow = Demain
+snooze-weekend = Ce week-end
+snooze-next-week = La semaine prochaine
+snooze-date = Autre date
+snooze-confirm = Mettre en attente
+snooze-hint = Sur le serveur, le message reste dans la boîte de réception, et les autres programmes continuent de l'afficher. Dans Kastell, il revient à l'heure choisie, ou au prochain démarrage si Kastell n'est pas ouvert à ce moment-là. Une nouvelle réponse le fait revenir plus tôt.
+snooze-error-past = Cette heure est déjà passée.
+snooze-only-inbox = Seuls les messages de la boîte de réception peuvent être mis en attente.
+snooze-failed = La mise en attente n'a pas pu être enregistrée : { $details }
+snooze-undo-failed = Le message n'a pas pu être ramené : { $details }
+snooze-returned = De retour dans la boîte de réception : { $subject }
+snooze-returned-now = De retour dans la boîte de réception.
+sidebar-snoozed = En attente
+snoozed-count = { $count } en attente
+snoozed-notice = En attente jusqu'à : { $time }
+snoozed-empty = Rien n'est en attente.
+snoozed-hint = Ils reviennent dans la boîte de réception à l'heure indiquée, ou au prochain démarrage de Kastell.
+list-snoozed = Revient : { $time }
+list-returned = Était en attente jusqu'à : { $time }
+notify-returned = De retour : { $sender }
+notify-returned-many = { $count ->
+    [one] Un e-mail en attente est de retour
+   *[other] { $count } e-mails en attente sont de retour
+}
+notify-returned-many-body = Ils se trouvent en haut de la boîte de réception.

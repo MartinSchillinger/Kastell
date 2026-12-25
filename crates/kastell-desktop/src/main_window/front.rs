@@ -17,6 +17,7 @@ enum Front {
     Shortcuts,
     MoveDialog,
     GlobalSearch,
+    SnoozeDialog,
     FilePicker,
     ShareFolder,
     FolderDialog,
@@ -84,6 +85,7 @@ impl MainWindow {
             (self.shortcuts_dialog.is_some(), Front::Shortcuts),
             (self.move_dialog.is_some(), Front::MoveDialog),
             (self.global_search.is_some(), Front::GlobalSearch),
+            (self.snooze_dialog.is_some(), Front::SnoozeDialog),
             (self.file_picker.is_some(), Front::FilePicker),
             (self.share_folder.is_some(), Front::ShareFolder),
             (self.folder_dialog.is_some(), Front::FolderDialog),
@@ -159,10 +161,13 @@ impl MainWindow {
                 .any(|typing| contexts.iter().any(|context| context.contains(typing)))
     }
 
-    /// Brings back what was deleted while the notice about it is shown.
+    /// Brings back what was deleted or snoozed last, while the notice about
+    /// it is shown.
     pub(super) fn undo_delete_by_key(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.is_typing(window) || self.deleted.is_none() {
+        if self.is_typing(window) || self.deleted.is_none() && self.snoozed_notice.is_none() {
             cx.propagate();
+        } else if self.undoes_snooze() {
+            self.undo_snooze(cx);
         } else {
             self.undo_delete(cx);
         }
@@ -177,6 +182,7 @@ impl MainWindow {
             Front::Shortcuts => self.close_shortcuts(window, cx),
             Front::MoveDialog => self.close_move_dialog(window, cx),
             Front::GlobalSearch => self.close_global_search(window, cx),
+            Front::SnoozeDialog => self.close_snooze_dialog(window, cx),
             Front::FilePicker => self.file_picker = None,
             Front::ShareFolder => self.share_folder = None,
             Front::FolderDialog => self.close_folder_dialog(cx),
@@ -344,8 +350,9 @@ impl MainWindow {
     }
 
     /// Sends the message being written, or saves the open form.
-    pub(super) fn submit(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn submit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.front_below_palette(cx) {
+            Front::SnoozeDialog => self.snooze_until_typed(window, cx),
             Front::Compose => {
                 if let Some((view, _)) = &self.compose {
                     view.update(cx, |view, cx| view.send(cx));

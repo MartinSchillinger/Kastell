@@ -1,7 +1,9 @@
 //! What can be done with conversations: move, delete, junk, flags.
 
+use super::shown::Snooze;
 use super::*;
 use crate::state::CoreTask;
+use jiff::civil::DateTime;
 
 /// Something done with whole conversations that takes them out of the list.
 #[derive(Debug, Clone)]
@@ -64,6 +66,11 @@ impl MailView {
             return self.folder(thread.account.id).map(|folder| folder.mailbox_id.clone()).unwrap_or_default();
         }
         thread.emails.last().and_then(|e| e.mailbox_ids.keys().next().cloned()).unwrap_or_default()
+    }
+
+    /// The accounts of these conversations with the ids they have there.
+    pub fn conversations(&self, threads: &[String]) -> Vec<(Account, Vec<String>)> {
+        self.by_account(threads)
     }
 
     /// The conversations by their account, and by the mailbox they are shown
@@ -161,6 +168,56 @@ impl MailView {
         archives.is_some_and(|archives| targets.iter().zip(archives).any(|(target, to)| target.can_move_to(to)))
     }
 
+    /// Whether all of the conversations are in an inbox: only from there
+    /// they can be snoozed, as that is where they come back to.
+    pub fn can_snooze(&self, threads: &[String]) -> bool {
+        let targets = self.targets(threads);
+        let in_inbox = |target: &Targets| {
+            let inbox = target.folder.inbox();
+            inbox.is_some_and(|inbox| target.groups.iter().all(|(from, _)| *from == inbox.id))
+        };
+        !targets.is_empty() && targets.iter().all(in_inbox)
+    }
+
+    /// What the action is called: in the list of what is snoozed it changes
+    /// the time.
+    pub(super) fn snooze_label(&self) -> &'static str {
+        if self.snoozed && self.searching.is_none() { "snooze-change" } else { "action-snooze" }
+    }
+
+    /// When the first of these conversations comes back, in the list of what
+    /// is snoozed.
+    pub fn snoozed_until(&self, threads: &[String]) -> Option<DateTime> {
+        let rows = self.list_rows();
+        let mut chosen = rows.iter().filter(|row| threads.contains(&self.thread_key(row)));
+        chosen.find_map(|row| match row.snooze? {
+            Snooze::Until(until) => Some(until),
+            Snooze::Returned { .. } => None,
+        })
+    }
+
+    /// Takes conversations that are being snoozed out of the list, unless it
+    /// shows such or a search, where they stay.
+    pub fn put_aside(&mut self, account: AccountId, thread_ids: &[String], cx: &mut Context<Self>) {
+        if !self.snoozed && self.searching.is_none() {
+            self.take_out(account, &thread_ids.iter().cloned().collect());
+            cx.notify();
+        }
+    }
+
+    /// Takes conversations of an account out of the list, and closes the
+    /// open one if it is among them.
+    fn take_out(&mut self, account: AccountId, thread_ids: &HashSet<String>) {
+        if let Some(folder) = self.folder_mut(account) {
+            folder.remove(thread_ids);
+        }
+        let keys: HashSet<String> = thread_ids.iter().map(|id| self.key(account, id)).collect();
+        if self.thread.as_ref().is_some_and(|open| keys.contains(&open.key)) {
+            self.thread = None;
+        }
+        self.checked.retain(|key| !keys.contains(key));
+    }
+
     /// Moves conversations to the archive of their account.
     pub(super) fn archive_threads(&mut self, threads: &[String], cx: &mut Context<Self>) {
         if self.can_archive(threads) {
@@ -241,16 +298,7 @@ impl MailView {
             return;
         }
         for (account, action) in actions {
-            let leaving: HashSet<&String> = action.groups.iter().flat_map(|(_, ids)| ids).collect();
-            if let Some(folder) = self.folder_mut(account.id) {
-                folder.listing.retain(|e| !leaving.contains(&e.email.thread_id));
-                folder.pinned.retain(|e| !leaving.contains(&e.email.thread_id));
-            }
-            let keys: HashSet<String> = leaving.iter().map(|id| self.key(account.id, id)).collect();
-            if self.thread.as_ref().is_some_and(|open| keys.contains(&open.key)) {
-                self.thread = None;
-            }
-            self.checked.retain(|key| !keys.contains(key));
+            self.take_out(account.id, &action.groups.iter().flat_map(|(_, ids)| ids).cloned().collect());
             cx.emit(MailViewEvent::Act(account, action));
         }
         self.choosing_folder = false;
@@ -334,7 +382,7 @@ impl MailView {
                             thread.emails.iter_mut().for_each(apply);
                         }
                         if let Some(folder) = this.folder_mut(account.id) {
-                            folder.listing.iter_mut().chain(&mut folder.pinned).for_each(|e| apply(&mut e.email));
+                            folder.emails_mut().for_each(apply);
                         }
                         if keyword == keyword::PINNED {
                             this.update_pinned(account.id, &thread_ids, value);

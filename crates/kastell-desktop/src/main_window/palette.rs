@@ -63,7 +63,7 @@ impl MainWindow {
             .on_action(cx.listener(|this, _: &ShowShortcuts, window, cx| this.toggle_shortcuts(window, cx)))
             .on_action(cx.listener(|this, _: &Close, window, cx| this.close_front(window, cx)))
             .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
-            .on_action(cx.listener(|this, _: &Submit, _, cx| this.submit(cx)))
+            .on_action(cx.listener(|this, _: &Submit, window, cx| this.submit(window, cx)))
             .on_action(cx.listener(|this, _: &SaveDraft, _, cx| this.save_draft(cx)))
             .on_action(cx.listener(|this, _: &NewMessage, window, cx| this.compose(ComposeMode::New, window, cx)))
             .on_action(cx.listener(|this, _: &Reply, _, cx| this.on_mail_command(cx, |v, cx| v.reply(false, cx))))
@@ -82,6 +82,7 @@ impl MainWindow {
             }))
             .on_action(cx.listener(|this, _: &UndoDelete, window, cx| this.undo_delete_by_key(window, cx)))
             .on_action(cx.listener(|this, _: &Move, window, cx| this.open_move_dialog(window, cx)))
+            .on_action(cx.listener(|this, _: &Snooze, window, cx| this.snooze_by_key(window, cx)))
             .on_action(cx.listener(|this, _: &Junk, _, cx| this.on_visible_mail(cx, |v, cx| v.toggle_junk(cx))))
             .on_action(cx.listener(|this, _: &MarkUnread, _, cx| {
                 this.on_visible_mail(cx, |v, cx| v.set_open_thread_keyword(keyword::SEEN, false, cx))

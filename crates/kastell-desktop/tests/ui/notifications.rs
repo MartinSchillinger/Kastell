@@ -137,7 +137,7 @@ fn a_button_that_fails_says_so(cx: &mut TestAppContext) {
     cx.update_window(window.into(), |_, window, _| window.remove_window()).unwrap();
     drop(main);
     cx.run_until_parked();
-    let tag: SharedString = notifications::tag(&account, "t1");
+    let tag: SharedString = notifications::tag(account.id, "t1");
     cx.simulate_system_notification_response(SystemNotificationResponse {
         tag: tag.clone(),
         action_id: Some("delete:m1".into()),
@@ -162,7 +162,7 @@ fn quitting_finishes_buttons_and_takes_back_notifications(cx: &mut TestAppContex
         cx.set_app_identity(kastell_desktop::IDENTIFIER, "Kastell");
         notifications::show_test(cx);
     });
-    let tag = notifications::tag(&account, "t1");
+    let tag = notifications::tag(account.id, "t1");
     cx.simulate_system_notification_response(SystemNotificationResponse { tag, action_id: Some("read:m1".into()) });
     assert!(cx.update(|cx| notifications::is_working(cx)));
     cx.update(closing::quit);
