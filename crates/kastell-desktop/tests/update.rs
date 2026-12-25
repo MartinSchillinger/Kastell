@@ -106,6 +106,25 @@ async fn a_slow_download_may_take_longer_than_the_check() {
     assert_eq!(package, PACKAGE);
 }
 
+/// A connection that breaks and a server that is too slow need different help.
+#[tokio::test]
+async fn a_broken_download_names_its_cause() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}/package", listener.local_addr().unwrap());
+    std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        assert!(stream.read(&mut [0; 4096]).unwrap() > 0);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", PACKAGE.len()).unwrap();
+        stream.write_all(&PACKAGE[..PACKAGE.len() / 2]).unwrap();
+    });
+    let server = server_at("0.2.0", PACKAGE, Some(url)).await;
+    let source = source(&server, "0.1.0", TEST_KEY);
+    let found = blocking(move || update::check(&source)).await.unwrap().expect("an update");
+    let error = blocking(move || update::download(&found)).await.unwrap_err();
+    assert!(error.contains("end of file before message length reached"), "{error}");
+}
+
 /// The macOS packages join a release later than the others.
 #[tokio::test]
 async fn a_release_without_a_package_for_this_system_is_no_update() {
