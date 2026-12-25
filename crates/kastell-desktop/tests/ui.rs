@@ -18,6 +18,8 @@ mod account_order;
 mod accounts;
 #[path = "ui/assistants.rs"]
 mod assistants;
+#[path = "ui/autostart.rs"]
+mod autostart;
 #[path = "ui/calendar.rs"]
 mod calendar;
 #[path = "ui/compose.rs"]
@@ -38,12 +40,16 @@ mod mail;
 mod mail_list;
 #[path = "ui/notifications.rs"]
 mod notifications;
+#[path = "ui/printing.rs"]
+mod printing;
 #[path = "ui/recipients.rs"]
 mod recipients;
 #[path = "ui/rich_text.rs"]
 mod rich_text;
 #[path = "ui/security.rs"]
 mod security;
+#[path = "ui/server_settings.rs"]
+mod server_settings;
 #[path = "ui/shortcuts.rs"]
 mod shortcuts;
 #[path = "ui/window.rs"]
@@ -302,6 +308,15 @@ fn update_server(
         check_limit: std::time::Duration::from_secs(30),
     };
     (server, source)
+}
+
+/// The [`accessibility_problems`] below the title bar. On Windows and macOS
+/// Kastell draws a bar whose buttons belong to the system and are out of
+/// Tab's reach.
+fn content_accessibility_problems(window: &Window, view: &str) -> Vec<String> {
+    let mut problems = accessibility_problems(window, view);
+    problems.retain(|problem| !problem.contains("Name(\"title-bar\")"));
+    problems
 }
 
 /// Problems a screen reader or keyboard user would meet in the current

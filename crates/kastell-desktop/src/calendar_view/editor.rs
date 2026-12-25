@@ -550,6 +550,13 @@ impl CalendarView {
                 )
             })
             .child(
+                Button::new("calendar-event-print")
+                    .outline()
+                    .icon(Icon::new(IconName::Printer))
+                    .label(t(cx, "print"))
+                    .on_click(cx.listener(|this, _, _, cx| this.print(cx))),
+            )
+            .child(
                 Button::new("calendar-cancel")
                     .ghost()
                     .label(t(cx, "add-account-cancel"))

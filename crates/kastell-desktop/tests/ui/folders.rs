@@ -426,3 +426,93 @@ fn one_entry_shows_which_folder_is_open(cx: &mut TestAppContext) {
     .unwrap();
     assert_eq!(shown(cx), [row(id, "INBOX")]);
 }
+
+/// A folder hidden from its menu goes to the line below the others together
+/// with its subfolders. That line says that there is unread mail, opens the
+/// folders, and brings them back.
+#[gpui_kit::test]
+fn folders_can_be_hidden_and_brought_back(cx: &mut TestAppContext) {
+    let account = offline_imap_account();
+    let id = account.id;
+    let folders: Vec<Mailbox> = serde_json::from_value(serde_json::json!([
+        {"id": "INBOX", "name": "Inbox", "role": "inbox", "unreadEmails": 1},
+        {"id": "Alpha", "name": "Alpha", "unreadEmails": 2},
+        {"id": "Alpha/Beta", "name": "Beta", "parentId": "Alpha", "unreadEmails": 3},
+        {"id": "Alpha/Beta/Old", "name": "Old", "parentId": "Alpha/Beta", "unreadEmails": 4},
+        {"id": "Zeta", "name": "Zeta"},
+    ]))
+    .unwrap();
+    let state = AppState::in_memory_with_store(|store| {
+        store.save_account(&account).unwrap();
+        store.replace_mailboxes(account.id, &folders).unwrap();
+    });
+    let (window, main) = open_main_window_with(cx, state);
+    let all = ["INBOX", "Alpha", "Alpha/Beta", "Alpha/Beta/Old", "Zeta"];
+    let line = gpui_kit::SharedString::from(format!("hidden-folders-{id}"));
+    // Right click on a folder, and the item with this name.
+    let choose = |cx: &mut TestAppContext, folder: &str, item: &str| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.right_click(row(id, folder), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let item = window.within("popup-menu").find_by_label(item);
+            let disabled = item.disabled() == Some(true);
+            let item = item.path().last().unwrap().clone();
+            window.click(item, cx);
+            window.render_frame(cx);
+            disabled
+        })
+        .unwrap()
+    };
+    assert!(choose(cx, "INBOX", "Ordner ausblenden"), "the inbox cannot be hidden");
+    cx.update_window(window.into(), |_, window, cx| {
+        window.press("escape", cx);
+        update_sidebar_settings(cx, |settings| settings.toggle_expanded(id, "Alpha"));
+        window.render_frame(cx);
+        assert!(window.try_find(line.clone()).is_none(), "nothing is hidden yet");
+    })
+    .unwrap();
+    cx.run_until_parked();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click(row(id, "Alpha/Beta"), cx);
+    })
+    .unwrap();
+    assert!(!choose(cx, "Alpha/Beta", "Ordner ausblenden"));
+    let shown = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| {
+            let rows = rows(window, cx, id, &all);
+            let line = window.try_find(line.clone());
+            (rows, line.map(|line| (line.label().unwrap().to_string(), line.selected() == Some(true))))
+        })
+        .unwrap()
+    };
+    let text = |text: &str, selected| Some((text.to_owned(), selected));
+    // The hidden folder is open, so its line is highlighted.
+    let hidden = text("1 ausgeblendeter Ordner, 7 ungelesen", true);
+    assert_eq!(shown(cx), (["INBOX", "Alpha", "Zeta"].map(String::from).to_vec(), hidden));
+    cx.update(|cx| assert!(main.read(cx).mail_view().is_some_and(|view| view.read(cx).mailbox_id() == "Alpha/Beta")));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        window.click(line.clone(), cx);
+        assert_eq!(rows(window, cx, id, &all), ["INBOX", "Alpha", "Zeta", "Alpha/Beta"]);
+        let hidden = window.find(row(id, "Alpha/Beta"));
+        assert_eq!((hidden.label().unwrap(), hidden.selected()), ("Alpha / Beta", Some(true)));
+        assert_eq!(content_accessibility_problems(window, "hidden folders"), Vec::<String>::new());
+        // It can only come back together with the folder it is in.
+        window.click(gpui_kit::SharedString::from(format!("mailbox-fold-{id}-Alpha/Beta")), cx);
+        assert_eq!(rows(window, cx, id, &all).last().unwrap(), "Alpha/Beta/Old");
+    })
+    .unwrap();
+    assert!(choose(cx, "Alpha/Beta/Old", "Ordner ausblenden"));
+    cx.update_window(window.into(), |_, window, cx| window.press("escape", cx)).unwrap();
+    assert!(!choose(cx, "Alpha/Beta", "Ordner wieder einblenden"));
+    assert_eq!(shown(cx), (all.map(String::from).to_vec(), None));
+    // The next one is hidden out of sight again.
+    choose(cx, "Alpha", "Ordner ausblenden");
+    assert_eq!(shown(cx), (vec!["INBOX".into(), "Zeta".into()], text("1 ausgeblendeter Ordner, 9 ungelesen", true)));
+}

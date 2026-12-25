@@ -10,6 +10,7 @@ use gpui_kit::{AssetSource, SharedString};
 icon_assets!(
     ExtraIcons,
     [
+        AppWindow,
         Archive,
         Bell,
         Bold,
@@ -25,6 +26,8 @@ icon_assets!(
         CornerLeftUp,
         Download,
         ExternalLink,
+        Eye,
+        EyeOff,
         FileArchive,
         FileBraces,
         FileDown,
@@ -63,6 +66,7 @@ icon_assets!(
         Phone,
         Pin,
         PinOff,
+        Printer,
         RefreshCw,
         RemoveFormatting,
         Reply,

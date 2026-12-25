@@ -717,8 +717,10 @@ fn edits_vacation_reply_and_filters(cx: &mut TestAppContext) {
 
     // Clean up: no vacation reply and no rules for the other tests.
     futures_block_on(runner.run(async move {
-        core.save_vacation(&account, &kastell_core::model::Vacation::default()).await.unwrap();
-        core.save_filters(&account, &[]).await.unwrap();
+        let vacation = core.vacation(&account).await.unwrap();
+        core.save_vacation(&account, &kastell_core::model::Vacation::default(), &vacation).await.unwrap();
+        let filters = core.filters(&account).await.unwrap();
+        core.save_filters(&account, &[], &filters).await.unwrap();
     }));
 }
 

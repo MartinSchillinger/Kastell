@@ -423,8 +423,10 @@ async fn sets_the_vacation_reply_and_filters() {
         .unwrap_err();
     assert!(error.contains("at least one of"), "{error}");
 
-    core.save_vacation(&account, &before_vacation).await.unwrap();
-    core.save_filters(&account, &before_filters.rules).await.unwrap();
+    let vacation = core.vacation(&account).await.unwrap();
+    core.save_vacation(&account, &before_vacation, &vacation).await.unwrap();
+    let filters = core.filters(&account).await.unwrap();
+    core.save_filters(&account, &before_filters.rules, &filters).await.unwrap();
 }
 
 #[tokio::test]

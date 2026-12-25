@@ -4,16 +4,21 @@
 //! keeps the tray's unread count current. Opening the window again ends it;
 //! the window does the same work while it is open.
 
+use std::collections::HashSet;
+
 use gpui_kit::{App, AppContext, Context, Entity, Global, Task};
-use kastell_core::account::Account;
+use kastell_core::account::{Account, AccountId};
 use kastell_core::sync::SyncEvent;
 
+use crate::main_window::{account_problem, sign_in_problem};
 use crate::notifications;
 use crate::state::AppState;
-use crate::{tray, undelivered};
+use crate::{toast, tray, undelivered};
 
 pub struct Background {
     accounts: Vec<Account>,
+    /// Accounts that cannot sign in, which the user has heard about.
+    signed_out: HashSet<AccountId>,
     _listener: Task<()>,
 }
 
@@ -50,7 +55,8 @@ impl Background {
             // There is no window to show it in: a notification says that no
             // new mail will be announced.
             tracing::error!(%error, "could not read the accounts");
-            notifications::background_failed(&error, cx);
+            let details = toast::error_text(&error, cx);
+            notifications::background_failed("accounts", details, cx);
             Vec::new()
         });
         // The sync engine keeps running without the window; make sure it
@@ -73,13 +79,28 @@ impl Background {
                 }
             }
         });
-        Self { accounts, _listener: listener }
+        Self { accounts, signed_out: HashSet::new(), _listener: listener }
     }
 
-    /// New mail: announce it and update the unread count.
+    /// New mail: announce it and update the unread count. An account that
+    /// cannot sign in gets no new mail, which the user would not notice.
     fn on_sync_event(&mut self, event: SyncEvent, cx: &mut Context<Self>) {
         if let SyncEvent::Undelivered { .. } = event {
             undelivered::notify(cx);
+            return;
+        }
+        if let SyncEvent::Finished { account: id, errors, .. } = &event {
+            match (sign_in_problem(errors), self.accounts.iter().find(|a| a.id == *id)) {
+                (Some(error), Some(account)) => {
+                    if self.signed_out.insert(*id) {
+                        notifications::background_failed(*id, account_problem(account, error, cx), cx);
+                    }
+                }
+                _ if errors.is_empty() => {
+                    self.signed_out.remove(id);
+                }
+                _ => {}
+            }
             return;
         }
         let SyncEvent::Mail { account: id, mailboxes, created, announce, .. } = event else { return };

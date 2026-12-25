@@ -88,9 +88,15 @@ display-language-selector = false
 #
 # The uninstaller's part runs last, when Kastell is really gone. It also takes
 # away the class: cargo-packager means to, but compares at the wrong time.
+#
+# Kastell itself writes the entry that starts it with the system (see
+# `autostart/windows.rs`). A setup that replaces an older version may run its
+# uninstaller first, with "/P": then the user's choice has to stay.
 preinstall-section = '''
 !define MAILPROGID "Kastell.Url.mailto"
 !define MAILCAPABILITIES "${MANUPRODUCTKEY}\Capabilities"
+!define RUNKEY "Software\Microsoft\Windows\CurrentVersion\Run"
+!define RUNAPPROVEDKEY "Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\Run"
 
 !macro MailProgramsChanged
   ; SHCNE_ASSOCCHANGED, SHCNF_FLUSH
@@ -126,6 +132,16 @@ Function un.onUninstSuccess
   ReadRegStr $R0 SHCTX "Software\Classes\mailto\shell\open\command" ""
   ${If} $R0 == '"$INSTDIR\${MAINBINARYNAME}.exe" "%1"'
     DeleteRegKey SHCTX "Software\Classes\mailto"
+  ${EndIf}
+  ClearErrors
+  ${GetOptions} $CMDLINE "/P" $R0
+  ${If} ${Errors}
+    ; Another copy of Kastell may be the one that starts.
+    ReadRegStr $R0 HKCU "${RUNKEY}" "${PRODUCTNAME}"
+    ${If} $R0 == '"$INSTDIR\${MAINBINARYNAME}.exe" --autostart'
+      DeleteRegValue HKCU "${RUNKEY}" "${PRODUCTNAME}"
+      DeleteRegValue HKCU "${RUNAPPROVEDKEY}" "${PRODUCTNAME}"
+    ${EndIf}
   ${EndIf}
   !insertmacro MailProgramsChanged
 FunctionEnd

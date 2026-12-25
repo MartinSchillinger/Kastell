@@ -154,6 +154,7 @@ startup-error-title = Kastell cannot start
 startup-error-download = Go to download page
 startup-error-quit = Quit
 error-changed-elsewhere = This was changed or deleted on another device in the meantime. Nothing was overwritten, and Kastell has loaded the current version. Please check it and try again.
+error-unreadable-rules = The filters and the vacation reply on the server cannot be read, perhaps because they are from a newer version of Kastell. So that nothing is lost, you cannot change them here.
 error-not-in-inbox = The message is no longer in the inbox. Nothing was changed.
 error-partly-done = Only { $done } of { $total } were changed. The rest is as it was; please try again with it. { $details }
 error-folder-recreated = The folder was created again on the server in the meantime. Nothing was changed, and Kastell has loaded it again. Please try again.
@@ -230,6 +231,17 @@ menu-source = View source
 menu-browser = Open in browser
 code-copy = Copy security code
 code-none = No security code was found in the open message.
+
+print = Print
+print-none = There is nothing to print here. You can print mail, the calendar and contacts.
+print-mail-none = First open the conversation you want to print.
+print-contacts-none = First pick a contact.
+print-still-opening = The message is still being decrypted. Try again in a moment.
+print-preparing = Preparing the pages …
+print-failed = Printing did not work: { $details }
+print-not-fetched = Kastell prints through your web browser, but it did not respond. Check that a default browser is chosen in the system settings, then try again.
+print-title-protected = Encrypted message
+print-date = Date
 
 link-menu = Link actions
 link-open = Open in browser
@@ -420,6 +432,13 @@ sidebar-favorite-remove = Remove { $folder } from favorites
 sidebar-favorite-label = { $folder } ({ $account })
 sidebar-subfolders-show = Show the subfolders of { $folder }
 sidebar-subfolders-hide = Hide the subfolders of { $folder }
+sidebar-hidden-folders = { $count ->
+    [one] { $count } hidden folder
+   *[other] { $count } hidden folders
+}
+sidebar-hidden-folders-short = { $count } hidden
+sidebar-hidden-folders-of = Hidden folders of { $account }
+sidebar-folder-unhide = Show { $folder } again
 appearance-label = Appearance
 appearance-system = Match the system
 appearance-light = Light
@@ -735,6 +754,8 @@ quick-actions-label = Quick actions
 
 rules-loading = Loading from the server …
 rules-saved = Saved.
+rules-changed-elsewhere = This was changed on another device or in another program in the meantime. Nothing was overwritten, and what you entered is still here. Load the version from the server to see it. It replaces what you entered.
+rules-load-current = Load the version from the server
 vacation-title = Vacation reply
 vacation-description = Answers incoming mail automatically while you are away. The server sends the reply, even while Kastell is closed.
 vacation-unsupported = Your server does not offer a vacation reply over JMAP.
@@ -805,6 +826,20 @@ close-no-tray = This desktop has no notification area: closing the window quits 
 notify-card = Notifications
 notify-card-hint = Kastell announces new mail in the inbox while its window is not in front. If the test does not appear, notifications for Kastell are turned off in the system (on Windows: Settings › System › Notifications).
 notify-test = Send a test notification
+
+autostart-card = When the system starts
+autostart-hint = Kastell can start by itself as soon as you sign in to your computer.
+autostart-switch = Start Kastell with the system
+autostart-options = What appears when the system starts
+autostart-window = Open the window
+autostart-window-hint = You see your mail right after signing in.
+autostart-tray = Only in the notification area
+autostart-tray-hint = Kastell stays in the background and announces new mail. Its icon opens the window.
+autostart-no-tray = This desktop has no notification area: Kastell opens its window when the system starts.
+autostart-macos-hint = If Kastell still does not start, allow it in the System Settings under General › Login Items.
+autostart-unknown = Kastell could not find out whether it starts with the system: { $details }
+autostart-failed = Starting with the system could not be changed: { $details }
+autostart-not-installed = Kastell is running from a place where your computer will not find it later. Move it to the “Applications” folder, open it there and try again.
 
 default-mail-title = Default program
 default-mail-card = Default program for email
@@ -977,6 +1012,8 @@ folder-rename = Rename
 folder-rename-confirm = Rename
 folder-favorite-add = Add to favorites
 folder-favorite-remove = Remove from favorites
+folder-hide = Hide folder
+folder-unhide = Show folder again
 folder-move-up = Move up
 folder-move-down = Move down
 folder-move-into = Move into folder

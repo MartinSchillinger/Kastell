@@ -154,6 +154,7 @@ startup-error-title = Kastell no puede iniciarse
 startup-error-download = Ir a la página de descarga
 startup-error-quit = Salir
 error-changed-elsewhere = Esto se ha cambiado o eliminado entretanto en otro dispositivo. No se ha sobrescrito nada y Kastell ha cargado la versión actual. Revísala e inténtalo de nuevo.
+error-unreadable-rules = No se pueden leer los filtros ni la respuesta automática del servidor, quizá porque son de una versión más reciente de Kastell. Para que no se pierda nada, no puedes cambiarlos aquí.
 error-not-in-inbox = El mensaje ya no está en la bandeja de entrada. No se ha cambiado nada.
 error-partly-done = Solo se han cambiado { $done } de { $total }. El resto sigue como estaba; inténtalo de nuevo con él. { $details }
 error-folder-recreated = Entretanto, la carpeta se ha vuelto a crear en el servidor. No se ha cambiado nada y Kastell la ha cargado de nuevo. Inténtalo otra vez.
@@ -239,6 +240,17 @@ menu-source = Ver código fuente
 menu-browser = Abrir en el navegador
 code-copy = Copiar código de seguridad
 code-none = No se ha encontrado ningún código de seguridad en el mensaje abierto.
+
+print = Imprimir
+print-none = Aquí no hay nada que imprimir. Puedes imprimir mensajes, el calendario y los contactos.
+print-mail-none = Abre primero la conversación que quieres imprimir.
+print-contacts-none = Elige primero un contacto.
+print-still-opening = El mensaje todavía se está descifrando. Inténtalo de nuevo en un momento.
+print-preparing = Preparando las páginas…
+print-failed = La impresión no ha funcionado: { $details }
+print-not-fetched = Kastell imprime a través de tu navegador, pero este no ha respondido. Comprueba que haya un navegador predeterminado en los ajustes del sistema e inténtalo de nuevo.
+print-title-protected = Mensaje cifrado
+print-date = Fecha
 
 link-menu = Acciones del enlace
 link-open = Abrir en el navegador
@@ -432,6 +444,16 @@ sidebar-favorite-remove = Quitar { $folder } de favoritos
 sidebar-favorite-label = { $folder } ({ $account })
 sidebar-subfolders-show = Mostrar las subcarpetas de { $folder }
 sidebar-subfolders-hide = Ocultar las subcarpetas de { $folder }
+sidebar-hidden-folders = { $count ->
+    [one] { $count } carpeta oculta
+   *[other] { $count } carpetas ocultas
+}
+sidebar-hidden-folders-short = { $count ->
+    [one] { $count } oculta
+   *[other] { $count } ocultas
+}
+sidebar-hidden-folders-of = Carpetas ocultas de { $account }
+sidebar-folder-unhide = Volver a mostrar { $folder }
 appearance-label = Apariencia
 appearance-system = Como el sistema
 appearance-light = Claro
@@ -747,6 +769,8 @@ quick-actions-label = Acciones rápidas
 
 rules-loading = Cargando del servidor…
 rules-saved = Guardado.
+rules-changed-elsewhere = Esto se ha cambiado entretanto en otro dispositivo o en otro programa. No se ha sobrescrito nada y lo que has escrito sigue aquí. Carga la versión del servidor para verla. Sustituirá lo que has escrito.
+rules-load-current = Cargar la versión del servidor
 vacation-title = Respuesta automática
 vacation-description = Responde automáticamente al correo entrante mientras no estás. El servidor envía la respuesta, incluso con Kastell cerrado.
 vacation-unsupported = Tu servidor no ofrece respuesta automática por JMAP.
@@ -823,6 +847,20 @@ close-no-tray = Este escritorio no tiene área de notificación: al cerrar la ve
 notify-card = Notificaciones
 notify-card-hint = Kastell avisa del correo nuevo de la bandeja de entrada cuando su ventana no está en primer plano. Si la prueba no aparece, las notificaciones de Kastell están desactivadas en el sistema (en Windows: Configuración › Sistema › Notificaciones).
 notify-test = Enviar notificación de prueba
+
+autostart-card = Al iniciar el sistema
+autostart-hint = Kastell puede iniciarse solo en cuanto inicias sesión en tu ordenador.
+autostart-switch = Iniciar Kastell con el sistema
+autostart-options = Qué aparece al iniciar el sistema
+autostart-window = Abrir la ventana
+autostart-window-hint = Ves tu correo justo después de iniciar sesión.
+autostart-tray = Solo en el área de notificación
+autostart-tray-hint = Kastell se queda en segundo plano y avisa del correo nuevo. La ventana se abre desde su icono.
+autostart-no-tray = Este escritorio no tiene área de notificación: Kastell abre su ventana al iniciar el sistema.
+autostart-macos-hint = Si aun así Kastell no se inicia, permítelo en Ajustes del Sistema, en General › Ítems de inicio.
+autostart-unknown = Kastell no ha podido averiguar si se inicia con el sistema: { $details }
+autostart-failed = No se ha podido cambiar el inicio con el sistema: { $details }
+autostart-not-installed = Kastell se está ejecutando desde un lugar donde tu ordenador no lo encontrará más adelante. Muévelo a la carpeta «Aplicaciones», ábrelo allí e inténtalo de nuevo.
 
 default-mail-title = Programa predeterminado
 default-mail-card = Programa predeterminado para el correo
@@ -995,6 +1033,8 @@ folder-rename = Renombrar
 folder-rename-confirm = Renombrar
 folder-favorite-add = Añadir a favoritos
 folder-favorite-remove = Quitar de favoritos
+folder-hide = Ocultar carpeta
+folder-unhide = Volver a mostrar la carpeta
 folder-move-up = Subir
 folder-move-down = Bajar
 folder-move-into = Mover a una carpeta

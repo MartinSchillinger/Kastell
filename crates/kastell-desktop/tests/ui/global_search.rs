@@ -367,3 +367,39 @@ fn the_server_completes_the_results(cx: &mut TestAppContext) {
         core.delete_threads(&account, &[email.thread_id], &inbox).await.unwrap();
     }));
 }
+
+/// Messages in folders the user hid are found as well. They open there,
+/// unless they are also in a folder that shows.
+#[gpui_kit::test]
+fn finds_messages_in_hidden_folders(cx: &mut TestAppContext) {
+    use kastell_desktop::sidebar_settings::update_sidebar_settings;
+    let account = offline_imap_account();
+    let id = account.id;
+    let state = AppState::in_memory_with_store(|store| {
+        store.save_account(&account).unwrap();
+        let folders = json!([
+            {"id": "INBOX", "name": "Inbox", "role": "inbox"},
+            {"id": "Alpha", "name": "Alpha"}, {"id": "Zeta", "name": "Zeta"},
+        ]);
+        store.replace_mailboxes(id, &serde_json::from_value::<Vec<Mailbox>>(folders).unwrap()).unwrap();
+        let email = |id: &str, folders: Value| {
+            json!({"id": id, "threadId": id, "mailboxIds": folders, "keywords": {"$seen": true}, "subject": id,
+                "receivedAt": "2026-12-20T08:00:00Z"})
+        };
+        let emails =
+            json!([email("hidden", json!({"Alpha": true})), email("both", json!({"Alpha": true, "Zeta": true}))]);
+        store.save_emails(id, &serde_json::from_value::<Vec<_>>(emails).unwrap(), false).unwrap();
+    });
+    set_clock(cx);
+    let (window, main) = open_wide(cx, state);
+    cx.update(|cx| update_sidebar_settings(cx, |settings| settings.set_hidden(id, "Alpha", true)));
+    let line = SharedString::from(format!("hidden-folders-{id}"));
+    for (text, folder) in [("both", "Zeta"), ("hidden", "Alpha")] {
+        open_and_type(window, &main, text, cx);
+        assert_eq!(shown(&main, cx), [format!("mail {text}")]);
+        draw(window, cx, |window, cx| window.press("enter", cx));
+        cx.update(|cx| assert_eq!(mail_view(&main, cx).read(cx).mailbox_id(), folder));
+        // The sidebar says where that is.
+        draw(window, cx, |window, _| assert_eq!(window.find(line.clone()).selected() == Some(true), folder == "Alpha"));
+    }
+}

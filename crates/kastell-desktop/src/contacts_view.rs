@@ -34,6 +34,7 @@ use crate::theme;
 use crate::toast;
 
 mod menu;
+mod printing;
 
 /// Requests for the main window.
 #[derive(Debug, Clone)]
@@ -1474,6 +1475,11 @@ impl ContactsView {
                 .label(t(cx, "contacts-selection-all"))
                 .on_click(cx.listener(|this, _, _, cx| this.select_all(cx)))
         });
+        let print = Button::new("contacts-selection-print")
+            .outline()
+            .icon(Icon::new(IconName::Printer))
+            .label(t(cx, "print"))
+            .on_click(cx.listener(|this, _, _, cx| this.print(cx)));
         let delete = if self.confirm_delete {
             let count = deletable.to_string();
             div()
@@ -1547,7 +1553,17 @@ impl ContactsView {
                     div().max_w(sized(520.)).text_sm().text_center().text_color(theme.muted_foreground).child(summary),
                 )
             })
-            .child(div().flex().flex_wrap().justify_center().gap_2().child(write).children(select_all).child(delete))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap_2()
+                    .child(write)
+                    .child(print)
+                    .children(select_all)
+                    .child(delete),
+            )
             .child(
                 Button::new("contacts-selection-clear")
                     .ghost()

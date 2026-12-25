@@ -58,6 +58,7 @@ mod deleting;
 pub mod folder_moves;
 mod front;
 mod global_search;
+mod hidden_folders;
 mod move_dialog;
 mod palette;
 mod settings;
@@ -65,6 +66,8 @@ mod shortcuts_dialog;
 mod sidebar;
 mod sync;
 pub use front::{LeaveChoice, Unsaved};
+
+pub(crate) use sync::{account_problem, sign_in_problem};
 
 /// How often the window looks for requests from AI assistants.
 pub const MCP_POLL: Duration = Duration::from_secs(2);
@@ -181,6 +184,8 @@ pub struct MainWindow {
     /// The accounts whose pages the settings menu shows. All are folded
     /// away at first.
     unfolded_accounts: BTreeSet<AccountId>,
+    /// The accounts whose hidden folders the sidebar shows for now.
+    revealed_folders: BTreeSet<AccountId>,
     /// The themes page, kept while the settings are open so the editor
     /// stays where the user left it.
     themes: Option<Entity<ThemesView>>,
@@ -309,8 +314,8 @@ impl MainWindow {
         });
         // The user returns, perhaps from the system's settings.
         let activation = cx.observe_window_activation(window, |this, window, cx| {
-            if window.is_window_active() && this.settings_page == Some(SettingsPage::DefaultMail) {
-                crate::default_mail::refresh(cx);
+            if window.is_window_active() {
+                this.ask_system(cx);
             }
         });
         let mut this = Self {
@@ -341,6 +346,7 @@ impl MainWindow {
             settings: None,
             settings_page: None,
             unfolded_accounts: BTreeSet::new(),
+            revealed_folders: BTreeSet::new(),
             themes: None,
             section: Section::Mail,
             contacts: None,
@@ -802,6 +808,11 @@ impl MainWindow {
                 AccountEntry { account, mailboxes }
             })
             .collect();
+        self.count_unread(cx);
+    }
+
+    /// Tells the tray icon about the unread mail of every account.
+    pub(crate) fn count_unread(&self, cx: &mut Context<Self>) {
         for entry in &self.accounts {
             tray::set_mailboxes(entry.account.id, &entry.mailboxes, cx);
         }
@@ -1290,6 +1301,11 @@ struct FolderMenu {
     has_children: bool,
     shareable: bool,
     favorite: bool,
+    /// Whether the user hid this folder.
+    hidden: bool,
+    /// Whether it can be hidden: not the inbox, nor what is hidden already
+    /// together with the folder it is in.
+    can_hide: bool,
 }
 
 /// The context menu of a folder in the sidebar. Folders with a role
@@ -1303,7 +1319,7 @@ fn folder_menu(
     window: &mut Window,
     cx: &mut Context<PopupMenu>,
 ) -> PopupMenu {
-    let FolderMenu { id, name, role, has_children, shareable, favorite } = folder;
+    let FolderMenu { id, name, role, has_children, shareable, favorite, hidden, can_hide } = folder;
     let star = {
         let (view, id) = (view.clone(), id.clone());
         move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
@@ -1312,6 +1328,14 @@ fn folder_menu(
     };
     let (star_key, star_icon) =
         if *favorite { ("folder-favorite-remove", IconName::StarOff) } else { ("folder-favorite-add", IconName::Star) };
+    let hide = {
+        let (view, id, hidden) = (view.clone(), id.clone(), *hidden);
+        move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            view.update(cx, |this, cx| this.set_folder_hidden(account, &id, !hidden, cx)).ok();
+        }
+    };
+    let (hide_key, hide_icon) =
+        if *hidden { ("folder-unhide", IconName::Eye) } else { ("folder-hide", IconName::EyeOff) };
     let share = {
         let (view, id) = (view.clone(), id.clone());
         move |_: &ClickEvent, window: &mut Window, cx: &mut App| {
@@ -1397,6 +1421,12 @@ fn folder_menu(
         })
         .separator()
         .item(PopupMenuItem::new(t(cx, star_key)).icon(Icon::new(star_icon)).on_click(star))
+        .item(
+            PopupMenuItem::new(t(cx, hide_key))
+                .icon(Icon::new(hide_icon))
+                .disabled(!hidden && !can_hide)
+                .on_click(hide),
+        )
         .item(PopupMenuItem::new(t(cx, "folder-mark-read")).icon(Icon::new(IconName::MailOpen)).on_click(read))
         .separator()
         .item(
@@ -1496,6 +1526,10 @@ struct TreeSpot {
     /// Whether any folder of the account has subfolders, so every row keeps
     /// room for the arrow.
     nested: bool,
+    /// The unread mail below a folder that is folded.
+    folded_unread: u64,
+    /// Whether it is among the hidden folders.
+    hidden: bool,
 }
 
 /// The unread mail in all folders below a folder.

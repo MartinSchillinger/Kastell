@@ -1,0 +1,52 @@
+:root { color-scheme: light; }
+@page {
+  margin: 15mm;
+  @bottom-right { content: counter(page) " / " counter(pages); font: 8pt system-ui, sans-serif; color: #555; }
+}
+body { margin: 0; background: #fff; color: #000; font: 11pt/1.4 system-ui, sans-serif; overflow-wrap: break-word; }
+h1 { margin: 0 0 5mm; font-size: 17pt; line-height: 1.25; break-after: avoid; }
+h2 { margin: 0; font-size: 13pt; line-height: 1.3; }
+p { margin: 0; }
+
+/* Painted above the text of the sender and never see-through. */
+h1, header { position: relative; z-index: 1; background: #fff; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.body { position: relative; z-index: 0; isolation: isolate; transform: translate(0); margin-top: 4mm; }
+
+/* Nothing of one message can reach over another one. */
+article:not(:only-of-type) .body { overflow-y: clip; }
+
+article + article { margin-top: 8mm; }
+header { padding-bottom: 2.5mm; border-bottom: 0.5pt solid #999; break-inside: avoid; break-after: avoid; }
+.subtitle, .note { color: #444; }
+.note { margin-top: 1.5mm; font-size: 9.5pt; }
+.rows { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 0.5mm 4mm; font-size: 9.5pt; }
+.rows b { color: #444; font-weight: 600; }
+.rows span { white-space: pre-wrap; }
+h2 ~ .rows, .subtitle ~ .rows { margin-top: 2mm; }
+
+.event { border-left: 2.5pt solid #777; padding-left: 1.5mm; break-inside: avoid; print-color-adjust: exact; -webkit-print-color-adjust: exact; }
+.event span { display: block; }
+.event .title { font-weight: 600; }
+.agenda .event { display: grid; grid-template-columns: 34mm minmax(0, 1fr); margin-bottom: 4mm; padding-left: 3mm; }
+.agenda .event b { font-weight: 400; }
+.agenda .event .detail { color: #444; font-size: 9.5pt; white-space: pre-wrap; }
+
+table { width: 100%; border-collapse: collapse; table-layout: fixed; font: 8.5pt/1.3 system-ui, sans-serif; color: inherit; }
+th { padding: 1mm; text-align: left; font-weight: 600; color: #444; }
+.weeks td { padding: 1mm; border: 0.5pt solid #999; vertical-align: top; }
+.weeks.several tr { break-inside: avoid; }
+.weeks.several td { height: 25mm; }
+.weeks:not(.several) td { height: 140mm; }
+.weeks .day { font-weight: 600; font-size: 10pt; margin-bottom: 1mm; }
+.weeks .outside { color: #888; }
+.weeks .event { margin-bottom: 1mm; }
+.weeks .event b { font-weight: 400; }
+
+.year { display: grid; grid-template-columns: repeat(4, 1fr); gap: 6mm 8mm; }
+.year section { break-inside: avoid; }
+.year th, .year td { padding: 0.6mm 0; text-align: center; }
+.year .busy { font-weight: 700; text-decoration: underline; text-underline-offset: 0.6mm; }
+
+@media screen {
+  body { max-width: 180mm; margin: 10mm auto; padding: 0 10mm; }
+}

@@ -375,6 +375,32 @@ impl MainWindow {
         }
     }
 
+    /// Prints what the window shows: the open conversation, the calendar or
+    /// contacts.
+    pub fn print(&mut self, cx: &mut Context<Self>) {
+        let front = self.front_below_palette(cx);
+        let visible = matches!(front, Front::Conversation | Front::Section | Front::ContactForm | Front::EventForm);
+        match self.section {
+            Section::Mail if visible => {
+                if let Some((view, _)) = &self.mail_view {
+                    return view.clone().update(cx, |view, cx| view.print(cx));
+                }
+            }
+            Section::Contacts if visible => {
+                if let Some((view, _)) = &self.contacts {
+                    return view.clone().update(cx, |view, cx| view.print(cx));
+                }
+            }
+            Section::Calendar if visible => {
+                if let Some(view) = &self.calendar {
+                    return view.clone().update(cx, |view, cx| view.print(cx));
+                }
+            }
+            _ => {}
+        }
+        crate::toast::info(t(cx, "print-none"), cx);
+    }
+
     pub(super) fn render_leave_question(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let question = self.leave_question.as_ref()?;
         let theme = cx.theme().clone();

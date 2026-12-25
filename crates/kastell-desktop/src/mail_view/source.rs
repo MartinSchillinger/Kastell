@@ -560,4 +560,8 @@ pub(super) fn message_menu(
             item("menu-browser", IconName::Globe, cx)
                 .on_click(act(Box::new(move |this, _, cx| this.open_in_browser(message, cx)))),
         )
+        .item(
+            item("print", IconName::Printer, cx)
+                .on_click(act(Box::new(move |this, _, cx| this.print_message(message, cx)))),
+        )
 }

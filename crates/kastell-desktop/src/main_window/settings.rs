@@ -78,12 +78,19 @@ impl MainWindow {
         if page == SettingsPage::Shortcuts && self.shortcuts.is_none() {
             self.shortcuts = Some(cx.new(ShortcutsView::new));
         }
-        if page == SettingsPage::DefaultMail {
-            crate::default_mail::refresh(cx);
-        }
         self.leave_compose(cx);
         self.settings_page = Some(page);
+        self.ask_system(cx);
         cx.notify();
+    }
+
+    /// Finds out again what the page shows of the system's own settings.
+    pub(super) fn ask_system(&self, cx: &mut Context<Self>) {
+        match self.settings_page {
+            Some(SettingsPage::DefaultMail) => crate::default_mail::refresh(cx),
+            Some(SettingsPage::Window) => crate::autostart::refresh(cx),
+            _ => {}
+        }
     }
 
     /// An account moved to another protocol and its cache was emptied:
@@ -95,7 +102,8 @@ impl MainWindow {
         }
         tray::set_mailboxes(id, &[], cx);
         // Folder ids belong to the protocol.
-        update_sidebar_settings(cx, |settings| settings.favorites.retain(|f| f.account != id));
+        update_sidebar_settings(cx, |settings| settings.forget_folders(id));
+        self.revealed_folders.remove(&id);
         if self.selected.as_ref().is_some_and(|(selected, _)| *selected == id) {
             self.selected = Some((id, String::new()));
             self.mail_view = None;
@@ -135,6 +143,7 @@ impl MainWindow {
             file.forget_earlier_files();
         }
         self.unfolded_accounts.remove(&id);
+        self.revealed_folders.remove(&id);
         if self.selected.as_ref().is_some_and(|(account, _)| *account == id) {
             self.selected = None;
             self.mail_view = None;

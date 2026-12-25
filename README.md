@@ -79,6 +79,11 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   for the keyboard. JMAP accounts keep the order on the server; IMAP and
   Microsoft accounts and folders others share have none there, so Kastell
   keeps it on the device.
+- Hide folders you hardly need: "Hide folder" in the context menu takes a
+  folder and its subfolders out of the sidebar. A line below the other
+  folders shows how many are hidden and their unread mail, and opens them;
+  search, moving and filters still know them. This is kept on the device
+  only, so other mail programs still show the folder.
 - Calendars from the server (JMAP for Calendars): a week view, and events
   you can create, edit, repeat and delete. Repeating events are expanded by
   Kastell itself, so every server shows them the same way. Events move
@@ -101,6 +106,10 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   mail. While it is there, closing the window keeps Kastell running in the
   background; new mail is still announced, and the tray menu opens Kastell,
   writes a new message or quits.
+- Kastell can start with the system, when you sign in to the computer.
+  Settings › Window and notifications switches it on and chooses whether the
+  window opens then or Kastell stays in the tray. The entry of an AppImage
+  follows the file: if it was moved or replaced, starting it once is enough.
 - Web addresses (`https://…`, `www.…`) typed or pasted into messages, event
   descriptions and signatures become links. "Remove link" in the link bar
   takes one off for good. Event descriptions over CalDAV stay plain text.
@@ -122,6 +131,12 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   top and asks before it closes something unsaved, Ctrl+Enter sends or saves,
   Ctrl+S saves the draft, Delete, Ctrl+Shift+V and Ctrl+Shift+J delete, move
   and report mail, Ctrl+Z brings deleted mail back, and Ctrl+Q quits.
+- Print with Ctrl+P (Cmd+P on macOS): the open conversation or one message of
+  it, the calendar as it is shown, a single event, and contacts. Kastell opens
+  the pages in the web browser, whose print dialog also saves them as a PDF.
+  They go there over a one-time address on your own computer, are not written
+  to a file, and load nothing from the internet: images that Kastell blocks
+  stay blocked on paper too.
 - Works with screen readers and the keyboard alone: every control has an
   accessible name and role, Tab reaches lists and navigation, and Enter or
   Space presses them. A UI test checks every view for this.

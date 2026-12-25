@@ -159,11 +159,14 @@ impl MainWindow {
     ) -> bool {
         let Some(entry) = self.accounts.iter().find(|e| e.account.id == account) else { return false };
         let open = self.selected.as_ref().filter(|(id, _)| *id == account).map(|(_, mailbox)| mailbox.as_str());
+        let hidden = sidebar_settings(cx).hidden_among(account, &entry.mailboxes);
         let mailbox = entry
             .mailboxes
             .iter()
             .filter(|mailbox| email.is_in(&mailbox.id))
-            .min_by_key(|mailbox| (Some(mailbox.id.as_str()) != open, folder_rank(mailbox.role)))
+            .min_by_key(|mailbox| {
+                (Some(mailbox.id.as_str()) != open, folder_rank(mailbox.role), hidden.contains(&mailbox.id))
+            })
             .map(|mailbox| mailbox.id.clone())
             // A folder that is not known yet: the conversation opens anyway.
             .or_else(|| self.default_mailbox(account));

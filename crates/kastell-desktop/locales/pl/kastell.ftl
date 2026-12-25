@@ -159,6 +159,7 @@ startup-error-title = Nie można uruchomić Kastell
 startup-error-download = Przejdź do strony pobierania
 startup-error-quit = Zakończ
 error-changed-elsewhere = W międzyczasie zmieniono to lub usunięto na innym urządzeniu. Nic nie zostało nadpisane, a Kastell wczytał aktualną wersję. Sprawdź ją i spróbuj ponownie.
+error-unreadable-rules = Nie można odczytać filtrów ani autoodpowiedzi na serwerze, być może pochodzą z nowszej wersji Kastell. Aby nic nie zginęło, nie możesz ich tutaj zmienić.
 error-not-in-inbox = Wiadomości nie ma już w skrzynce odbiorczej. Nic nie zostało zmienione.
 error-partly-done = Zmieniono tylko { $done } z { $total }. Reszta pozostała bez zmian; spróbuj z nią ponownie. { $details }
 error-folder-recreated = W międzyczasie folder został utworzony na serwerze od nowa. Nic nie zostało zmienione, a Kastell wczytał go ponownie. Spróbuj jeszcze raz.
@@ -247,6 +248,17 @@ menu-source = Pokaż źródło
 menu-browser = Otwórz w przeglądarce
 code-copy = Kopiuj kod bezpieczeństwa
 code-none = W otwartej wiadomości nie znaleziono kodu bezpieczeństwa.
+
+print = Drukuj
+print-none = Tutaj nie ma nic do wydrukowania. Możesz drukować wiadomości, kalendarz i kontakty.
+print-mail-none = Najpierw otwórz konwersację, którą chcesz wydrukować.
+print-contacts-none = Najpierw wybierz kontakt.
+print-still-opening = Wiadomość jest jeszcze odszyfrowywana. Spróbuj ponownie za chwilę.
+print-preparing = Przygotowywanie stron…
+print-failed = Drukowanie nie powiodło się: { $details }
+print-not-fetched = Kastell drukuje przez przeglądarkę, ale ta nie odpowiedziała. Sprawdź, czy w ustawieniach systemu wybrano domyślną przeglądarkę, i spróbuj ponownie.
+print-title-protected = Zaszyfrowana wiadomość
+print-date = Data
 
 link-menu = Działania na linku
 link-open = Otwórz w przeglądarce
@@ -447,6 +459,18 @@ sidebar-favorite-remove = Usuń { $folder } z ulubionych
 sidebar-favorite-label = { $folder } ({ $account })
 sidebar-subfolders-show = Pokaż podfoldery: { $folder }
 sidebar-subfolders-hide = Ukryj podfoldery: { $folder }
+sidebar-hidden-folders = { $count ->
+    [one] { $count } ukryty folder
+    [few] { $count } ukryte foldery
+   *[many] { $count } ukrytych folderów
+}
+sidebar-hidden-folders-short = { $count ->
+    [one] { $count } ukryty
+    [few] { $count } ukryte
+   *[many] { $count } ukrytych
+}
+sidebar-hidden-folders-of = Ukryte foldery konta { $account }
+sidebar-folder-unhide = Pokaż ponownie: { $folder }
 appearance-label = Wygląd
 appearance-system = Jak w systemie
 appearance-light = Jasny
@@ -764,6 +788,8 @@ quick-actions-label = Szybkie działania
 
 rules-loading = Wczytywanie z serwera…
 rules-saved = Zapisano.
+rules-changed-elsewhere = W międzyczasie zmieniono to na innym urządzeniu lub w innym programie. Nic nie zostało nadpisane, a wpisane przez ciebie dane są nadal tutaj. Wczytaj wersję z serwera, aby ją zobaczyć. Zastąpi ona wpisane dane.
+rules-load-current = Wczytaj wersję z serwera
 vacation-title = Autoodpowiedź
 vacation-description = Automatycznie odpowiada na przychodzące e-maile podczas Twojej nieobecności. Odpowiedź wysyła serwer, także gdy Kastell jest zamknięty.
 vacation-unsupported = Twój serwer nie oferuje autoodpowiedzi przez JMAP.
@@ -842,6 +868,20 @@ close-no-tray = To środowisko nie ma obszaru powiadomień: zamknięcie okna ko�
 notify-card = Powiadomienia
 notify-card-hint = Kastell powiadamia o nowej poczcie w skrzynce odbiorczej, gdy jego okno nie jest na pierwszym planie. Jeśli test się nie pojawia, powiadomienia Kastell są wyłączone w systemie (w Windows: Ustawienia › System › Powiadomienia).
 notify-test = Wyślij powiadomienie testowe
+
+autostart-card = Przy uruchamianiu systemu
+autostart-hint = Kastell może uruchamiać się sam, gdy tylko zalogujesz się do komputera.
+autostart-switch = Uruchamiaj Kastell razem z systemem
+autostart-options = Co pojawia się przy uruchamianiu systemu
+autostart-window = Otwórz okno
+autostart-window-hint = Widzisz swoją pocztę zaraz po zalogowaniu.
+autostart-tray = Tylko w obszarze powiadomień
+autostart-tray-hint = Kastell działa w tle i powiadamia o nowej poczcie. Okno otworzysz jego ikoną.
+autostart-no-tray = To środowisko nie ma obszaru powiadomień: Kastell otwiera okno przy uruchamianiu systemu.
+autostart-macos-hint = Jeśli Kastell mimo to się nie uruchamia, zezwól na to w Ustawieniach systemowych, w sekcji Ogólne › Rzeczy otwierane podczas logowania.
+autostart-unknown = Nie udało się sprawdzić, czy Kastell uruchamia się razem z systemem: { $details }
+autostart-failed = Nie udało się zmienić uruchamiania razem z systemem: { $details }
+autostart-not-installed = Kastell działa teraz z miejsca, w którym komputer później go nie znajdzie. Przenieś go do folderu „Aplikacje”, otwórz go tam i spróbuj ponownie.
 
 default-mail-title = Program domyślny
 default-mail-card = Domyślny program pocztowy
@@ -1015,6 +1055,8 @@ folder-rename = Zmień nazwę
 folder-rename-confirm = Zmień nazwę
 folder-favorite-add = Dodaj do ulubionych
 folder-favorite-remove = Usuń z ulubionych
+folder-hide = Ukryj folder
+folder-unhide = Pokaż folder ponownie
 folder-move-up = Przenieś w górę
 folder-move-down = Przenieś w dół
 folder-move-into = Przenieś do folderu

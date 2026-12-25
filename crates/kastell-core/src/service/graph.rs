@@ -652,9 +652,38 @@ impl Kastell {
         Ok(pim::vacation_from_graph(&setting))
     }
 
-    pub(super) async fn save_graph_vacation(&self, account: &Account, vacation: &Vacation) -> Result<()> {
-        self.graph_client(account).await?.patch("me/mailboxSettings", pim::vacation_to_graph(vacation)).await?;
-        Ok(())
+    /// Graph has no versions of the settings, so there is a moment between
+    /// the check and the change in which another device can still be faster.
+    pub(super) async fn save_graph_vacation(
+        &self,
+        account: &Account,
+        vacation: &Vacation,
+        seen: &Vacation,
+    ) -> Result<Vacation> {
+        if self.graph_vacation(account).await? != *seen {
+            return Err(Error::ChangedElsewhere);
+        }
+        let change = pim::vacation_to_graph(vacation);
+        let sent = pim::vacation_from_graph(&change["automaticRepliesSetting"]);
+        self.graph_client(account).await?.patch("me/mailboxSettings", change).await?;
+        // Exchange rewrites the HTML, which must not count as a change of
+        // someone else next time.
+        let words = |v: &Vacation| -> Vec<String> {
+            v.text_body.iter().flat_map(|text| text.split_whitespace()).map(str::to_owned).collect()
+        };
+        let same = |a: &Vacation, b: &Vacation| {
+            (a.is_enabled, &a.from_date, &a.to_date) == (b.is_enabled, &b.from_date, &b.to_date) && words(a) == words(b)
+        };
+        match self.graph_vacation(account).await {
+            Ok(stored) if same(&stored, &sent) => Ok(stored),
+            // Someone else's change. The next one will be refused.
+            Ok(_) => Ok(sent),
+            Err(error) => {
+                // At worst the next change is refused without need.
+                tracing::warn!(%error, "the vacation reply was saved, but could not be read back");
+                Ok(sent)
+            }
+        }
     }
 }
 
@@ -904,12 +933,58 @@ mod tests {
         let vacation = kastell.vacation(&account).await.unwrap();
         assert!(vacation.is_enabled);
         assert_eq!(vacation.text_body.as_deref(), Some("Bin weg."));
-        kastell.save_vacation(&account, &Vacation { is_enabled: false, ..vacation }).await.unwrap();
+        let off = Vacation { is_enabled: false, ..vacation.clone() };
+        kastell.save_vacation(&account, &off, &vacation).await.unwrap();
         assert!(kastell.filters(&account).await.is_err(), "no inbox rules over Graph yet");
 
         let stored: Tokens =
             serde_json::from_str(&secrets.get(account.id, SecretKind::OAuthTokens).unwrap().unwrap()).unwrap();
         assert_eq!(stored.refresh_token.as_deref(), Some("rt-2"));
+    }
+
+    #[tokio::test]
+    async fn a_vacation_reply_changed_elsewhere_stays() {
+        use std::sync::Mutex;
+        let (server, microsoft) = microsoft().await;
+        let settings = Arc::new(Mutex::new(json!({"status": "alwaysEnabled", "internalReplyMessage": "Bin weg."})));
+        let shown = settings.clone();
+        Mock::given(method("GET"))
+            .and(path("/v1.0/me/mailboxSettings/automaticRepliesSetting"))
+            .respond_with(move |_: &Request| ResponseTemplate::new(200).set_body_json(&*shown.lock().unwrap()))
+            .mount(&server)
+            .await;
+        let kept = settings.clone();
+        Mock::given(method("PATCH"))
+            .and(path("/v1.0/me/mailboxSettings"))
+            .respond_with(move |request: &Request| {
+                let mut new = request.body_json::<Value>().unwrap()["automaticRepliesSetting"].clone();
+                // Exchange makes a whole page of every text.
+                let text = new["internalReplyMessage"].as_str().unwrap().to_owned();
+                new["internalReplyMessage"] =
+                    json!(format!("<html>\r\n<body>\r\n<div>{text}</div>\r\n</body>\r\n</html>"));
+                *kept.lock().unwrap() = new;
+                ResponseTemplate::new(200).set_body_json(json!({}))
+            })
+            .mount(&server)
+            .await;
+        let (kastell, _) = kastell();
+        let email = EmailAddress::parse("ada@outlook.com").unwrap();
+        let account = kastell.finish_microsoft_account(email, &microsoft, tokens(None)).await.unwrap();
+
+        // Two changes in a row: what Exchange makes of the first one is not
+        // someone else's change.
+        let mut seen = kastell.vacation(&account).await.unwrap();
+        for text in ["Bin im Urlaub.", "Bin am Meer."] {
+            let vacation = Vacation { text_body: Some(text.into()), html_body: None, ..seen.clone() };
+            seen = kastell.save_vacation(&account, &vacation, &seen).await.unwrap();
+            assert_eq!(seen, kastell.vacation(&account).await.unwrap());
+        }
+        let theirs = json!({"status": "alwaysEnabled", "internalReplyMessage": "Bin bei Oma."});
+        *settings.lock().unwrap() = theirs.clone();
+        let off = Vacation { is_enabled: false, ..seen.clone() };
+        let error = kastell.save_vacation(&account, &off, &seen).await.unwrap_err();
+        assert!(matches!(error, Error::ChangedElsewhere), "{error}");
+        assert_eq!(*settings.lock().unwrap(), theirs);
     }
 
     #[tokio::test]

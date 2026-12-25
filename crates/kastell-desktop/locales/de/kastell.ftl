@@ -154,6 +154,7 @@ startup-error-title = Kastell kann nicht starten
 startup-error-download = Zur Download-Seite
 startup-error-quit = Beenden
 error-changed-elsewhere = Der Eintrag wurde inzwischen auf einem anderen Gerät geändert oder gelöscht. Es wurde nichts überschrieben, und Kastell hat die aktuelle Fassung geladen. Bitte prüfe sie und versuche es noch einmal.
+error-unreadable-rules = Die Filter und die Abwesenheitsnotiz auf dem Server lassen sich nicht lesen, vielleicht stammen sie von einer neueren Version von Kastell. Damit nichts verloren geht, kannst du sie hier nicht ändern.
 error-not-in-inbox = Die Nachricht liegt nicht mehr im Posteingang. Es wurde nichts geändert.
 error-partly-done = Nur { $done } von { $total } wurden geändert. Der Rest ist unverändert, bitte versuche es damit noch einmal. { $details }
 error-folder-recreated = Der Ordner wurde auf dem Server inzwischen neu angelegt. Es wurde nichts geändert, und Kastell hat ihn neu geladen. Bitte versuche es noch einmal.
@@ -230,6 +231,17 @@ menu-source = Quelltext anzeigen
 menu-browser = Im Browser öffnen
 code-copy = Sicherheitscode kopieren
 code-none = In der geöffneten E-Mail wurde kein Sicherheitscode gefunden.
+
+print = Drucken
+print-none = Hier gibt es nichts zu drucken. Drucken kannst du E-Mails, den Kalender und Kontakte.
+print-mail-none = Öffne zuerst die Unterhaltung, die du drucken möchtest.
+print-contacts-none = Wähle zuerst einen Kontakt aus.
+print-still-opening = Die Nachricht wird noch entschlüsselt. Versuche es gleich noch einmal.
+print-preparing = Die Druckansicht wird vorbereitet …
+print-failed = Das Drucken hat nicht geklappt: { $details }
+print-not-fetched = Kastell druckt über deinen Webbrowser, aber der hat sich nicht gemeldet. Prüfe, ob in den Systemeinstellungen ein Standardbrowser gewählt ist, und versuche es noch einmal.
+print-title-protected = Verschlüsselte Nachricht
+print-date = Datum
 
 link-menu = Aktionen für den Link
 link-open = Im Browser öffnen
@@ -420,6 +432,13 @@ sidebar-favorite-remove = { $folder } aus den Favoriten entfernen
 sidebar-favorite-label = { $folder } ({ $account })
 sidebar-subfolders-show = Unterordner von { $folder } anzeigen
 sidebar-subfolders-hide = Unterordner von { $folder } ausblenden
+sidebar-hidden-folders = { $count ->
+    [one] { $count } ausgeblendeter Ordner
+   *[other] { $count } ausgeblendete Ordner
+}
+sidebar-hidden-folders-short = { $count } ausgeblendet
+sidebar-hidden-folders-of = Ausgeblendete Ordner von { $account }
+sidebar-folder-unhide = { $folder } wieder einblenden
 appearance-label = Darstellung
 appearance-system = Wie das System
 appearance-light = Hell
@@ -735,6 +754,8 @@ quick-actions-label = Schnellaktionen
 
 rules-loading = Lade vom Server …
 rules-saved = Gespeichert.
+rules-changed-elsewhere = Das wurde inzwischen auf einem anderen Gerät oder in einem anderen Programm geändert. Es wurde nichts überschrieben, und deine Eingaben stehen noch hier. Lade die Fassung vom Server, um sie zu sehen. Sie ersetzt deine Eingaben.
+rules-load-current = Fassung vom Server laden
 vacation-title = Abwesenheit
 vacation-description = Beantwortet eingehende Mails automatisch, solange du weg bist. Der Server verschickt die Antwort, auch wenn Kastell geschlossen ist.
 vacation-unsupported = Dein Server bietet keine Abwesenheitsnotiz über JMAP an.
@@ -805,6 +826,20 @@ close-no-tray = Diese Arbeitsumgebung hat keinen Infobereich: Beim Schließen wi
 notify-card = Benachrichtigungen
 notify-card-hint = Kastell meldet neue Mails im Posteingang, wenn das Fenster nicht im Vordergrund ist. Erscheint der Test nicht, sind Benachrichtigungen für Kastell im System ausgeschaltet (unter Windows: Einstellungen › System › Benachrichtigungen).
 notify-test = Testbenachrichtigung senden
+
+autostart-card = Beim Systemstart
+autostart-hint = Kastell kann von selbst starten, sobald du dich an deinem Computer anmeldest.
+autostart-switch = Kastell beim Systemstart starten
+autostart-options = Was beim Systemstart erscheint
+autostart-window = Fenster öffnen
+autostart-window-hint = Du siehst deine Mails gleich nach dem Anmelden.
+autostart-tray = Nur im Infobereich
+autostart-tray-hint = Kastell bleibt im Hintergrund und meldet neue Mails. Das Fenster öffnest du über das Symbol.
+autostart-no-tray = Diese Arbeitsumgebung hat keinen Infobereich: Kastell öffnet beim Systemstart das Fenster.
+autostart-macos-hint = Startet Kastell trotzdem nicht, erlaube es in den Systemeinstellungen unter Allgemein › Anmeldeobjekte.
+autostart-unknown = Kastell konnte nicht herausfinden, ob es beim Systemstart startet: { $details }
+autostart-failed = Der Start beim Systemstart ließ sich nicht ändern: { $details }
+autostart-not-installed = Kastell läuft gerade von einem Ort, an dem dein Computer es später nicht findet. Verschiebe es in den Ordner „Programme“, öffne es dort und versuche es noch einmal.
 
 default-mail-title = Standardprogramm
 default-mail-card = Standardprogramm für E-Mails
@@ -977,6 +1012,8 @@ folder-rename = Umbenennen
 folder-rename-confirm = Umbenennen
 folder-favorite-add = Zu Favoriten hinzufügen
 folder-favorite-remove = Aus Favoriten entfernen
+folder-hide = Ordner ausblenden
+folder-unhide = Ordner wieder einblenden
 folder-move-up = Nach oben verschieben
 folder-move-down = Nach unten verschieben
 folder-move-into = In Ordner verschieben
