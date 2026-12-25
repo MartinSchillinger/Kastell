@@ -457,6 +457,9 @@ sidebar-accounts = Konta
 account-menu = Działania na koncie
 account-move-failed = Konto nie zostało przeniesione. { $details }
 nav-label = Sekcje
+nav-open = Rozwiń menu
+nav-close = Zwiń menu
+nav-close-short = Zwiń
 nav-mail = Poczta
 
 nav-contacts = Kontakty
@@ -840,6 +843,7 @@ cmd-previous = Poprzednia konwersacja
 cmd-search = Szukaj w poczcie
 cmd-refresh = Synchronizuj teraz
 cmd-settings = Ustawienia
+cmd-toggle-navigation = Rozwiń lub zwiń menu po lewej
 cmd-calendar-prev = Kalendarz: poprzednia strona
 cmd-calendar-next = Kalendarz: następna strona
 cmd-calendar-today = Kalendarz: dzisiaj
