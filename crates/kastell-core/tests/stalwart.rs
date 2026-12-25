@@ -1,7 +1,8 @@
 //! Integration tests against a real Stalwart server.
 //!
 //! Start one with `scripts/stalwart-test-server.sh` and export the variables
-//! it prints. Without them the tests are skipped.
+//! it prints. Without them the tests are skipped, unless
+//! `KASTELL_TEST_REQUIRE_SERVER` is set, as it is in CI.
 
 use std::sync::Arc;
 
@@ -34,6 +35,31 @@ fn server() -> Option<Server> {
         email: get("KASTELL_TEST_EMAIL").expect("KASTELL_TEST_EMAIL"),
         password: get("KASTELL_TEST_PASSWORD").expect("KASTELL_TEST_PASSWORD"),
     })
+}
+
+/// Everything the script prints. A test skips itself if one it needs is
+/// missing.
+const VARIABLES: &[&str] = &[
+    "KASTELL_TEST_JMAP_URL",
+    "KASTELL_TEST_EMAIL",
+    "KASTELL_TEST_PASSWORD",
+    "KASTELL_TEST_PEER_EMAIL",
+    "KASTELL_TEST_VAULT_EMAIL",
+    "KASTELL_TEST_GUARD_EMAIL",
+    "KASTELL_TEST_IMAP",
+    "KASTELL_TEST_SMTP",
+    "KASTELL_TEST_SIEVE",
+];
+
+/// Where the server has to be there, no test may skip itself unnoticed: not
+/// here, nor in the other crates, which read the same variables.
+#[test]
+fn the_server_is_there_where_it_is_required() {
+    if std::env::var_os("KASTELL_TEST_REQUIRE_SERVER").is_none() {
+        return;
+    }
+    let missing: Vec<_> = VARIABLES.iter().filter(|name| std::env::var(name).unwrap_or_default().is_empty()).collect();
+    assert!(missing.is_empty(), "tests would skip themselves without {missing:?}");
 }
 
 /// The IMAP and SMTP servers of the same test server, if the script

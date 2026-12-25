@@ -69,8 +69,13 @@ jobs:
         run: scripts/install-linux-deps.sh
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - name: Start Stalwart
+        # With `bash`, a failure in front of the pipe fails the step.
+        shell: bash
         run: scripts/stalwart-test-server.sh | tee -a "$GITHUB_ENV"
       - name: Run integration tests
+        env:
+          # Without a server the tests skip themselves and pass.
+          KASTELL_TEST_REQUIRE_SERVER: 1
         run: |
           cargo test --locked -p kastell-core --test stalwart
           cargo test --locked -p kastell-mcp --test stalwart --test stalwart_changes

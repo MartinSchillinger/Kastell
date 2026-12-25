@@ -25,7 +25,6 @@ microsoft-sign-in-button = Se connecter avec Microsoft
 microsoft-admin-hint = Pour un compte professionnel, le service informatique de votre entreprise doit parfois d'abord autoriser Kastell. Kastell vous donne alors un lien à lui transmettre.
 microsoft-waiting = En attente de la connexion à Microsoft dans le navigateur…
 microsoft-copy-admin-link = Copier le lien pour le service informatique
-microsoft-admin-link-copied = Lien copié
 error-admin-consent = Votre organisation n'autorise de nouvelles applications qu'après accord du service informatique. Envoyez ce lien à vos administrateurs ; une fois qu'ils y auront autorisé Kastell, vous pourrez vous connecter.
 error-microsoft-unavailable = Cette version de Kastell ne permet pas la connexion à Microsoft. Téléchargez la version actuelle sur GitHub.
 add-account-use-password = Utiliser plutôt un mot de passe
@@ -342,7 +341,6 @@ error-send = L'envoi a échoué, le message est dans vos brouillons : { $detail
 
 undo-sending = Envoi du message…
 undo-send = Annuler
-undo-canceled = Envoi annulé. Le message est de nouveau dans vos brouillons.
 undo-too-late = Trop tard, le message a déjà été envoyé.
 deleted-notice = { $count ->
     [one] E-mail supprimé.
@@ -1019,7 +1017,6 @@ log-export = Exporter un rapport d'erreur
 log-exported = Rapport d'erreur enregistré : { $name }
 log-export-failed = Le rapport d'erreur n'a pas pu être enregistré : { $details }
 crash-last-time = Kastell s'est fermé de façon inattendue la dernière fois. Vous pouvez exporter un rapport d'erreur dans Paramètres › À propos de Kastell.
-toast-sent = Message envoyé.
 toast-saved = Enregistré.
 toast-code-copied = Code de sécurité copié.
 toast-attachment-saved = Pièce jointe enregistrée : { $name }

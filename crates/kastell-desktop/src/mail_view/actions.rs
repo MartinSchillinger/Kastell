@@ -237,13 +237,6 @@ impl MailView {
         }
     }
 
-    /// Moves the open conversation to another mailbox of its account.
-    pub fn move_open_thread(&mut self, to: String, cx: &mut Context<Self>) {
-        let Some(thread) = &self.thread else { return };
-        let threads = vec![thread.key.clone()];
-        self.move_threads(threads, to, cx);
-    }
-
     /// Moves the open conversation to the trash, or deletes it in the trash.
     pub fn delete_open_thread(&mut self, cx: &mut Context<Self>) {
         let threads = self.command_targets();

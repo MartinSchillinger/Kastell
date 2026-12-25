@@ -654,10 +654,6 @@ impl AccountSettingsView {
         settings_card("mcp-settings", t(cx, "mcp-card"), Some(t(cx, "mcp-intro")), content, cx).into_any_element()
     }
 
-    pub fn google_sign_in(&self) -> &GoogleSignIn {
-        &self.google
-    }
-
     /// Signs in to Google in the browser for the account's calendars and
     /// contacts.
     pub fn connect_google(&mut self, cx: &mut Context<Self>) {

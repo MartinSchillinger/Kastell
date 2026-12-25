@@ -178,7 +178,6 @@ pub struct RichTextEditor {
     /// Scroll the caret into view after the next layout.
     reveal: bool,
     link: Option<LinkBar>,
-    disabled: bool,
     /// It is part of a page that scrolls (see [`RichTextEditor::on_page`]).
     on_page: bool,
     /// Only plain text is kept, and the translation key of why (see [`RichTextEditor::set_plain_only`]).
@@ -224,7 +223,6 @@ impl RichTextEditor {
             scroll: ScrollHandle::new(),
             reveal: false,
             link: None,
-            disabled: false,
             on_page: false,
             plain_only: None,
             _subscriptions: Vec::new(),
@@ -325,18 +323,7 @@ impl RichTextEditor {
 
     /// Whether the formatting tools are off.
     fn formatting_off(&self) -> bool {
-        self.disabled || self.plain_only.is_some()
-    }
-
-    pub fn set_disabled(&mut self, disabled: bool, cx: &mut Context<Self>) {
-        self.disabled = disabled;
-        cx.notify();
-    }
-
-    /// Puts the caret at a place, as a click would.
-    pub fn move_caret(&mut self, pos: Pos, cx: &mut Context<Self>) {
-        self.select(self.doc.clamp(pos), false);
-        cx.notify();
+        self.plain_only.is_some()
     }
 
     // Selection ------------------------------------------------------------
@@ -566,9 +553,6 @@ impl RichTextEditor {
     /// Replaces the selection (or `range`) with text and puts the caret
     /// after it.
     fn replace(&mut self, range: Option<Range<Pos>>, text: &str, kind: Edit, cx: &mut Context<Self>) -> Range<Pos> {
-        if self.disabled {
-            return self.head..self.head;
-        }
         let range = range.unwrap_or_else(|| {
             let (start, end) = self.ordered();
             start..end
@@ -622,9 +606,6 @@ impl RichTextEditor {
     }
 
     fn delete_to(&mut self, target: Pos, cx: &mut Context<Self>) {
-        if self.disabled {
-            return;
-        }
         if self.has_selection() {
             self.replace(None, "", Edit::Other, cx);
             return;
@@ -636,9 +617,6 @@ impl RichTextEditor {
     }
 
     fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
-            return;
-        }
         if !self.has_selection() && self.head.offset == 0 {
             let block = &self.doc.blocks[self.head.block];
             if self.head.block > 0 || block.kind != BlockKind::Paragraph || block.quote > 0 {
@@ -662,7 +640,7 @@ impl RichTextEditor {
             return;
         }
         let target = self.next(self.head);
-        if target != self.head && !self.disabled {
+        if target != self.head {
             self.delete_range(self.head..target, cx);
         }
     }
@@ -673,7 +651,7 @@ impl RichTextEditor {
     }
 
     fn delete_word_right(&mut self, _: &DeleteWordRight, _: &mut Window, cx: &mut Context<Self>) {
-        if self.has_selection() || self.disabled {
+        if self.has_selection() {
             self.delete_to(self.head, cx);
             return;
         }
@@ -684,9 +662,6 @@ impl RichTextEditor {
     }
 
     fn newline(&mut self, _: &Newline, _: &mut Window, cx: &mut Context<Self>) {
-        if self.disabled {
-            return;
-        }
         if self.has_selection() {
             self.replace(None, "", Edit::Other, cx);
         }
@@ -1287,7 +1262,6 @@ impl Render for RichTextEditor {
                 })
                 .cursor(CursorStyle::IBeam)
                 .text_color(theme.foreground)
-                .when(self.disabled, |el| el.opacity(0.6))
                 .on_action(cx.listener(|this, _: &MoveLeft, _, cx| {
                     let target = if this.has_selection() { this.ordered().0 } else { this.previous(this.head) };
                     this.goal_x = None;

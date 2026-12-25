@@ -379,26 +379,160 @@ impl CalendarView {
     pub(super) fn render_editor(&self, editor: &Editor, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let title = t(cx, if editor.event.is_some() { "calendar-edit-title" } else { "calendar-new-title" });
-        let field = |id: &'static str, key: &str, input: &Entity<InputState>, cx: &App| {
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .flex_1()
-                .min_w_0()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, key)))
-                .child(Input::new(input).id(id).aria_label(t(cx, key)).access_field(t(cx, key)))
-        };
-        let when = |date_id: &'static str,
-                    time_id: &'static str,
-                    key: &str,
-                    date: &Entity<InputState>,
-                    time: &Entity<InputState>,
-                    cx: &App| {
-            div().flex().gap_3().child(field(date_id, key, date, cx)).when(!editor.all_day, |el| {
-                el.child(div().w(sized(110.)).child(field(time_id, "calendar-time", time, cx)))
-            })
-        };
+        // The event's calendar, also when it is shared only for reading and
+        // so not among the calendars to choose from.
+        let current =
+            self.source(editor.account).and_then(|s| s.calendar(&owned_key(&editor.owner, &editor.calendar_id)));
+        let tint = current.map(|c| color_of(c, cx)).filter(|_| calendar_settings(cx).tinted_editor);
+        let calendar_choice =
+            current.map(|calendar| self.render_calendar_choice(editor, calendar, cx).into_any_element());
+        // A dialog over the calendar, closed with its button or Escape.
+        crate::modal::backdrop(cx)
+            .p_6()
+            .child(
+                div()
+                    .id("calendar-editor-dialog")
+                    .role(Role::Dialog)
+                    .test_support()
+                    .aria_label(title.clone())
+                    .w(sized(640.))
+                    .max_w_full()
+                    .max_h_full()
+                    .flex()
+                    .flex_col()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_lg()
+                    .bg(theme.popover)
+                    // Optionally the whole dialog takes the calendar's colour.
+                    .when_some(tint, |el, color| {
+                        el.border_color(color).border_t_4().bg(theme.popover.blend(color.opacity(TINT)))
+                    })
+                    .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                        if event.keystroke.key == "escape" {
+                            cx.stop_propagation();
+                            this.cancel_edit(cx);
+                        }
+                    }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .px_6()
+                            .pt_5()
+                            .pb_3()
+                            .child(div().text_xl().font_weight(FontWeight::BOLD).child(title.clone()))
+                            .child(
+                                Button::new("calendar-editor-close")
+                                    .ghost()
+                                    .small()
+                                    .icon(Icon::new(IconName::Close))
+                                    .tooltip(t(cx, "calendar-editor-close"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx)))
+                                    .access_key(t(cx, "calendar-editor-close")),
+                            ),
+                    )
+                    .child(self.render_form(editor, title, calendar_choice, cx))
+                    .child(self.render_footer(editor, cx)),
+            )
+            .into_any_element()
+    }
+
+    fn render_form(
+        &self,
+        editor: &Editor,
+        title: SharedString,
+        calendar_choice: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        div()
+            .id("calendar-editor")
+            .role(Role::Form)
+            .test_support()
+            .aria_label(title)
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_5()
+                    .px_6()
+                    .pt_2()
+                    .pb_6()
+                    .children(calendar_choice)
+                    .child(field("calendar-title", "calendar-event-title", &editor.title, cx))
+                    .child(
+                        Checkbox::new("calendar-all-day")
+                            .label(t(cx, "calendar-all-day"))
+                            .checked(editor.all_day)
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_all_day(cx)))
+                            .access_key(t(cx, "calendar-all-day")),
+                    )
+                    .child(when(
+                        "calendar-start-date",
+                        "calendar-start-time",
+                        "calendar-start",
+                        (&editor.start_date, &editor.start_time),
+                        editor.all_day,
+                        cx,
+                    ))
+                    .child(when(
+                        "calendar-end-date",
+                        "calendar-end-time",
+                        "calendar-end",
+                        (&editor.end_date, &editor.end_time),
+                        editor.all_day,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-repeat")))
+                            .child(
+                                Button::new("calendar-repeat")
+                                    .outline()
+                                    .small()
+                                    .label(t(cx, repeat_key(editor.repeat)))
+                                    .on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)))
+                                    .access_key(t(cx, repeat_key(editor.repeat))),
+                            ),
+                    )
+                    .child(field("calendar-location", "calendar-location", &editor.location, cx))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-description")))
+                            .child(
+                                div()
+                                    .h(sized(200.))
+                                    .p_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(cx.theme().input)
+                                    .child(editor.description.clone()),
+                            ),
+                    ),
+            )
+    }
+
+    /// The calendar the event is in, as a menu of those it can move to. They
+    /// are under the address of their account when there are several.
+    fn render_calendar_choice(
+        &self,
+        editor: &Editor,
+        calendar: &Calendar,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let read_only = self.is_read_only(editor);
         let calendars = self.writable_calendars(None);
         let several_accounts = self.sources.len() > 1;
         let label = |account: AccountId, c: &Calendar| {
@@ -408,17 +542,86 @@ impl CalendarView {
                 _ => name,
             }
         };
-        // The event's calendar, also when it is shared only for reading and
-        // so not among the calendars to choose from.
-        let current =
-            self.source(editor.account).and_then(|s| s.calendar(&owned_key(&editor.owner, &editor.calendar_id)));
-        let read_only = self.is_read_only(editor);
-        let color_of = |c: &Calendar| c.color.as_deref().and_then(parse_color).unwrap_or(theme.primary);
-        let tint = current.map(color_of).filter(|_| calendar_settings(cx).tinted_editor);
-        // Saving into another account (or another user's calendar) moves
-        // the event; say so, and that invitations stay behind.
+        let name = label(editor.account, calendar);
+        // One entry per writable calendar, under the address of its
+        // account when there are several.
+        let mut entries: Vec<CalendarEntry> = Vec::new();
+        for (account, c) in &calendars {
+            let header = several_accounts
+                .then(|| self.source(*account).map(|s| s.account.email.to_string()))
+                .flatten()
+                .filter(|email| entries.last().is_none_or(|e| e.account != *account) && !email.is_empty());
+            let name = if c.owner.is_empty() { c.name.clone() } else { format!("{} ({})", c.name, c.owner_name) };
+            entries.push(CalendarEntry {
+                header,
+                account: *account,
+                owner: c.owner.clone(),
+                id: c.id.clone(),
+                name: SharedString::from(name),
+                color: color_of(c, cx),
+                chosen: *account == editor.account && c.owner == editor.owner && c.id == editor.calendar_id,
+            });
+        }
+        let can_choose = entries.len() > 1 && !read_only;
+        let weak = cx.entity().downgrade();
+        let menu_label = t(cx, "calendar-calendar-menu");
+        let dot = |color: Hsla| div().size(sized(10.)).flex_none().rounded_full().bg(color);
+        let button = Button::new("calendar-calendar")
+            .outline()
+            .w_full()
+            .dropdown_caret(can_choose)
+            .disabled(!can_choose)
+            .accessibility_label(SharedString::from(name.clone()))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .min_w_0()
+                    .child(dot(color_of(calendar, cx)))
+                    .child(div().min_w_0().text_ellipsis().whitespace_nowrap().child(name)),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-calendar")))
+            .child(
+                button
+                    .dropdown_menu(move |mut menu, _, cx| {
+                        menu = menu.accessibility_label(menu_label.clone()).scrollable(true).max_h(sized_px(360., cx));
+                        for entry in &entries {
+                            if let Some(header) = &entry.header {
+                                menu = menu.label(header.clone());
+                            }
+                            let (account, owner, id) = (entry.account, entry.owner.clone(), entry.id.clone());
+                            let (name, color) = (entry.name.clone(), entry.color);
+                            let weak = weak.clone();
+                            menu = menu.item(
+                                PopupMenuItem::element(move |_, _| {
+                                    div().flex().items_center().gap_2().child(dot(color)).child(name.clone())
+                                })
+                                .accessibility_label(entry.name.clone())
+                                .checked(entry.chosen)
+                                .on_click(move |_, _, cx| {
+                                    let (owner, id) = (owner.clone(), id.clone());
+                                    weak.update(cx, |this, cx| this.choose_calendar(account, owner, id, cx)).ok();
+                                }),
+                            );
+                        }
+                        menu
+                    })
+                    .access_key(t(cx, "calendar-calendar"))
+                    .available(can_choose),
+            )
+            .children(self.render_move_hint(editor, cx))
+    }
+
+    /// Saving into another account (or another user's calendar) moves the
+    /// event; says so, and that invitations stay behind.
+    fn render_move_hint(&self, editor: &Editor, cx: &App) -> Option<impl IntoElement + use<>> {
         let moving = editor.event.as_ref().filter(|e| editor.from != editor.account || e.owner != editor.owner);
-        let move_hint = moving.map(|event| {
+        moving.map(|event| {
             let key = if event.has_participants() { "calendar-move-participants" } else { "calendar-move-hint" };
             let text = t(cx, key);
             div()
@@ -427,86 +630,14 @@ impl CalendarView {
                 .test_support()
                 .aria_label(text.clone())
                 .text_smallest(cx)
-                .text_color(theme.muted_foreground)
+                .text_color(cx.theme().muted_foreground)
                 .child(text)
-        });
-        let calendar_choice = current.map(|calendar| {
-            let name = label(editor.account, calendar);
-            // One entry per writable calendar, under the address of its
-            // account when there are several.
-            let mut entries: Vec<CalendarEntry> = Vec::new();
-            for (account, c) in &calendars {
-                let header = several_accounts
-                    .then(|| self.source(*account).map(|s| s.account.email.to_string()))
-                    .flatten()
-                    .filter(|email| entries.last().is_none_or(|e| e.account != *account) && !email.is_empty());
-                let name = if c.owner.is_empty() { c.name.clone() } else { format!("{} ({})", c.name, c.owner_name) };
-                entries.push(CalendarEntry {
-                    header,
-                    account: *account,
-                    owner: c.owner.clone(),
-                    id: c.id.clone(),
-                    name: SharedString::from(name),
-                    color: color_of(c),
-                    chosen: *account == editor.account && c.owner == editor.owner && c.id == editor.calendar_id,
-                });
-            }
-            let can_choose = entries.len() > 1 && !read_only;
-            let weak = cx.entity().downgrade();
-            let menu_label = t(cx, "calendar-calendar-menu");
-            let dot = |color: Hsla| div().size(sized(10.)).flex_none().rounded_full().bg(color);
-            let button = Button::new("calendar-calendar")
-                .outline()
-                .w_full()
-                .dropdown_caret(can_choose)
-                .disabled(!can_choose)
-                .accessibility_label(SharedString::from(name.clone()))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .min_w_0()
-                        .child(dot(color_of(calendar)))
-                        .child(div().min_w_0().text_ellipsis().whitespace_nowrap().child(name)),
-                );
-            div()
-                .flex()
-                .flex_col()
-                .gap_1()
-                .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-calendar")))
-                .child(
-                    button
-                        .dropdown_menu(move |mut menu, _, cx| {
-                            menu =
-                                menu.accessibility_label(menu_label.clone()).scrollable(true).max_h(sized_px(360., cx));
-                            for entry in &entries {
-                                if let Some(header) = &entry.header {
-                                    menu = menu.label(header.clone());
-                                }
-                                let (account, owner, id) = (entry.account, entry.owner.clone(), entry.id.clone());
-                                let (name, color) = (entry.name.clone(), entry.color);
-                                let weak = weak.clone();
-                                menu = menu.item(
-                                    PopupMenuItem::element(move |_, _| {
-                                        div().flex().items_center().gap_2().child(dot(color)).child(name.clone())
-                                    })
-                                    .accessibility_label(entry.name.clone())
-                                    .checked(entry.chosen)
-                                    .on_click(move |_, _, cx| {
-                                        let (owner, id) = (owner.clone(), id.clone());
-                                        weak.update(cx, |this, cx| this.choose_calendar(account, owner, id, cx)).ok();
-                                    }),
-                                );
-                            }
-                            menu
-                        })
-                        .access_key(t(cx, "calendar-calendar"))
-                        .available(can_choose),
-                )
-                .children(move_hint)
-        });
-        let delete = (editor.event.is_some() && !read_only).then(|| {
+        })
+    }
+
+    /// The button that deletes the event; it asks first.
+    fn render_delete(&self, editor: &Editor, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        (editor.event.is_some() && !self.is_read_only(editor)).then(|| {
             let control = if self.confirm_delete {
                 div()
                     .flex()
@@ -546,11 +677,14 @@ impl CalendarView {
                     .into_any_element()
             };
             div().child(control)
-        });
-        let actions = div()
+        })
+    }
+
+    fn render_actions(&self, editor: &Editor, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
             .flex()
             .gap_2()
-            .when(!read_only, |el| {
+            .when(!self.is_read_only(editor), |el| {
                 el.child(
                     Button::new("calendar-save")
                         .primary()
@@ -575,83 +709,13 @@ impl CalendarView {
                     .label(t(cx, "add-account-cancel"))
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx)))
                     .access_key(t(cx, "add-account-cancel")),
-            );
-        let form = div()
-            .id("calendar-editor")
-            .role(Role::Form)
-            .test_support()
-            .aria_label(title.clone())
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_5()
-                    .px_6()
-                    .pt_2()
-                    .pb_6()
-                    .children(calendar_choice)
-                    .child(field("calendar-title", "calendar-event-title", &editor.title, cx))
-                    .child(
-                        Checkbox::new("calendar-all-day")
-                            .label(t(cx, "calendar-all-day"))
-                            .checked(editor.all_day)
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_all_day(cx)))
-                            .access_key(t(cx, "calendar-all-day")),
-                    )
-                    .child(when(
-                        "calendar-start-date",
-                        "calendar-start-time",
-                        "calendar-start",
-                        &editor.start_date,
-                        &editor.start_time,
-                        cx,
-                    ))
-                    .child(when(
-                        "calendar-end-date",
-                        "calendar-end-time",
-                        "calendar-end",
-                        &editor.end_date,
-                        &editor.end_time,
-                        cx,
-                    ))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-repeat")))
-                            .child(
-                                Button::new("calendar-repeat")
-                                    .outline()
-                                    .small()
-                                    .label(t(cx, repeat_key(editor.repeat)))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cycle_repeat(cx)))
-                                    .access_key(t(cx, repeat_key(editor.repeat))),
-                            ),
-                    )
-                    .child(field("calendar-location", "calendar-location", &editor.location, cx))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, "calendar-description")))
-                            .child(
-                                div()
-                                    .h(sized(200.))
-                                    .p_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(cx.theme().input)
-                                    .child(editor.description.clone()),
-                            ),
-                    ),
-            );
-        // Errors and saving stay in view however long the form is.
-        let footer = div()
+            )
+    }
+
+    /// Errors and saving. They stay in view however long the form is.
+    fn render_footer(&self, editor: &Editor, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let read_only = self.is_read_only(editor);
+        div()
             .flex_none()
             .flex()
             .flex_col()
@@ -659,7 +723,7 @@ impl CalendarView {
             .px_6()
             .py_4()
             .border_t_1()
-            .border_color(theme.border)
+            .border_color(cx.theme().border)
             .children(self.render_error(cx))
             .when(read_only, |el| {
                 el.child(
@@ -669,64 +733,43 @@ impl CalendarView {
                         .test_support()
                         .aria_label(t(cx, "calendar-read-only"))
                         .text_sm()
-                        .text_color(theme.muted_foreground)
+                        .text_color(cx.theme().muted_foreground)
                         .child(t(cx, "calendar-read-only")),
                 )
             })
-            .child(actions)
-            .children(delete);
-        // A dialog over the calendar, closed with its button or Escape.
-        crate::modal::backdrop(cx)
-            .p_6()
-            .child(
-                div()
-                    .id("calendar-editor-dialog")
-                    .role(Role::Dialog)
-                    .test_support()
-                    .aria_label(title.clone())
-                    .w(sized(640.))
-                    .max_w_full()
-                    .max_h_full()
-                    .flex()
-                    .flex_col()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_lg()
-                    .bg(theme.popover)
-                    // Optionally the whole dialog takes the calendar's colour.
-                    .when_some(tint, |el, color| {
-                        el.border_color(color).border_t_4().bg(theme.popover.blend(color.opacity(TINT)))
-                    })
-                    .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, _, cx| {
-                        if event.keystroke.key == "escape" {
-                            cx.stop_propagation();
-                            this.cancel_edit(cx);
-                        }
-                    }))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .px_6()
-                            .pt_5()
-                            .pb_3()
-                            .child(div().text_xl().font_weight(FontWeight::BOLD).child(title))
-                            .child(
-                                Button::new("calendar-editor-close")
-                                    .ghost()
-                                    .small()
-                                    .icon(Icon::new(IconName::Close))
-                                    .tooltip(t(cx, "calendar-editor-close"))
-                                    .on_click(cx.listener(|this, _, _, cx| this.cancel_edit(cx)))
-                                    .access_key(t(cx, "calendar-editor-close")),
-                            ),
-                    )
-                    .child(form)
-                    .child(footer),
-            )
-            .into_any_element()
+            .child(self.render_actions(editor, cx))
+            .children(self.render_delete(editor, cx))
     }
+}
+
+fn color_of(calendar: &Calendar, cx: &App) -> Hsla {
+    calendar.color.as_deref().and_then(parse_color).unwrap_or(cx.theme().primary)
+}
+
+/// A text field with its name above it.
+fn field(id: &'static str, key: &str, input: &Entity<InputState>, cx: &App) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .flex_col()
+        .gap_1()
+        .flex_1()
+        .min_w_0()
+        .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(t(cx, key)))
+        .child(Input::new(input).id(id).aria_label(t(cx, key)).access_field(t(cx, key)))
+}
+
+/// The fields for a date and, unless the event takes all day, its time.
+fn when(
+    date_id: &'static str,
+    time_id: &'static str,
+    key: &str,
+    (date, time): (&Entity<InputState>, &Entity<InputState>),
+    all_day: bool,
+    cx: &App,
+) -> impl IntoElement + use<> {
+    div()
+        .flex()
+        .gap_3()
+        .child(field(date_id, key, date, cx))
+        .when(!all_day, |el| el.child(div().w(sized(110.)).child(field(time_id, "calendar-time", time, cx))))
 }

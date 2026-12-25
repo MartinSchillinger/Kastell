@@ -69,9 +69,9 @@ one, don't copy it: fix it if it is part of your task, otherwise report it.
   ```
 
 - Tests that need Stalwart **skip themselves and still pass** when no server is
-  configured. For changes to protocols or the user interface, start one as
-  described in README.md under "Tests", or say in the pull request that they
-  did not run.
+  configured, unless `KASTELL_TEST_REQUIRE_SERVER` is set, as in CI. For
+  changes to protocols or the user interface, start one as described in
+  README.md under "Tests", or say in the pull request that they did not run.
 - Say in the pull request what was not tested, for example on real Windows.
 
 ## Issues, pull requests, releases

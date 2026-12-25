@@ -26,7 +26,6 @@ microsoft-sign-in-button = Zaloguj się przez Microsoft
 microsoft-admin-hint = W przypadku kont służbowych dział IT Twojej firmy może najpierw musieć zezwolić na Kastell. Kastell pokaże wtedy link, który możesz mu przekazać.
 microsoft-waiting = Oczekiwanie na zalogowanie do Microsoft w przeglądarce…
 microsoft-copy-admin-link = Kopiuj link dla działu IT
-microsoft-admin-link-copied = Skopiowano link
 error-admin-consent = Twoja organizacja dopuszcza nowe aplikacje dopiero po zgodzie działu IT. Wyślij ten link administratorom; gdy zezwolą tam na Kastell, możesz się zalogować.
 error-microsoft-unavailable = Ta wersja Kastell nie obsługuje logowania do Microsoft. Pobierz aktualną wersję z GitHuba.
 add-account-use-password = Użyj hasła
@@ -348,7 +347,6 @@ error-send = Wysyłanie nie powiodło się, wiadomość jest w wersjach roboczyc
 
 undo-sending = Wysyłanie wiadomości…
 undo-send = Cofnij
-undo-canceled = Anulowano wysyłanie. Wiadomość wróciła do wersji roboczych.
 undo-too-late = Za późno, wiadomość została już wysłana.
 deleted-notice = { $count ->
     [one] Usunięto e-mail.
@@ -1038,7 +1036,6 @@ log-export = Eksportuj raport o błędzie
 log-exported = Zapisano raport o błędzie: { $name }
 log-export-failed = Nie udało się zapisać raportu o błędzie: { $details }
 crash-last-time = Ostatnio Kastell nieoczekiwanie zakończył działanie. Raport o błędzie możesz wyeksportować w menu Ustawienia › O programie Kastell.
-toast-sent = Wysłano wiadomość.
 toast-saved = Zapisano.
 toast-code-copied = Skopiowano kod bezpieczeństwa.
 toast-attachment-saved = Zapisano załącznik: { $name }

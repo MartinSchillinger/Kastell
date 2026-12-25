@@ -881,240 +881,273 @@ impl CalendarView {
                     .on_click(cx.listener(|this, _, window, cx| this.new_event(window, cx)))
                     .access_key(t(cx, "calendar-new")),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .px_1()
-                    .child(
-                        div()
-                            .text_smallest(cx)
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.muted_foreground)
-                            .child(t(cx, "calendar-mine").to_uppercase()),
-                    )
-                    .child(
-                        div()
-                            .id("calendar-show-all")
-                            .pressable(cx)
-                            .role(Role::Button)
-                            .test_support()
-                            .aria_label(t(cx, "calendar-show-all-hint"))
-                            .text_smallest(cx)
-                            .font_weight(FontWeight::MEDIUM)
-                            .text_color(theme.primary)
-                            .cursor_pointer()
-                            .hover(|el| el.underline())
-                            .child(t(cx, "calendar-show-all"))
-                            .on_click(cx.listener(|this, _, _, cx| this.show_all(cx)))
-                            .access_key(t(cx, "calendar-show-all")),
-                    ),
-            );
+            .child(self.render_sidebar_heading(cx));
         let counts = self.counts();
         for source in &self.sources {
-            let account = source.account.id;
-            let email = source.account.email.to_string();
-            let name = source.account.display_name.clone();
-            let toggle_label = t_args(cx, "calendar-toggle-account", &[("account", &email)]);
-            let dot = source
-                .ordered()
-                .first()
-                .and_then(|c| c.color.as_deref())
-                .and_then(parse_color)
-                .unwrap_or(theme.primary);
-            let mut group = div().flex().flex_col().gap_1().child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("calendar-account-{account}")))
-                            .pressable(cx)
-                            .role(Role::Button)
-                            .test_support()
-                            .aria_label(toggle_label.clone())
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_1()
-                            .py_0p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .text_smallest(cx)
-                            .hover(|el| el.bg(theme.list_hover))
-                            .child(div().flex_none().size(sized(8.)).rounded_full().bg(dot))
-                            .when(name != email, |el| {
-                                el.child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name))
-                            })
-                            .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(email)),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("calendar-add-{account}")))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Plus))
-                            .tooltip(t(cx, "calendar-create"))
-                            .on_click(cx.listener(move |this, _, window, cx| this.start_create(account, window, cx)))
-                            .access_key(t(cx, "calendar-create"))
-                            .minor(),
-                    ),
-            );
-            if let Some((creating, input, _)) = &self.creating
-                && *creating == account
-            {
-                group = group.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            Input::new(input)
-                                .id("calendar-create-name")
-                                .small()
-                                .aria_label(t(cx, "calendar-create"))
-                                .access_field(t(cx, "calendar-create")),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_1()
-                                .child(
-                                    Button::new("calendar-create-save")
-                                        .primary()
-                                        .smallest_button(cx)
-                                        .label(t(cx, "calendar-create-save"))
-                                        .disabled(self.busy)
-                                        .on_click(cx.listener(|this, _, _, cx| this.create(cx)))
-                                        .access_key(t(cx, "calendar-create-save"))
-                                        .available(!self.busy),
-                                )
-                                .child(
-                                    Button::new("calendar-create-cancel")
-                                        .ghost()
-                                        .smallest_button(cx)
-                                        .label(t(cx, "add-account-cancel"))
-                                        .on_click(cx.listener(|this, _, _, cx| this.cancel_create(cx)))
-                                        .access_key(t(cx, "add-account-cancel")),
-                                ),
-                        ),
-                );
-            }
-            let mut last_owner = String::new();
-            for calendar in source.ordered() {
-                if calendar.owner != last_owner {
-                    last_owner = calendar.owner.clone();
-                    let who = if calendar.owner_name.is_empty() { &calendar.owner } else { &calendar.owner_name };
-                    let label = t_args(cx, "calendar-shared-by", &[("name", who)]);
-                    group = group.child(
-                        div()
-                            .id(SharedString::from(format!("calendar-shared-{account}-{}", calendar.owner)))
-                            .role(Role::Heading)
-                            .test_support()
-                            .aria_label(label.clone())
-                            .pt_1()
-                            .px_1()
-                            .text_smallest(cx)
-                            .text_color(theme.muted_foreground)
-                            .truncate()
-                            .child(label),
-                    );
-                }
-                let id = calendar_key(calendar);
-                let key = format!("{account}-{id}");
-                let color = calendar.color.as_deref().and_then(parse_color).unwrap_or(theme.primary);
-                let managed = self.managing.as_ref().filter(|m| m.account == account && m.calendar == id);
-                let name = if calendar.is_default && calendar.owner.is_empty() {
-                    format!("{} ({})", calendar.name, t(cx, "calendar-default"))
-                } else {
-                    calendar.name.clone()
-                };
-                let count = counts.get(&(account, id.clone())).copied().unwrap_or(0);
-                let checked = calendar.is_visible && calendar.is_subscribed;
-                let subscribed = calendar.is_subscribed;
-                let row = div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .when(!calendar.is_subscribed, |el| el.opacity(0.5))
-                    .child(
-                        div()
-                            .id(SharedString::from(format!("calendar-visible-{key}")))
-                            .when(subscribed, |el| el.pressable(cx).cursor_pointer())
-                            .role(Role::CheckBox)
-                            .test_support()
-                            .aria_label(SharedString::from(name.clone()))
-                            .aria_toggled(if checked { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .px_1()
-                            .py_1()
-                            .rounded_md()
-                            .hover(|el| el.bg(theme.list_hover))
-                            .child(
-                                div()
-                                    .flex_none()
-                                    .size(sized(18.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(sized(5.))
-                                    .border_2()
-                                    .border_color(color)
-                                    .when(checked, |el| el.bg(color))
-                                    .children(
-                                        checked
-                                            .then(|| Icon::new(IconName::Check).xsmall().text_color(gpui_kit::white())),
-                                    ),
-                            )
-                            .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
-                            .when(count > 0, |el| {
-                                el.child(
-                                    div()
-                                        .flex_none()
-                                        .text_smallest(cx)
-                                        .text_color(theme.muted_foreground)
-                                        .child(count.to_string()),
-                                )
-                            })
-                            .when(subscribed, |el| {
-                                el.on_click(cx.listener({
-                                    let id = id.clone();
-                                    move |this, _, _, cx| this.toggle_visible(account, &id, cx)
-                                }))
-                            })
-                            .access_number(format!("calendar-visible-{key}"))
-                            .available(subscribed),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("calendar-manage-{key}")))
-                            .ghost()
-                            .xsmall()
-                            .icon(Icon::new(IconName::Settings))
-                            .selected(managed.is_some())
-                            .tooltip(t_args(cx, "calendar-manage", &[("name", &calendar.name)]))
-                            .on_click(cx.listener({
-                                let id = id.clone();
-                                move |this, _, window, cx| this.manage(account, &id, window, cx)
-                            }))
-                            .access_key(t_args(cx, "calendar-manage", &[("name", &calendar.name)]))
-                            .minor(),
-                    );
-                group = group.child(row);
-                if let Some(managing) = managed {
-                    group = group.child(self.render_manage(account, calendar, managing, cx));
-                }
-            }
-            list = list.child(group);
+            list = list.child(self.render_source(source, &counts, cx));
         }
         list.into_any_element()
     }
+
+    fn render_sidebar_heading(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px_1()
+            .child(
+                div()
+                    .text_smallest(cx)
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(t(cx, "calendar-mine").to_uppercase()),
+            )
+            .child(
+                div()
+                    .id("calendar-show-all")
+                    .pressable(cx)
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label(t(cx, "calendar-show-all-hint"))
+                    .text_smallest(cx)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.primary)
+                    .cursor_pointer()
+                    .hover(|el| el.underline())
+                    .child(t(cx, "calendar-show-all"))
+                    .on_click(cx.listener(|this, _, _, cx| this.show_all(cx)))
+                    .access_key(t(cx, "calendar-show-all")),
+            )
+    }
+
+    /// An account with its calendars; those that others share come last,
+    /// under the name of their owner.
+    fn render_source(
+        &self,
+        source: &Source,
+        counts: &HashMap<(AccountId, String), usize>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let account = source.account.id;
+        let mut group = div().flex().flex_col().gap_1().child(self.render_source_heading(source, cx));
+        if let Some((creating, input, _)) = &self.creating
+            && *creating == account
+        {
+            group = group.child(self.render_create(input, cx));
+        }
+        let mut last_owner = String::new();
+        for calendar in source.ordered() {
+            if calendar.owner != last_owner {
+                last_owner = calendar.owner.clone();
+                group = group.child(render_owner(account, calendar, cx));
+            }
+            let id = calendar_key(calendar);
+            let count = counts.get(&(account, id.clone())).copied().unwrap_or(0);
+            let managed = self.managing.as_ref().filter(|m| m.account == account && m.calendar == id);
+            group = group.child(self.render_calendar_row(account, calendar, count, managed.is_some(), cx));
+            if let Some(managing) = managed {
+                group = group.child(self.render_manage(account, calendar, managing, cx));
+            }
+        }
+        group
+    }
+
+    /// The address of an account, which shows or hides all its calendars, and
+    /// the button for a new one.
+    fn render_source_heading(&self, source: &Source, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let account = source.account.id;
+        let email = source.account.email.to_string();
+        let name = source.account.display_name.clone();
+        let toggle_label = t_args(cx, "calendar-toggle-account", &[("account", &email)]);
+        let dot =
+            source.ordered().first().and_then(|c| c.color.as_deref()).and_then(parse_color).unwrap_or(theme.primary);
+        div()
+            .flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .id(SharedString::from(format!("calendar-account-{account}")))
+                    .pressable(cx)
+                    .role(Role::Button)
+                    .test_support()
+                    .aria_label(toggle_label.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .py_0p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_smallest(cx)
+                    .hover(|el| el.bg(theme.list_hover))
+                    .child(div().flex_none().size(sized(8.)).rounded_full().bg(dot))
+                    .when(name != email, |el| el.child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(name)))
+                    .child(div().min_w_0().truncate().text_color(theme.muted_foreground).child(email)),
+            )
+            .child(
+                Button::new(SharedString::from(format!("calendar-add-{account}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Plus))
+                    .tooltip(t(cx, "calendar-create"))
+                    .on_click(cx.listener(move |this, _, window, cx| this.start_create(account, window, cx)))
+                    .access_key(t(cx, "calendar-create"))
+                    .minor(),
+            )
+    }
+
+    /// The form for a new calendar.
+    fn render_create(&self, input: &Entity<InputState>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .child(
+                Input::new(input)
+                    .id("calendar-create-name")
+                    .small()
+                    .aria_label(t(cx, "calendar-create"))
+                    .access_field(t(cx, "calendar-create")),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_1()
+                    .child(
+                        Button::new("calendar-create-save")
+                            .primary()
+                            .smallest_button(cx)
+                            .label(t(cx, "calendar-create-save"))
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.create(cx)))
+                            .access_key(t(cx, "calendar-create-save"))
+                            .available(!self.busy),
+                    )
+                    .child(
+                        Button::new("calendar-create-cancel")
+                            .ghost()
+                            .smallest_button(cx)
+                            .label(t(cx, "add-account-cancel"))
+                            .on_click(cx.listener(|this, _, _, cx| this.cancel_create(cx)))
+                            .access_key(t(cx, "add-account-cancel")),
+                    ),
+            )
+    }
+
+    /// A calendar with the box that shows or hides it, how many events it
+    /// has here, and the button for its settings.
+    fn render_calendar_row(
+        &self,
+        account: AccountId,
+        calendar: &Calendar,
+        count: usize,
+        managed: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let theme = cx.theme().clone();
+        let id = calendar_key(calendar);
+        let key = format!("{account}-{id}");
+        let color = calendar.color.as_deref().and_then(parse_color).unwrap_or(theme.primary);
+        let name = if calendar.is_default && calendar.owner.is_empty() {
+            format!("{} ({})", calendar.name, t(cx, "calendar-default"))
+        } else {
+            calendar.name.clone()
+        };
+        let checked = calendar.is_visible && calendar.is_subscribed;
+        let subscribed = calendar.is_subscribed;
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .when(!calendar.is_subscribed, |el| el.opacity(0.5))
+            .child(
+                div()
+                    .id(SharedString::from(format!("calendar-visible-{key}")))
+                    .when(subscribed, |el| el.pressable(cx).cursor_pointer())
+                    .role(Role::CheckBox)
+                    .test_support()
+                    .aria_label(SharedString::from(name.clone()))
+                    .aria_toggled(if checked { gpui_kit::Toggled::True } else { gpui_kit::Toggled::False })
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_1()
+                    .py_1()
+                    .rounded_md()
+                    .hover(|el| el.bg(theme.list_hover))
+                    .child(
+                        div()
+                            .flex_none()
+                            .size(sized(18.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(sized(5.))
+                            .border_2()
+                            .border_color(color)
+                            .when(checked, |el| el.bg(color))
+                            .children(
+                                checked.then(|| Icon::new(IconName::Check).xsmall().text_color(gpui_kit::white())),
+                            ),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(name))
+                    .when(count > 0, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_smallest(cx)
+                                .text_color(theme.muted_foreground)
+                                .child(count.to_string()),
+                        )
+                    })
+                    .when(subscribed, |el| {
+                        el.on_click(cx.listener({
+                            let id = id.clone();
+                            move |this, _, _, cx| this.toggle_visible(account, &id, cx)
+                        }))
+                    })
+                    .access_number(format!("calendar-visible-{key}"))
+                    .available(subscribed),
+            )
+            .child(
+                Button::new(SharedString::from(format!("calendar-manage-{key}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(Icon::new(IconName::Settings))
+                    .selected(managed)
+                    .tooltip(t_args(cx, "calendar-manage", &[("name", &calendar.name)]))
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |this, _, window, cx| this.manage(account, &id, window, cx)
+                    }))
+                    .access_key(t_args(cx, "calendar-manage", &[("name", &calendar.name)]))
+                    .minor(),
+            )
+    }
+}
+
+/// The heading above the calendars that someone else shares.
+fn render_owner(account: AccountId, calendar: &Calendar, cx: &App) -> impl IntoElement + use<> {
+    let who = if calendar.owner_name.is_empty() { &calendar.owner } else { &calendar.owner_name };
+    let label = t_args(cx, "calendar-shared-by", &[("name", who)]);
+    div()
+        .id(SharedString::from(format!("calendar-shared-{account}-{}", calendar.owner)))
+        .role(Role::Heading)
+        .test_support()
+        .aria_label(label.clone())
+        .pt_1()
+        .px_1()
+        .text_smallest(cx)
+        .text_color(cx.theme().muted_foreground)
+        .truncate()
+        .child(label)
 }
 
 impl Render for CalendarView {

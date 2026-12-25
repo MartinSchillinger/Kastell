@@ -1,5 +1,11 @@
 //! The open conversation: its toolbar, messages, attachments,
 //! invitations and protected content.
+//!
+//! What a message needs beyond its text is fetched when the conversation
+//! opens (decrypting, invitations) or when the user asks for it (attachments),
+//! and is kept by the id of the message. A result that arrives after the user
+//! went on to another conversation is dropped. The texts themselves are
+//! prepared in [`crate::reader`].
 
 use kastell_core::crypto::SignatureStatus;
 
@@ -324,6 +330,8 @@ impl MailView {
         .detach();
     }
 
+    /// How an attachment is remembered: by the id of its message, since the
+    /// position changes when new messages come in.
     fn attachment_id(&self, message: usize, index: usize) -> Option<(String, usize)> {
         Some((self.thread.as_ref()?.emails.get(message)?.id.clone(), index))
     }
@@ -472,6 +480,8 @@ impl MailView {
         }
     }
 
+    /// Loads the images from the internet for this conversation, until it is
+    /// closed. Senders that may always load them are in `remote_images.rs`.
     pub fn load_remote_images(&mut self, cx: &mut Context<Self>) {
         if let Some(thread) = &mut self.thread {
             thread.remote_images = RemoteImages::Allow;

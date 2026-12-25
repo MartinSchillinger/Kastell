@@ -22,7 +22,6 @@ microsoft-sign-in-button = Mit Microsoft anmelden
 microsoft-admin-hint = Bei Firmenkonten kann es sein, dass erst die IT deiner Firma Kastell erlauben muss. Kastell zeigt dir dann einen Link, den du an sie weitergibst.
 microsoft-waiting = Warte auf die Anmeldung bei Microsoft im Browser …
 microsoft-copy-admin-link = Link für die IT kopieren
-microsoft-admin-link-copied = Link kopiert
 error-admin-consent = Deine Firma erlaubt neue Apps nur nach Freigabe durch die IT. Schicke deinen Admins diesen Link; sobald sie Kastell dort erlaubt haben, kannst du dich anmelden.
 error-microsoft-unavailable = Diese Kastell-Version wurde ohne Microsoft-Anmeldung gebaut. Lade die aktuelle Version von GitHub herunter.
 add-account-use-password = Stattdessen Passwort verwenden
@@ -330,7 +329,6 @@ error-send = Senden fehlgeschlagen, die Nachricht liegt in den Entwürfen: { $de
 
 undo-sending = Nachricht wird gesendet …
 undo-send = Rückgängig
-undo-canceled = Senden abgebrochen. Die Nachricht liegt wieder in den Entwürfen.
 undo-too-late = Zu spät, die Nachricht wurde schon gesendet.
 deleted-notice = { $count ->
     [one] E-Mail gelöscht.
@@ -995,7 +993,6 @@ log-export = Fehlerbericht exportieren
 log-exported = Fehlerbericht gespeichert: { $name }
 log-export-failed = Der Fehlerbericht ließ sich nicht speichern: { $details }
 crash-last-time = Kastell wurde beim letzten Mal unerwartet beendet. Unter Einstellungen › Über Kastell kannst du einen Fehlerbericht exportieren.
-toast-sent = Nachricht gesendet.
 toast-saved = Gespeichert.
 toast-code-copied = Sicherheitscode kopiert.
 toast-attachment-saved = Anhang gespeichert: { $name }

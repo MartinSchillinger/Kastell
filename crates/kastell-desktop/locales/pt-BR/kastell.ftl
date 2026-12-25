@@ -25,7 +25,6 @@ microsoft-sign-in-button = Entrar com a Microsoft
 microsoft-admin-hint = Em contas corporativas, talvez a equipe de TI da empresa precise autorizar o Kastell antes. Nesse caso, o Kastell mostra um link para você repassar a ela.
 microsoft-waiting = Aguardando o login da Microsoft no navegador…
 microsoft-copy-admin-link = Copiar link para a TI
-microsoft-admin-link-copied = Link copiado
 error-admin-consent = Sua organização só permite novos aplicativos depois da aprovação da TI. Envie este link aos administradores; quando eles autorizarem o Kastell, você poderá entrar.
 error-microsoft-unavailable = Esta versão do Kastell não permite entrar com a Microsoft. Baixe a versão atual no GitHub.
 add-account-use-password = Usar uma senha
@@ -342,7 +341,6 @@ error-send = O envio falhou; a mensagem está nos seus rascunhos: { $details }
 
 undo-sending = Enviando mensagem…
 undo-send = Desfazer
-undo-canceled = Envio cancelado. A mensagem voltou para os seus rascunhos.
 undo-too-late = Tarde demais, a mensagem já foi enviada.
 deleted-notice = { $count ->
     [one] E-mail excluído.
@@ -1019,7 +1017,6 @@ log-export = Exportar relatório de erros
 log-exported = Relatório de erros salvo: { $name }
 log-export-failed = Não foi possível salvar o relatório de erros: { $details }
 crash-last-time = Da última vez, o Kastell foi encerrado inesperadamente. Você pode exportar um relatório de erros em Configurações › Sobre o Kastell.
-toast-sent = Mensagem enviada.
 toast-saved = Salvo.
 toast-code-copied = Código de segurança copiado.
 toast-attachment-saved = Anexo salvo: { $name }

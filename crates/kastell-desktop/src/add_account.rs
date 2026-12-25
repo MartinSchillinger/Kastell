@@ -1,4 +1,10 @@
 //! The "Add account" dialog.
+//!
+//! [`AddAccountFlow`] decides which step comes next and holds no input
+//! fields, so that it can be tested alone. This view shows its current step,
+//! asks the core for what the step needs (looking for servers, signing in)
+//! and tells the flow the result. A new account is saved as soon as the
+//! sign-in worked; the summary afterwards only adjusts it.
 
 use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
@@ -120,6 +126,7 @@ impl AddAccountView {
         input.update(cx, |state, cx| state.set_value(SharedString::from(value), window, cx));
     }
 
+    /// Takes the address and starts to look for its servers.
     fn submit_email(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let input = self.email.read(cx).value().to_string();
         let Some(email) = self.flow.submit_email(&input) else {
@@ -160,6 +167,8 @@ impl AddAccountView {
         cx.notify();
     }
 
+    /// Shows what was found for the address, with the fields of the next step
+    /// filled in.
     fn survey_finished(&mut self, report: ServiceReport, window: &mut Window, cx: &mut Context<Self>) {
         self.flow.survey_finished(report);
         self.prefill_username(window, cx);
@@ -195,6 +204,7 @@ impl AddAccountView {
         }
     }
 
+    /// Looks for JMAP at a server the user typed.
     fn submit_server(&mut self, cx: &mut Context<Self>) {
         let input = self.server.read(cx).value().to_string();
         let Some(url) = self.flow.submit_server(&input) else {
@@ -295,6 +305,8 @@ impl AddAccountView {
         self.await_sign_in(task, cx);
     }
 
+    /// Every way to sign in ends here: with the summary, or with the error on
+    /// the step the user is on.
     fn await_sign_in(
         &mut self,
         task: impl std::future::Future<Output = kastell_core::Result<Account>> + 'static,
@@ -373,6 +385,7 @@ impl AddAccountView {
         }
     }
 
+    /// Saves what was changed in the summary.
     fn finish(&mut self, cx: &mut Context<Self>) {
         let name = self.account_name.read(cx).value().to_string();
         let Some(mut account) = self.flow.finish(&name, self.poll_minutes) else { return };

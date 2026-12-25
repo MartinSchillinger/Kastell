@@ -1,7 +1,7 @@
 //! The "Add account" dialog as a plain state machine, free of any UI code,
 //! so every transition can be unit-tested.
 
-use kastell_core::account::{Account, DavServers, EmailAddress, Endpoint, ImapServers, Security};
+use kastell_core::account::{Account, DavServers, EmailAddress, ImapServers, Security};
 use kastell_core::discovery::{Discovery, Found, Hosting, Offer, Probe, ServiceReport, SignIn, parse_server_input};
 use kastell_core::mail_settings::{self, ImapSettings};
 use kastell_core::oauth::ServerMetadata;
@@ -589,11 +589,6 @@ pub fn default_port(security: Security, tls: u16, starttls: u16) -> u16 {
         Security::Tls => tls,
         Security::StartTls => starttls,
     }
-}
-
-/// An endpoint for showing: `host:port`.
-pub fn endpoint_label(endpoint: &Endpoint) -> String {
-    format!("{}:{}", endpoint.host, endpoint.port)
 }
 
 #[cfg(test)]

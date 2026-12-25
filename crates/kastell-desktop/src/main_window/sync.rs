@@ -146,11 +146,6 @@ impl MainWindow {
         cx.notify();
     }
 
-    /// Where the sync of an account stands, for the button and its tooltip.
-    pub fn sync_status(&self, account: AccountId, cx: &App) -> kastell_core::sync::SyncStatus {
-        cx.global::<AppState>().sync.status(account)
-    }
-
     /// Syncs every account now. Kept for tests and the tray.
     pub fn sync_all(&mut self, cx: &mut Context<Self>) {
         self.sync_now(None, cx);

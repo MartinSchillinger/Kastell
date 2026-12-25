@@ -310,7 +310,8 @@ pub struct Opened {
 }
 
 /// Whether a raw message uses PGP/MIME or carries an inline PGP message.
-pub fn is_protected(raw: &[u8]) -> bool {
+#[cfg(test)]
+fn is_protected(raw: &[u8]) -> bool {
     let Some(message) = MessageParser::default().parse(raw) else { return false };
     let root = message.root_part();
     signed_parts(&root).is_some()

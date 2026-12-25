@@ -150,6 +150,8 @@ impl EncryptionView {
         self.change_storage(Some(key), cx);
     }
 
+    /// Encrypts stored mail with a key, or stores it unencrypted from now on.
+    /// The server's own answer is loaded afterwards, not assumed.
     fn change_storage(&mut self, key: Option<StorageKey>, cx: &mut Context<Self>) {
         if self.storage_busy {
             return;
@@ -179,6 +181,7 @@ impl EncryptionView {
         cx.notify();
     }
 
+    /// Reads the keys and certificates again after every change here.
     fn reload(&mut self, cx: &mut Context<Self>) {
         let had_key = self.key.is_some() || self.smime.is_some();
         let core = cx.global::<AppState>().core.clone();
@@ -202,6 +205,7 @@ impl EncryptionView {
         cx.notify();
     }
 
+    /// Whether the card suggests storing mail encrypted with the new key.
     pub fn suggests_storage(&self) -> bool {
         self.suggest_storage
     }
@@ -290,6 +294,7 @@ impl EncryptionView {
         self.busy
     }
 
+    /// Ends an action: says what was done or why not, and loads the keys.
     fn finish(&mut self, result: kastell_core::Result<SharedString>, cx: &mut Context<Self>) {
         let change = |done| SettingChange { text: Some(done), ..SettingChange::for_good() };
         self.finish_with(result.map(change), cx);
@@ -305,6 +310,7 @@ impl EncryptionView {
         self.reload(cx);
     }
 
+    /// Shows an error in the card, and in the notice about saved settings.
     fn failed(&mut self, error: &kastell_core::Error, cx: &mut Context<Self>) {
         let error = toast::error_text(error, cx);
         cx.emit(NotSaved(error.clone()));
@@ -357,6 +363,7 @@ impl EncryptionView {
         cx.notify();
     }
 
+    /// Lets the user choose files and gives them to `then`.
     fn pick(&mut self, multiple: bool, cx: &mut Context<Self>, then: fn(&mut Self, Vec<PathBuf>, &mut Context<Self>)) {
         let paths = cx.prompt_for_paths(PathPromptOptions {
             files: true,
@@ -372,6 +379,7 @@ impl EncryptionView {
         .detach();
     }
 
+    /// Lets the user choose where to save something and gives that to `then`.
     fn save_as(&mut self, name: String, cx: &mut Context<Self>, then: fn(&mut Self, PathBuf, &mut Context<Self>)) {
         let folder = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
         let chosen = cx.prompt_for_new_path(&folder, Some(&name));
