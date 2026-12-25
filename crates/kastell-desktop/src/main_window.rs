@@ -35,6 +35,7 @@ use crate::contacts_view::{ContactsEvent, ContactsView};
 use crate::file_picker::{FilePickerEvent, FilePickerView, PickFor};
 use crate::files_view::FilesView;
 use crate::folder_name::folder_name;
+use crate::global_search::GlobalSearchView;
 use crate::i18n::{t, t_args};
 use crate::layout::{self, Pane};
 use crate::logging;
@@ -56,6 +57,7 @@ mod current_place;
 mod deleting;
 pub mod folder_moves;
 mod front;
+mod global_search;
 mod hidden_folders;
 mod move_dialog;
 mod palette;
@@ -220,6 +222,8 @@ pub struct MainWindow {
     /// Where keyboard shortcuts arrive when no field has the focus.
     focus_handle: FocusHandle,
     palette: Option<(Entity<CommandState>, FocusHandle)>,
+    /// The dialog that searches everything.
+    global_search: Option<(Entity<GlobalSearchView>, Subscription)>,
     /// The dialog that asks for the folder to move conversations to.
     move_dialog: Option<move_dialog::MoveDialog>,
     /// The overview of all shortcuts.
@@ -319,6 +323,7 @@ impl MainWindow {
             _focus_lost: focus_lost,
             close_prompt: None,
             palette: None,
+            global_search: None,
             move_dialog: None,
             shortcuts_dialog: None,
             leave_question: None,
@@ -1189,6 +1194,15 @@ impl Render for MainWindow {
                 .children(deleted)
                 .children(toast)
         });
+        let global_search = self.global_search.as_ref().map(|(view, _)| {
+            let dialog = crate::modal::backdrop(cx).p_6();
+            Self::without_commands(dialog)
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, window, cx| this.close_global_search(window, cx)),
+                )
+                .child(view.clone())
+        });
         let palette = self.render_palette(cx);
         let move_dialog = self.render_move_dialog(cx);
         let shortcuts_dialog = self.render_shortcuts_dialog(cx);
@@ -1230,6 +1244,7 @@ impl Render for MainWindow {
             .children(folder_dialog)
             .children(share_folder)
             .children(file_picker)
+            .children(global_search)
             .children(move_dialog)
             .children(shortcuts_dialog)
             .children(palette)

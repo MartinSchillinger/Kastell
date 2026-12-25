@@ -16,6 +16,15 @@ pub struct ChangedMailboxes {
     pub ids: RenamedMailboxes,
 }
 
+/// What a search of the messages of an account found.
+#[derive(Debug, Default)]
+pub struct MailSearch {
+    /// Newest first.
+    pub entries: Vec<ListingEntry>,
+    /// Why the entries are only those on this device, if they are.
+    pub incomplete: Option<Error>,
+}
+
 impl Kastell {
     pub fn cached_mailboxes(&self, account: AccountId) -> Result<Vec<Mailbox>> {
         self.reads().mailboxes(account)
@@ -615,25 +624,33 @@ impl Kastell {
     /// server with mail Kastell has not cached yet. Without a connection
     /// the local results are all there is. Conversations come newest first.
     pub async fn search(&self, account: &Account, text: &str, limit: usize) -> Result<Vec<ListingEntry>> {
+        let found = self.search_completely(account, text, limit).await?;
+        match found.incomplete {
+            Some(error) if found.entries.is_empty() => Err(error),
+            Some(error) => {
+                tracing::warn!(%error, "server search failed, showing local results only");
+                Ok(found.entries)
+            }
+            None => Ok(found.entries),
+        }
+    }
+
+    /// Like [`Self::search`], but says when the server could not complete
+    /// the local results.
+    pub async fn search_completely(&self, account: &Account, text: &str, limit: usize) -> Result<MailSearch> {
         let query = crate::search::Query::parse(text);
         if query.is_empty() {
-            return Ok(Vec::new());
+            return Ok(MailSearch::default());
         }
         let local = self.search_local(account.id, text, limit)?;
-        // The server gets the words without the field prefixes.
-        let server_text = query.terms.iter().map(|t| t.text.as_str()).collect::<Vec<_>>().join(" ");
         let server = match self.mail(account).await {
-            Ok(mail) => mail.search(&server_text, limit).await,
+            Ok(mail) => mail.search(&query.words(), limit).await,
             Err(error) => Err(error),
         };
         let mut entries: Vec<ListingEntry> = Vec::new();
         let page = match server {
             Ok(page) => page,
-            Err(error) if local.is_empty() => return Err(error),
-            Err(error) => {
-                tracing::warn!(%error, "server search failed, showing local results only");
-                return Ok(local);
-            }
+            Err(error) => return Ok(MailSearch { entries: local, incomplete: Some(error) }),
         };
         self.save_emails(account.id, &page.emails, false).await?;
         for email in page.emails {
@@ -663,7 +680,7 @@ impl Kastell {
         }
         entries.sort_by(|a, b| b.email.received_at.cmp(&a.email.received_at));
         entries.truncate(limit);
-        Ok(entries)
+        Ok(MailSearch { entries, incomplete: None })
     }
 
     /// Fetches the bodies of cached messages from the last year that the

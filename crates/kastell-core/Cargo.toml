@@ -58,6 +58,7 @@ pgp.workspace = true
 mail-builder.workspace = true
 mail-parser.workspace = true
 rand08.workspace = true
+unicode-normalization.workspace = true
 url.workspace = true
 uuid.workspace = true
 

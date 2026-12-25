@@ -16,6 +16,7 @@ enum Front {
     Palette,
     Shortcuts,
     MoveDialog,
+    GlobalSearch,
     FilePicker,
     ShareFolder,
     FolderDialog,
@@ -82,6 +83,7 @@ impl MainWindow {
             (self.leave_question.is_some(), Front::LeaveQuestion),
             (self.shortcuts_dialog.is_some(), Front::Shortcuts),
             (self.move_dialog.is_some(), Front::MoveDialog),
+            (self.global_search.is_some(), Front::GlobalSearch),
             (self.file_picker.is_some(), Front::FilePicker),
             (self.share_folder.is_some(), Front::ShareFolder),
             (self.folder_dialog.is_some(), Front::FolderDialog),
@@ -174,6 +176,7 @@ impl MainWindow {
             Front::Palette => self.close_palette(window, cx),
             Front::Shortcuts => self.close_shortcuts(window, cx),
             Front::MoveDialog => self.close_move_dialog(window, cx),
+            Front::GlobalSearch => self.close_global_search(window, cx),
             Front::FilePicker => self.file_picker = None,
             Front::ShareFolder => self.share_folder = None,
             Front::FolderDialog => self.close_folder_dialog(cx),
@@ -331,6 +334,7 @@ impl MainWindow {
             return true;
         }
         let Some(form) = self.unsaved_forms(cx).first().copied() else { return false };
+        self.close_global_search(window, cx);
         self.leave_compose(cx);
         self.settings_page = None;
         self.section = if form == Unsaved::Contact { Section::Contacts } else { Section::Calendar };

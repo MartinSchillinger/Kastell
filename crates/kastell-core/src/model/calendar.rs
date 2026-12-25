@@ -338,6 +338,22 @@ impl Event {
         }
     }
 
+    /// The occurrence that matters most now: the one that is running or
+    /// comes next, else the last one. `None` without a readable start.
+    pub fn nearest_occurrence(&self, now: Timestamp, zone: &TimeZone) -> Option<Occurrence> {
+        // Longer than any gap the form can make, and than leap years.
+        const AHEAD: jiff::SignedDuration = jiff::SignedDuration::from_hours(24 * 366 * 5);
+        let recurring =
+            self.data.get("recurrenceRules").and_then(Value::as_array).is_some_and(|rules| !rules.is_empty());
+        if !recurring {
+            return self.occurrences(Timestamp::MIN, Timestamp::MAX, zone).into_iter().next();
+        }
+        let first = self.local_start()?.to_zoned_datetime(self.time_zone(zone)).ok()?.timestamp();
+        let horizon = now.max(first).checked_add(AHEAD).unwrap_or(Timestamp::MAX);
+        let next = self.occurrences(now, horizon, zone).into_iter().min_by_key(|o| o.start);
+        next.or_else(|| self.occurrences(Timestamp::MIN, now, zone).into_iter().max_by_key(|o| o.start))
+    }
+
     /// Every occurrence that overlaps `from..to`, ordered by start.
     /// Floating times and all-day events are placed in `zone`.
     pub fn occurrences(&self, from: Timestamp, to: Timestamp, zone: &TimeZone) -> Vec<Occurrence> {

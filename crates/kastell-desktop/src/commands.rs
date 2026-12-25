@@ -53,6 +53,8 @@ actions!(
         NextConversation,
         PreviousConversation,
         Search,
+        /// Searches mail, contacts, events and files.
+        SearchEverywhere,
         Refresh,
         /// Prints what the window shows.
         Print,
@@ -282,6 +284,15 @@ pub static COMMANDS: &[CommandInfo] = &[
         SaveDraft,
         [primary("cmd-s", "ctrl-s")],
         ["entwurf", "speichern", "draft", "save"]
+    ),
+    command!(
+        Go,
+        "search-everywhere",
+        "everywhere-title",
+        Search,
+        SearchEverywhere,
+        [primary("cmd-shift-f", "ctrl-shift-f")],
+        ["suchen", "global", "find"]
     ),
     command!(Go, "show-mail", "nav-mail", Mail, ShowMail, [primary("cmd-1", "ctrl-1")], ["posteingang", "inbox"]),
     command!(

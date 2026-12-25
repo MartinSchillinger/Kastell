@@ -284,6 +284,7 @@ mod tests {
         ("done", "500"),
         ("total", "620"),
         ("file", "settings.damaged.json"),
+        ("kind", "E-Mails"),
         ("command", "Archivieren"),
         ("keys", "Ctrl+E"),
     ];

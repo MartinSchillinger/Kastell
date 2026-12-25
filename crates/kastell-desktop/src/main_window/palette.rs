@@ -118,6 +118,7 @@ impl MainWindow {
                     view.update(cx, |view, cx| view.focus_search(window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &SearchEverywhere, window, cx| this.open_global_search(window, cx)))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.sync_now(None, cx)))
             .on_action(cx.listener(|this, _: &Print, _, cx| this.print(cx)))
             .on_action(cx.listener(|this, _: &ShowMail, _, cx| this.show_mail(cx)))

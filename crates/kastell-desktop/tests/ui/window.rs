@@ -132,7 +132,7 @@ fn the_navigation_bar_opens_and_closes(cx: &mut TestAppContext) {
         window.render_frame(cx);
         assert!(saved());
         assert_eq!(window.find("nav-toggle").label(), Some("Menü einklappen"));
-        for entry in ["nav-mail", "nav-contacts", "nav-calendar", "nav-toggle", "nav-settings"] {
+        for entry in ["nav-search", "nav-mail", "nav-contacts", "nav-calendar", "nav-toggle", "nav-settings"] {
             assert!(window.find(entry).bounds().size.width > px(130.), "{entry} has room for its name");
         }
         assert_eq!(window.find("nav-mail").label(), Some("E-Mail"));
@@ -149,11 +149,11 @@ fn the_navigation_bar_opens_and_closes(cx: &mut TestAppContext) {
         window.click("nav-mail", cx);
         window.render_frame(cx);
 
-        // Tab: mail, contacts, calendar, then the button that closes the bar.
+        // Tab: search, mail, contacts, calendar, then the button that closes the bar.
         let root = gpui_kit::Focusable::focus_handle(main.read(cx), cx);
         window.focus(&root, cx);
         window.render_frame(cx);
-        for _ in 0..4 {
+        for _ in 0..5 {
             window.press("tab", cx);
         }
         window.press("enter", cx);
@@ -772,7 +772,8 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
 
     // Tab walks the rail from the top and Enter presses the focused entry.
     let mut sections = Vec::new();
-    for presses in 1..=3 {
+    // The search comes first; it opens a dialog.
+    for presses in 2..=4 {
         cx.update_window(window.into(), |_, window, cx| {
             main.update(cx, |main, cx| main.show_mail(cx));
             window.render_frame(cx);
@@ -791,6 +792,16 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     use kastell_desktop::main_window::Section;
     assert_eq!(sections, [Section::Mail, Section::Contacts, Section::Calendar]);
     cx.update(|cx| main.update(cx, |main, cx| main.show_mail(cx)));
+
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.open_global_search(window, cx));
+    })
+    .unwrap();
+    audit(cx, "search");
+    cx.update_window(window.into(), |_, window, cx| {
+        main.update(cx, |main, cx| main.close_global_search(window, cx));
+    })
+    .unwrap();
 
     audit(cx, "mail");
     cx.update_window(window.into(), |_, window, cx| window.click("nav-toggle", cx)).unwrap();

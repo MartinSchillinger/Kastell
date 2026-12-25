@@ -27,6 +27,7 @@ pub mod files_view;
 pub mod flow;
 pub mod folder_name;
 pub mod format;
+pub mod global_search;
 pub mod i18n;
 pub mod incoming;
 pub mod instance;

@@ -338,6 +338,17 @@ impl ContactsView {
         cx.notify();
     }
 
+    /// Shows a contact by its key, whatever the list was searched for.
+    /// Returns whether it is there.
+    pub fn show_contact(&mut self, key: &str, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.contacts.iter().any(|contact| contact_key(contact) == key) {
+            return false;
+        }
+        self.filter.update(cx, |state, cx| state.set_value("", window, cx));
+        self.select(key, cx);
+        true
+    }
+
     fn row(&self, value: &str, label: Label, window: &mut Window, cx: &mut Context<Self>) -> FieldRow {
         let value = value.to_owned();
         FieldRow { input: cx.new(|cx| InputState::new(window, cx).default_value(value)), label }

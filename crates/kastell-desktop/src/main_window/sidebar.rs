@@ -28,6 +28,7 @@ impl MainWindow {
         let in_settings = self.settings_page.is_some();
         let active = |section| !in_settings && self.section == section;
         let entry = |id, icon, label| RailItem { id, icon, label: t(cx, label), text: None, active: false };
+        let search = entry("nav-search", IconName::Search, "nav-search");
         let mail = RailItem { active: active(Section::Mail), ..entry("nav-mail", IconName::Mail, "nav-mail") };
         let contacts =
             RailItem { active: active(Section::Contacts), ..entry("nav-contacts", IconName::Users, "nav-contacts") };
@@ -72,6 +73,9 @@ impl MainWindow {
                     .child(img(theme::logo_mark(theme.mode)).flex_none().size(sized(32.)))
                     .when(bar.open, |el| el.child(div().font_weight(FontWeight::SEMIBOLD).child("Kastell"))),
             )
+            .child(search.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
+                this.open_global_search(window, cx);
+            })))
             .child(mail.render(bar.open, cx).on_click(cx.listener(|this, _, _, cx| this.show_mail(cx))))
             .child(contacts.render(bar.open, cx).on_click(cx.listener(|this, _, window, cx| {
                 this.show_contacts(window, cx);
