@@ -25,7 +25,7 @@ use gpui_kit::component::theme::{Theme, ThemeConfig, ThemeMode, ThemeSet, try_pa
 use gpui_kit::{App, Global, Hsla, SharedString};
 use serde_json::{Map, Value};
 
-use crate::settings_file::{SettingsFile, write_safely};
+use crate::settings_file::{Section, SettingsFile, write_safely};
 
 /// The built-in themes: Kastell's own pair first, then the Stalwart pair in
 /// the colors of stalw.art, then the IDE classics.
@@ -324,6 +324,40 @@ pub struct ThemeLibrary {
     settings: SettingsFile,
 }
 
+/// What "Undo" in the settings puts back: which themes are picked, and one
+/// theme that was edited.
+#[derive(Debug, Clone)]
+pub struct Picks {
+    light: SharedString,
+    dark: SharedString,
+    /// The id of the edited theme and the theme, `None` if there is none.
+    edited: Option<(SharedString, Option<ThemeEntry>)>,
+}
+
+impl PartialEq for Picks {
+    fn eq(&self, other: &Self) -> bool {
+        let edited = |picks: &Self| picks.edited.clone().map(|(id, theme)| (id, theme.map(|theme| theme.to_json())));
+        self.light == other.light && self.dark == other.dark && edited(self) == edited(other)
+    }
+}
+
+impl Picks {
+    pub fn edited(&self) -> Option<&str> {
+        self.edited.as_ref().map(|(id, _)| id.as_ref())
+    }
+
+    /// Says that the theme with this id was not there yet.
+    pub fn without(mut self, id: SharedString) -> Self {
+        self.edited = Some((id, None));
+        self
+    }
+
+    fn write(&self, section: &mut Section) {
+        section.set("light", self.light.as_ref());
+        section.set("dark", self.dark.as_ref());
+    }
+}
+
 /// The pick's section in the settings file.
 const SECTION: &str = "themes";
 
@@ -433,11 +467,60 @@ impl ThemeLibrary {
     }
 
     fn save_choice(&self) -> Result<(), ThemeError> {
-        let save = self.settings.save(SECTION, |section| {
-            section.set("light", self.light.as_ref());
-            section.set("dark", self.dark.as_ref());
-        });
-        save.map_err(io)
+        self.settings.save(SECTION, |section| self.picks(None).write(section)).map_err(io)
+    }
+
+    /// The picks now, and the theme with the id `edited`.
+    pub fn picks(&self, edited: Option<&str>) -> Picks {
+        let edited = edited.map(|id| (id.to_owned().into(), self.get(id).cloned()));
+        Picks { light: self.light.clone(), dark: self.dark.clone(), edited }
+    }
+
+    /// Puts back what was there before a change that led to `after`. Returns
+    /// `false` and changes nothing if something else changed it since, also
+    /// in the files.
+    pub fn put_back(&mut self, before: &Picks, after: &Picks) -> Result<bool, ThemeError> {
+        if self.picks(after.edited()) != *after {
+            return Ok(false);
+        }
+        let picked = (&before.light, &before.dark) != (&after.light, &after.dark);
+        let mut section = Section::default();
+        after.write(&mut section);
+        if picked && self.settings.differs(SECTION, &section) {
+            return Ok(false);
+        }
+        if let (Some((id, old)), Some((_, Some(new)))) = (&before.edited, &after.edited)
+            && old.as_ref().is_none_or(|old| old.to_json() != new.to_json())
+        {
+            let path = self.path(id);
+            if let Some(path) = &path {
+                match std::fs::read_to_string(path) {
+                    Ok(text) if text == new.to_json() => {}
+                    Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(io(error)),
+                    _ => return Ok(false),
+                }
+            }
+            if let Some(old) = old {
+                self.write(old)?;
+            } else if let Some(path) = path {
+                std::fs::remove_file(path).map_err(io)?;
+            }
+            self.themes.retain_mut(|theme| {
+                if theme.id != *id {
+                    return true;
+                }
+                if let Some(old) = old {
+                    theme.clone_from(old);
+                }
+                old.is_some()
+            });
+        }
+        if picked {
+            self.light = before.light.clone();
+            self.dark = before.dark.clone();
+            self.save_choice()?;
+        }
+        Ok(true)
     }
 
     fn unique_id(&self, name: &str) -> SharedString {

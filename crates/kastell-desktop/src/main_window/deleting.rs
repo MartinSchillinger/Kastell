@@ -22,7 +22,15 @@ pub(super) struct DeletedNotice {
     /// What "Undo" brings back: everything deleted since the notice came up.
     undo: Vec<(Account, Trashed)>,
     text: SharedString,
+    shown: u64,
     _timer: Option<Task<()>>,
+}
+
+impl DeletedNotice {
+    /// When it came up, if it has something to undo.
+    pub(super) fn can_undo(&self) -> Option<u64> {
+        (!self.undo.is_empty()).then_some(self.shown)
+    }
 }
 
 /// What bringing messages back came to.
@@ -150,8 +158,8 @@ impl MainWindow {
                 .ok();
             })
         });
-        self.deleted = Some(DeletedNotice { undo, text, _timer });
-        self.snoozed_before();
+        let shown = self.next_notice();
+        self.deleted = Some(DeletedNotice { undo, text, shown, _timer });
         cx.notify();
     }
 

@@ -49,9 +49,21 @@ fn rows(main: &Entity<MainWindow>, cx: &mut TestAppContext) -> Vec<String> {
     cx.update(|cx| mail_view(main, cx).read(cx).rows().into_iter().map(|(e, _)| e.email.id.clone()).collect())
 }
 
-/// Opens a message and snoozes it with the shortcut until tomorrow.
-fn snooze(cx: &mut TestAppContext, window: WindowHandle<Root>, id: &str) {
+/// Opens a message, which can take a request to the server. Until then a
+/// shortcut has nothing to work on.
+fn open(cx: &mut TestAppContext, window: WindowHandle<Root>, main: &Entity<MainWindow>, id: &str) {
     click(cx, window, format!("thread-{id}"));
+    wait_until(cx, |cx| {
+        cx.update(|cx| {
+            let view = mail_view(main, cx).read(cx);
+            view.opening().is_none() && view.open_thread().is_some()
+        })
+    });
+}
+
+/// Opens a message and snoozes it with the shortcut until tomorrow.
+fn snooze(cx: &mut TestAppContext, window: WindowHandle<Root>, main: &Entity<MainWindow>, id: &str) {
+    open(cx, window, main, id);
     press(cx, window, &format!("{PRIMARY}-shift-h"));
     click(cx, window, "snooze-tomorrow");
 }
@@ -76,7 +88,7 @@ fn a_snoozed_message_leaves_the_inbox_and_can_be_brought_back(cx: &mut TestAppCo
     let (window, main) = open_inbox(cx, &state, &account, 3);
     assert_eq!(label(cx, window, "snoozed"), None, "nothing is snoozed");
 
-    click(cx, window, "thread-b");
+    open(cx, window, &main, "b");
     press(cx, window, &format!("{PRIMARY}-shift-h"));
     assert_eq!(label(cx, window, "snooze-dialog").as_deref(), Some("Zurückstellen bis …"));
     // Kastell has to run for it.
@@ -89,7 +101,7 @@ fn a_snoozed_message_leaves_the_inbox_and_can_be_brought_back(cx: &mut TestAppCo
     press(cx, window, "escape");
     assert_eq!((label(cx, window, "snooze-dialog"), rows(&main, cx).len()), (None, 3));
 
-    snooze(cx, window, "b");
+    snooze(cx, window, &main, "b");
     assert_eq!(rows(&main, cx), ["a", "c"]);
     wait_until(cx, |cx| label(cx, window, "snoozed-notice").is_some_and(|text| text.contains("Morgen, 08:00")));
     cx.update(|cx| assert!(!mail_view(&main, cx).read(cx).has_open_thread()));
@@ -115,15 +127,15 @@ fn a_snoozed_message_leaves_the_inbox_and_can_be_brought_back(cx: &mut TestAppCo
 fn the_time_can_be_seen_and_changed(cx: &mut TestAppContext) {
     let (state, account, _, _server) = microsoft(&["a", "b", "c"]);
     let (window, main) = open_inbox(cx, &state, &account, 3);
-    snooze(cx, window, "b");
+    snooze(cx, window, &main, "b");
     wait_until(cx, |cx| label(cx, window, "snoozed").is_some());
-    snooze(cx, window, "a");
+    snooze(cx, window, &main, "a");
     wait_until(cx, |cx| label(cx, window, "snoozed-count").as_deref() == Some("2 zurückgestellt"));
 
     click(cx, window, "snoozed");
     assert_eq!(label(cx, window, "list-title").as_deref(), Some("Zurückgestellt"));
     assert_eq!(rows(&main, cx).len(), 2);
-    let row = |id: &str| format!("thread-{}/{id}", account.id);
+    let key = |id: &str| format!("{}/{id}", account.id);
     assert_eq!(label(cx, window, "snoozed-a").as_deref(), Some("Kommt zurück: Morgen, 08:00"));
     cx.update_window(window.into(), |_, window, _| {
         assert_eq!(window.find("snoozed").selected(), Some(true));
@@ -132,7 +144,7 @@ fn the_time_can_be_seen_and_changed(cx: &mut TestAppContext) {
     .unwrap();
 
     // The one that comes back next is first.
-    click(cx, window, row("a"));
+    open(cx, window, &main, &key("a"));
     click(cx, window, "thread-snooze");
     assert_eq!(label(cx, window, "snooze-dialog").as_deref(), Some("Neuer Zeitpunkt"));
     type_time(cx, window, "1.1.2020", "8:00");
@@ -147,7 +159,7 @@ fn the_time_can_be_seen_and_changed(cx: &mut TestAppContext) {
     click(cx, window, "undo-snooze");
     wait_until(cx, |cx| label(cx, window, "snoozed-a").as_deref() == Some("Kommt zurück: Morgen, 08:00"));
 
-    click(cx, window, row("b"));
+    open(cx, window, &main, &key("b"));
     click(cx, window, "thread-snooze");
     click(cx, window, "snooze-return-now");
     wait_until(cx, |cx| rows(&main, cx) == ["a"]);
@@ -209,7 +221,7 @@ fn a_message_stays_if_it_cannot_be_saved(cx: &mut TestAppContext) {
     let (window, main) = open_inbox(cx, &state, &account, 2);
     let refuse = "CREATE TRIGGER refuse BEFORE INSERT ON snoozed BEGIN SELECT RAISE(ABORT, 'no'); END";
     database.execute_batch(refuse).unwrap();
-    snooze(cx, window, "a");
+    snooze(cx, window, &main, "a");
     wait_until(cx, |cx| toast_count(cx, window) > 0);
     wait_until(cx, |cx| rows(&main, cx).len() == 2);
     assert_eq!((label(cx, window, "snoozed-notice"), label(cx, window, "snoozed")), (None, None));

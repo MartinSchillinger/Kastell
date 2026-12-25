@@ -49,7 +49,10 @@ one, don't copy it: fix it if it is part of your task, otherwise report it.
   lacks it. How a language writes dates and sizes is in `format.rs`.
 - Every control has an accessible name and works with the keyboard. Clickable
   elements Kastell draws itself need `.pressable(cx)`.
-- Code must keep building on Windows, macOS and Linux. CI tests all three.
+- Code must keep building on Windows, macOS and Linux. CI tests Windows and
+  Linux only; macOS is built and tested at a release. For code that is special
+  to macOS, start the `Release` workflow on your branch without *publish*, or
+  say in the pull request that it was not tested there.
 
 ## Tests
 

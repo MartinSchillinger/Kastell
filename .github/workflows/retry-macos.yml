@@ -1,12 +1,12 @@
 name: Retry macOS
 
 # GitHub cancels a macOS job when no Mac is free for about 15 minutes. This
-# starts such jobs again, up to six attempts, so that a pull request gets its
-# tests and a release its macOS packages without anybody watching. A job that
-# ran and failed is not started again.
+# starts such jobs again, up to six attempts, so that a release gets its macOS
+# packages without anybody watching. A job that ran and failed is not started
+# again. Only the release workflow uses Macs.
 on:
   workflow_run:
-    workflows: [CI, Release]
+    workflows: [Release]
     types: [completed]
 
 permissions:
@@ -16,7 +16,7 @@ permissions:
 jobs:
   retry:
     name: Start again without a Mac
-    # A run that a newer push replaced ends as "cancelled", not as "failure".
+    # A run that somebody stopped ends as "cancelled", not as "failure".
     if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 6
     runs-on: ubuntu-24.04
     env:

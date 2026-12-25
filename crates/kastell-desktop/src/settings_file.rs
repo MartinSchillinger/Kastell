@@ -71,6 +71,34 @@ impl Section {
         self.0.get(key)?.as_object()
     }
 
+    pub(crate) fn extend(&mut self, values: Self) {
+        self.0.extend(values.0);
+    }
+
+    /// Whether all of these values are here. A missing one is `null`.
+    pub(crate) fn has(&self, values: &Self) -> bool {
+        values.0.iter().all(|(key, value)| self.0.get(key).unwrap_or(&Value::Null) == value)
+    }
+
+    /// Whether the values that are in both are the same.
+    pub(crate) fn agrees_with(&self, other: &Self) -> bool {
+        self.0.iter().all(|(key, value)| other.0.get(key).is_none_or(|own| own == value))
+    }
+
+    /// The values that are different in `after`, as they are here and there;
+    /// `None` if there are none.
+    pub(crate) fn changes_to(&self, after: &Self) -> Option<(Self, Self)> {
+        let (mut old, mut new) = (Self::default(), Self::default());
+        for key in self.0.keys().chain(after.0.keys()) {
+            let value = |section: &Self| section.0.get(key).cloned().unwrap_or_default();
+            if value(self) != value(after) {
+                old.0.insert(key.clone(), value(self));
+                new.0.insert(key.clone(), value(after));
+            }
+        }
+        (!old.0.is_empty()).then_some((old, new))
+    }
+
     /// The lines `key=value` of an earlier file.
     pub(crate) fn from_lines(text: &str) -> Self {
         let mut section = Self::default();
@@ -218,6 +246,19 @@ impl SettingsFile {
         }
     }
 
+    /// Whether the file on disk has other values than these by now. One that
+    /// is not there has none, and one that cannot be read is no reason
+    /// either: saving says what is wrong with it.
+    pub(crate) fn differs(&self, name: &str, values: &Section) -> bool {
+        let Some(path) = self.0.borrow().path.clone() else { return false };
+        let Ok(Some(mut on_disk)) = read(&path) else { return false };
+        let section = match on_disk.remove(name) {
+            Some(Value::Object(section)) => Section(section),
+            _ => Section::default(),
+        };
+        !section.has(values)
+    }
+
     /// Saves the values `write` sets in a section. The rest of the file
     /// stays as it is on disk, also what another Kastell wrote meanwhile. A
     /// file that cannot be read is not replaced.
@@ -351,23 +392,26 @@ pub fn get<T: Setting>(cx: &App) -> T {
     cx.try_global::<T>().cloned().unwrap_or_default()
 }
 
-/// Changes choices and remembers them.
-pub fn update<T: Setting>(cx: &mut App, change: impl FnOnce(&mut T)) {
+/// Changes choices and remembers them. Returns whether they are saved, see
+/// [`save`].
+pub fn update<T: Setting>(cx: &mut App, change: impl FnOnce(&mut T)) -> bool {
     let mut setting = get::<T>(cx);
     change(&mut setting);
     cx.set_global(setting);
-    save::<T>(cx);
+    save::<T>(cx)
 }
 
 /// Saves the current choices of a group. If that fails, they still hold
-/// until Kastell quits, and the user hears about it.
-pub fn save<T: Setting>(cx: &mut App) {
+/// until Kastell quits, the user hears about it, and this returns `false`.
+pub fn save<T: Setting>(cx: &mut App) -> bool {
     let (Some(file), Some(setting)) = (cx.try_global::<SettingsFile>().cloned(), cx.try_global::<T>().cloned()) else {
-        return;
+        return true; // nothing is kept, as in tests
     };
-    if let Err(error) = file.save(T::SECTION, |section| setting.write(section)) {
+    let saved = file.save(T::SECTION, |section| setting.write(section));
+    if let Err(error) = &saved {
         toast::error(t_args(cx, "settings-not-saved", &[("details", &error.to_string())]), cx);
     }
+    saved.is_ok()
 }
 
 /// Says that the saved choices are not there. Needs a window to show it in.

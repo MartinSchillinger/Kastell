@@ -82,9 +82,11 @@ pub fn text_size(cx: &App) -> TextSize {
 }
 
 /// Switches all of Kastell to another text size at once, and remembers it.
-pub fn set_text_size(size: TextSize, window: &mut Window, cx: &mut App) {
-    settings_file::update::<TextSizeSetting>(cx, |setting| setting.size = size);
+/// Returns whether it is saved.
+pub fn set_text_size(size: TextSize, window: &mut Window, cx: &mut App) -> bool {
+    let saved = settings_file::update::<TextSizeSetting>(cx, |setting| setting.size = size);
     theme::refresh(window, cx);
+    saved
 }
 
 /// Scales the font sizes of `config`, the theme just loaded. They are always

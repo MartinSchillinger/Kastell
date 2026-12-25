@@ -280,3 +280,74 @@ fn says_without_a_window_that_an_account_cannot_sign_in(cx: &mut TestAppContext)
     assert_eq!(shown[0].title, I18n::new("de").t("notify-background-failed"));
     assert!(shown[0].body.contains(&account.email.to_string()), "{}", shown[0].body);
 }
+
+/// The notice comes once the system confirms the change, and "Undo" asks the
+/// system again.
+#[gpui_kit::test]
+fn the_start_with_the_system_can_be_undone(cx: &mut TestAppContext) {
+    use super::setting_saved::{click, notice, says};
+    let saved = says("Einstellungen gespeichert.", true);
+    let (window, system) = open_page(cx);
+    click(cx, window, "autostart-switch");
+    wait_until(cx, |cx| notice(cx, window) == saved);
+    click(cx, window, "undo-setting");
+    wait_until(cx, |cx| notice(cx, window) == says("Änderung rückgängig gemacht.", false));
+    assert!(!*system.on.lock().unwrap());
+
+    click(cx, window, "autostart-switch");
+    wait_until(cx, |cx| notice(cx, window) == saved);
+    click(cx, window, "autostart-tray");
+    assert_eq!(notice(cx, window), saved);
+    click(cx, window, "undo-setting");
+    assert!(!cx.update(|cx| autostart::starts_in_tray(cx)));
+
+    // Somebody switched it off in the system meanwhile.
+    click(cx, window, "autostart-switch");
+    wait_until(cx, |cx| notice(cx, window) == saved);
+    *system.on.lock().unwrap() = true;
+    click(cx, window, "undo-setting");
+    let errors = |cx: &mut TestAppContext| {
+        cx.update_window(window.into(), |_, window, cx| window.notifications(cx).len()).unwrap()
+    };
+    wait_until(cx, |cx| notice(cx, window).is_some() || errors(cx) > 0);
+    let (text, _) = notice(cx, window).expect("an answer instead of an error");
+    assert!(text.contains("noch einmal geändert"), "{text}");
+
+    *system.problem.lock().unwrap() = Some(Problem::Failed("Permission denied".into()));
+    click(cx, window, "autostart-switch");
+    wait_until(cx, |cx| cx.update_window(window.into(), |_, window, cx| !window.notifications(cx).is_empty()).unwrap());
+    assert_ne!(notice(cx, window), saved, "it did not work");
+}
+
+/// The notice lies above the page: "Undo" does not click what is below it.
+#[gpui_kit::test]
+fn undo_does_not_reach_what_lies_below_the_notice(cx: &mut TestAppContext) {
+    use super::setting_saved::{click, notice, says};
+    let (window, _system) = open_page(cx);
+    let center = |cx: &mut TestAppContext, id: &'static str| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.find(id).bounds().center()
+        })
+        .unwrap()
+    };
+    click(cx, window, "autostart-switch");
+    wait_until(cx, |cx| notice(cx, window).is_some());
+    cx.update(|cx| autostart::set_starts_in_tray(true, cx));
+    click(cx, window, "autostart-window");
+    assert!(!cx.update(|cx| autostart::starts_in_tray(cx)));
+    // The window ends where "Undo" comes to lie on that choice.
+    let gap = px(720.) - center(cx, "undo-setting").y;
+    let height = center(cx, "autostart-window").y + gap;
+    let visual = gpui_kit::VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_resize(size(px(1100.), height));
+    let below = cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.find("autostart-window").bounds().contains(&window.find("undo-setting").bounds().center())
+    });
+    assert!(below.unwrap());
+
+    click(cx, window, "undo-setting");
+    assert_eq!(notice(cx, window), says("Änderung rückgängig gemacht.", false));
+    assert!(cx.update(|cx| autostart::starts_in_tray(cx)));
+}

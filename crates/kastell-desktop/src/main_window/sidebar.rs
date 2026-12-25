@@ -807,7 +807,9 @@ impl MainWindow {
                     .tooltip(label.clone())
                     .toggled(current == appearance)
                     .aria_selected(current == appearance)
-                    .on_click(move |_, window, cx| theme::set_appearance(appearance, window, cx))
+                    .on_click(move |_, window, cx| {
+                        theme::set_appearance(appearance, window, cx);
+                    })
                     .access_key(label)
                     .minor(),
             );

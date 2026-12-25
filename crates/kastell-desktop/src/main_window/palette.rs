@@ -80,7 +80,7 @@ impl MainWindow {
                     this.on_visible_mail(cx, |v, cx| v.delete_open_thread(cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &UndoDelete, window, cx| this.undo_delete_by_key(window, cx)))
+            .on_action(cx.listener(|this, _: &UndoDelete, window, cx| this.undo_last_by_key(window, cx)))
             .on_action(cx.listener(|this, _: &Move, window, cx| this.open_move_dialog(window, cx)))
             .on_action(cx.listener(|this, _: &Snooze, window, cx| this.snooze_by_key(window, cx)))
             .on_action(cx.listener(|this, _: &Junk, _, cx| this.on_visible_mail(cx, |v, cx| v.toggle_junk(cx))))

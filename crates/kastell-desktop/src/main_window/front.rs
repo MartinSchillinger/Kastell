@@ -3,6 +3,8 @@
 //!
 //! What the user typed does not get lost that way: Kastell asks first.
 
+use super::deleting::DeletedNotice;
+use super::setting_saved::SettingNotice;
 use super::*;
 use crate::compose_view::Status;
 use crate::files_view::Dialog;
@@ -161,12 +163,24 @@ impl MainWindow {
                 .any(|typing| contexts.iter().any(|context| context.contains(typing)))
     }
 
-    /// Brings back what was deleted or snoozed last, while the notice about
-    /// it is shown.
-    pub(super) fn undo_delete_by_key(&mut self, window: &Window, cx: &mut Context<Self>) {
-        if self.is_typing(window) || self.deleted.is_none() && self.snoozed_notice.is_none() {
+    /// The number of a notice that comes up now, higher than all before.
+    pub(super) fn next_notice(&mut self) -> u64 {
+        self.notices += 1;
+        self.notices
+    }
+
+    /// Takes back what was deleted, snoozed or changed in the settings last,
+    /// while the notice about it is shown.
+    pub(super) fn undo_last_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let deleted = self.deleted.as_ref().and_then(DeletedNotice::can_undo);
+        let snoozed = self.snoozed_notice.as_ref().map(|notice| notice.shown);
+        let setting = self.setting_notice.as_ref().and_then(SettingNotice::can_undo);
+        let last = deleted.max(snoozed).max(setting);
+        if last.is_none() || self.is_typing(window) {
             cx.propagate();
-        } else if self.undoes_snooze() {
+        } else if last == setting {
+            self.undo_setting(window, cx);
+        } else if last == snoozed {
             self.undo_snooze(cx);
         } else {
             self.undo_delete(cx);

@@ -168,10 +168,12 @@ pub fn follow_system(window: &mut Window, cx: &mut App) -> Subscription {
     })
 }
 
-/// Switches to another appearance and remembers it.
-pub fn set_appearance(appearance: Appearance, window: &mut Window, cx: &mut App) {
-    settings_file::update::<AppearanceSetting>(cx, |setting| setting.appearance = appearance);
+/// Switches to another appearance and remembers it. Returns whether it is
+/// saved.
+pub fn set_appearance(appearance: Appearance, window: &mut Window, cx: &mut App) -> bool {
+    let saved = settings_file::update::<AppearanceSetting>(cx, |setting| setting.appearance = appearance);
     apply(window, cx);
+    saved
 }
 
 /// Shows the picked themes again, after a theme was picked or edited.
@@ -185,20 +187,29 @@ pub fn current_mode(window: &Window, cx: &App) -> ThemeMode {
     appearance(cx).mode(window.appearance())
 }
 
+/// What picking a theme led to.
+#[derive(Debug, Clone, Copy)]
+pub struct Picked {
+    /// Whether the theme shows now.
+    pub shown: bool,
+    /// Whether all of it is saved. If not, the user has been told.
+    pub saved: bool,
+}
+
 /// Picks a theme for its mode and shows it. If the user pinned the other
 /// mode, the pin moves along, since picking a theme means wanting to see it;
-/// while Kastell follows the system, it keeps doing so. Returns whether the
-/// theme shows now.
-pub fn pick_theme(id: &str, window: &mut Window, cx: &mut App) -> Result<bool, crate::themes::ThemeError> {
+/// while Kastell follows the system, it keeps doing so.
+pub fn pick_theme(id: &str, window: &mut Window, cx: &mut App) -> Result<Picked, crate::themes::ThemeError> {
     crate::themes::ensure_library(cx);
     let mode = crate::themes::library(cx).get(id).ok_or(crate::themes::ThemeError::Unknown)?.mode();
     cx.global_mut::<crate::themes::ThemeLibrary>().select(id)?;
     let pinned = appearance(cx);
+    let mut saved = true;
     if pinned != Appearance::System && pinned.mode(window.appearance()).is_dark() != mode.is_dark() {
-        set_appearance(if mode.is_dark() { Appearance::Dark } else { Appearance::Light }, window, cx);
+        saved = set_appearance(if mode.is_dark() { Appearance::Dark } else { Appearance::Light }, window, cx);
     }
     refresh(window, cx);
-    Ok(current_mode(window, cx).is_dark() == mode.is_dark())
+    Ok(Picked { shown: current_mode(window, cx).is_dark() == mode.is_dark(), saved })
 }
 
 /// A background color for a sender's avatar. The same sender always gets

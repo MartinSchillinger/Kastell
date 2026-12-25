@@ -4,13 +4,14 @@
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::{
     AnyElement, App, Context, FontWeight, Global, IntoElement, ParentElement, Role, SharedString, Styled,
-    TestSupportExt, div, prelude::*,
+    TestSupportExt, Window, div, prelude::*,
 };
 
 use crate::a11y::Pressable;
 use crate::account_settings::{settings_card, settings_page};
 use crate::i18n::{self, I18n, LANGUAGES, Language, t, t_args};
 use crate::main_window::MainWindow;
+use crate::settings_change::track;
 use crate::settings_file::{self, Section, Setting, SettingsFile};
 use crate::text_size::sized;
 use crate::tray;
@@ -93,11 +94,24 @@ pub fn language_choice(cx: &App) -> LanguageChoice {
 }
 
 /// Switches all of Kastell to another language at once, and remembers it.
-pub fn set_language(choice: LanguageChoice, cx: &mut App) {
+/// Returns whether it is saved.
+pub fn set_language(choice: LanguageChoice, cx: &mut App) -> bool {
     speak(choice, cx);
-    settings_file::update::<LanguageSettings>(cx, |settings| settings.choice = choice);
+    let saved = settings_file::update::<LanguageSettings>(cx, |settings| settings.choice = choice);
+    refresh(cx);
+    saved
+}
+
+/// Everything that is on the screen follows the language.
+fn refresh(cx: &mut App) {
     tray::language_changed(cx);
     cx.refresh_windows();
+}
+
+/// Speaks the chosen language again.
+fn speak_chosen(_: &mut Window, cx: &mut App) {
+    speak(language_choice(cx), cx);
+    refresh(cx);
 }
 
 /// The settings page: the system's language, then all of Kastell's.
@@ -154,7 +168,11 @@ pub fn render_page(cx: &mut Context<MainWindow>) -> AnyElement {
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(label))
                         .children(hint.map(|hint| div().text_sm().text_color(theme.muted_foreground).child(hint))),
                 )
-                .on_click(move |_, _, cx| set_language(choice, cx))
+                .on_click(move |_, _, cx| {
+                    track::<LanguageSettings>(SharedString::from("language"), speak_chosen, cx, |cx| {
+                        set_language(choice, cx)
+                    });
+                })
         })
         .collect();
     let title = t(cx, "language-title");

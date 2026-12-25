@@ -147,7 +147,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   and Settings › Keyboard shortcuts changes them. Ctrl+W closes what is on
   top and asks before it closes something unsaved, Ctrl+Enter sends or saves,
   Ctrl+S saves the draft, Delete, Ctrl+Shift+V and Ctrl+Shift+J delete, move
-  and report mail, Ctrl+Z brings deleted mail back, and Ctrl+Q quits.
+  and report mail, Ctrl+Z undoes deleting, snoozing and changing a setting, and
+  Ctrl+Q quits.
 - Access keys: Alt (Option on macOS) pressed on its own shows a letter on every
   button and a number on every folder, message or other entry. Typing it does
   what a click there does; Esc or Alt again hides them. The settings pages do
@@ -216,6 +217,8 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Light and dark appearance that follows the operating system.
 - Text size: small, medium or large (Settings › Appearance), for all of Kastell
   including opened messages
+- Most settings apply at once. A short notice says that a change is saved, and
+  "Undo" takes it back for ten seconds.
 - Themes like in a code editor: Kastell and Stalwart (in the colors of stalw.art) in light and dark, One Dark Pro, Monokai, Dracula, Nord, GitHub, Solarized and One Light built in; import, export and customize themes as JSON files (format of Zed and GPUI).
 - AI assistants such as Claude can use your mail, calendars, contacts and files through MCP (see below).
 - Installers for Windows, macOS and Linux, and automatic updates (see below).
@@ -475,13 +478,16 @@ cargo test -p kastell-desktop --test ui
 scripts/stalwart-test-server.sh stop
 ```
 
-GitHub Actions runs formatting and Clippy on Linux and all tests on Linux,
-macOS and Windows for every push. Pushing a tag such as `v0.6.1` builds Kastell
-for all of them and publishes the packages as a GitHub pre-release (see above).
+GitHub Actions runs formatting and Clippy on Linux and all tests on Linux and
+Windows for every pull request and every push to `main`. Pushing a tag such as
+`v0.6.1` builds Kastell for Linux, Windows and macOS and publishes the packages
+as a GitHub pre-release (see above).
 
-GitHub often has no Mac free and cancels the macOS jobs after about 15 minutes.
-The workflow `Retry macOS` then starts them again. Neither a merge nor a release
-waits for them: see "Publishing a release".
+macOS is tested only by the release workflow, because GitHub often has no Mac
+free for a long time. A fault that shows only on a Mac therefore comes to light
+at the release. To look for one earlier, start the workflow `Release` by hand on
+any branch without *publish*: it builds and tests on a Mac and publishes
+nothing.
 
 ### Security checks
 

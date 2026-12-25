@@ -26,8 +26,7 @@ pub(super) type Conversations = Vec<(Account, Vec<String>)>;
 pub(super) struct SnoozedNotice {
     undo: Vec<SnoozeChange>,
     text: SharedString,
-    /// Whether nothing was deleted since: the shortcut undoes what was last.
-    newest: bool,
+    pub(super) shown: u64,
     _timer: Task<()>,
 }
 
@@ -96,21 +95,9 @@ impl MainWindow {
             })
             .ok();
         });
-        self.snoozed_notice = Some(SnoozedNotice { undo, text, newest: true, _timer });
+        let shown = self.next_notice();
+        self.snoozed_notice = Some(SnoozedNotice { undo, text, shown, _timer });
         cx.notify();
-    }
-
-    /// Something was deleted after the last conversations were snoozed.
-    pub(super) fn snoozed_before(&mut self) {
-        if let Some(notice) = &mut self.snoozed_notice {
-            notice.newest = false;
-        }
-    }
-
-    /// Whether the shortcut brings back what was snoozed, not what was
-    /// deleted.
-    pub(super) fn undoes_snooze(&self) -> bool {
-        self.snoozed_notice.as_ref().is_some_and(|notice| notice.newest || self.deleted.is_none())
     }
 
     /// Takes back what the notice says was snoozed.

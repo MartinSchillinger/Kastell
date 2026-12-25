@@ -95,10 +95,10 @@ retried() { # <jobs as JSON>
   echo "{\"jobs\": [$1]}" > "$work/jobs.json"
   JOBS="$work/jobs.json" GH_REPO=a/b PATH="$work/bin:$PATH" "$here/retry-macos.sh" 1 | grep -q "started again"
 }
-ok='{"name": "Tests (ubuntu)", "conclusion": "success", "runner_id": 7, "steps": [{}]}'
-waited='{"name": "Tests (macos)", "conclusion": "cancelled", "runner_id": 0, "steps": []}'
-stopped='{"name": "Tests (macos)", "conclusion": "cancelled", "runner_id": 8, "steps": [{}]}'
-failed='{"name": "Tests (windows)", "conclusion": "failure", "runner_id": 9, "steps": [{}]}'
+ok='{"name": "Build x86_64-unknown-linux-gnu", "conclusion": "success", "runner_id": 7, "steps": [{}]}'
+waited='{"name": "Build aarch64-apple-darwin", "conclusion": "cancelled", "runner_id": 0, "steps": []}'
+stopped='{"name": "Build aarch64-apple-darwin", "conclusion": "cancelled", "runner_id": 8, "steps": [{}]}'
+failed='{"name": "Build x86_64-pc-windows-msvc", "conclusion": "failure", "runner_id": 9, "steps": [{}]}'
 retried "$ok, $waited" || { echo "a job without a runner must start again" >&2; exit 1; }
 for jobs in "$ok" "$ok, $stopped" "$waited, $failed"; do
   if retried "$jobs"; then echo "must not start again: $jobs" >&2; exit 1; fi

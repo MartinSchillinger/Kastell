@@ -189,9 +189,10 @@ pub fn list_settings(cx: &App) -> ListSettings {
     settings_file::get(cx)
 }
 
-/// Changes the list choices and remembers them.
-pub fn update_list_settings(cx: &mut App, change: impl FnOnce(&mut ListSettings)) {
-    settings_file::update(cx, change);
+/// Changes the list choices and remembers them. Returns whether they are
+/// saved.
+pub fn update_list_settings(cx: &mut App, change: impl FnOnce(&mut ListSettings)) -> bool {
+    settings_file::update(cx, change)
 }
 
 #[cfg(test)]
