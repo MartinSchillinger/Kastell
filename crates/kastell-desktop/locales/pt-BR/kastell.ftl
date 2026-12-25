@@ -264,6 +264,7 @@ details-in-reply-to = Em resposta a
 details-references = Referências
 details-size = Tamanho
 details-folders = Pastas
+details-advanced = Detalhes avançados
 details-keywords = Marcadores
 details-headers = Todos os cabeçalhos
 
@@ -441,6 +442,8 @@ appearance-dark = Escuro
 reader-toolbar = Ações da conversa
 search-results = Resultados da busca
 sidebar-accounts = Contas
+account-menu = Ações da conta
+account-move-failed = A conta não foi movida. { $details }
 nav-label = Seções
 nav-mail = E-mail
 
