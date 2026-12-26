@@ -56,7 +56,9 @@ mod selection;
 mod shown;
 mod source;
 mod thread;
+
 pub use actions::{DeleteForGood, MoveChoice, ThreadAction, ThreadActionKind};
+pub use bar::BAR_HEIGHT;
 pub use selection::BulkAction;
 use shown::{ListRow, ShownFolder};
 pub use source::{SourceDialog, SourceState, SourceTab};

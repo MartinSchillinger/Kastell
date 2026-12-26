@@ -186,11 +186,11 @@ fn a_draft_that_is_not_saved_is_reported(cx: &mut TestAppContext) {
     press(cx, window, &primary("s"));
     wait_until(cx, |cx| is_shown(cx, window, "compose-save-error"));
     assert!(label(cx, window, "compose-save-error").unwrap().starts_with("Der Entwurf konnte nicht gespeichert"));
-    assert_eq!(label(cx, window, "compose-status"), None);
+    assert_eq!(label(cx, window, "compose-body-text-status"), None);
 
     database.execute_batch("ALTER TABLE elsewhere RENAME TO local_drafts").unwrap();
     press(cx, window, &primary("s"));
-    let status = |cx: &mut TestAppContext| label(cx, window, "compose-status");
+    let status = |cx: &mut TestAppContext| label(cx, window, "compose-body-text-status");
     wait_until(cx, |cx| status(cx).as_deref() == Some("Entwurf nur auf diesem Gerät gespeichert"));
     assert!(!is_shown(cx, window, "compose-save-error"));
     assert!(is_editing(&main, cx), "the message stays open");
