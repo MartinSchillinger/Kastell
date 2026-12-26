@@ -79,7 +79,7 @@ impl MainWindow {
         cx.spawn(async move |this, cx| {
             let (deleted, error) = task.await;
             let failed = error.is_some();
-            // The user hears about it even if the window is gone by now.
+            // Without a window, the message waits for the next one.
             if let Some(error) = error {
                 cx.update(|cx| toast::account_error("mail action", named.as_ref(), &error, cx));
             }

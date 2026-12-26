@@ -365,7 +365,7 @@ impl EncryptionView {
             prompt: Some(t(cx, "crypto-choose-file")),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
+            if let Some(paths) = toast::chosen(paths, cx).await {
                 this.update(cx, |this, cx| then(this, paths, cx)).ok();
             }
         })
@@ -376,7 +376,7 @@ impl EncryptionView {
         let folder = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
         let chosen = cx.prompt_for_new_path(&folder, Some(&name));
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(path))) = chosen.await {
+            if let Some(path) = toast::chosen(chosen, cx).await {
                 this.update(cx, |this, cx| then(this, path, cx)).ok();
             }
         })

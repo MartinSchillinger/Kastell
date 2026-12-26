@@ -556,7 +556,7 @@ impl CalendarView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         self.syncing += 1;
-        let task = state.run(async move { core.sync_calendars(&account).await });
+        let task = state.run_try(async move { core.sync_calendars(&account).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {

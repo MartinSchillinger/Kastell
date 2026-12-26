@@ -278,7 +278,7 @@ impl FilesView {
         let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
         let chosen = cx.prompt_for_new_path(&folder, Some(&safe_file_name(&node.name)));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = chosen.await else { return };
+            let Some(path) = toast::chosen(chosen, cx).await else { return };
             this.update(cx, |this, cx| this.download(node, path, true, cx)).ok();
         })
         .detach();
@@ -290,7 +290,7 @@ impl FilesView {
         let core = state.core.clone();
         let account = self.account.clone();
         let target = path.clone();
-        let task = state.run(async move {
+        let task = state.run_try(async move {
             core.download_file(&account, &node, &target).await?;
             incoming::mark_from_internet(&target);
             if !saved {
@@ -328,7 +328,7 @@ impl FilesView {
             prompt: Some(t(cx, "files-upload")),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
+            if let Some(paths) = toast::chosen(paths, cx).await {
                 this.update(cx, |this, cx| this.upload(paths, cx)).ok();
             }
         })
@@ -480,7 +480,7 @@ impl FilesView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.search_files(&account, &text, SEARCH_LIMIT).await });
+        let task = state.run_try(async move { core.search_files(&account, &text, SEARCH_LIMIT).await });
         self.busy = true;
         cx.spawn(async move |this, cx| {
             let result = task.await;

@@ -48,7 +48,7 @@ impl CalendarView {
             };
             by_owner[entry].1.push((id.to_owned(), change));
         }
-        let task = state.run(async move {
+        let task = state.run_try(async move {
             for (owner, changes) in by_owner {
                 core.update_calendars(&user, &owner, &changes).await?;
             }
@@ -131,7 +131,7 @@ impl CalendarView {
         let id = id.to_owned();
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task = state.run(async move { core.set_default_calendar(&user, &id).await });
+        let task = state.run_try(async move { core.set_default_calendar(&user, &id).await });
         self.calendar_task(account, task, cx);
     }
 
@@ -189,7 +189,7 @@ impl CalendarView {
         let id = managing.calendar;
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task = state.run(async move { core.delete_calendar(&user, &id).await });
+        let task = state.run_try(async move { core.delete_calendar(&user, &id).await });
         self.calendar_task(managing.account, task, cx);
     }
 
@@ -202,7 +202,7 @@ impl CalendarView {
         }
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task = state.run(async move { core.principal_names(&user, &ids).await });
+        let task = state.run_try(async move { core.principal_names(&user, &ids).await });
         cx.spawn(async move |this, cx| {
             // Without names the list shows the ids; nothing else to report.
             let Ok(names) = task.await else { return };
@@ -243,7 +243,7 @@ impl CalendarView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let id = split_key(&key).1.to_owned();
-        let task = state.run(async move { core.share_calendar(&user, &id, &email, Some(rights)).await });
+        let task = state.run_try(async move { core.share_calendar(&user, &id, &email, Some(rights)).await });
         self.share_task(account, task, cx);
     }
 
@@ -257,7 +257,7 @@ impl CalendarView {
         let core = state.core.clone();
         let id = split_key(&key).1.to_owned();
         let principal = principal.to_owned();
-        let task = state.run(async move { core.set_calendar_share(&user, &id, &principal, rights).await });
+        let task = state.run_try(async move { core.set_calendar_share(&user, &id, &principal, rights).await });
         self.share_task(account, task, cx);
     }
 
@@ -341,7 +341,8 @@ impl CalendarView {
         self.creating = None;
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
-        let task = state.run(async move { core.create_calendar(&user, &name, Some(&color), false).await.map(drop) });
+        let task =
+            state.run_try(async move { core.create_calendar(&user, &name, Some(&color), false).await.map(drop) });
         self.calendar_task(account, task, cx);
     }
 

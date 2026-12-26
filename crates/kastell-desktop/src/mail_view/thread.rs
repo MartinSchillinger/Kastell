@@ -185,7 +185,7 @@ impl MailView {
             let account = thread.account.clone();
             let (email, key) = (email.clone(), thread.key.clone());
             let id = email.id.clone();
-            let task = state.run(async move { core.open_protected(&account, &email).await });
+            let task = state.run_try(async move { core.open_protected(&account, &email).await });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 this.update(cx, |this, cx| {
@@ -215,7 +215,7 @@ impl MailView {
             let core = state.core.clone();
             let account = thread.account.clone();
             let (email, key) = (email.clone(), thread.key.clone());
-            let task = state.run(async move { core.invitation(&account, &email).await.map(|i| (email.id, i)) });
+            let task = state.run_try(async move { core.invitation(&account, &email).await.map(|i| (email.id, i)) });
             cx.spawn(async move |this, cx| {
                 let result = task.await;
                 this.update(cx, |this, cx| {
@@ -309,7 +309,7 @@ impl MailView {
         let Some(account) = self.thread.as_ref().map(|thread| thread.account.clone()) else { return };
         let (media_type, download_name) = (part.media_type.clone(), name.clone());
         let task =
-            state.run(async move { core.download_attachment(&account, &blob, &media_type, &download_name).await });
+            state.run_try(async move { core.download_attachment(&account, &blob, &media_type, &download_name).await });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| match result {
@@ -374,7 +374,7 @@ impl MailView {
         let folder = dirs::download_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
         let chosen = cx.prompt_for_new_path(&folder, Some(&attachment_file_name(&part)));
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(path))) = chosen.await else { return };
+            let Some(path) = toast::chosen(chosen, cx).await else { return };
             this.update(cx, |this, cx| this.save_attachment_to(message, index, path, cx)).ok();
         })
         .detach();
@@ -437,7 +437,7 @@ impl MailView {
         }
         let blob_id = part.blob_id.clone().unwrap_or_default();
         let attachment = kastell_core::compose::Attachment::new(blob_id, name, &part.media_type, part.size);
-        let task = state.run(async move {
+        let task = state.run_try(async move {
             match opened {
                 Some(bytes) => {
                     let on_exists = kastell_core::model::OnExists::Rename;

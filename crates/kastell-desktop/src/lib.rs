@@ -105,6 +105,7 @@ pub fn init(cx: &mut App, state: state::AppState, settings: &SettingsFile) {
     language_settings::init(settings, cx);
     remote_images::install(&state, cx);
     clipboard::init(cx);
+    state.report_crashes(cx);
     cx.set_global(state);
     cx.set_app_identity(IDENTIFIER, "Kastell");
     commands::bind_keys(cx);
@@ -273,11 +274,16 @@ fn with_window_soon(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
             if has_main_window(cx) {
                 then(cx);
             } else {
-                cx.default_global::<WaitingForWindow>().0.push(Box::new(then));
+                when_window_opens(cx, then);
             }
         });
     })
     .detach();
+}
+
+/// Does something once the user opens the next window.
+fn when_window_opens(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
+    cx.default_global::<WaitingForWindow>().0.push(Box::new(then));
 }
 
 fn show_waiting(cx: &mut App) {

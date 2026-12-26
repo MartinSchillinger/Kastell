@@ -10,9 +10,11 @@
 //! tray share one set of connections.
 
 use std::collections::HashMap;
+use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime};
 
+use futures_util::FutureExt;
 use tokio::sync::{broadcast, mpsc};
 
 use crate::Error;
@@ -290,12 +292,24 @@ async fn run(
             parts = Parts::ALL;
         }
         // Settings may have changed since the account was started.
-        let Ok(Some(account)) = core.store().account(id) else { return };
+        let account = match core.store().account(id) {
+            Ok(Some(account)) => account,
+            Ok(None) => return,
+            // The user hears about it, and the next round tries again.
+            Err(error) => {
+                finish(id, reason, vec![(SyncPart::Mail, Arc::new(error))], &events, &status);
+                continue;
+            }
+        };
         if let Err(error) = core.refetch_unreadable(id) {
             // The user knows that something is missing; the next start tries again.
             tracing::warn!(%error, account = %id, "could not make room to fetch unreadable entries again");
         }
-        round(&core, &account, reason, parts, &events, &status).await;
+        // After a crash the account must still be synced the next time.
+        let round = AssertUnwindSafe(round(&core, &account, reason, parts, &events, &status));
+        if round.catch_unwind().await.is_err() {
+            finish(id, reason, vec![(SyncPart::Mail, Arc::new(Error::Crashed))], &events, &status);
+        }
     }
 }
 
@@ -454,6 +468,17 @@ async fn round(
             .into_iter()
             .filter_map(|(part, result)| result.err().map(|error| (part, Arc::new(error))))
             .collect();
+    finish(id, reason, errors, events, status);
+}
+
+/// Ends a round: notes how it went and tells everybody who listens.
+fn finish(
+    id: AccountId,
+    reason: SyncReason,
+    errors: Vec<(SyncPart, Arc<Error>)>,
+    events: &broadcast::Sender<SyncEvent>,
+    status: &Mutex<SyncStatus>,
+) {
     for (part, error) in &errors {
         tracing::warn!(%error, account = %id, ?part, ?reason, "sync failed");
     }
@@ -524,6 +549,52 @@ mod tests {
         let status = engine.status(id);
         assert!(!status.running && status.last_synced.is_none() && status.error.is_none());
         assert!(engine.running().is_empty());
+    }
+
+    /// A database that cannot be read for a moment does not end the sync of
+    /// an account for good, and the user hears about it.
+    #[tokio::test]
+    async fn goes_on_after_the_database_failed() {
+        use crate::account::{AuthMethod, EmailAddress};
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kastell.db");
+        let account = Account::jmap(
+            EmailAddress::parse("ada@example.org").unwrap(),
+            "http://127.0.0.1:9/jmap/session".parse().unwrap(),
+            AuthMethod::Password { username: "ada".into() },
+        );
+        let store = crate::store::Store::open(&path).unwrap();
+        store.save_account(&account).unwrap();
+        let secrets = Arc::new(crate::secrets::MemoryStore::default());
+        let core = Arc::new(Kastell::new(reqwest::Client::new(), store, secrets));
+        let engine = SyncEngine::new(core, tokio::runtime::Handle::current());
+        let mut events = engine.subscribe();
+        let mut finished = async |reason| {
+            let waited = tokio::time::timeout(Duration::from_secs(20), async {
+                loop {
+                    match events.recv().await.unwrap() {
+                        SyncEvent::Finished { reason: ended, errors, .. } if ended == reason => return errors,
+                        _ => {}
+                    }
+                }
+            });
+            waited.await.expect("the round ends")
+        };
+        engine.start(&account);
+        finished(SyncReason::Start).await;
+
+        let database = rusqlite::Connection::open(&path).unwrap();
+        database.execute_batch("ALTER TABLE accounts RENAME TO hidden").unwrap();
+        engine.sync_now(account.id);
+        let errors = finished(SyncReason::Manual).await;
+        assert!(matches!(&*errors[0].1, Error::Database(_)), "{errors:?}");
+        assert!(engine.status(account.id).error.is_some());
+
+        database.execute_batch("ALTER TABLE hidden RENAME TO accounts").unwrap();
+        engine.sync_now(account.id);
+        let errors = finished(SyncReason::Manual).await;
+        assert!(errors.iter().all(|(_, error)| !matches!(&**error, Error::Database(_))), "{errors:?}");
     }
 
     /// A broken entry of the cache comes back from the server, without the

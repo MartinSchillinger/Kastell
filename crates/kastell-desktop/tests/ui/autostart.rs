@@ -351,3 +351,72 @@ fn undo_does_not_reach_what_lies_below_the_notice(cx: &mut TestAppContext) {
     assert_eq!(notice(cx, window), says("Änderung rückgängig gemacht.", false));
     assert!(cx.update(|cx| autostart::starts_in_tray(cx)));
 }
+
+/// An error that comes up while Kastell runs only in the tray is not lost:
+/// the window shows it, once. A confirmation would only be confusing by then.
+#[gpui_kit::test]
+fn errors_in_the_tray_wait_for_the_window(cx: &mut TestAppContext) {
+    use kastell_desktop::toast;
+    launch(cx, true, true, 0);
+    cx.update(|cx| {
+        toast::error("The message was not moved", cx);
+        toast::error("The message was not moved", cx);
+        toast::success("Saved", cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(windows(cx), 0);
+    assert_eq!(shown_once_open(cx), 1);
+}
+
+/// Nobody waits for ever for work that crashed: it is an error like any other.
+#[test]
+fn a_crash_of_the_core_is_an_error() {
+    let state = AppState::in_memory();
+    let work = state.run_try(async {
+        assert!(std::hint::black_box(false), "on purpose");
+        Ok(())
+    });
+    assert!(matches!(futures_block_on(work), Err(kastell_core::Error::Crashed)));
+}
+
+/// If nobody can be given the error, the user hears about it anyway.
+#[gpui_kit::test]
+fn a_crash_of_the_core_is_shown(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let state = AppState::in_memory();
+    launch_with_state(cx, state.clone(), true, true, 0);
+    cx.update(|cx| state.report_crashes(cx));
+    let work = state.run(async { assert!(std::hint::black_box(false), "on purpose") });
+    cx.update(|cx| cx.spawn(async move |_| work.await).detach());
+    std::thread::sleep(Duration::from_millis(200));
+    cx.run_until_parked();
+    assert_eq!(shown_once_open(cx), 1);
+}
+
+/// Without a dialog of the system, choosing a file must not look like
+/// nothing happened. Closing the dialog is no error.
+#[gpui_kit::test]
+async fn a_file_dialog_that_does_not_open_is_an_error(cx: &mut TestAppContext) {
+    use kastell_desktop::toast;
+    launch(cx, true, true, 0);
+    type Answer = gpui_kit::Result<Option<u8>>;
+    let ask = async |answer: Result<Answer, String>| {
+        let mut cx = cx.to_async();
+        toast::chosen(std::future::ready(answer), &mut cx).await
+    };
+    assert_eq!(ask(Ok(Ok(Some(1)))).await, Some(1));
+    assert_eq!(ask(Ok(Ok(None))).await, None);
+    assert_eq!(ask(Ok(Err(std::io::Error::other("no portal").into()))).await, None);
+    assert_eq!(ask(Err("closed".to_owned())).await, None);
+    cx.run_until_parked();
+    assert_eq!(shown_once_open(cx), 2);
+}
+
+/// Opens the window and counts the messages in it.
+fn shown_once_open(cx: &mut TestAppContext) -> usize {
+    use gpui_kit::component::WindowExt;
+    cx.update(kastell_desktop::open_main_window);
+    cx.run_until_parked();
+    let window = cx.update(|cx| cx.windows()[0]);
+    cx.update_window(window, |_, window, cx| window.notifications(cx).len()).unwrap()
+}

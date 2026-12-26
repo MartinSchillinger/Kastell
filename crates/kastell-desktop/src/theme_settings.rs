@@ -307,7 +307,7 @@ impl ThemesView {
             prompt: Some(t(cx, "theme-import")),
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = paths.await {
+            if let Some(paths) = toast::chosen(paths, cx).await {
                 this.update(cx, |this, cx| {
                     for path in paths {
                         this.import_from(&path, cx);
@@ -334,7 +334,7 @@ impl ThemesView {
         let folder = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_else(std::env::temp_dir);
         let chosen = cx.prompt_for_new_path(&folder, Some(&format!("{id}.json")));
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(path))) = chosen.await {
+            if let Some(path) = toast::chosen(chosen, cx).await {
                 this.update(cx, |this, cx| this.export_to(&id, &path, cx)).ok();
             }
         })

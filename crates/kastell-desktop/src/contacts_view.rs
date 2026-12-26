@@ -708,7 +708,7 @@ impl ContactsView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.principal_names(&account, &ids).await });
+        let task = state.run_try(async move { core.principal_names(&account, &ids).await });
         cx.spawn(async move |this, cx| {
             // Without names the list shows the ids; nothing else to report.
             let Ok(names) = task.await else { return };
@@ -737,7 +737,7 @@ impl ContactsView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.share_address_book(&account, &book, &email, Some(rights)).await });
+        let task = state.run_try(async move { core.share_address_book(&account, &book, &email, Some(rights)).await });
         self.share_task(task, cx);
     }
 
@@ -750,7 +750,7 @@ impl ContactsView {
         let state = cx.global::<AppState>().clone();
         let core = state.core.clone();
         let account = self.account.clone();
-        let task = state.run(async move { core.set_address_book_share(&account, &book, &principal, rights).await });
+        let task = state.run_try(async move { core.set_address_book_share(&account, &book, &principal, rights).await });
         self.share_task(task, cx);
     }
 
