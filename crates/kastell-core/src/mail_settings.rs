@@ -182,21 +182,6 @@ pub fn endpoint_from_fields(
     valid.then(|| Endpoint { host: host.to_owned(), port, security })
 }
 
-/// Settings typed in by hand: `host` or `host:port` for each server. The
-/// port defaults to 993 and 465; STARTTLS follows from ports 143 and 587.
-pub fn from_input(imap: &str, smtp: &str) -> Option<ImapServers> {
-    let parse = |input: &str, default_port| {
-        let input = input.trim().trim_start_matches("imaps://").trim_start_matches("smtps://");
-        let (host, port) = match input.rsplit_once(':') {
-            Some((host, port)) => (host, port.parse().ok()?),
-            None => (input, default_port),
-        };
-        let valid = !host.is_empty() && host.chars().all(|c| c.is_alphanumeric() || matches!(c, '.' | '-'));
-        valid.then(|| endpoint(host, port))
-    };
-    Some(ImapServers { imap: parse(imap, 993)?, smtp: parse(smtp, 465)? })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -261,15 +246,5 @@ mod tests {
         assert!(endpoint_from_fields("imap.example.org", "0", Security::Tls, 993, 143).is_none());
         assert!(endpoint_from_fields("imap.example.org", "x", Security::Tls, 993, 143).is_none());
         assert!(endpoint_from_fields("", "993", Security::Tls, 993, 143).is_none());
-    }
-
-    #[test]
-    fn typed_servers_get_default_ports() {
-        let ImapServers { imap, smtp } = from_input("imap.example.org", "smtp.example.org:587").unwrap();
-        assert_eq!((imap.port, imap.security), (993, Security::Tls));
-        assert_eq!((smtp.port, smtp.security), (587, Security::StartTls));
-        assert!(from_input("", "smtp.example.org").is_none());
-        assert!(from_input("imap.example.org", "smtp example").is_none());
-        assert!(from_input("imap.example.org:x", "smtp.example.org").is_none());
     }
 }

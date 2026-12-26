@@ -51,6 +51,7 @@ mod inline_images;
 mod links;
 mod list;
 mod printing;
+mod row;
 mod selection;
 mod shown;
 mod source;

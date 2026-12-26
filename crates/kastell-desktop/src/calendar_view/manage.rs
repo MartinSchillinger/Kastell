@@ -74,19 +74,6 @@ impl CalendarView {
         self.change_calendar(account, id, change, cx);
     }
 
-    /// Shows every calendar of an account, or hides them all when any shows.
-    pub fn toggle_account(&mut self, account: AccountId, cx: &mut Context<Self>) {
-        let Some(source) = self.source(account) else { return };
-        let show = !source.calendars.iter().any(|c| c.is_subscribed && c.is_visible);
-        let changes = source
-            .calendars
-            .iter()
-            .filter(|c| c.is_subscribed && c.is_visible != show)
-            .map(|c| (calendar_key(c), CalendarChange { is_visible: Some(show), ..Default::default() }))
-            .collect();
-        self.change_calendars(account, changes, cx);
-    }
-
     /// Switches a calendar off (its events hide and it greys out) or on.
     pub fn toggle_subscribed(&mut self, account: AccountId, id: &str, cx: &mut Context<Self>) {
         let Some(calendar) = self.source(account).and_then(|s| s.calendar(id)) else { return };

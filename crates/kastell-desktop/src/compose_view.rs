@@ -220,10 +220,6 @@ impl ComposeView {
         self.error.clone()
     }
 
-    pub fn is_saving(&self) -> bool {
-        self.saving
-    }
-
     /// The message as currently entered. Invalid addresses are left out.
     pub fn current_draft(&self, cx: &App) -> Draft {
         let body = self.body.read(cx);
@@ -460,10 +456,6 @@ impl ComposeView {
 
     fn key_for(&self, smime: bool) -> bool {
         if smime { self.has_smime } else { self.has_pgp }
-    }
-
-    pub fn uses_smime(&self) -> bool {
-        self.draft.smime
     }
 
     /// Switches between S/MIME and OpenPGP (when the account has both).
@@ -919,12 +911,9 @@ impl ComposeView {
     }
 }
 
-impl Render for ComposeView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme();
-        let (border, danger, muted) = (theme.border, theme.danger, theme.muted_foreground);
-        let editing = self.status == Status::Editing;
-        let has_key = self.has_key();
+impl ComposeView {
+    /// Where the message stands: being sent, saved, only on this device.
+    fn render_status(&self, cx: &App) -> Option<impl IntoElement + use<>> {
         let status_key = match self.status {
             Status::Loading => Some("compose-loading"),
             Status::Sending => Some("compose-sending"),
@@ -933,7 +922,7 @@ impl Render for ComposeView {
             _ if self.only_here => Some("compose-only-here"),
             _ => None,
         };
-        let status = status_key.map(|key| {
+        status_key.map(|key| {
             let text = t(cx, key);
             div()
                 .id("compose-status")
@@ -941,23 +930,34 @@ impl Render for ComposeView {
                 .test_support()
                 .aria_label(text.clone())
                 .text_sm()
-                .text_color(muted)
+                .text_color(cx.theme().muted_foreground)
                 .child(text)
-        });
+        })
+    }
+
+    fn render_errors(&self, cx: &App) -> Vec<impl IntoElement + use<>> {
+        let danger = cx.theme().danger;
         let errors = [("compose-error", self.error.clone()), ("compose-save-error", self.save_error.clone())];
-        let errors = errors.into_iter().filter_map(|(id, text)| Some((id, text?))).map(|(id, text)| {
-            div()
-                .id(id)
-                .role(Role::Alert)
-                .test_support()
-                .aria_label(text.clone())
-                .text_sm()
-                .text_color(danger)
-                .child(text)
-        });
-        let cc_fields =
-            self.show_cc.then(|| div().flex().flex_col().gap_2().child(self.cc.clone()).child(self.bcc.clone()));
-        let missing_keys = (!self.missing_keys.is_empty()).then(|| {
+        errors
+            .into_iter()
+            .filter_map(|(id, text)| Some((id, text?)))
+            .map(|(id, text)| {
+                div()
+                    .id(id)
+                    .role(Role::Alert)
+                    .test_support()
+                    .aria_label(text.clone())
+                    .text_sm()
+                    .text_color(danger)
+                    .child(text)
+            })
+            .collect()
+    }
+
+    /// Who cannot get the message encrypted, with a button to look for
+    /// their keys.
+    fn render_missing_keys(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {
+        (!self.missing_keys.is_empty()).then(|| {
             let text = t_args(cx, "crypto-missing-keys", &[("addresses", &self.missing_keys.join(", "))]);
             div()
                 .flex()
@@ -989,7 +989,91 @@ impl Render for ComposeView {
                             .available(!self.finding_keys),
                     )
                 })
-        });
+        })
+    }
+
+    /// The buttons below the message: attach, sign and encrypt.
+    fn render_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let editing = self.status == Status::Editing;
+        let has_key = self.has_key();
+        div()
+            .flex()
+            .items_center()
+            .gap_2()
+            .child(
+                Button::new("compose-attach")
+                    .label(t(cx, "compose-attach"))
+                    .disabled(!editing)
+                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
+                    .access_key(t(cx, "compose-attach"))
+                    .available(editing),
+            )
+            .children(self.files.then(|| {
+                Button::new("compose-attach-files")
+                    .ghost()
+                    .icon(IconName::FolderOpen)
+                    .label(t(cx, "compose-attach-files"))
+                    .tooltip(t(cx, "compose-attach-files-hint"))
+                    .disabled(!editing)
+                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposeEvent::PickFiles)))
+                    .access_key(t(cx, "compose-attach-files"))
+                    .available(editing)
+            }))
+            .child(
+                Button::new("compose-sign")
+                    .ghost()
+                    .icon(IconName::ShieldCheck)
+                    .label(t(cx, "compose-sign"))
+                    .tooltip(t(cx, if has_key { "compose-sign-hint" } else { "compose-no-key" }))
+                    .toggled(self.draft.sign)
+                    .disabled(!editing || !has_key || self.draft.encrypt)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let sign = !this.draft.sign;
+                        this.set_sign(sign, cx);
+                    }))
+                    .access_key(t(cx, "compose-sign"))
+                    .available(editing && has_key && !self.draft.encrypt),
+            )
+            .child(
+                Button::new("compose-encrypt")
+                    .ghost()
+                    .icon(IconName::Lock)
+                    .label(t(cx, "compose-encrypt"))
+                    .tooltip(t(cx, if has_key { "compose-encrypt-hint" } else { "compose-no-key" }))
+                    .toggled(self.draft.encrypt)
+                    .disabled(!editing || !has_key)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let encrypt = !this.draft.encrypt;
+                        this.set_encrypt(encrypt, cx);
+                    }))
+                    .access_key(t(cx, "compose-encrypt"))
+                    .available(editing && has_key),
+            )
+            .when(self.has_pgp && self.has_smime, |el| {
+                el.child(
+                    Button::new("compose-smime")
+                        .ghost()
+                        .label(t(cx, "compose-smime"))
+                        .tooltip(t(cx, "compose-smime-hint"))
+                        .toggled(self.draft.smime)
+                        .disabled(!editing)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let smime = !this.draft.smime;
+                            this.set_smime(smime, cx);
+                        }))
+                        .access_key(t(cx, "compose-smime"))
+                        .available(editing),
+                )
+            })
+    }
+}
+
+impl Render for ComposeView {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let border = cx.theme().border;
+        let editing = self.status == Status::Editing;
+        let cc_fields =
+            self.show_cc.then(|| div().flex().flex_col().gap_2().child(self.cc.clone()).child(self.bcc.clone()));
         let cc_toggle = (!self.show_cc).then(|| {
             Button::new("compose-show-cc")
                 .ghost()
@@ -1067,96 +1151,20 @@ impl Render for ComposeView {
                     .child(self.body.clone()),
             )
             .children(self.render_attachments(cx))
-            .children(missing_keys)
-            .children(errors)
+            .children(self.render_missing_keys(cx))
+            .children(self.render_errors(cx))
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("compose-attach")
-                                    .label(t(cx, "compose-attach"))
-                                    .disabled(!editing)
-                                    .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
-                                    .access_key(t(cx, "compose-attach"))
-                                    .available(editing),
-                            )
-                            .children(self.files.then(|| {
-                                Button::new("compose-attach-files")
-                                    .ghost()
-                                    .icon(IconName::FolderOpen)
-                                    .label(t(cx, "compose-attach-files"))
-                                    .tooltip(t(cx, "compose-attach-files-hint"))
-                                    .disabled(!editing)
-                                    .on_click(cx.listener(|_, _, _, cx| cx.emit(ComposeEvent::PickFiles)))
-                                    .access_key(t(cx, "compose-attach-files"))
-                                    .available(editing)
-                            }))
-                            .child(
-                                Button::new("compose-sign")
-                                    .ghost()
-                                    .icon(IconName::ShieldCheck)
-                                    .label(t(cx, "compose-sign"))
-                                    .tooltip(t(cx, if has_key { "compose-sign-hint" } else { "compose-no-key" }))
-                                    .toggled(self.draft.sign)
-                                    .disabled(!editing || !has_key || self.draft.encrypt)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let sign = !this.draft.sign;
-                                        this.set_sign(sign, cx);
-                                    }))
-                                    .access_key(t(cx, "compose-sign"))
-                                    .available(editing && has_key && !self.draft.encrypt),
-                            )
-                            .child(
-                                Button::new("compose-encrypt")
-                                    .ghost()
-                                    .icon(IconName::Lock)
-                                    .label(t(cx, "compose-encrypt"))
-                                    .tooltip(t(cx, if has_key { "compose-encrypt-hint" } else { "compose-no-key" }))
-                                    .toggled(self.draft.encrypt)
-                                    .disabled(!editing || !has_key)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let encrypt = !this.draft.encrypt;
-                                        this.set_encrypt(encrypt, cx);
-                                    }))
-                                    .access_key(t(cx, "compose-encrypt"))
-                                    .available(editing && has_key),
-                            )
-                            .when(self.has_pgp && self.has_smime, |el| {
-                                el.child(
-                                    Button::new("compose-smime")
-                                        .ghost()
-                                        .label(t(cx, "compose-smime"))
-                                        .tooltip(t(cx, "compose-smime-hint"))
-                                        .toggled(self.draft.smime)
-                                        .disabled(!editing)
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            let smime = !this.draft.smime;
-                                            this.set_smime(smime, cx);
-                                        }))
-                                        .access_key(t(cx, "compose-smime"))
-                                        .available(editing),
-                                )
-                            }),
-                    )
-                    .child(
-                        div().flex().items_center().gap_3().children(status).child(
-                            Button::new("compose-send")
-                                .primary()
-                                .label(t(cx, "compose-send"))
-                                .disabled(!editing || self.uploading > 0)
-                                .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
-                                .access_key(t(cx, "compose-send"))
-                                .available(editing && self.uploading == 0),
-                        ),
+                div().flex().items_center().justify_between().gap_2().child(self.render_tools(cx)).child(
+                    div().flex().items_center().gap_3().children(self.render_status(cx)).child(
+                        Button::new("compose-send")
+                            .primary()
+                            .label(t(cx, "compose-send"))
+                            .disabled(!editing || self.uploading > 0)
+                            .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                            .access_key(t(cx, "compose-send"))
+                            .available(editing && self.uploading == 0),
                     ),
+                ),
             )
     }
 }

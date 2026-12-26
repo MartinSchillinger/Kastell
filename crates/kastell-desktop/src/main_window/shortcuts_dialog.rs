@@ -11,10 +11,6 @@ pub(super) struct ShortcutsDialog {
 }
 
 impl MainWindow {
-    pub fn has_shortcuts_dialog(&self) -> bool {
-        self.shortcuts_dialog.is_some()
-    }
-
     /// Shows the overview, or closes it.
     pub(super) fn toggle_shortcuts(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.shortcuts_dialog.is_some() {

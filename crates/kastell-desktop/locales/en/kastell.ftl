@@ -22,7 +22,6 @@ microsoft-sign-in-button = Sign in with Microsoft
 microsoft-admin-hint = For work accounts, your company's IT may have to allow Kastell first. Kastell then shows you a link to pass on to them.
 microsoft-waiting = Waiting for the Microsoft sign-in in the browser …
 microsoft-copy-admin-link = Copy link for IT
-microsoft-admin-link-copied = Link copied
 error-admin-consent = Your organisation only allows new apps after IT approves them. Send your admins this link; once they have allowed Kastell there, you can sign in.
 error-microsoft-unavailable = This build of Kastell has no Microsoft sign-in. Download the current version from GitHub.
 add-account-use-password = Use a password instead
@@ -330,7 +329,6 @@ error-send = Sending failed, the message is in your drafts: { $details }
 
 undo-sending = Sending message …
 undo-send = Undo
-undo-canceled = Sending cancelled. The message is back in your drafts.
 undo-too-late = Too late, the message has already been sent.
 deleted-notice = { $count ->
     [one] Email deleted.
@@ -995,7 +993,6 @@ log-export = Export bug report
 log-exported = Bug report saved: { $name }
 log-export-failed = The bug report could not be saved: { $details }
 crash-last-time = Kastell quit unexpectedly last time. You can export a bug report under Settings › About Kastell.
-toast-sent = Message sent.
 toast-saved = Saved.
 toast-code-copied = Security code copied.
 toast-attachment-saved = Attachment saved: { $name }

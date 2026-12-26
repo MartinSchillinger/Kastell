@@ -133,10 +133,6 @@ impl FilesView {
         }
     }
 
-    pub fn search_input(&self) -> &Entity<InputState> {
-        &self.search
-    }
-
     pub fn is_loading(&self) -> bool {
         self.loading || self.busy
     }

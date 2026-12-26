@@ -406,7 +406,8 @@ impl Store {
         self.unreadable.clone()
     }
 
-    pub fn schema_version(&self) -> Result<usize> {
+    #[cfg(test)]
+    pub(crate) fn schema_version(&self) -> Result<usize> {
         let version: i64 = self.conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
         Ok(usize::try_from(version).unwrap_or(0))
     }

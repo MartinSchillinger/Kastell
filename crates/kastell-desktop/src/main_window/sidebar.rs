@@ -243,7 +243,6 @@ impl MainWindow {
         let theme = cx.theme().clone();
         let account_id = entry.account.id;
         let in_favorites = tree.is_none();
-        let settings = sidebar_settings(cx);
         let among_hidden = tree.is_some_and(|spot| spot.hidden);
         // Hidden folders are shown without the folders they are in, so
         // their names say where they are.
@@ -259,29 +258,8 @@ impl MainWindow {
         let selected = current == Some(&place(account_id, mailbox.id.clone()));
         // The open folder where it is not highlighted only has a colored icon.
         let open = self.selected.as_ref().is_some_and(|(a, m)| *a == account_id && *m == mailbox.id);
-        let favorite = settings.is_favorite(account_id, &mailbox.id);
         let hovered = self.hovered_folder.as_ref() == Some(&row_id);
-        let has_children = entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(mailbox.id.as_str()));
-        let shareable = entry.account.features().folder_sharing && mailbox.may_share();
-        // What is in a hidden folder can only come back together with it.
-        let marked = settings.is_hidden(account_id, &mailbox.id);
-        let hidden = marked && tree.is_none_or(|spot| spot.hidden && spot.depth == 0);
-        let can_hide = !hidden
-            && can_hide(&entry.mailboxes, &mailbox.id)
-            && match tree {
-                Some(spot) => !spot.hidden,
-                None => !settings.hidden_among(account_id, &entry.mailboxes).contains(&mailbox.id),
-            };
-        let menu_mailbox = FolderMenu {
-            id: mailbox.id.clone(),
-            name: mailbox.name.clone(),
-            role: mailbox.role,
-            has_children,
-            shareable,
-            favorite,
-            hidden,
-            can_hide,
-        };
+        let menu_mailbox = self.folder_menu_of(entry, mailbox, tree, cx);
         let mailbox_id = mailbox.id.clone();
         // Folders that only hold others, such as IMAP's "Shared Folders",
         // cannot be opened.
@@ -291,54 +269,7 @@ impl MainWindow {
         let unread_count = mailbox.unread_emails + tree.map_or(0, |spot| spot.folded_unread);
         let unread_id = SharedString::from(format!("{prefix}-unread-{account_id}-{}", mailbox.id));
         let unread = unread_badge(unread_id, unread_count, selected, cx);
-        let side_button = |name: &str, icon: IconName, color, label: SharedString| {
-            div()
-                .id(SharedString::from(format!("{prefix}-{name}-{account_id}-{}", mailbox.id)))
-                .pressable(cx)
-                .role(Role::Button)
-                .test_support()
-                .aria_label(label.clone())
-                .flex_none()
-                .size(sized(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .hover(|el| el.bg(theme.background))
-                .child(Icon::new(icon).small().text_color(color))
-                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-        };
-        // The star shows while the pointer is on the folder; in the tree a
-        // favorite keeps its filled star, so it can be told apart. A hidden
-        // folder has the button that brings it back there.
-        let button = if hidden && among_hidden {
-            hovered.then(|| {
-                let label = t_args(cx, "sidebar-folder-unhide", &[("folder", &name)]);
-                let id = mailbox.id.clone();
-                side_button("unhide", IconName::Eye, theme.muted_foreground, label).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        cx.stop_propagation();
-                        this.set_folder_hidden(account_id, &id, false, cx);
-                    },
-                ))
-            })
-        } else {
-            (hovered || (favorite && !in_favorites)).then(|| {
-                let key = if favorite { "sidebar-favorite-remove" } else { "sidebar-favorite-add" };
-                let label = t_args(cx, key, &[("folder", &name)]);
-                let (icon, color) = if favorite {
-                    (IconName::StarFill, theme.warning)
-                } else {
-                    (IconName::Star, theme.muted_foreground)
-                };
-                let toggle_id = mailbox.id.clone();
-                side_button("star", icon, color, label).on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_favorite(account_id, &toggle_id, cx);
-                }))
-            })
-        };
+        let button = self.render_folder_button(account_id, &menu_mailbox, &name, tree, hovered, cx);
         let side_color = if selected { theme::current_place_text(&theme) } else { theme.muted_foreground };
         // Among the favorites the account is named when there are several.
         let account_name = (in_favorites && self.accounts.len() > 1).then(|| {
@@ -356,34 +287,8 @@ impl MainWindow {
             name.clone()
         };
         let icon_color = if open && !selected { theme.primary } else { side_color };
-        // The arrow that opens or folds the subfolders; other folders of a
-        // nested tree keep its room free.
-        let arrow = tree.filter(|spot| spot.nested).map(|_| {
-            let slot = div().flex_none().size(sized(16.)).flex().items_center().justify_center();
-            let Some(open) = fold else { return slot.into_any_element() };
-            let key = if open { "sidebar-subfolders-hide" } else { "sidebar-subfolders-show" };
-            let label = t_args(cx, key, &[("folder", &name)]);
-            let toggle_id = mailbox.id.clone();
-            slot.id(SharedString::from(format!("mailbox-fold-{account_id}-{}", mailbox.id)))
-                .pressable(cx)
-                .role(Role::Button)
-                .test_support()
-                .aria_label(label)
-                .aria_expanded(open)
-                .rounded(theme.radius)
-                .cursor_pointer()
-                .hover(|el| el.bg(theme.background))
-                .child(
-                    Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight })
-                        .xsmall()
-                        .text_color(side_color),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.stop_propagation();
-                    this.toggle_folder_expanded(account_id, &toggle_id, cx);
-                }))
-                .into_any_element()
-        });
+        let arrow = tree.filter(|spot| spot.nested);
+        let arrow = arrow.map(|_| self.render_fold_arrow(account_id, &mailbox.id, &name, fold, side_color, cx));
         let indent = match tree {
             None => 12.,
             // The arrow takes the room the icon had before.
@@ -466,6 +371,134 @@ impl MainWindow {
             .context_menu(move |menu, window, cx| folder_menu(menu, &weak, account_id, &menu_mailbox, window, cx))
             .access_number(number_id)
             .available(readable)
+            .into_any_element()
+    }
+
+    /// What the menu of a folder needs to know about it.
+    fn folder_menu_of(&self, entry: &AccountEntry, mailbox: &Mailbox, tree: Option<TreeSpot>, cx: &App) -> FolderMenu {
+        let account_id = entry.account.id;
+        let settings = sidebar_settings(cx);
+        let favorite = settings.is_favorite(account_id, &mailbox.id);
+        let has_children = entry.mailboxes.iter().any(|m| m.parent_id.as_deref() == Some(mailbox.id.as_str()));
+        let shareable = entry.account.features().folder_sharing && mailbox.may_share();
+        // What is in a hidden folder can only come back together with it.
+        let marked = settings.is_hidden(account_id, &mailbox.id);
+        let hidden = marked && tree.is_none_or(|spot| spot.hidden && spot.depth == 0);
+        let can_hide = !hidden
+            && can_hide(&entry.mailboxes, &mailbox.id)
+            && match tree {
+                Some(spot) => !spot.hidden,
+                None => !settings.hidden_among(account_id, &entry.mailboxes).contains(&mailbox.id),
+            };
+        FolderMenu {
+            id: mailbox.id.clone(),
+            name: mailbox.name.clone(),
+            role: mailbox.role,
+            has_children,
+            shareable,
+            favorite,
+            hidden,
+            can_hide,
+        }
+    }
+
+    /// The button at the end of a folder's row. The star shows while the
+    /// pointer is on the folder; in the tree a favorite keeps its filled star,
+    /// so it can be told apart. A hidden folder has the button that brings it
+    /// back there.
+    fn render_folder_button(
+        &self,
+        account_id: AccountId,
+        folder: &FolderMenu,
+        name: &str,
+        tree: Option<TreeSpot>,
+        hovered: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let theme = cx.theme().clone();
+        let in_favorites = tree.is_none();
+        let among_hidden = tree.is_some_and(|spot| spot.hidden);
+        let prefix = if in_favorites { "favorite" } else { "mailbox" };
+        let side_button = |name: &str, icon: IconName, color, label: SharedString| {
+            div()
+                .id(SharedString::from(format!("{prefix}-{name}-{account_id}-{}", folder.id)))
+                .pressable(cx)
+                .role(Role::Button)
+                .test_support()
+                .aria_label(label.clone())
+                .flex_none()
+                .size(sized(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(theme.radius)
+                .cursor_pointer()
+                .hover(|el| el.bg(theme.background))
+                .child(Icon::new(icon).small().text_color(color))
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+        };
+        if folder.hidden && among_hidden {
+            hovered.then(|| {
+                let label = t_args(cx, "sidebar-folder-unhide", &[("folder", name)]);
+                let id = folder.id.clone();
+                side_button("unhide", IconName::Eye, theme.muted_foreground, label).on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.set_folder_hidden(account_id, &id, false, cx);
+                    },
+                ))
+            })
+        } else {
+            (hovered || (folder.favorite && !in_favorites)).then(|| {
+                let key = if folder.favorite { "sidebar-favorite-remove" } else { "sidebar-favorite-add" };
+                let label = t_args(cx, key, &[("folder", name)]);
+                let (icon, color) = if folder.favorite {
+                    (IconName::StarFill, theme.warning)
+                } else {
+                    (IconName::Star, theme.muted_foreground)
+                };
+                let toggle_id = folder.id.clone();
+                side_button("star", icon, color, label).on_click(cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.toggle_favorite(account_id, &toggle_id, cx);
+                }))
+            })
+        }
+    }
+
+    /// The arrow that opens or folds the subfolders; other folders of a
+    /// nested tree keep its room free.
+    fn render_fold_arrow(
+        &self,
+        account_id: AccountId,
+        mailbox: &str,
+        name: &str,
+        fold: Option<bool>,
+        color: gpui_kit::Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let slot = div().flex_none().size(sized(16.)).flex().items_center().justify_center();
+        let Some(open) = fold else { return slot.into_any_element() };
+        let key = if open { "sidebar-subfolders-hide" } else { "sidebar-subfolders-show" };
+        let label = t_args(cx, key, &[("folder", name)]);
+        let toggle_id = mailbox.to_owned();
+        slot.id(SharedString::from(format!("mailbox-fold-{account_id}-{mailbox}")))
+            .pressable(cx)
+            .role(Role::Button)
+            .test_support()
+            .aria_label(label)
+            .aria_expanded(open)
+            .rounded(theme.radius)
+            .cursor_pointer()
+            .hover(|el| el.bg(theme.background))
+            .child(
+                Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).xsmall().text_color(color),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.toggle_folder_expanded(account_id, &toggle_id, cx);
+            }))
             .into_any_element()
     }
 

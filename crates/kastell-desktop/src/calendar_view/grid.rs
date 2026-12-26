@@ -1,4 +1,8 @@
 //! The day, week, month, year and agenda views.
+//!
+//! All of them draw from the occurrences the calendar view has loaded for the
+//! shown time. Repeating events are already expanded there, and times are in
+//! the user's time zone.
 
 use super::*;
 use crate::text_size::{sized, text_size};
@@ -731,6 +735,8 @@ impl CalendarView {
             .into_any_element()
     }
 
+    /// The view the user chose; the month and the year have the agenda beside
+    /// them.
     pub(super) fn render_calendar(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let body = match self.mode {

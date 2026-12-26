@@ -1,4 +1,9 @@
-//! JMAP as a [`MailBackend`]: mostly a thin layer over [`JmapClient`].
+//! JMAP as a [`MailBackend`]: mostly a thin layer over [`JmapClient`], which
+//! documents the requests. What the trait asks for and JMAP has no single
+//! request for is put together here.
+//!
+//! JMAP ids stay the same when a folder is renamed or moved, so the lists of
+//! renamed folders this returns are empty.
 
 use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
@@ -56,6 +61,8 @@ impl MailBackend for JmapClient {
         async move { JmapClient::move_mailbox(self, change).await.map(|()| RenamedMailboxes::new()) }.boxed()
     }
 
+    /// Moves the messages to the trash first. Those that are in another
+    /// folder, too, stay there.
     fn delete_mailbox<'a>(&'a self, id: &'a str, trash: &'a str) -> BoxFuture<'a, Result<()>> {
         async move {
             let ids = self.email_ids(json!({"inMailbox": id})).await?;
@@ -143,6 +150,8 @@ impl MailBackend for JmapClient {
         self.email_state().boxed()
     }
 
+    /// `None` when the server no longer knows the state: then everything has
+    /// to be read again.
     fn mail_changes<'a>(&'a self, state: &'a str, max: u64) -> BoxFuture<'a, Result<Option<EmailChanges>>> {
         async move {
             match self.email_changes(state, max).await {

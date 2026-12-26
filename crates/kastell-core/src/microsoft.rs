@@ -13,7 +13,7 @@
 
 use url::Url;
 
-use crate::account::{AuthMethod, EmailAddress, Server};
+use crate::account::{AuthMethod, Server};
 
 /// Everything Kastell does with a Microsoft account. Short scope names
 /// mean Graph's (`https://graph.microsoft.com/…`).
@@ -102,16 +102,6 @@ pub fn needs_admin_consent(message: &str) -> bool {
     ["AADSTS65001", "AADSTS90094", "AADSTS90095"].iter().any(|code| message.contains(code))
 }
 
-/// Whether the address is one of Microsoft's own consumer domains
-/// (Outlook.com, Hotmail, Live, MSN). Microsoft 365 domains of companies
-/// show up by their MX records instead (see [`crate::discovery`]).
-pub fn is_microsoft_address(email: &EmailAddress) -> bool {
-    let domain = email.domain();
-    let first = domain.split('.').next().unwrap_or_default();
-    matches!(first, "outlook" | "hotmail" | "live" | "windowslive")
-        || matches!(domain, "msn.com" | "passport.com" | "passport.net")
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -140,13 +130,5 @@ mod tests {
         assert!(needs_admin_consent("access_denied: AADSTS65001: The user or administrator has not consented"));
         assert!(needs_admin_consent("AADSTS90094: Admin consent is required"));
         assert!(!needs_admin_consent("access_denied: AADSTS65004: User declined to consent"));
-    }
-
-    #[test]
-    fn recognises_microsoft_consumer_addresses() {
-        let is = |address: &str| is_microsoft_address(&EmailAddress::parse(address).unwrap());
-        assert!(is("ada@outlook.com") && is("ada@outlook.de") && is("ada@hotmail.co.uk"));
-        assert!(is("ada@live.com") && is("ada@msn.com"));
-        assert!(!is("ada@example.org") && !is("ada@gmail.com") && !is("ada@outlookfan.org"));
     }
 }

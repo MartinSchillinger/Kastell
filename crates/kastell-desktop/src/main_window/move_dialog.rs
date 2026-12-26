@@ -54,10 +54,6 @@ impl MainWindow {
         cx.notify();
     }
 
-    pub fn has_move_dialog(&self) -> bool {
-        self.move_dialog.is_some()
-    }
-
     pub(super) fn close_move_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.move_dialog.take().is_some() {
             window.focus(&self.focus_handle, cx);

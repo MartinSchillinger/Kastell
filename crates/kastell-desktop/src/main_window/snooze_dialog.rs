@@ -112,10 +112,6 @@ impl MainWindow {
         }
     }
 
-    pub fn has_snooze_dialog(&self) -> bool {
-        self.snooze_dialog.is_some()
-    }
-
     pub(super) fn close_snooze_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.take_snooze_dialog(window, cx);
     }
