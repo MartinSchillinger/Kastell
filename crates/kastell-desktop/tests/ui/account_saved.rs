@@ -519,7 +519,7 @@ fn typed_text_stays_until_it_is_saved_or_discarded(cx: &mut TestAppContext) {
     let key = ('A'..='Z').find(|key| {
         label(cx, window, format!("access-key-{key}")).is_some_and(|label| label == format!("{key}: Zurück"))
     });
-    super::shortcuts::press(cx, window, &key.expect("an access key").to_lowercase().to_string());
+    super::access_keys::type_keys(cx, window, &key.expect("an access key").to_string());
     assert_eq!(value(cx, window, "identity-name-0").as_deref(), Some("Ada Lovelace"));
     assert_eq!(label(cx, window, "unsaved-notice"), None);
     open_page(cx, window, &account, "connection");

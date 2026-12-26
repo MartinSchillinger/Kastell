@@ -969,7 +969,7 @@ leave-go-on = Edytuj dalej
 leave-keep = Zachowaj wersję roboczą
 
 shortcuts-title = Skróty klawiszowe
-shortcuts-access-keys = Naciśnij sam klawisz { $keys }, aby zobaczyć na każdym przycisku i wierszu klawisz, który go uruchamia.
+shortcuts-access-keys = Przytrzymaj klawisz { $keys }, aby zobaczyć na przyciskach i wierszach klawisze, które je uruchamiają.
 shortcuts-card = Klawisze poleceń
 shortcuts-hint = Przypisz każdemu poleceniu klawisze, których zwykle używasz. W polach tekstowych klawisze takie jak Delete i Ctrl+Z zachowują swoje zwykłe znaczenie.
 shortcuts-command = { $command }: { $keys }

@@ -950,7 +950,7 @@ leave-go-on = Continuer la saisie
 leave-keep = Conserver le brouillon
 
 shortcuts-title = Raccourcis clavier
-shortcuts-access-keys = Appuyez sur { $keys } seule pour voir, sur chaque bouton et chaque ligne, la touche qui l'active.
+shortcuts-access-keys = Maintenez { $keys } enfoncée pour voir, sur les boutons et les lignes, la touche qui les active.
 shortcuts-card = Touches des commandes
 shortcuts-hint = Donnez à chaque commande les touches dont vous avez l'habitude. Dans les champs de texte, des touches comme Delete et Ctrl+Z gardent leur sens habituel.
 shortcuts-command = { $command } : { $keys }

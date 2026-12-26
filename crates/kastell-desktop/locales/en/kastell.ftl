@@ -926,7 +926,7 @@ leave-go-on = Keep editing
 leave-keep = Keep draft
 
 shortcuts-title = Keyboard shortcuts
-shortcuts-access-keys = Press { $keys } on its own to see a key on every button and row that triggers it.
+shortcuts-access-keys = Hold { $keys } to see on buttons and rows which key triggers them.
 shortcuts-card = Keys for the commands
 shortcuts-hint = Give every command the keys you are used to. In text fields, keys such as Delete and Ctrl+Z keep their usual meaning.
 shortcuts-command = { $command }: { $keys }

@@ -1,9 +1,14 @@
-//! Access keys: Alt on its own shows a letter or number on everything that
-//! can be clicked, and typing it does what the click does.
+//! Access keys: while Alt is held, everything that can be clicked shows a
+//! letter or number, and typing it does what the click does. They are gone
+//! as soon as Alt is released.
+//!
+//! Shortcuts with Alt keep working. No letter is given out that one of them
+//! uses, and a digit that begins a number as well means the shortcut if Alt
+//! is released after it.
 //!
 //! Elements say with [`AccessKeys::access_key`] or
 //! [`AccessKeys::access_number`] that they want one. They report where they
-//! are only while the keys are shown, so that it costs nothing otherwise.
+//! are only while Alt is held, so that it costs nothing otherwise.
 //! Whatever covers others, such as a dialog, takes their keys away with
 //! [`cover`].
 
@@ -24,6 +29,12 @@ use crate::text_size::{SmallestText as _, sized};
 /// An Alt that is already down when the window comes to the front belongs to
 /// the switch between windows. The system reports it right afterwards.
 const SWITCHING: Duration = Duration::from_millis(100);
+
+/// How long Alt is held before the keys are shown. A quick Alt+K works
+/// without, and no shortcut and no Alt+Tab makes them flash. Neither does
+/// the Alt that GPUI itself presses on Windows to bring a window to the
+/// front.
+pub const SHOWN_AFTER: Duration = Duration::from_millis(150);
 
 /// What is printed on the key.
 pub const KEY_NAME: &str = if cfg!(target_os = "macos") { "Option" } else { "Alt" };
@@ -73,18 +84,28 @@ impl Target {
 
 #[derive(Default)]
 struct State {
+    /// Alt is held, and for nothing else: the keys work.
+    held: bool,
+    /// It has been held long enough for them to be shown.
     shown: bool,
+    /// Counts how often Alt was pressed.
+    press: usize,
+    /// The modifier keys that were down last.
+    modifiers: Modifiers,
     /// What was typed of a key with several characters.
     typed: String,
+    /// The shortcut that is meant if nothing follows what was typed.
+    shortcut: Option<Keystroke>,
+    /// The last character of the key that was used. It repeats while it is
+    /// held.
+    done: Option<char>,
     /// What the frame that is being drawn has reported so far.
     found: Vec<Target>,
-    /// What the last frame showed, with its keys.
+    /// What the last frame reported, with its keys.
     targets: Vec<(String, Target)>,
     /// The keys given out since Alt was pressed: they stay the same even if
     /// a new message moves the others.
     given: HashMap<(Wish, usize), String>,
-    /// Alt was used for something else since it went down.
-    used: bool,
     /// The window is not the active one.
     away: bool,
     back_since: Option<Instant>,
@@ -92,34 +113,36 @@ struct State {
 
 impl Global for State {}
 
-/// Listens for Alt and, while the keys are shown, for what is typed. This
-/// comes before text fields and shortcuts.
+/// Listens for what is typed while Alt is held. This comes before text
+/// fields and shortcuts.
 pub fn init(cx: &mut App) {
     cx.intercept_keystrokes(|event, window, cx| {
-        let stop = if event.keystroke.key == "alt" {
-            let taken = event.context_stack.iter().any(|c| c.contains(TAKES_KEYS) || c.contains("PopupMenu"));
-            alt_pressed(taken, window, cx)
-        } else {
-            is_shown(cx) && typed(&event.keystroke, window, cx)
-        };
-        if stop {
+        if typed(&event.keystroke, window, cx) {
             cx.stop_propagation();
         }
     })
     .detach();
 }
 
-/// Whether the keys are shown.
-pub fn is_shown(cx: &App) -> bool {
-    cx.try_global::<State>().is_some_and(|state| state.shown)
+/// Whether the keys work, shown or not yet.
+fn is_held(cx: &App) -> bool {
+    cx.try_global::<State>().is_some_and(|state| state.held)
 }
 
-/// Hides the keys. Something else happened, such as a click.
-pub fn hide(window: &mut Window, cx: &mut App) {
-    if is_shown(cx) {
+/// Whether the keys are shown.
+pub fn is_shown(cx: &App) -> bool {
+    cx.try_global::<State>().is_some_and(|state| state.held && state.shown)
+}
+
+/// Hides the keys until Alt is pressed again: it was released, or something
+/// else happened, such as a click.
+pub(crate) fn hide(window: &mut Window, cx: &mut App) {
+    if is_held(cx) {
         let state = cx.default_global::<State>();
+        state.held = false;
         state.shown = false;
         state.typed.clear();
+        state.shortcut = None;
         state.found.clear();
         state.targets.clear();
         state.given.clear();
@@ -127,91 +150,128 @@ pub fn hide(window: &mut Window, cx: &mut App) {
     }
 }
 
-/// The mouse was pressed or its wheel turned: with Alt held, that is what
-/// Alt was for.
-pub(crate) fn mouse_used(window: &mut Window, cx: &mut App) {
+/// The modifier keys changed.
+pub(crate) fn modifiers_changed(modifiers: Modifiers, window: &mut Window, cx: &mut App) {
+    let now = cx.background_executor().now();
+    let state = cx.default_global::<State>();
+    let before = std::mem::replace(&mut state.modifiers, modifiers);
+    if modifiers == before {
+        return;
+    }
+    let switching = state.back_since.is_some_and(|back| now.duration_since(back) < SWITCHING);
+    let shortcut = state.shortcut.take();
+    state.done = None;
     hide(window, cx);
-    cx.default_global::<State>().used = true;
+    if modifiers == Modifiers::alt() && before == Modifiers::none() {
+        if !switching && !is_taken(window) {
+            alt_pressed(window, cx);
+        }
+    } else if modifiers == Modifiers::none()
+        && let Some(shortcut) = shortcut
+    {
+        window.defer(cx, move |window, cx| {
+            window.dispatch_keystroke(shortcut, cx);
+        });
+    }
 }
 
-/// The modifier keys changed.
-pub(crate) fn modifiers_changed(modifiers: Modifiers, cx: &mut App) {
-    if modifiers == Modifiers::alt() {
-        let now = cx.background_executor().now();
-        let state = cx.default_global::<State>();
-        state.used = state.back_since.is_some_and(|back| now.duration_since(back) < SWITCHING);
-    }
+/// Whether Alt means something else where the focus is.
+fn is_taken(window: &Window) -> bool {
+    // Option types characters on macOS, such as the @ of a German keyboard.
+    is_focused(window, &[TAKES_KEYS, "PopupMenu"]) || (cfg!(target_os = "macos") && is_typing(window))
+}
+
+/// Whether the focus is in a text field.
+fn is_typing(window: &Window) -> bool {
+    is_focused(window, &["Input", "RichText"])
+}
+
+fn is_focused(window: &Window, contexts: &[&str]) -> bool {
+    window.context_stack().iter().any(|focused| contexts.iter().any(|context| focused.contains(context)))
+}
+
+/// Alt went down on its own: the keys work from now on, and are shown soon.
+fn alt_pressed(window: &mut Window, cx: &mut App) {
+    let state = cx.default_global::<State>();
+    state.held = true;
+    state.press += 1;
+    let press = state.press;
+    window.refresh();
+    let timer = cx.background_executor().timer(SHOWN_AFTER);
+    let handle = window.window_handle();
+    cx.spawn(async move |cx| {
+        timer.await;
+        handle
+            .update(cx, |_, window, cx| {
+                let state = cx.default_global::<State>();
+                if state.held && state.press == press {
+                    state.shown = true;
+                    window.refresh();
+                }
+            })
+            .ok(); // the window is gone, and the keys with it
+    })
+    .detach();
 }
 
 /// The window was moved or resized, perhaps by the mouse with Alt held,
 /// which only the window manager sees.
 pub(crate) fn window_moved(window: &mut Window, cx: &mut App) {
-    mouse_used(window, cx);
+    hide(window, cx);
 }
 
 /// The window came to the front or went to the back, perhaps by Alt+Tab.
 pub(crate) fn activation_changed(window: &mut Window, cx: &mut App) {
+    hide(window, cx);
     let now = cx.background_executor().now();
-    if !window.is_window_active() {
-        mouse_used(window, cx);
-        cx.default_global::<State>().away = true;
-    } else if std::mem::take(&mut cx.default_global::<State>().away) {
-        cx.default_global::<State>().back_since = Some(now);
-    }
-}
-
-/// Alt was pressed and released on its own. Returns whether that was for
-/// the keys.
-fn alt_pressed(taken: bool, window: &mut Window, cx: &mut App) -> bool {
-    let used = std::mem::take(&mut cx.default_global::<State>().used);
-    if is_shown(cx) {
-        hide(window, cx);
-        return true;
-    }
-    if used || taken {
-        return false;
-    }
-    cx.default_global::<State>().shown = true;
-    window.refresh();
-    true
-}
-
-/// A key while the keys are shown. Returns whether it was meant for them.
-fn typed(keystroke: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
-    if keystroke.is_modifier_key() {
-        return false;
-    }
     let state = cx.default_global::<State>();
-    let Modifiers { control, alt, platform, function, .. } = keystroke.modifiers;
-    // Shortcuts keep working, and with nothing to choose the text field
-    // gets what is typed.
-    if control || alt || platform || function || state.targets.is_empty() {
-        hide(window, cx);
+    if !window.is_window_active() {
+        // Another window hears when Alt is released.
+        state.modifiers = Modifiers::none();
+        state.away = true;
+    } else if std::mem::take(&mut state.away) {
+        state.back_since = Some(now);
+    }
+}
+
+/// A key was pressed. Returns whether it was meant for the access keys.
+fn typed(keystroke: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
+    if keystroke.modifiers != Modifiers::alt() || keystroke.is_modifier_key() {
         return false;
     }
-    match keystroke.key.as_str() {
-        "escape" => {
-            hide(window, cx);
-            return true;
-        }
-        "backspace" => {
-            state.typed.pop();
-            window.refresh();
-            return true;
-        }
-        _ => {}
+    let mut chars = keystroke.key.chars();
+    let char = chars.next().filter(|_| chars.next().is_none()).and_then(typed_char);
+    let state = cx.default_global::<State>();
+    if !state.held {
+        return char.is_some() && state.done == char;
     }
-    let text = keystroke.key_char.as_deref().unwrap_or(&keystroke.key);
-    let mut chars = text.chars();
-    let (Some(char), None) = (chars.next(), chars.next()) else {
-        // Tab, the arrows and the like: the user goes on another way.
-        hide(window, cx);
-        return false;
+    // With nothing to choose, the key means what it always does.
+    let char = char.filter(|_| !state.targets.is_empty());
+    let Some(char) = char else {
+        match keystroke.key.as_str() {
+            "backspace" if !state.typed.is_empty() => {
+                state.typed.pop();
+                state.shortcut = None;
+                window.refresh();
+                return true;
+            }
+            "escape" => {
+                hide(window, cx);
+                return true;
+            }
+            // The arrows, Space and the like.
+            _ => {
+                hide(window, cx);
+                return false;
+            }
+        }
     };
-    let Some(char) = typed_char(char) else { return true };
+    let is_first = state.typed.is_empty();
     let so_far = format!("{}{char}", state.typed);
+    state.shortcut = None;
     if let Some((_, target)) = state.targets.iter().find(|(key, _)| *key == so_far) {
         let target = target.clone();
+        state.done = Some(char);
         // Something may have opened above it, such as a menu.
         let at = target.click_point();
         let reachable = target.hitbox.is_hovered_at(at, window);
@@ -219,11 +279,42 @@ fn typed(keystroke: &Keystroke, window: &mut Window, cx: &mut App) -> bool {
         if reachable {
             window.defer(cx, move |window, cx| click(at, window, cx));
         }
-    } else if state.targets.iter().any(|(key, _)| key.starts_with(&so_far)) {
+        return true;
+    }
+    let is_shortcut = is_first && shortcuts(cx).contains(&char);
+    let state = cx.default_global::<State>();
+    if state.targets.iter().any(|(key, _)| key.starts_with(&so_far)) {
         state.typed = so_far;
+        state.shortcut = is_shortcut.then(|| keystroke.clone());
         window.refresh();
+        return true;
+    }
+    if is_shortcut || (char.is_ascii_digit() && digits_are_text(window)) {
+        hide(window, cx);
+        return false;
     }
     true
+}
+
+/// Whether digits typed with Alt make up a character: on Windows, Alt+0150
+/// types a dash.
+fn digits_are_text(window: &Window) -> bool {
+    cfg!(target_os = "windows") && is_typing(window)
+}
+
+/// The letters and digits that are shortcuts together with Alt.
+fn shortcuts(cx: &App) -> HashSet<char> {
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    keymap
+        .bindings()
+        .filter_map(|binding| {
+            let first = binding.keystrokes().first()?;
+            let mut chars = first.key().chars();
+            let char = chars.next().filter(|char| char.is_ascii_alphanumeric() && chars.next().is_none())?;
+            (*first.modifiers() == Modifiers::alt()).then_some(char)
+        })
+        .collect()
 }
 
 /// Clicks a point of the window, so that a key does exactly what the mouse
@@ -300,7 +391,15 @@ const PREFIXES: &str = "qyxjzwuhvgkbtlfiopcrmdaens";
 
 /// Gives every wish a key. No key is the beginning of another one, and those
 /// `given` before stay. Returns `None` for what there is no key left for.
-fn assign(wishes: &[(Wish, bool)], given: &HashMap<(Wish, usize), String>) -> Vec<Option<String>> {
+///
+/// No key is one of the `shortcuts`: what one does must not depend on what
+/// else is on screen. Numbers may begin with one, since the shortcut is what
+/// is meant if nothing follows.
+fn assign(
+    wishes: &[(Wish, bool)],
+    given: &HashMap<(Wish, usize), String>,
+    shortcuts: &HashSet<char>,
+) -> Vec<Option<String>> {
     let mut seen: HashMap<&Wish, usize> = HashMap::new();
     let mut keys: Vec<Option<String>> = wishes
         .iter()
@@ -315,7 +414,8 @@ fn assign(wishes: &[(Wish, bool)], given: &HashMap<(Wish, usize), String>) -> Ve
     // The numbers all have the same length, so they can be counted through.
     let numbers = wishes.iter().filter(|(wish, _)| matches!(wish, Wish::Number(_))).count();
     let before = given.iter().find(|((wish, _), _)| matches!(wish, Wish::Number(_)));
-    let width = before.map_or(numbers.to_string().len(), |(_, key)| key.len());
+    let least = if shortcuts.iter().any(char::is_ascii_digit) { 2 } else { 1 };
+    let width = before.map_or(numbers.to_string().len().max(least), |(_, key)| key.len());
     let mut free = (1..10_usize.pow(u32::try_from(width).unwrap_or(1)))
         .map(|number| format!("{number:0width$}"))
         .filter(|key| !taken.contains(key))
@@ -332,8 +432,9 @@ fn assign(wishes: &[(Wish, bool)], given: &HashMap<(Wish, usize), String>) -> Ve
         wishes.iter().filter_map(|(wish, _)| if let Wish::Letter { best, .. } = wish { *best } else { None }).collect();
     let prefixes: Vec<char> = if given.is_empty() {
         // Each prefix gives up one key for 26 new ones.
-        let needed = letters.saturating_sub(26).div_ceil(25);
-        PREFIXES.chars().filter(|prefix| !fixed.contains(prefix)).take(needed).collect()
+        let single = ('a'..='z').filter(|letter| !shortcuts.contains(letter)).count();
+        let needed = letters.saturating_sub(single).div_ceil(25);
+        PREFIXES.chars().filter(|prefix| !fixed.contains(prefix) && !shortcuts.contains(prefix)).take(needed).collect()
     } else {
         given
             .iter()
@@ -350,7 +451,8 @@ fn assign(wishes: &[(Wish, bool)], given: &HashMap<(Wish, usize), String>) -> Ve
         }
     };
     let single = |letters: &[char]| -> Vec<String> {
-        letters.iter().filter(|letter| !prefixes.contains(letter)).map(char::to_string).collect()
+        let free = |letter: &&char| !prefixes.contains(letter) && !shortcuts.contains(letter);
+        letters.iter().filter(free).map(char::to_string).collect()
     };
     let names: Vec<(usize, Option<char>, Vec<char>, bool)> = wishes
         .iter()
@@ -385,7 +487,7 @@ fn assign(wishes: &[(Wish, bool)], given: &HashMap<(Wish, usize), String>) -> Ve
 
 /// Elements that can get an access key.
 pub trait AccessKeys: IntoElement + Sized {
-    /// Shows a letter of this name on the element when Alt is pressed. Goes
+    /// Shows a letter of this name on the element while Alt is held. Goes
     /// last, after everything that changes the element.
     fn access_key(self, name: impl Into<SharedString>) -> AccessTarget {
         AccessTarget::new(self, Wish::Letter { name: name.into(), best: None })
@@ -476,7 +578,7 @@ impl Element for AccessTarget {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if self.available && is_shown(cx) {
+        if self.available && is_held(cx) {
             let visible = bounds.intersect(&window.content_mask().bounds);
             // A sliver of a row at the edge of a list does not count.
             let enough = bounds.size.height.min(px(14.));
@@ -509,7 +611,7 @@ impl Element for AccessTarget {
 pub fn cover() -> impl IntoElement {
     canvas(
         |bounds, _, cx| {
-            if is_shown(cx) {
+            if is_held(cx) {
                 cx.default_global::<State>().found.retain(|target| !bounds.contains(&target.bounds.center()));
             }
         },
@@ -519,12 +621,13 @@ pub fn cover() -> impl IntoElement {
     .inset_0()
 }
 
-/// The keys on top of everything else, if they are shown.
+/// The keys on top of everything else, while Alt is held.
 pub(crate) fn overlay(cx: &App) -> Option<impl IntoElement + use<>> {
-    is_shown(cx).then(|| deferred(Overlay).with_priority(usize::MAX))
+    is_held(cx).then(|| deferred(Overlay).with_priority(usize::MAX))
 }
 
-/// Draws the keys. It comes last, when all elements have reported.
+/// Hands out the keys and draws them, once they are to be shown. It comes
+/// last, when all elements have reported.
 struct Overlay;
 
 impl Element for Overlay {
@@ -559,10 +662,13 @@ impl Element for Overlay {
         window: &mut Window,
         cx: &mut App,
     ) -> Vec<AnyElement> {
+        let shortcuts = shortcuts(cx);
+        let without_numbers = digits_are_text(window);
         let state = cx.default_global::<State>();
-        let found = std::mem::take(&mut state.found);
+        let mut found = std::mem::take(&mut state.found);
+        found.retain(|target| !without_numbers || !matches!(target.wish, Wish::Number(_)));
         let wishes: Vec<(Wish, bool)> = found.iter().map(|target| (target.wish.clone(), target.minor)).collect();
-        let keys = assign(&wishes, &state.given);
+        let keys = assign(&wishes, &state.given, &shortcuts);
         let mut seen: HashMap<Wish, usize> = HashMap::new();
         state.targets.clear();
         for (key, target) in keys.into_iter().zip(found) {
@@ -571,6 +677,9 @@ impl Element for Overlay {
             let Some(key) = key else { continue };
             state.given.insert((target.wish.clone(), *nth - 1), key.clone());
             state.targets.push((key, target));
+        }
+        if !state.shown {
+            return Vec::new();
         }
         let (typed, targets) = (state.typed.clone(), state.targets.clone());
         targets
@@ -661,7 +770,7 @@ mod tests {
     }
 
     fn keys(wishes: &[(Wish, bool)]) -> Vec<String> {
-        assign(wishes, &HashMap::new()).into_iter().map(Option::unwrap).collect()
+        assign(wishes, &HashMap::new(), &HashSet::new()).into_iter().map(Option::unwrap).collect()
     }
 
     /// Typing one key must never be the beginning of another.
@@ -721,6 +830,21 @@ mod tests {
         assert_unambiguous(&keys(&(0..120).map(number).collect::<Vec<_>>()));
     }
 
+    /// Alt+1 stays the shortcut it is, also with a few entries on screen.
+    #[test]
+    fn no_key_is_a_shortcut() {
+        let shortcuts: HashSet<char> = "123a".chars().collect();
+        let keys = |wishes: &[(Wish, bool)]| -> Vec<String> {
+            assign(wishes, &HashMap::new(), &shortcuts).into_iter().map(Option::unwrap).collect()
+        };
+        assert_eq!(keys(&[number(0), number(1), letter("Antworten")]), ["01", "02", "n"]);
+        let fixed = (Wish::Letter { name: "Areas".into(), best: Some('a') }, false);
+        assert_eq!(keys(&[fixed]), ["r"]);
+        let many = keys(&(0..200).map(|_| letter("Antworten")).collect::<Vec<_>>());
+        assert_unambiguous(&many);
+        assert!(many.iter().all(|key| !key.starts_with('a')));
+    }
+
     /// A message that arrives while the keys are shown moves the others
     /// down; their numbers go with them.
     #[test]
@@ -728,11 +852,11 @@ mod tests {
         let given: HashMap<_, _> =
             [((number(1).0, 0), "1".to_owned()), ((letter("Antworten").0, 0), "a".to_owned())].into();
         let wishes = [number(7), number(1), letter("Archivieren"), letter("Antworten"), letter("Antworten")];
-        let keys: Vec<_> = assign(&wishes, &given).into_iter().map(Option::unwrap).collect();
+        let keys: Vec<_> = assign(&wishes, &given, &HashSet::new()).into_iter().map(Option::unwrap).collect();
         assert_eq!(keys, ["2", "1", "r", "a", "n"]);
         // There is no tenth number with one digit.
         let given = (1..10).map(|id| ((number(id).0, 0), id.to_string())).collect();
-        assert_eq!(assign(&[number(10)], &given), [None]);
+        assert_eq!(assign(&[number(10)], &given, &HashSet::new()), [None]);
     }
 
     /// The areas have letters of their own, which their names contain.
