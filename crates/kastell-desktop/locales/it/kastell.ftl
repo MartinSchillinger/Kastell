@@ -950,7 +950,7 @@ leave-go-on = Continua a modificare
 leave-keep = Conserva bozza
 
 shortcuts-title = Scorciatoie da tastiera
-shortcuts-access-keys = Premi { $keys } da solo per vedere su ogni pulsante e riga il tasto che lo attiva.
+shortcuts-access-keys = Tieni premuto { $keys } per vedere su pulsanti e righe il tasto che li attiva.
 shortcuts-card = Tasti per i comandi
 shortcuts-hint = Assegna a ogni comando i tasti che usi di solito. Nei campi di testo, tasti come Delete e Ctrl+Z mantengono il loro significato abituale.
 shortcuts-command = { $command }: { $keys }

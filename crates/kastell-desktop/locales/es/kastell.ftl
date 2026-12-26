@@ -947,7 +947,7 @@ leave-go-on = Seguir editando
 leave-keep = Conservar borrador
 
 shortcuts-title = Atajos de teclado
-shortcuts-access-keys = Pulsa { $keys } sin otra tecla para ver en cada botón y fila la tecla que lo activa.
+shortcuts-access-keys = Mantén pulsada { $keys } para ver en los botones y las filas la tecla que los activa.
 shortcuts-card = Teclas para los comandos
 shortcuts-hint = Asigna a cada comando las teclas que sueles usar. En los campos de texto, teclas como Delete y Ctrl+Z conservan su significado habitual.
 shortcuts-command = { $command }: { $keys }

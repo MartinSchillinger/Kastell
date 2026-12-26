@@ -351,7 +351,7 @@ fn undo_works_by_access_key(cx: &mut TestAppContext) {
     assert_eq!(settings.notice(cx), says(SAVED, true));
     super::access_keys::alt(cx, settings.window);
     assert_eq!(super::shortcuts::label(cx, settings.window, "access-key-R").as_deref(), Some("R: Rückgängig"));
-    press(cx, settings.window, "r");
+    super::access_keys::type_keys(cx, settings.window, "r");
     assert_eq!(settings.notice(cx), says(UNDONE, false));
     assert_eq!(cx.update(|cx| text_size(cx).as_str()), "medium");
 }

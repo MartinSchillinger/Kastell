@@ -314,6 +314,6 @@ fn the_sections_have_keys(cx: &mut TestAppContext) {
         super::shortcuts::label(cx, window, &format!("access-key-{key}"))
             == Some(format!("{key}: Konto aus Kastell entfernen"))
     });
-    super::shortcuts::press(cx, window, &key.expect("a key").to_lowercase().to_string());
+    super::access_keys::type_keys(cx, window, &key.expect("a key").to_string());
     assert!(has(cx, window, "remove-account-confirm"));
 }

@@ -829,7 +829,7 @@ fn every_view_is_accessible(cx: &mut TestAppContext) {
     audit(cx, "reader");
     super::access_keys::alt(cx, window);
     audit(cx, "access keys");
-    super::access_keys::alt(cx, window);
+    super::access_keys::release(cx, window);
     cx.update_window(window.into(), |_, window, cx| window.press(&primary("n"), cx)).unwrap();
     wait_until(cx, |cx| {
         cx.update(|cx| {
