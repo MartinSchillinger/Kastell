@@ -182,6 +182,8 @@ pub struct RichTextEditor {
     on_page: bool,
     /// Only plain text is kept, and the translation key of why (see [`RichTextEditor::set_plain_only`]).
     plain_only: Option<&'static str>,
+    /// The translation key of what the toolbar says at its end (see [`RichTextEditor::set_status`]).
+    status: Option<&'static str>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -225,6 +227,7 @@ impl RichTextEditor {
             link: None,
             on_page: false,
             plain_only: None,
+            status: None,
             _subscriptions: Vec::new(),
         }
     }
@@ -314,6 +317,15 @@ impl RichTextEditor {
         self.link = None;
         self.plain_only = hint;
         cx.notify();
+    }
+
+    /// Shows how the text stands at the end of the toolbar, for example
+    /// whether it is saved. `status` is a translation key.
+    pub fn set_status(&mut self, status: Option<&'static str>, cx: &mut Context<Self>) {
+        if self.status != status {
+            self.status = status;
+            cx.notify();
+        }
     }
 
     /// Whether only plain text is allowed (see [`Self::set_plain_only`]).
@@ -1178,6 +1190,20 @@ impl RichTextEditor {
                     .text_smallest(cx)
                     .text_color(cx.theme().muted_foreground)
                     .child(hint.clone()),
+            );
+        }
+        if let Some(status) = self.status.map(|key| t(cx, key)) {
+            bar = bar.child(
+                div()
+                    .id(id("status"))
+                    .role(Role::Status)
+                    .test_support()
+                    .aria_label(status.clone())
+                    .ml_auto()
+                    .pl_2()
+                    .text_sm()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(status.clone()),
             );
         }
         if let Some(link) = &self.link {

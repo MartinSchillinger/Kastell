@@ -13,10 +13,11 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable, Sizable};
+use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, FontWeight, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, IntoElement, ParentElement,
     PathPromptOptions, Render, Role, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*,
+    px,
 };
 use jiff::tz::TimeZone;
 use kastell_core::account::Account;
@@ -29,6 +30,7 @@ use crate::a11y::Pressable;
 use crate::access_keys::AccessKeys;
 use crate::format;
 use crate::i18n::{I18n, t, t_args};
+use crate::mail_view::BAR_HEIGHT;
 use crate::recipient_field::{RecipientField, RecipientsChanged};
 use crate::rich_text::{RichTextEditor, RichTextEvent};
 use crate::state::{AppState, CoreTask};
@@ -160,6 +162,7 @@ impl ComposeView {
             .collect();
         subscriptions.push(cx.subscribe(&subject, |this, _, event: &InputEvent, cx| this.on_input(event, cx)));
         subscriptions.push(cx.subscribe(&body, |this, _, _: &RichTextEvent, cx| this.changed(cx)));
+        subscriptions.push(cx.observe_self(|this, cx| this.show_status(cx)));
         let core = cx.global::<AppState>().core.clone();
         let key = match &mode {
             ComposeMode::Kept(kept) => kept.key.clone(),
@@ -199,6 +202,7 @@ impl ComposeView {
             body,
             _subscriptions: subscriptions,
         };
+        this.show_status(cx);
         this.load_identities(window, cx);
         this
     }
@@ -880,7 +884,9 @@ impl ComposeView {
             return None;
         }
         let theme = cx.theme();
-        let mut row = div().flex().flex_wrap().gap_2().text_sm();
+        let language = cx.global::<I18n>().language();
+        let label = t(cx, "compose-attachments");
+        let mut row = div().flex().flex_1().min_w_0().flex_wrap().items_center().gap_2();
         for (index, attachment) in self.draft.attachments.iter().enumerate() {
             let remove = t_args(cx, "compose-remove-attachment", &[("name", &attachment.name)]);
             row = row.child(
@@ -888,11 +894,19 @@ impl ComposeView {
                     .id(SharedString::from(format!("attachment-{index}")))
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
+                    .max_w_full()
                     .pl_2()
-                    .rounded_sm()
+                    .rounded(theme.radius)
                     .bg(theme.secondary)
-                    .child(attachment.name.clone())
+                    .child(Icon::new(IconName::Paperclip).xsmall().text_color(theme.muted_foreground))
+                    .child(div().min_w_0().truncate().child(attachment.name.clone()))
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(theme.muted_foreground)
+                            .child(format::file_size(attachment.size, language)),
+                    )
                     .child(
                         Button::new(SharedString::from(format!("remove-attachment-{index}")))
                             .ghost()
@@ -907,14 +921,37 @@ impl ComposeView {
         if self.uploading > 0 {
             row = row.child(div().text_color(theme.muted_foreground).child(t(cx, "compose-attaching")));
         }
-        Some(row.into_any_element())
+        Some(
+            div()
+                .id("compose-attachments")
+                .role(Role::Group)
+                .test_support()
+                .aria_label(label.clone())
+                .flex()
+                .items_start()
+                .gap_2()
+                .text_sm()
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .min_w(sized(80.))
+                        .h(sized(28.))
+                        .flex_none()
+                        .text_color(theme.muted_foreground)
+                        .child(label),
+                )
+                .child(row)
+                .into_any_element(),
+        )
     }
 }
 
 impl ComposeView {
-    /// Where the message stands: being sent, saved, only on this device.
-    fn render_status(&self, cx: &App) -> Option<impl IntoElement + use<>> {
-        let status_key = match self.status {
+    /// Where the message stands: being sent, saved, only on this device. The
+    /// editor shows it beside the formatting buttons.
+    fn show_status(&self, cx: &mut Context<Self>) {
+        let status = match self.status {
             Status::Loading => Some("compose-loading"),
             Status::Sending => Some("compose-sending"),
             _ if self.saving => Some("compose-saving"),
@@ -922,17 +959,7 @@ impl ComposeView {
             _ if self.only_here => Some("compose-only-here"),
             _ => None,
         };
-        status_key.map(|key| {
-            let text = t(cx, key);
-            div()
-                .id("compose-status")
-                .role(Role::Status)
-                .test_support()
-                .aria_label(text.clone())
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(text)
-        })
+        self.body.update(cx, |body, cx| body.set_status(status, cx));
     }
 
     fn render_errors(&self, cx: &App) -> Vec<impl IntoElement + use<>> {
@@ -992,16 +1019,39 @@ impl ComposeView {
         })
     }
 
-    /// The buttons below the message: attach, sign and encrypt.
-    fn render_tools(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    /// Every action for the message, in one bar on top: send, attach and
+    /// protect on the left, discard and close on the right. Where the names
+    /// do not fit in one row, the left side wraps.
+    fn render_actions(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let theme = cx.theme();
+        let border = theme.border;
+        let separator = move || div().flex_none().w(px(1.)).h(sized(20.)).mx_1().bg(border);
         let editing = self.status == Status::Editing;
+        let can_send = editing && self.uploading == 0;
+        let can_leave = self.status != Status::Sending;
         let has_key = self.has_key();
-        div()
+        let left = div()
             .flex()
+            .flex_wrap()
+            .flex_1()
+            .min_w_0()
             .items_center()
-            .gap_2()
+            .gap_1()
+            .child(
+                Button::new("compose-send")
+                    .primary()
+                    .icon(IconName::Send)
+                    .label(t(cx, "compose-send"))
+                    .disabled(!can_send)
+                    .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
+                    .access_key(t(cx, "compose-send"))
+                    .available(can_send),
+            )
+            .child(separator())
             .child(
                 Button::new("compose-attach")
+                    .ghost()
+                    .icon(IconName::Paperclip)
                     .label(t(cx, "compose-attach"))
                     .disabled(!editing)
                     .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)))
@@ -1019,6 +1069,7 @@ impl ComposeView {
                     .access_key(t(cx, "compose-attach-files"))
                     .available(editing)
             }))
+            .child(separator())
             .child(
                 Button::new("compose-sign")
                     .ghost()
@@ -1064,14 +1115,55 @@ impl ComposeView {
                         .access_key(t(cx, "compose-smime"))
                         .available(editing),
                 )
-            })
+            });
+        let right = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .child(
+                Button::new("compose-discard")
+                    .ghost()
+                    .icon(IconName::Trash)
+                    .label(t(cx, "compose-discard"))
+                    .disabled(!can_leave)
+                    .on_click(cx.listener(|this, _, _, cx| this.discard(cx)))
+                    .access_key(t(cx, "compose-discard"))
+                    .available(can_leave),
+            )
+            .child(
+                Button::new("compose-close")
+                    .ghost()
+                    .icon(IconName::Close)
+                    .accessibility_label(t(cx, "compose-close"))
+                    .tooltip(t(cx, "compose-close"))
+                    .disabled(!can_leave)
+                    .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
+                    .access_key(t(cx, "compose-close"))
+                    .available(can_leave),
+            );
+        div()
+            .id("compose-actions")
+            .role(Role::Toolbar)
+            .test_support()
+            .aria_label(t(cx, "compose-actions"))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .min_h(BAR_HEIGHT)
+            .px_4()
+            .py_1()
+            .border_b_1()
+            .border_color(border)
+            .child(left)
+            .child(right)
     }
 }
 
 impl Render for ComposeView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let border = cx.theme().border;
-        let editing = self.status == Status::Editing;
         let cc_fields =
             self.show_cc.then(|| div().flex().flex_col().gap_2().child(self.cc.clone()).child(self.bcc.clone()));
         let cc_toggle = (!self.show_cc).then(|| {
@@ -1091,80 +1183,45 @@ impl Render for ComposeView {
             .id("compose")
             .role(Role::Group)
             .test_support()
-            .aria_label(title.clone())
+            .aria_label(title)
             .size_full()
             .flex()
             .flex_col()
-            .gap_2()
-            .p_4()
+            .child(self.render_actions(cx))
             .child(
                 div()
+                    .flex_1()
+                    .min_h_0()
                     .flex()
-                    .items_center()
-                    .justify_between()
+                    .flex_col()
                     .gap_2()
-                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).truncate().child(title))
+                    .p_4()
+                    .children(self.render_from(cx))
                     .child(
                         div()
                             .flex()
+                            .items_start()
                             .gap_2()
-                            .child(
-                                Button::new("compose-discard")
-                                    .ghost()
-                                    .label(t(cx, "compose-discard"))
-                                    .disabled(self.status == Status::Sending)
-                                    .on_click(cx.listener(|this, _, _, cx| this.discard(cx)))
-                                    .access_key(t(cx, "compose-discard"))
-                                    .available(self.status != Status::Sending),
-                            )
-                            .child(
-                                Button::new("compose-close")
-                                    .label(t(cx, "compose-close"))
-                                    .disabled(self.status == Status::Sending)
-                                    .on_click(cx.listener(|this, _, _, cx| this.close(cx)))
-                                    .access_key(t(cx, "compose-close"))
-                                    .available(self.status != Status::Sending),
-                            ),
+                            .child(div().flex_1().min_w_0().child(self.to.clone()))
+                            .children(cc_toggle),
+                    )
+                    .children(cc_fields)
+                    .child(self.field("compose-subject", "compose-subject", &self.subject, cx))
+                    .children(self.render_attachments(cx))
+                    .children(self.render_missing_keys(cx))
+                    .children(self.render_errors(cx))
+                    .child(
+                        div()
+                            .id("compose-body")
+                            .test_support()
+                            .role(Role::Group)
+                            .flex_1()
+                            .min_h(sized(160.))
+                            .border_t_1()
+                            .border_color(border)
+                            .pt_2()
+                            .child(self.body.clone()),
                     ),
-            )
-            .children(self.render_from(cx))
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap_2()
-                    .child(div().flex_1().min_w_0().child(self.to.clone()))
-                    .children(cc_toggle),
-            )
-            .children(cc_fields)
-            .child(self.field("compose-subject", "compose-subject", &self.subject, cx))
-            .child(
-                div()
-                    .id("compose-body")
-                    .test_support()
-                    .role(Role::Group)
-                    .flex_1()
-                    .min_h(sized(160.))
-                    .border_t_1()
-                    .border_color(border)
-                    .pt_2()
-                    .child(self.body.clone()),
-            )
-            .children(self.render_attachments(cx))
-            .children(self.render_missing_keys(cx))
-            .children(self.render_errors(cx))
-            .child(
-                div().flex().items_center().justify_between().gap_2().child(self.render_tools(cx)).child(
-                    div().flex().items_center().gap_3().children(self.render_status(cx)).child(
-                        Button::new("compose-send")
-                            .primary()
-                            .label(t(cx, "compose-send"))
-                            .disabled(!editing || self.uploading > 0)
-                            .on_click(cx.listener(|this, _, _, cx| this.send(cx)))
-                            .access_key(t(cx, "compose-send"))
-                            .available(editing && self.uploading == 0),
-                    ),
-                ),
             )
     }
 }

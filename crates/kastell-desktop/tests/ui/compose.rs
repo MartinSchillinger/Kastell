@@ -246,7 +246,7 @@ fn saves_drafts_automatically(cx: &mut TestAppContext) {
     wait_until(cx, |cx| cx.update(|cx| main.read(cx).compose_view().unwrap().read(cx).draft().saved_as.is_some()));
     cx.update_window(window.into(), |_, window, cx| {
         window.render_frame(cx);
-        assert_eq!(window.find("compose-status").label(), Some("Entwurf gespeichert"));
+        assert_eq!(window.find("compose-body-text-status").label(), Some("Entwurf gespeichert"));
         window.click("compose-discard", cx);
     })
     .unwrap();
@@ -410,6 +410,83 @@ fn attachments_leave_memory_with_the_pane(cx: &mut TestAppContext) {
     wait_until(cx, |_| in_memory() == 0);
 }
 
+/// Every action sits in the bar on top, and what belongs to the message above
+/// its text: below the text there is nothing.
+#[gpui_kit::test]
+fn all_actions_are_above_the_text(cx: &mut TestAppContext) {
+    let (_state, window, main) = write_offline(cx, "Angebot");
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("angebot.pdf");
+    std::fs::write(&path, [7; 1000]).unwrap();
+    let view = cx.update(|cx| main.read(cx).compose_view().unwrap().clone());
+    view.update(cx, |view, cx| view.attach(vec![path], cx));
+    wait_until(cx, |cx| view.read_with(cx, |view, _| view.draft().attachments.len() == 1));
+    cx.executor().advance_clock(compose_view::AUTOSAVE_DELAY);
+    let status = "compose-body-text-status";
+    wait_until(cx, |cx| {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find(status).is_some()
+        })
+        .unwrap()
+    });
+    cx.update_window(window.into(), |_, window, _| {
+        let bar = window.find("compose-actions").bounds();
+        let row =
+            ["compose-send", "compose-attach", "compose-sign", "compose-encrypt", "compose-discard", "compose-close"]
+                .map(|id| (id, window.find(id).bounds()));
+        for (id, bounds) in &row {
+            assert!(bounds.top() >= bar.top() && bounds.bottom() <= bar.bottom(), "{id}");
+        }
+        for pair in row.windows(2) {
+            assert!(pair[0].1.right() <= pair[1].1.left(), "{} comes before {}", pair[0].0, pair[1].0);
+        }
+        assert_eq!(window.find("compose-close").label(), Some("Schließen"), "it has only an icon");
+
+        let subject = window.find("compose-subject").bounds();
+        let attachments = window.find("compose-attachments").bounds();
+        let body = window.find("compose-body").bounds();
+        let text = window.find("compose-body-text").bounds();
+        let status = window.find(status).bounds();
+        assert!(bar.bottom() <= subject.top());
+        assert!(subject.bottom() <= attachments.top());
+        assert!(attachments.bottom() <= body.top());
+        assert!(status.top() >= body.top() && status.bottom() <= text.top());
+        let pane = window.find("compose").bounds();
+        assert!(pane.bottom() - text.bottom() < px(24.), "the text reaches down to the edge");
+    })
+    .unwrap();
+}
+
+/// In the smallest window the names fit in one row, whatever the language.
+#[gpui_kit::test]
+fn the_actions_fit_in_the_smallest_window(cx: &mut TestAppContext) {
+    use kastell_desktop::language_settings::{LanguageChoice, set_language};
+    let state = AppState::in_memory_with_accounts(&[offline_gmail_account()]);
+    let (window, main) = open_main_window_sized(cx, state, kastell_desktop::layout::MIN_WINDOW);
+    cx.update_window(window.into(), |_, window, cx| {
+        window.render_frame(cx);
+        window.click("compose-button", cx);
+    })
+    .unwrap();
+    wait_until(cx, |cx| is_editing(&main, cx));
+    for language in kastell_desktop::i18n::LANGUAGES.iter().map(|language| language.id) {
+        cx.update(|cx| set_language(LanguageChoice::parse(language), cx));
+        cx.update_window(window.into(), |_, window, cx| {
+            window.render_frame(cx);
+            let pane = window.find("compose").bounds();
+            let send = window.find("compose-send").bounds();
+            let encrypt = window.find("compose-encrypt").bounds();
+            let discard = window.find("compose-discard").bounds();
+            let close = window.find("compose-close").bounds();
+            assert_eq!(send.top(), encrypt.top(), "{language}");
+            assert!(encrypt.right() <= discard.left(), "{language}");
+            assert!(close.right() <= pane.right(), "{language}");
+        })
+        .unwrap();
+    }
+}
+
 /// Looking at an empty message and leaving it makes no draft.
 #[gpui_kit::test]
 fn an_untouched_message_is_not_kept(cx: &mut TestAppContext) {
@@ -431,7 +508,7 @@ fn autosave_without_a_connection_stays_on_this_device(cx: &mut TestAppContext) {
         cx.run_until_parked();
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            window.try_find("compose-status").and_then(|s| s.label().map(str::to_owned))
+            window.try_find("compose-body-text-status").and_then(|s| s.label().map(str::to_owned))
         })
         .unwrap()
     };
