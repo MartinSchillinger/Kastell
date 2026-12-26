@@ -84,15 +84,16 @@ impl Store {
     /// Marks a waiting message as being sent and returns it. `None` if it
     /// was taken back, or another Kastell on the same database has it.
     pub fn claim_in_outbox(&self, id: &str, now: i64) -> Result<Option<OutboxEntry>> {
-        let claimed = self.conn.execute(
+        // If it cannot be read, it stays waiting.
+        let tx = self.write()?;
+        let claimed = tx.execute(
             "UPDATE outbox SET state = 'sending', claimed_at = ?2 WHERE id = ?1 AND state = 'waiting'",
             params![id, now],
         )?;
         if claimed == 0 {
             return Ok(None);
         }
-        let row = self
-            .conn
+        let row = tx
             .query_row(
                 "SELECT account_id, subject, copy, envelope, raw, send_at, attempts FROM outbox WHERE id = ?1",
                 [id],
@@ -109,6 +110,7 @@ impl Store {
             .optional()?;
         let Some((account, subject, message, send_at, attempts)) = row else { return Ok(None) };
         let account = account_id(&account)?;
+        tx.commit()?;
         Ok(Some(OutboxEntry { id: id.to_owned(), account, subject, message, send_at, attempts }))
     }
 

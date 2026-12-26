@@ -281,6 +281,14 @@ const MIGRATIONS: &[&str] = &[
         account_id TEXT PRIMARY KEY
     );
 ",
+    // The sender identities a server had when it was last asked, to write
+    // without a connection.
+    "
+    CREATE TABLE server_identities (
+        account_id TEXT PRIMARY KEY REFERENCES accounts(id) ON DELETE CASCADE,
+        data       TEXT NOT NULL
+    );
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -563,6 +571,7 @@ impl Store {
             "mailbox_listing",
             "mailboxes",
             "mailbox_order",
+            "server_identities",
             "events",
             "calendars",
             "contacts",
@@ -1230,6 +1239,22 @@ impl Store {
         Ok(identities)
     }
 
+    /// The sender identities the server of an account had last.
+    pub fn server_identities(&self, account: AccountId) -> Result<Vec<crate::model::Identity>> {
+        let sql = "SELECT data FROM server_identities WHERE account_id = ?1";
+        let data: Option<String> = self.conn.query_row(sql, [account.to_string()], |row| row.get(0)).optional()?;
+        Ok(data.map(|data| serde_json::from_str(&data)).transpose()?.unwrap_or_default())
+    }
+
+    pub fn save_server_identities(&self, account: AccountId, identities: &[crate::model::Identity]) -> Result<()> {
+        self.conn.execute(
+            "INSERT INTO server_identities (account_id, data) VALUES (?1, ?2)
+             ON CONFLICT (account_id) DO UPDATE SET data = excluded.data",
+            params![account.to_string(), serde_json::to_string(identities)?],
+        )?;
+        Ok(())
+    }
+
     /// Adds a local identity or updates it in place.
     pub fn save_local_identity(&self, account: AccountId, identity: &crate::model::Identity) -> Result<()> {
         self.conn.execute(
@@ -1827,7 +1852,7 @@ mod tests {
     /// Takes back a migration, for a database as an older Kastell left it.
     const UNDO_BODY_INDEXES: &str = "DROP INDEX emails_without_body; DROP INDEX emails_pinned;
         DROP INDEX emails_with_large_body; ALTER TABLE emails DROP COLUMN body_saved_at;
-        DROP TABLE mailbox_order; DROP TABLE snoozed; DROP TABLE left_secrets;";
+        DROP TABLE mailbox_order; DROP TABLE snoozed; DROP TABLE left_secrets; DROP TABLE server_identities;";
 
     #[test]
     fn migrates_to_latest_version() {

@@ -136,15 +136,28 @@ impl Outbox {
 
     fn claim_due(&self) -> Result<Vec<OutboxEntry>> {
         let (store, now) = (self.db.store(), now_ms());
-        let mut claimed = Vec::new();
+        let (mut claimed, mut failed) = (Vec::new(), None);
         for id in store.due_in_outbox(now)? {
             let mut delivering = self.delivering();
-            if let Some(entry) = store.claim_in_outbox(&id, now)? {
-                delivering.insert(id);
-                claimed.push(entry);
+            match store.claim_in_outbox(&id, now) {
+                Ok(Some(entry)) => {
+                    delivering.insert(id);
+                    claimed.push(entry);
+                }
+                Ok(None) => {}
+                // One that cannot be claimed keeps waiting, and must not
+                // keep the others.
+                Err(error) => failed = Some(error),
             }
         }
-        Ok(claimed)
+        match failed {
+            Some(error) if claimed.is_empty() => Err(error),
+            Some(error) => {
+                tracing::warn!(%error, "a message in the outbox could not be claimed");
+                Ok(claimed)
+            }
+            None => Ok(claimed),
+        }
     }
 
     /// Sends a message that [`Self::wait_for_due`] returned, by `route`:
@@ -671,5 +684,24 @@ pub(super) mod tests {
         let undelivered = next_run.take_undelivered().unwrap();
         assert_eq!(undelivered.len(), 1);
         assert_eq!((undelivered[0].subject.as_str(), undelivered[0].problem), ("Hallo", SendProblem::Unclear));
+    }
+
+    /// A message that cannot be read or marked must not take others with it.
+    #[test]
+    fn one_message_in_trouble_does_not_hold_up_the_others() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kastell.db");
+        let account = account("http://127.0.0.1:1");
+        let kastell = kastell(Store::open(&path).unwrap(), &account);
+        let entries = [entry(&account, 3), entry(&account, 2), entry(&account, 1)];
+        entries.iter().for_each(|entry| kastell.store().add_to_outbox(entry).unwrap());
+        let database = rusqlite::Connection::open(&path).unwrap();
+        database.execute("UPDATE outbox SET subject = x'00' WHERE id = ?1", [&entries[1].id]).unwrap();
+
+        let ids = |claimed: Vec<OutboxEntry>| claimed.into_iter().map(|entry| entry.id).collect::<Vec<_>>();
+        assert_eq!(ids(kastell.outbox().claim_due().unwrap()), [entries[0].id.clone(), entries[2].id.clone()]);
+        assert!(kastell.outbox().claim_due().is_err());
+        database.execute("UPDATE outbox SET subject = 'Hallo' WHERE id = ?1", [&entries[1].id]).unwrap();
+        assert_eq!(ids(kastell.outbox().claim_due().unwrap()), [entries[1].id.clone()], "it was still waiting");
     }
 }

@@ -207,7 +207,11 @@ impl Kastell {
             Ok(_) => {
                 slot.state().gone = true;
                 self.outbox.sending_ended(&note, None);
-                self.store().delete_local_draft(key)?;
+                if let Err(error) = self.store().delete_local_draft(key) {
+                    // The message is sent, which is what the user has to
+                    // know. `kept_drafts` tries this again.
+                    tracing::warn!(%error, "a sent draft is still on this device");
+                }
             }
             Err(error) => {
                 let open = {
@@ -256,10 +260,16 @@ impl Kastell {
     /// are on their way to the server.
     pub fn kept_drafts(&self) -> Result<Vec<KeptDraft>> {
         let kept = self.reads().local_drafts()?;
-        let drafts = self.drafts.lock().expect("drafts");
+        let slot = |key: &str| self.drafts.lock().expect("drafts").get(key).cloned();
+        let (gone, kept): (Vec<_>, Vec<_>) =
+            kept.into_iter().partition(|kept| slot(&kept.id).is_some_and(|slot| slot.state().gone));
+        for sent in gone {
+            // It was sent or discarded, but could not be deleted then.
+            self.store().delete_local_draft(&sent.id)?;
+        }
         Ok(kept
             .into_iter()
-            .filter(|kept| drafts.get(&kept.id).is_none_or(|slot| slot.state().is_left()))
+            .filter(|kept| slot(&kept.id).is_none_or(|slot| slot.state().is_left()))
             .map(|kept| KeptDraft { key: kept.id, account: kept.account, draft: kept.draft })
             .collect())
     }
@@ -842,5 +852,33 @@ mod tests {
         kastell.upload_draft(&account, "b").await.unwrap();
         let stored = messages.stored.lock().unwrap();
         assert!(stored.values().all(|raw| String::from_utf8_lossy(raw).contains("a.csv")));
+    }
+
+    /// Kastell on a database file, and a second connection to it that can put
+    /// things in its way.
+    fn on_disk(account: &Account) -> (tempfile::TempDir, Arc<Kastell>, rusqlite::Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("kastell.db");
+        let kastell = kastell(Store::open(&path).unwrap(), account);
+        (dir, kastell, rusqlite::Connection::open(&path).unwrap())
+    }
+
+    /// A message that is sent must not look unsent, or the user sends it
+    /// again.
+    #[tokio::test]
+    async fn a_sent_message_is_sent_even_if_its_draft_stays() {
+        let messages = Messages::default();
+        let server = MockServer::start().await;
+        Mock::given(any()).respond_with(messages.clone()).mount(&server).await;
+        let account = account(&server.uri());
+        let (_dir, kastell, database) = on_disk(&account);
+        let refuse = "CREATE TRIGGER refuse BEFORE DELETE ON local_drafts BEGIN SELECT RAISE(ABORT, 'full'); END";
+        database.execute_batch(refuse).unwrap();
+        kastell.send_draft(&account, "a", 1, &text("Eins"), 0).await.unwrap();
+        kastell.leave_draft("a");
+        assert!(kastell.kept_drafts().is_err(), "not shown as a draft that was never sent");
+        database.execute_batch("DROP TRIGGER refuse").unwrap();
+        assert!(kastell.kept_drafts().unwrap().is_empty());
+        assert!(kastell.store().local_drafts().unwrap().is_empty());
     }
 }
