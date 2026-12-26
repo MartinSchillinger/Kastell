@@ -187,6 +187,7 @@ impl Kastell {
             attachments.push(MimeAttachment {
                 name: attachment.name.clone(),
                 media_type: attachment.media_type.clone(),
+                cid: attachment.cid.clone(),
                 data,
             });
         }

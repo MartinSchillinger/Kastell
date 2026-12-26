@@ -14,10 +14,12 @@ mod input;
 use crate::access_keys::AccessKeys;
 use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::Arc;
 
 use gpui_kit::assets::IconName;
 use gpui_kit::base::text::editor_host::{
-    BlockNode, CaretAffinity, FlowPosition, InlineNode, LeafGeometry, LinkMark, Paragraph, RenderContext, TextMark,
+    BlockNode, CaretAffinity, FlowPosition, ImageNode, InlineNode, LeafGeometry, LinkMark, Paragraph, RenderContext,
+    TextMark,
 };
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -25,11 +27,12 @@ use gpui_kit::component::menu::{DropdownMenu, PopupMenuItem};
 use gpui_kit::component::{ActiveTheme, Disableable, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Bounds, ClipboardItem, Context, CursorStyle, ElementId, Entity, EventEmitter,
-    FocusHandle, Focusable, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
-    ParentElement, Pixels, Point, Render, Role, ScrollHandle, SharedString, StatefulInteractiveElement, Styled,
-    Subscription, TestSupportExt, Window, actions, div, point, prelude::FluentBuilder, px, rems,
+    FocusHandle, Focusable, Image, ImageSource, InteractiveElement, IntoElement, KeyBinding, MouseButton,
+    MouseDownEvent, MouseMoveEvent, ParentElement, Pixels, Point, Render, Resource, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, TestSupportExt, Window, actions, div, point,
+    prelude::FluentBuilder, px, rems,
 };
-use kastell_core::richtext::{BlockKind, Document, Mark, Pos, Style, TouchedLinks};
+use kastell_core::richtext::{self, BlockKind, Document, IMAGE, Mark, Pos, Style, TouchedLinks};
 
 use crate::i18n::t;
 use crate::text_size::{SmallestText as _, sized};
@@ -174,6 +177,8 @@ pub struct RichTextEditor {
     dirty: bool,
     /// Where each line was laid out in the last frame, by line index.
     geometry: HashMap<u64, LeafGeometry>,
+    /// What the images in the text show, by their Content-IDs.
+    images: Arc<HashMap<String, Arc<Image>>>,
     scroll: ScrollHandle,
     /// Scroll the caret into view after the next layout.
     reveal: bool,
@@ -222,6 +227,7 @@ impl RichTextEditor {
             last_edit: Edit::None,
             dirty: false,
             geometry: HashMap::new(),
+            images: Arc::default(),
             scroll: ScrollHandle::new(),
             reveal: false,
             link: None,
@@ -250,6 +256,51 @@ impl RichTextEditor {
         let doc = Document::from_html(html);
         let doc = if self.plain_only.is_some() { doc.flattened() } else { doc };
         self.set_document(doc, cx);
+    }
+
+    /// Like [`Self::set_html`], and keeps the images of the message in the
+    /// text; see [`Document::from_html_with`].
+    pub fn set_html_with(&mut self, html: &str, images: &HashMap<String, String>, cx: &mut Context<Self>) {
+        self.set_document(Document::from_html_with(html, images), cx);
+    }
+
+    /// What an image in the text shows, by its Content-ID.
+    pub fn set_image(&mut self, cid: String, image: Arc<Image>, cx: &mut Context<Self>) {
+        Arc::make_mut(&mut self.images).insert(cid, image);
+        cx.notify();
+    }
+
+    /// How many images it can show.
+    pub fn images_loaded(&self) -> usize {
+        self.images.len()
+    }
+
+    /// Puts images into the text at `at`, or at the caret, with what they
+    /// show.
+    pub fn insert_images(
+        &mut self,
+        at: Option<Pos>,
+        images: Vec<(richtext::Image, Option<Arc<Image>>)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.formatting_off() {
+            return;
+        }
+        self.checkpoint(Edit::Other);
+        let shown = Arc::make_mut(&mut self.images);
+        shown.extend(images.iter().filter_map(|(image, content)| Some((image.cid.clone(), content.clone()?))));
+        let at = self.doc.clamp(at.unwrap_or(self.head));
+        let touched = self.release_links(at..at);
+        let end = self.doc.insert_images(at, images.into_iter().map(|(image, _)| image).collect());
+        self.link_urls(at..end, touched);
+        self.select(end, false);
+        self.changed(cx);
+    }
+
+    /// The place in the text under a point of the window, if the text is
+    /// there.
+    pub fn place_at(&self, at: Point<Pixels>) -> Option<Pos> {
+        self.scroll.bounds().contains(&at).then(|| self.hit(at)).flatten().map(|(pos, _)| pos)
     }
 
     /// Shows plain text; the editor counts as unchanged afterwards.
@@ -461,23 +512,27 @@ impl RichTextEditor {
             index: pos.offset,
             affinity: self.affinity,
         });
-        let line = geometry.line_height();
+        // Not that of a line with nothing but an image, which is as high.
+        let line = self.geometry.values().map(LeafGeometry::line_height).fold(geometry.line_height(), Pixels::min);
         let x = *self.goal_x.get_or_insert(at.x);
-        let y = if down { at.y + line * 1.5 } else { at.y - line * 0.5 };
+        let mut y = if down { at.y + line * 1.5 } else { at.y - line * 0.5 };
         let top = self.geometry.values().map(|g| g.bounds().top()).fold(Pixels::MAX, Pixels::min);
         let bottom = self.geometry.values().map(|g| g.bounds().bottom()).fold(Pixels::MIN, Pixels::max);
-        if !down && y < top {
-            return Pos::new(0, 0);
-        }
-        if down && y > bottom {
-            return self.doc.end();
-        }
-        match self.hit(point(x, y)) {
-            Some((found, affinity)) => {
-                self.affinity = affinity;
-                found
+        loop {
+            if !down && y < top {
+                return Pos::new(0, 0);
             }
-            None => pos,
+            if down && y > bottom {
+                return self.doc.end();
+            }
+            let Some((found, affinity)) = self.hit(point(x, y)) else { return pos };
+            // Beside an image the same line goes on above the text.
+            let moved = self.caret_top(found, affinity).is_none_or(|y| if down { y > at.y } else { y < at.y });
+            if moved && found != pos {
+                self.affinity = affinity;
+                return found;
+            }
+            y += if down { line * 0.5 } else { line * -0.5 };
         }
     }
 
@@ -714,7 +769,10 @@ impl RichTextEditor {
     fn copy(&mut self, _: &Copy, _: &mut Window, cx: &mut Context<Self>) {
         if self.has_selection() {
             let (start, end) = self.ordered();
-            cx.write_to_clipboard(ClipboardItem::new_string(self.doc.text_in(start..end)));
+            let text = self.doc.text_in(start..end).replace(IMAGE, "");
+            if !text.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(text));
+            }
         }
     }
 
@@ -797,7 +855,9 @@ impl RichTextEditor {
         self.checkpoint(Edit::Other);
         self.pending = None;
         if start != end {
-            self.doc.restyle(start..end, &|s| *s = Style { link: s.link.take(), ..Style::default() });
+            self.doc.restyle(start..end, &|s| {
+                *s = Style { link: s.link.take(), image: s.image.take(), ..Style::default() }
+            });
         }
         for index in self.doc.lines(start..end) {
             if matches!(self.doc.blocks[index].kind, BlockKind::Heading(_)) {
@@ -962,6 +1022,12 @@ impl RichTextEditor {
         decorations
     }
 
+    /// Where the text line of a place begins, from the last layout.
+    fn caret_top(&self, pos: Pos, affinity: CaretAffinity) -> Option<Pixels> {
+        let caret = gpui_kit::base::text::editor_host::Caret { index: pos.offset, affinity };
+        Some(self.geometry.get(&(pos.block as u64))?.position_for_caret(caret).y)
+    }
+
     /// The caret, from the last layout: its top-left corner and height.
     fn caret(&self) -> Option<(Point<Pixels>, Pixels)> {
         let geometry = self.geometry.get(&(self.head.block as u64))?;
@@ -977,7 +1043,7 @@ impl RichTextEditor {
         let marked = self.marked.as_ref().filter(|m| m.start.block == index && m.end.block == index);
         let mut marks: Vec<(Range<usize>, TextMark)> = block
             .spans()
-            .filter(|(_, style)| !style.is_plain())
+            .filter(|(_, style)| !style.is_plain() && style.image.is_none())
             .map(|(range, style)| {
                 let mark = TextMark {
                     bold: style.bold,
@@ -994,7 +1060,32 @@ impl RichTextEditor {
             marks.push((marked.start.offset..marked.end.offset, TextMark::default().underline()));
         }
         let mut paragraph = Paragraph::default();
-        paragraph.push(InlineNode::new(block.text.clone()).marks(marks));
+        let push_text = |paragraph: &mut Paragraph, range: Range<usize>| {
+            let inside = |(marked, mark): &(Range<usize>, TextMark)| {
+                let (start, end) = (marked.start.max(range.start), marked.end.min(range.end));
+                (start < end).then(|| (start - range.start..end - range.start, mark.clone()))
+            };
+            let marks: Vec<_> = marks.iter().filter_map(inside).collect();
+            paragraph.push(InlineNode::new(block.text[range].to_owned()).marks(marks));
+        };
+        let mut text_from = 0;
+        for (range, style) in block.spans() {
+            let Some(image) = &style.image else { continue };
+            if text_from < range.start {
+                push_text(&mut paragraph, text_from..range.start);
+            }
+            for _ in block.text[range.clone()].chars() {
+                let mut node = ImageNode::default();
+                node.url = image.cid.clone().into();
+                node.alt = Some(image.alt.clone().into());
+                node.width = image.width.map(|width| px(width as f32).into());
+                paragraph.push(InlineNode::image(node));
+            }
+            text_from = range.end;
+        }
+        if text_from < block.len() || block.is_empty() {
+            push_text(&mut paragraph, text_from..block.len());
+        }
         paragraph.with_leaf_key(index as u64)
     }
 
@@ -1003,7 +1094,11 @@ impl RichTextEditor {
         let (muted, border) = (theme.muted_foreground, theme.border);
         let base = RenderContext::from_app(cx);
         let style = base.style().clone().with_paragraph_gap(rems(0.));
-        let render_cx = base.with_style(style).on_link_click(|_, _, _, _| {});
+        let images = self.images.clone();
+        let render_cx = base
+            .with_style(style)
+            .on_link_click(|_, _, _, _| {})
+            .with_image_source(move |cid| image_source(&images, cid.as_ref()));
         let mut number = 0;
         let mut lines = Vec::with_capacity(self.doc.blocks.len());
         for (index, block) in self.doc.blocks.iter().enumerate() {
@@ -1260,6 +1355,16 @@ impl RichTextEditor {
     }
 }
 
+/// What an image in the text shows. One that is not loaded shows its name:
+/// its Content-ID, which the sender chose, must never be taken for the
+/// address of an image to load.
+fn image_source(images: &HashMap<String, Arc<Image>>, cid: &str) -> ImageSource {
+    match images.get(cid) {
+        Some(image) => image.clone().into(),
+        None => ImageSource::Resource(Resource::Embedded(cid.to_owned().into())),
+    }
+}
+
 impl Render for RichTextEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.head = self.doc.clamp(self.head);
@@ -1416,6 +1521,17 @@ impl RichTextEditor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The sender of a forwarded message chose its Content-IDs.
+    #[test]
+    fn a_missing_image_is_not_loaded_from_the_internet() {
+        let known = Arc::new(Image::from_bytes(gpui_kit::ImageFormat::Png, vec![1]));
+        let images = HashMap::from([("a@x".to_owned(), known)]);
+        assert!(matches!(image_source(&images, "a@x"), ImageSource::Image(_)));
+        for cid in ["https://x.example/a.png", "b@x"] {
+            assert!(matches!(image_source(&images, cid), ImageSource::Resource(Resource::Embedded(_))), "{cid}");
+        }
+    }
 
     #[test]
     fn words_are_found_left_and_right() {

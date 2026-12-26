@@ -5,6 +5,7 @@ mod files;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use crate::html::content_id;
 use crate::model::{Address, Email, Identity, keyword};
 
 pub use files::AttachmentFile;
@@ -17,6 +18,11 @@ pub struct Attachment {
     pub name: String,
     pub media_type: String,
     pub size: u64,
+    /// The Content-ID by which the HTML of the message can show the file as
+    /// an image in the text. If it does not, the file goes along like any
+    /// other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cid: Option<String>,
     /// The content, if it is in memory. It stays there as long as a copy of
     /// the attachment does.
     #[serde(skip)]
@@ -31,6 +37,7 @@ impl Attachment {
             name: name.into(),
             media_type: media_type.into(),
             size,
+            cid: None,
             file: AttachmentFile::default(),
         }
     }
@@ -279,16 +286,32 @@ impl Draft {
             }
             None => text_part,
         };
+        let shown = self.html.as_deref().map(crate::html::embedded_ids).unwrap_or_default();
+        let mut embedded = Vec::new();
+        let mut attached = Vec::new();
+        for a in &self.attachments {
+            let mut part =
+                json!({"blobId": a.blob_id, "type": a.media_type, "name": a.name, "disposition": "attachment"});
+            match a.cid.as_deref().filter(|cid| shown.contains(&content_id(cid))) {
+                Some(cid) => {
+                    part["disposition"] = json!("inline");
+                    part["cid"] = json!(cid);
+                    embedded.push(part);
+                }
+                None => attached.push(part),
+            }
+        }
+        let with_parts = |body: Value, subtype: &str, parts: Vec<Value>| match parts.is_empty() {
+            true => body,
+            false => {
+                let parts: Vec<Value> = std::iter::once(body).chain(parts).collect();
+                json!({"type": format!("multipart/{subtype}"), "subParts": parts})
+            }
+        };
         if self.attachments.is_empty() && self.html.is_none() {
             email["textBody"] = json!([body]);
-        } else if self.attachments.is_empty() {
-            email["bodyStructure"] = body;
         } else {
-            let mut parts = vec![body];
-            parts.extend(self.attachments.iter().map(
-                |a| json!({"blobId": a.blob_id, "type": a.media_type, "name": a.name, "disposition": "attachment"}),
-            ));
-            email["bodyStructure"] = json!({"type": "multipart/mixed", "subParts": parts});
+            email["bodyStructure"] = with_parts(with_parts(body, "related", embedded), "mixed", attached);
         }
         if !self.reply_to.is_empty() {
             email["replyTo"] = json!(self.reply_to);
@@ -312,7 +335,15 @@ fn attachments_of(email: &Email) -> Vec<Attachment> {
         .iter()
         .filter_map(|part| {
             let name = part.name.as_deref().unwrap_or("attachment");
-            Some(Attachment::new(part.blob_id.clone()?, name, &part.media_type, part.size))
+            let cid = part.cid.as_deref().map(|cid| cid.trim().trim_start_matches('<').trim_end_matches('>'));
+            // It is written into the header of the part and into HTML again.
+            let harmless =
+                |cid: &&str| !cid.is_empty() && !cid.contains(|c: char| c.is_control() || " <>\"".contains(c));
+            let cid = cid.filter(harmless).filter(|_| crate::html::can_embed(&part.media_type, part.size));
+            Some(Attachment {
+                cid: cid.map(str::to_owned),
+                ..Attachment::new(part.blob_id.clone()?, name, &part.media_type, part.size)
+            })
         })
         .collect()
 }
@@ -672,6 +703,72 @@ mod tests {
         assert!(multi["keywords"].get("$draft").is_none());
         assert_eq!(multi["bodyStructure"]["type"], "multipart/mixed");
         assert_eq!(multi["bodyStructure"]["subParts"][1]["blobId"], "b9");
+    }
+
+    /// Only an image that the text shows stands inline: anything else would
+    /// be hidden from the recipients.
+    #[test]
+    fn images_in_the_text_go_along_with_the_html() {
+        let image = |blob: &str, cid: &str| Attachment {
+            cid: Some(cid.into()),
+            ..Attachment::new(blob, "foto.png", "image/png", 10)
+        };
+        let mut draft = Draft::new(&identity());
+        draft.html = Some("<div><img src=\"cid:Foto%401\"></div>".into());
+        draft.attachments = vec![image("b1", "foto@1")];
+        let object = draft.to_email_object("drafts", true);
+        let related = &object["bodyStructure"];
+        assert_eq!(related["type"], "multipart/related");
+        assert_eq!(related["subParts"][0]["type"], "multipart/alternative");
+        assert_eq!(
+            related["subParts"][1],
+            json!({"blobId": "b1", "type": "image/png", "name": "foto.png", "disposition": "inline", "cid": "foto@1"})
+        );
+
+        draft.attachments.push(image("b2", "geloescht@1"));
+        draft.attachments.push(Attachment::new("b3", "plan.pdf", "application/pdf", 10));
+        let object = draft.to_email_object("drafts", true);
+        let mixed = &object["bodyStructure"];
+        assert_eq!(mixed["type"], "multipart/mixed");
+        assert_eq!(mixed["subParts"][0], *related);
+        for (index, blob) in [(1, "b2"), (2, "b3")] {
+            assert_eq!(mixed["subParts"][index]["blobId"], blob);
+            assert_eq!(mixed["subParts"][index]["disposition"], "attachment");
+            assert!(mixed["subParts"][index].get("cid").is_none());
+        }
+
+        // Without HTML nothing can show them.
+        draft.html = None;
+        let object = draft.to_email_object("drafts", true);
+        assert!(!object.to_string().contains("inline"), "{object}");
+    }
+
+    #[test]
+    fn saved_drafts_and_forwards_keep_images_in_the_text() {
+        let mut mail = original();
+        mail.html_body = vec![serde_json::from_value(json!({"partId": "2", "type": "text/html"})).unwrap()];
+        let html = "<p>Schau: <img src=\"cid:foto@1\"></p>";
+        mail.body_values.insert("2".into(), serde_json::from_value(json!({"value": html})).unwrap());
+        mail.attachments = serde_json::from_value(json!([
+            {"blobId": "b1", "name": "foto.png", "type": "image/png", "size": 10, "cid": "<foto@1>"},
+            {"blobId": "b2", "name": "x.svg", "type": "image/svg+xml", "size": 10, "cid": "svg@1"},
+            {"blobId": "b3", "name": "y.png", "type": "image/png", "size": 10, "cid": "a\"><b>\r\nX: y"},
+            {"blobId": "b4", "name": "z.pdf", "type": "application/pdf", "size": 10, "cid": "pdf@1"},
+        ]))
+        .unwrap();
+        let saved = Draft::from_saved(&mail, &[identity()]).unwrap();
+        let forward = Draft::forward(&mail, &identity(), &texts());
+        for draft in [&saved, &forward] {
+            let cids: Vec<_> = draft.attachments.iter().map(|a| a.cid.as_deref()).collect();
+            assert_eq!(cids, [Some("foto@1"), None, None, None]);
+            let object = draft.to_email_object("drafts", true);
+            assert_eq!(object["bodyStructure"]["subParts"][0]["subParts"][1]["cid"], "foto@1", "{object}");
+        }
+        // A draft kept on this device, also by an older version of Kastell.
+        let mut kept = serde_json::to_value(&saved.attachments).unwrap();
+        assert_eq!(serde_json::from_value::<Vec<Attachment>>(kept.clone()).unwrap()[0].cid.as_deref(), Some("foto@1"));
+        kept[0].as_object_mut().unwrap().remove("cid");
+        assert_eq!(serde_json::from_value::<Vec<Attachment>>(kept).unwrap()[0].cid, None);
     }
 
     #[test]

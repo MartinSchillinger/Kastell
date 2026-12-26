@@ -6,7 +6,8 @@
 //! remote images are blocked by default so senders cannot track when a
 //! message is opened.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
@@ -106,6 +107,25 @@ pub fn content_id(value: &str) -> String {
     decoded.trim().trim_start_matches('<').trim_end_matches('>').to_lowercase()
 }
 
+/// The URL of the part with this Content-ID.
+pub(crate) fn cid_url(cid: &str) -> String {
+    const ESCAPED: &percent_encoding::AsciiSet =
+        &percent_encoding::CONTROLS.add(b' ').add(b'"').add(b'\'').add(b'<').add(b'>').add(b'&').add(b'%').add(b')');
+    format!("cid:{}", percent_encoding::utf8_percent_encode(cid, ESCAPED))
+}
+
+/// The parts of the message its HTML points at, by their [`content_id`].
+pub fn embedded_ids(html: &str) -> HashSet<String> {
+    cid_urls(html).map(|range| content_id(&html[range])).collect()
+}
+
+/// Whether HTML can show a part of the message as an image. SVG can point at
+/// other files; it is an attachment only.
+pub fn can_embed(media_type: &str, size: u64) -> bool {
+    let media_type = media_type.to_ascii_lowercase();
+    media_type.starts_with("image/") && !media_type.starts_with("image/svg") && size <= MAX_INLINE_IMAGE
+}
+
 /// The parts of an email that HTML can show as embedded images.
 pub fn inline_image_parts(email: &Email) -> Vec<&BodyPart> {
     let mut parts: Vec<&BodyPart> = email
@@ -113,12 +133,7 @@ pub fn inline_image_parts(email: &Email) -> Vec<&BodyPart> {
         .iter()
         .chain(&email.html_body)
         .filter(|part| part.cid.as_deref().is_some_and(|cid| !content_id(cid).is_empty()))
-        .filter(|part| part.blob_id.is_some() && part.size <= MAX_INLINE_IMAGE)
-        // SVG can point at other files; it is shown as an attachment only.
-        .filter(|part| {
-            let media_type = part.media_type.to_ascii_lowercase();
-            media_type.starts_with("image/") && !media_type.starts_with("image/svg")
-        })
+        .filter(|part| part.blob_id.is_some() && can_embed(&part.media_type, part.size))
         .collect();
     parts.dedup_by(|a, b| a.blob_id == b.blob_id);
     parts
@@ -285,24 +300,31 @@ fn replace_cids(html: &str, inline: &InlineImages) -> String {
     if inline.is_empty() {
         return html.to_owned();
     }
-    let lower = html.to_ascii_lowercase();
     let mut out = String::with_capacity(html.len());
     let mut rest = 0;
-    let mut from = 0;
-    while let Some(found) = lower[from..].find("cid:") {
-        let start = from + found;
-        let end = html[start..]
-            .find(|c: char| c == '"' || c == '\'' || c == ')' || c == '>' || c.is_whitespace())
-            .map_or(html.len(), |e| start + e);
-        if let Some(url) = inline.get(&content_id(&html[start..end])) {
-            out.push_str(&html[rest..start]);
+    for range in cid_urls(html) {
+        if let Some(url) = inline.get(&content_id(&html[range.clone()])) {
+            out.push_str(&html[rest..range.start]);
             out.push_str(url);
-            rest = end;
+            rest = range.end;
         }
-        from = end.max(start + 4);
     }
     out.push_str(&html[rest..]);
     out
+}
+
+/// Where `cid:` URLs stand in HTML, in attributes and styles.
+fn cid_urls(html: &str) -> impl Iterator<Item = Range<usize>> {
+    let lower = html.to_ascii_lowercase();
+    let mut from = 0;
+    std::iter::from_fn(move || {
+        let start = from + lower.get(from..)?.find("cid:")?;
+        let end = lower[start..]
+            .find(|c: char| c == '"' || c == '\'' || c == ')' || c == '>' || c.is_whitespace())
+            .map_or(lower.len(), |e| start + e);
+        from = end;
+        Some(start..end)
+    })
 }
 
 #[cfg(test)]

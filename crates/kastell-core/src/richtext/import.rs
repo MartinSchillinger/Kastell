@@ -8,12 +8,14 @@
 //! margins show in a mail program.
 
 use std::cell::RefCell;
+use std::collections::HashMap;
 
 use html5ever::buffer_queue::BufferQueue;
 use html5ever::tendril::StrTendril;
 use html5ever::tokenizer::{Tag, TagKind, Token, TokenSink, TokenSinkResult, Tokenizer};
 
-use super::{Block, BlockKind, Document, Style};
+use super::{Block, BlockKind, Document, IMAGE, Image, Style};
+use crate::html::content_id;
 
 /// Elements that start and end a line.
 const BLOCK: &[&str] = &[
@@ -52,13 +54,14 @@ const BLOCK: &[&str] = &[
 /// Block elements with a margin: an empty line goes before and after them.
 const SPACED: &[&str] = &["blockquote", "dl", "h1", "h2", "h3", "h4", "h5", "h6", "ol", "p", "pre", "table", "ul"];
 
-pub fn from_html(html: &str) -> Document {
+pub fn from_html(html: &str, images: &HashMap<String, String>) -> Document {
     let clean = ammonia::Builder::default()
         .add_generic_attributes(["style", "class"])
         .add_clean_content_tags(["head", "title"])
+        .add_url_schemes(["cid"])
         .clean(&crate::html::depth::limit(html))
         .to_string();
-    let mut builder = Builder::default();
+    let mut builder = Builder { images: images.clone(), ..Builder::default() };
     for token in tokens(&clean) {
         match token {
             Token::CharacterTokens(text) => builder.text(&text),
@@ -90,6 +93,8 @@ fn tokens(html: &str) -> Vec<Token> {
 
 #[derive(Default)]
 struct Builder {
+    /// The images to keep; see [`Document::from_html_with`].
+    images: HashMap<String, String>,
     blocks: Vec<Block>,
     current: Option<Block>,
     /// Open inline elements and the style inside each.
@@ -221,7 +226,15 @@ impl Builder {
                 return;
             }
             "img" => {
-                if let Some(alt) = attr("alt").filter(|a| !a.trim().is_empty()) {
+                let source = attr("src").filter(|src| is_cid(src));
+                if let Some(cid) = source.and_then(|src| self.images.get(&content_id(&src)).cloned()) {
+                    let width = attr("width").and_then(|w| w.trim().trim_end_matches("px").parse().ok());
+                    let image = Image { cid, alt: attr("alt").unwrap_or_default(), width: width.filter(|w| *w > 0) };
+                    let style = Style { image: Some(image), ..self.style() };
+                    let line = self.line();
+                    line.insert(line.len(), IMAGE.encode_utf8(&mut [0; 4]), &style);
+                    self.space = false;
+                } else if let Some(alt) = attr("alt").filter(|a| !a.trim().is_empty()) {
                     self.text(&alt);
                 }
                 return;
@@ -235,7 +248,7 @@ impl Builder {
             "i" | "em" | "cite" | "var" => style.italic = true,
             "u" | "ins" => style.underline = true,
             "s" | "strike" | "del" => style.strike = true,
-            "a" => style.link = attr("href").filter(|h| !h.trim().is_empty()),
+            "a" => style.link = attr("href").filter(|h| !h.trim().is_empty() && !is_cid(h)),
             _ => {}
         }
         if let Some(css) = attr("style") {
@@ -268,6 +281,11 @@ impl Builder {
             self.styles.truncate(index);
         }
     }
+}
+
+/// Whether a URL names a part of the message.
+fn is_cid(url: &str) -> bool {
+    url.trim().get(..4).is_some_and(|scheme| scheme.eq_ignore_ascii_case("cid:"))
 }
 
 /// Whether a block element shows its margin: not when its style sets the

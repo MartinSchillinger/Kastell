@@ -249,6 +249,7 @@ pub fn with_opened(email: &Email, opened: &Opened) -> Email {
             name: Some(attachment.name.clone()),
             size: attachment.data.len() as u64,
             disposition: Some("attachment".into()),
+            cid: attachment.cid.clone(),
             ..part("", &attachment.media_type)
         })
         .collect();
@@ -458,6 +459,7 @@ mod tests {
             html: None,
             attachments: vec![kastell_core::crypto::pgp_mime::Attachment {
                 name: "a.txt".into(),
+                cid: None,
                 media_type: "text/plain".into(),
                 data: b"abc".to_vec(),
             }],

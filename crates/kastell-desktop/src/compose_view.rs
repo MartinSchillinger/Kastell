@@ -6,6 +6,8 @@
 //! Sending holds the message back for [`UNDO_SECS`] seconds, on the server
 //! or in Kastell, so that the main window can offer "Undo".
 
+mod dropping;
+
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -15,7 +17,7 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::{Disableable, Icon, Sizable};
 use gpui_kit::{
-    AnyElement, App, AppContext, Context, Entity, EventEmitter, Focusable, IntoElement, ParentElement,
+    AnyElement, App, AppContext, Context, Entity, EventEmitter, ExternalPaths, Focusable, IntoElement, ParentElement,
     PathPromptOptions, Render, Role, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*,
     px,
 };
@@ -36,6 +38,8 @@ use crate::rich_text::{RichTextEditor, RichTextEvent};
 use crate::state::{AppState, CoreTask};
 use crate::text_size::sized;
 use crate::{toast, undelivered};
+
+pub use dropping::DropChoice;
 
 /// Seconds a sent message is held back, during which it can be undone.
 pub const UNDO_SECS: u32 = 10;
@@ -106,6 +110,7 @@ pub struct ComposeView {
     error: Option<SharedString>,
     show_cc: bool,
     uploading: usize,
+    embed_question: Option<dropping::EmbedQuestion>,
     saving: bool,
     saved: bool,
     /// The last save reached only this device.
@@ -181,6 +186,7 @@ impl ComposeView {
             error: None,
             show_cc: false,
             uploading: 0,
+            embed_question: None,
             saving: false,
             saved: false,
             only_here: false,
@@ -219,6 +225,11 @@ impl ComposeView {
         &self.identities
     }
 
+    /// The editor with the text.
+    pub fn body(&self) -> &Entity<RichTextEditor> {
+        &self.body
+    }
+
     /// What went wrong last, as the pane shows it.
     pub fn error(&self) -> Option<SharedString> {
         self.error.clone()
@@ -235,6 +246,7 @@ impl ComposeView {
             body: body.text(),
             // Plain text goes as plain text; formatting makes it HTML mail.
             html: (!body.is_plain()).then(|| body.html()),
+            attachments: self.current_attachments(cx),
             ..self.draft.clone()
         }
     }
@@ -326,10 +338,11 @@ impl ComposeView {
         }
         self.subject.update(cx, |state, cx| state.set_value(draft.subject.clone(), window, cx));
         self.body.update(cx, |editor, cx| match &draft.html {
-            Some(html) => editor.set_html(html, cx),
+            Some(html) => editor.set_html_with(html, &Self::embeddable(&draft.attachments), cx),
             None => editor.set_text(&draft.body, cx),
         });
         self.draft = draft;
+        self.show_images(cx);
         self.protection = Some(Protection { restored, answers_smime, answers_encrypted });
         self.choose_protection(cx);
         self.status = Status::Editing;
@@ -392,7 +405,7 @@ impl ComposeView {
 
     /// Whether the user wrote or attached anything since the pane opened.
     pub fn is_changed(&self) -> bool {
-        self.status == Status::Editing && (self.revision > 0 || self.uploading > 0)
+        self.status == Status::Editing && (self.revision > 0 || self.uploading > 0 || self.is_asking())
     }
 
     /// Saves the draft now, here and on the server, unless a save is running.
@@ -560,7 +573,7 @@ impl ComposeView {
 
     /// Checks the recipients and sends the message.
     pub fn send(&mut self, cx: &mut Context<Self>) {
-        if self.status != Status::Editing || self.uploading > 0 {
+        if self.status != Status::Editing || self.uploading > 0 || self.is_asking() {
             return;
         }
         if !self.choose_protection(cx) {
@@ -671,6 +684,7 @@ impl ComposeView {
             return;
         }
         self.autosave = None;
+        self.attach_unanswered(cx);
         self.leaving = self.uploading > 0;
         let kept = self.keep(cx);
         if let Err(error) = &kept {
@@ -764,9 +778,7 @@ impl ComposeView {
                         }
                         Err(error) => toast::failed("error-generic", &error, cx),
                     }
-                    if this.leaving && this.uploading == 0 {
-                        this.close(cx);
-                    }
+                    this.finish_leaving(cx);
                     cx.notify();
                 })
                 .ok();
@@ -774,6 +786,13 @@ impl ComposeView {
             .detach();
         }
         cx.notify();
+    }
+
+    /// Closes the pane once nothing keeps it (see [`Self::leave`]).
+    fn finish_leaving(&mut self, cx: &mut Context<Self>) {
+        if self.leaving && self.uploading == 0 {
+            self.close(cx);
+        }
     }
 
     /// Shows "From files" next to "Attach file" when the account keeps
@@ -880,14 +899,16 @@ impl ComposeView {
     }
 
     fn render_attachments(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        if self.draft.attachments.is_empty() && self.uploading == 0 {
+        // The images in the text are deleted there.
+        let attached = || self.draft.attachments.iter().enumerate().filter(|(_, a)| a.cid.is_none());
+        if attached().next().is_none() && self.uploading == 0 {
             return None;
         }
         let theme = cx.theme();
         let language = cx.global::<I18n>().language();
         let label = t(cx, "compose-attachments");
         let mut row = div().flex().flex_1().min_w_0().flex_wrap().items_center().gap_2();
-        for (index, attachment) in self.draft.attachments.iter().enumerate() {
+        for (index, attachment) in attached() {
             let remove = t_args(cx, "compose-remove-attachment", &[("name", &attachment.name)]);
             row = row.child(
                 div()
@@ -1179,14 +1200,23 @@ impl Render for ComposeView {
         let subject = self.subject.read(cx).value();
         let title = if subject.trim().is_empty() { t(cx, "compose-title") } else { subject };
 
+        let drop_bg = cx.theme().drop_target;
         div()
             .id("compose")
             .role(Role::Group)
             .test_support()
             .aria_label(title)
+            .relative()
             .size_full()
             .flex()
             .flex_col()
+            .when(self.status == Status::Editing, |el| {
+                el.drag_over::<ExternalPaths>(move |style, _, _, _| style.bg(drop_bg)).on_drop(cx.listener(
+                    |this, paths: &ExternalPaths, window, cx| {
+                        this.drop_files(paths.paths().to_vec(), window.mouse_position(), window, cx);
+                    },
+                ))
+            })
             .child(self.render_actions(cx))
             .child(
                 div()
@@ -1223,5 +1253,6 @@ impl Render for ComposeView {
                             .child(self.body.clone()),
                     ),
             )
+            .children(self.render_embed_question(cx))
     }
 }

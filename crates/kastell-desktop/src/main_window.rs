@@ -14,9 +14,10 @@ use std::time::Duration;
 
 use gpui_kit::component::Disableable;
 use gpui_kit::{
-    AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight,
-    IntoElement, MouseButton, ParentElement, Pixels, Rems, Render, Role, ScrollHandle, SharedString, Stateful, Styled,
-    Subscription, Task, TestSupportExt, Window, div, img, prelude::*,
+    AnyElement, AnyWindowHandle, App, AppContext, ClickEvent, Context, Div, DragMoveEvent, Entity, ExternalPaths,
+    FocusHandle, Focusable, FontWeight, IntoElement, MouseButton, ParentElement, Pixels, PlatformInput, Rems, Render,
+    Role, ScrollHandle, SharedString, Stateful, Styled, Subscription, Task, TestSupportExt, Window, div, img,
+    prelude::*,
 };
 use kastell_core::account::{Account, AccountId, Server};
 use kastell_core::compose::Draft;
@@ -1338,6 +1339,17 @@ impl Render for MainWindow {
             .capture_any_mouse_down(|_, window, cx| access_keys::hide(window, cx))
             .on_scroll(|_, window, cx| access_keys::hide(window, cx))
             .on_modifiers_changed(|event, window, cx| access_keys::modifiers_changed(event.modifiers, window, cx))
+            .on_drag_move(|event: &DragMoveEvent<ExternalPaths>, window, cx| {
+                // After typing, GPUI hovers nothing until the mouse moves, and
+                // files dragged from another program do not count as that:
+                // nothing would take them.
+                if window.last_input_was_keyboard() {
+                    let moved = PlatformInput::MouseMove(event.event.clone());
+                    window.defer(cx, move |window, cx| {
+                        window.dispatch_event(moved, cx);
+                    });
+                }
+            })
             .children(title_bar)
             .child(body)
             .children(access_keys::overlay(cx))

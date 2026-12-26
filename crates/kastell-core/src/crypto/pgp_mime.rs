@@ -17,6 +17,7 @@ use mail_parser::{MessageParser, MessagePart};
 use super::SignatureStatus;
 use super::openpgp::{self, Certificate, SecretKey};
 use super::smime::{self, SmimeCertificate, SmimeIdentity};
+use crate::html::content_id;
 use crate::{Error, Result};
 
 /// The subject that replaces the real one outside the encryption.
@@ -65,6 +66,8 @@ pub struct Envelope {
 pub struct Attachment {
     pub name: String,
     pub media_type: String,
+    /// The Content-ID by which the HTML can show it as an image in the text.
+    pub cid: Option<String>,
     pub data: Vec<u8>,
 }
 
@@ -130,10 +133,13 @@ fn content_entity(envelope: &Envelope, content: &Content, protected_headers: boo
         }
         if protected_headers { ct.attribute("protected-headers", "v1") } else { ct }
     };
-    let has_attachments = !content.attachments.is_empty();
+    let shown = content.html.as_deref().map(crate::html::embedded_ids).unwrap_or_default();
+    let is_embedded = |a: &&Attachment| a.cid.as_deref().is_some_and(|cid| shown.contains(&content_id(cid)));
+    let (embedded, attached): (Vec<_>, Vec<_>) = content.attachments.iter().partition(is_embedded);
+    let has_attachments = !attached.is_empty();
     let body = match &content.html {
         Some(html) => MimePart::new(
-            if has_attachments {
+            if has_attachments || !embedded.is_empty() {
                 ContentType::new("multipart/alternative")
             } else {
                 top("multipart/alternative", false)
@@ -143,9 +149,23 @@ fn content_entity(envelope: &Envelope, content: &Content, protected_headers: boo
         None if has_attachments => MimePart::new("text/plain", content.text.as_str()),
         None => MimePart::new(top("text/plain", true), content.text.as_str()),
     };
+    let body = if embedded.is_empty() {
+        body
+    } else {
+        let mut parts = vec![body];
+        parts.extend(embedded.into_iter().map(|image| {
+            let disposition = ContentType::new("inline").attribute("filename", image.name.as_str());
+            MimePart::new(image.media_type.as_str(), image.data.as_slice())
+                .header("Content-Disposition", disposition)
+                .cid(image.cid.as_deref().unwrap_or_default())
+        }));
+        let related =
+            if has_attachments { ContentType::new("multipart/related") } else { top("multipart/related", false) };
+        MimePart::new(related.attribute("type", "multipart/alternative"), parts)
+    };
     let mut entity = if has_attachments {
         let mut parts = vec![body];
-        parts.extend(content.attachments.iter().map(|attachment| {
+        parts.extend(attached.into_iter().map(|attachment| {
             MimePart::new(attachment.media_type.as_str(), attachment.data.as_slice())
                 .attachment(attachment.name.as_str())
         }));
@@ -480,6 +500,7 @@ fn open_entity(entity: &[u8], keys: &Keys<'_>, depth: usize) -> Result<Opened> {
                 })
                 .unwrap_or_else(|| "application/octet-stream".into())
                 .to_ascii_lowercase(),
+            cid: part.content_id().map(str::to_owned),
             data: part.decoded().into_owned(),
         })
         .collect();
@@ -541,6 +562,7 @@ mod tests {
             attachments: vec![Attachment {
                 name: "plan.pdf".into(),
                 media_type: "application/pdf".into(),
+                cid: None,
                 data: vec![0, 1, 2, 3, 255],
             }],
         }
@@ -566,6 +588,50 @@ mod tests {
         assert_eq!(&*parsed.attachments().next().unwrap().decoded(), [0, 1, 2, 3, 255]);
         let without = build_plain(&envelope(), &content(), &[]).unwrap();
         assert!(MessageParser::default().parse(&without).unwrap().bcc().is_none());
+    }
+
+    /// An image in the text and the HTML stand together, apart from the
+    /// files, and nothing of it is readable from outside.
+    #[test]
+    fn embedded_images_stand_beside_the_html() {
+        let image = Attachment {
+            name: "Grüße.png".into(),
+            media_type: "image/png".into(),
+            cid: Some("a%b@kastell".into()),
+            data: vec![9, 8, 7],
+        };
+        let shown = Some("<p>Hier: <img src=\"cid:a%25b@kastell\"></p>".to_owned());
+        let parts = |content: &Content| {
+            let raw = build_plain(&envelope(), content, &[]).unwrap();
+            let parsed = MessageParser::default().parse(&raw).unwrap();
+            let subtype = |p: MessagePart| p.content_type().and_then(|ct| ct.subtype()).unwrap_or("").to_owned();
+            parsed.parts().map(subtype).collect::<Vec<_>>()
+        };
+        let mut both = content();
+        both.html = shown.clone();
+        both.attachments.push(image.clone());
+        assert_eq!(parts(&both), ["mixed", "related", "alternative", "plain", "html", "png", "pdf"]);
+        let alone = Content { attachments: vec![image.clone()], ..both.clone() };
+        assert_eq!(parts(&alone), ["related", "alternative", "plain", "html", "png"]);
+        // Nothing shows it: then it has to be found among the files.
+        let unused = Content { html: content().html, ..alone.clone() };
+        assert_eq!(parts(&unused), ["mixed", "alternative", "plain", "html", "png"]);
+
+        let (alice, _) = keys();
+        let own = alice.certificate();
+        for content in [&both, &alone] {
+            let protection = Protection::Encrypt { recipients: &[&own], signer: Some((&alice, "pw-a")) };
+            let raw = build(&envelope(), content, protection).unwrap();
+            assert!(!String::from_utf8_lossy(&raw).contains("kastell\""));
+            let opened = open(&raw, &[(&alice, "pw-a")], &[&own]).unwrap().unwrap();
+            assert_eq!(opened.html, shown);
+            assert_eq!(opened.subject.as_deref(), Some("Geheimes Treffen über Ostern"));
+            let sorted = |mut files: Vec<Attachment>| {
+                files.sort_by(|a, b| a.name.cmp(&b.name));
+                files
+            };
+            assert_eq!(sorted(opened.attachments), sorted(content.attachments.clone()));
+        }
     }
 
     /// A draft is saved and opened again and again: nothing may be added.

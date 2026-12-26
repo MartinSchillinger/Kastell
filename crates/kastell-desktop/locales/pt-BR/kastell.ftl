@@ -318,6 +318,15 @@ compose-attach = Anexar arquivo
 compose-attachments = Anexos
 compose-attaching = Enviando anexo…
 compose-remove-attachment = Remover { $name }
+compose-drop-title = Adicionar “{ $name }”
+compose-drop-title-many = Adicionar { $count } imagens
+compose-drop-text = { $count ->
+    [one] A imagem deve aparecer no texto ou ser enviada como arquivo?
+   *[other] As imagens devem aparecer no texto ou ser enviadas como arquivos?
+}
+compose-drop-embed = Inserir no texto
+compose-drop-attach = Anexar
+compose-drop-folder = “{ $name }” é uma pasta. Só é possível anexar arquivos individuais.
 compose-send = Enviar
 compose-sending = Enviando…
 compose-discard = Descartar

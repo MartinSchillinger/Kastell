@@ -1,9 +1,12 @@
 //! Mail: folders, lists, conversations, sending, search and push.
 
+use std::path::PathBuf;
+
 use super::*;
 use crate::backend::MailboxMove;
 use crate::backend::imap::convert::MessageRef;
 use crate::model::{MailboxPlace, MailboxSpot, RenamedMailboxes, check_place, mailbox};
+use crate::richtext::{Image, MAX_IMAGE_WIDTH};
 
 /// How many conversations of a folder are loaded after it was created again.
 const RELOAD: usize = 50;
@@ -617,6 +620,40 @@ impl Kastell {
         Ok(Attachment::from_data(data, name, media_type))
     }
 
+    /// Which dropped or chosen files an HTML message can show as images in
+    /// its text, by what is in them. Folders are neither: nobody can attach
+    /// them.
+    pub async fn sort_files(&self, paths: Vec<PathBuf>) -> SortedFiles {
+        let mut sorted = SortedFiles::default();
+        for path in paths {
+            let kind = match file_kind(&path).await {
+                Ok(kind) => kind,
+                // Attaching it says what is wrong with it.
+                Err(_) => FileKind::Other,
+            };
+            match kind {
+                FileKind::Folder => sorted.folders.push(path),
+                FileKind::Image => sorted.images.push(path),
+                FileKind::Other => sorted.others.push(path),
+            }
+        }
+        sorted
+    }
+
+    /// Takes an image as a part of the message that its text shows, with
+    /// the [`Image`] to put there. It goes to the server with the message.
+    pub async fn embed_file(&self, path: &std::path::Path) -> Result<(Attachment, Image)> {
+        let (data, name, _) = read_file(path).await?;
+        let media_type = embeddable_type(&data).filter(|_| data.len() as u64 <= crate::html::MAX_INLINE_IMAGE);
+        let media_type = media_type.ok_or_else(|| {
+            Error::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{name} is no image for the text")))
+        })?;
+        let width = imagesize::blob_size(&data).ok().map(|size| size.width.min(MAX_IMAGE_WIDTH as usize) as u32);
+        let cid = format!("{}@kastell", uuid::Uuid::new_v4());
+        let image = Image { cid: cid.clone(), alt: name.clone(), width: width.filter(|w| *w > 0) };
+        Ok((Attachment { cid: Some(cid), ..Attachment::from_data(data, name, media_type) }, image))
+    }
+
     /// Uploads a file from disk as an attachment, if the server can keep it.
     pub async fn attach_file(&self, account: &Account, path: &std::path::Path) -> Result<Attachment> {
         if !account.is_jmap() {
@@ -1194,6 +1231,42 @@ impl Kastell {
     }
 }
 
+/// Files for a message, by what can be done with them; see
+/// [`Kastell::sort_files`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SortedFiles {
+    pub images: Vec<PathBuf>,
+    pub others: Vec<PathBuf>,
+    pub folders: Vec<PathBuf>,
+}
+
+enum FileKind {
+    Folder,
+    Image,
+    Other,
+}
+
+async fn file_kind(path: &std::path::Path) -> std::io::Result<FileKind> {
+    use tokio::io::AsyncReadExt;
+    let info = tokio::fs::metadata(path).await?;
+    if info.is_dir() {
+        return Ok(FileKind::Folder);
+    }
+    // Nothing but a file: reading a pipe would wait for its other end.
+    if !info.is_file() || info.len() > crate::html::MAX_INLINE_IMAGE {
+        return Ok(FileKind::Other);
+    }
+    let mut start = Vec::new();
+    tokio::fs::File::open(path).await?.take(16).read_to_end(&mut start).await?;
+    Ok(if embeddable_type(&start).is_some() { FileKind::Image } else { FileKind::Other })
+}
+
+/// The type of an image as mail programs show them, by its first bytes.
+fn embeddable_type(data: &[u8]) -> Option<&'static str> {
+    crate::html::images::media_type_of(data)
+        .filter(|media_type| matches!(*media_type, "image/png" | "image/jpeg" | "image/gif" | "image/webp"))
+}
+
 /// The content, name and media type of a file to attach.
 async fn read_file(path: &std::path::Path) -> Result<(Vec<u8>, String, &'static str)> {
     let data = tokio::fs::read(path).await?;
@@ -1242,6 +1315,63 @@ pub(super) mod tests {
         let kastell = Kastell::new(reqwest::Client::new(), store, Arc::new(secrets)).accepting_invalid_certs(true);
         kastell.sync_mailboxes(&account).await.unwrap();
         (kastell, account)
+    }
+
+    /// A PNG of this size, as far as its header goes.
+    fn png(width: u32) -> Vec<u8> {
+        let mut data = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR".to_vec();
+        data.extend(width.to_be_bytes());
+        data.extend(40u32.to_be_bytes());
+        data
+    }
+
+    fn local_kastell() -> Kastell {
+        let store = Store::open_in_memory().unwrap();
+        Kastell::new(reqwest::Client::new(), store, Arc::new(MemoryStore::default()))
+    }
+
+    /// What is in a file counts, not what it is called.
+    #[tokio::test]
+    async fn only_real_images_can_be_embedded() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = |name: &str, data: &[u8]| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, data).unwrap();
+            path
+        };
+        let photo = file("foto.png", &png(40));
+        let unnamed = file("foto ohne Endung", &png(4000));
+        let mut data = png(40);
+        data.resize(crate::html::MAX_INLINE_IMAGE as usize + 1, 0);
+        let huge = file("riesig.png", &data);
+        let fake = file("falsch.png", b"MZ, kein Bild");
+        let svg = file("bild.svg", b"<svg xmlns=\"http://www.w3.org/2000/svg\"/>");
+        let empty = file("leer.png", b"");
+        let gone = dir.path().join("weg.png");
+        let folder = dir.path().join("ordner.png");
+        std::fs::create_dir(&folder).unwrap();
+
+        let kastell = local_kastell();
+        let others = vec![huge, fake, svg, empty, gone];
+        let mut all = vec![folder.clone(), photo.clone(), unnamed.clone()];
+        all.extend(others.clone());
+        let sorted = kastell.sort_files(all).await;
+        assert_eq!(sorted.images, [photo.clone(), unnamed.clone()]);
+        assert_eq!(sorted.others, others, "attaching them says what is wrong");
+        assert_eq!(sorted.folders, [folder]);
+
+        let (attachment, image) = kastell.embed_file(&photo).await.unwrap();
+        assert_eq!((image.alt.as_str(), image.width), ("foto.png", Some(40)));
+        assert_eq!(attachment.cid.as_deref(), Some(image.cid.as_str()));
+        assert_eq!((attachment.name.as_str(), attachment.media_type.as_str()), ("foto.png", "image/png"));
+        let (attachment, wide) = kastell.embed_file(&unnamed).await.unwrap();
+        assert_eq!(attachment.media_type, "image/png");
+        assert_eq!(wide.width, Some(MAX_IMAGE_WIDTH));
+        assert_ne!(wide.cid, image.cid);
+        // They may change after the question was asked.
+        for path in &others {
+            assert!(kastell.embed_file(path).await.is_err(), "{path:?}");
+        }
     }
 
     fn subjects(entries: &[ListingEntry]) -> Vec<&str> {

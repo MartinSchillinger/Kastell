@@ -306,6 +306,15 @@ compose-attach = Datei anhängen
 compose-attachments = Anhänge
 compose-attaching = Lade Anhang hoch …
 compose-remove-attachment = { $name } entfernen
+compose-drop-title = „{ $name }“ einfügen
+compose-drop-title-many = { $count } Bilder einfügen
+compose-drop-text = { $count ->
+    [one] Soll das Bild im Text erscheinen oder als Datei mitgeschickt werden?
+   *[other] Sollen die Bilder im Text erscheinen oder als Dateien mitgeschickt werden?
+}
+compose-drop-embed = Einbetten
+compose-drop-attach = Als Anhang
+compose-drop-folder = „{ $name }“ ist ein Ordner. Nur einzelne Dateien lassen sich anhängen.
 compose-send = Senden
 compose-sending = Sende …
 compose-discard = Verwerfen

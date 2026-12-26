@@ -94,7 +94,7 @@ impl ImageFetcher {
 }
 
 /// The type of an image by its first bytes: servers are often wrong about it.
-fn media_type_of(bytes: &[u8]) -> Option<&'static str> {
+pub(crate) fn media_type_of(bytes: &[u8]) -> Option<&'static str> {
     let start = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
     Some(match bytes {
         [0x89, b'P', b'N', b'G', ..] => "image/png",

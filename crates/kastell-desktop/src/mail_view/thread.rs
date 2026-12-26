@@ -175,6 +175,12 @@ impl MailView {
     /// was in it.
     pub fn set_protection(&mut self, email_id: &str, state: Protected, cx: &mut Context<Self>) {
         if let Some(thread) = &mut self.thread {
+            if let Protected::Opened(opened) = &state {
+                let images = super::inline_images::opened(opened);
+                if !images.is_empty() {
+                    Arc::make_mut(&mut thread.inline_images).extend(images);
+                }
+            }
             thread.protected.insert(email_id.to_owned(), state);
             cx.notify();
         }

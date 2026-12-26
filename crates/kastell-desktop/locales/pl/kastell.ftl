@@ -323,6 +323,20 @@ compose-attach = Załącz plik
 compose-attachments = Załączniki
 compose-attaching = Przesyłanie załącznika…
 compose-remove-attachment = Usuń { $name }
+compose-drop-title = Dodaj „{ $name }”
+compose-drop-title-many = { $count ->
+    [one] Dodaj { $count } obraz
+    [few] Dodaj { $count } obrazy
+   *[many] Dodaj { $count } obrazów
+}
+compose-drop-text = { $count ->
+    [one] Czy obraz ma być widoczny w tekście, czy wysłany jako plik?
+    [few] Czy obrazy mają być widoczne w tekście, czy wysłane jako pliki?
+   *[many] Czy obrazy mają być widoczne w tekście, czy wysłane jako pliki?
+}
+compose-drop-embed = Wstaw w tekst
+compose-drop-attach = Załącz
+compose-drop-folder = „{ $name }” to folder. Załączać można tylko pojedyncze pliki.
 compose-send = Wyślij
 compose-sending = Wysyłanie…
 compose-discard = Odrzuć
