@@ -8,16 +8,37 @@
 //!
 //! HTML comes in through [`Document::from_html`], which keeps what the editor
 //! can show and drops the rest (tables become lines, images their alt text),
-//! and goes out through [`Document::to_html`]. [`Document::to_text`] gives
+//! and goes out through [`Document::to_html`]. Images that belong to the
+//! message stay with [`Document::from_html_with`]: each is one [`IMAGE`]
+//! character whose [`Style`] says which. [`Document::to_text`] gives
 //! the plain-text alternative that goes along with HTML mail. Web addresses
 //! turn into links as they are typed; see [`Document::link_urls`].
 
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 
 mod import;
 mod links;
 
 pub use links::{TouchedLinks, find_urls};
+
+/// The character that stands for an image in the text of a line.
+pub const IMAGE: char = '\u{fffc}';
+
+/// Images are not shown wider than this, also at the recipients', who could
+/// not read the text beside a photo in its full size.
+pub const MAX_IMAGE_WIDTH: u32 = 600;
+
+/// An image in the text that is a part of the message.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub struct Image {
+    /// The Content-ID of the part, as it is.
+    pub cid: String,
+    /// What is shown where the image cannot be.
+    pub alt: String,
+    /// How wide it is shown, in pixels.
+    pub width: Option<u32>,
+}
 
 /// The inline formatting of a piece of text.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -28,6 +49,8 @@ pub struct Style {
     pub strike: bool,
     /// The target of a link.
     pub link: Option<String>,
+    /// The image that an [`IMAGE`] character stands for.
+    pub image: Option<Image>,
 }
 
 impl Style {
@@ -133,18 +156,13 @@ impl Block {
     }
 
     /// The style text typed at `offset` takes: that of the character before
-    /// it, or of the first character at the start of the line.
+    /// it, or of the first character at the start of the line. Text beside
+    /// an image is not part of it.
     pub fn style_at(&self, offset: usize) -> Style {
-        let mut found = None;
-        for (range, style) in self.spans() {
-            if offset > range.start && offset <= range.end {
-                return style.clone();
-            }
-            if found.is_none() {
-                found = Some(style.clone());
-            }
-        }
-        found.unwrap_or_default()
+        let mut spans = self.spans();
+        let first = spans.next();
+        let found = spans.take_while(|(range, _)| range.start < offset).last().or(first);
+        found.map(|(_, style)| Style { image: None, ..style.clone() }).unwrap_or_default()
     }
 
     /// Inserts `text` (one line, no line breaks) at byte `offset`.
@@ -274,7 +292,13 @@ impl Default for Document {
 impl Document {
     /// A document from HTML; see the module documentation for what is kept.
     pub fn from_html(html: &str) -> Self {
-        import::from_html(html)
+        import::from_html(html, &HashMap::new())
+    }
+
+    /// Like [`Self::from_html`], and keeps the images among the parts of the
+    /// message: their Content-IDs by their [`content_id`](crate::html::content_id).
+    pub fn from_html_with(html: &str, images: &HashMap<String, String>) -> Self {
+        import::from_html(html, images)
     }
 
     /// A document from plain text. Lines starting with `>` are quoted.
@@ -379,6 +403,25 @@ impl Document {
             at.offset = line.len();
         }
         at
+    }
+
+    /// Inserts images at `pos`, each on a line of its own if there are
+    /// several, and returns the place after them.
+    pub fn insert_images(&mut self, pos: Pos, images: Vec<Image>) -> Pos {
+        let mut at = self.clamp(pos);
+        for (index, image) in images.into_iter().enumerate() {
+            if index > 0 {
+                at = self.split(at);
+            }
+            at = self.insert(at, IMAGE.encode_utf8(&mut [0; 4]), &Style { image: Some(image), ..Style::default() });
+        }
+        at
+    }
+
+    /// The Content-IDs of the images in the text.
+    pub fn image_cids(&self) -> HashSet<&str> {
+        let styles = self.blocks.iter().flat_map(|block| &block.runs).map(|run| &run.style);
+        styles.filter_map(|style| Some(style.image.as_ref()?.cid.as_str())).collect()
     }
 
     /// Splits the line at `pos` and returns the start of the new line.
@@ -562,13 +605,13 @@ impl Document {
             number = if block.kind == BlockKind::Numbered && continues { number + 1 } else { 1 };
             let mut line = String::new();
             let mut spans = block.spans().peekable();
-            while let Some((mut range, style)) = spans.next() {
+            while let Some((range, style)) = spans.next() {
+                let mut text = without_images(&block.text[range], style);
                 // A link can span several formats and is still one.
-                while let Some((next, _)) = spans.next_if(|(_, s)| style.link.is_some() && s.link == style.link) {
-                    range.end = next.end;
+                while let Some((next, s)) = spans.next_if(|(_, s)| style.link.is_some() && s.link == style.link) {
+                    text.push_str(&without_images(&block.text[next], s));
                 }
-                let text = &block.text[range];
-                line.push_str(text);
+                line.push_str(&text);
                 if let Some(url) = &style.link {
                     let target = url.strip_prefix("mailto:").unwrap_or(url);
                     let shown = text.trim();
@@ -591,6 +634,15 @@ impl Document {
             });
         }
         lines.join("\n")
+    }
+}
+
+/// A run as plain text, which has only the description of an image.
+fn without_images(text: &str, style: &Style) -> String {
+    match &style.image {
+        Some(image) if image.alt.trim().is_empty() => text.replace(IMAGE, ""),
+        Some(image) => text.replace(IMAGE, &format!("[{}]", image.alt.trim())),
+        None => text.to_owned(),
     }
 }
 
@@ -658,6 +710,12 @@ fn write_run(text: &str, style: &Style, after_space: bool, ends_line: bool, out:
             close.push(end);
         }
     }
+    if let Some(image) = &style.image {
+        for _ in text.chars() {
+            write_image(image, out);
+        }
+    }
+    let text = if style.image.is_some() { "" } else { text };
     let mut previous_space = after_space;
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
@@ -679,6 +737,17 @@ fn write_run(text: &str, style: &Style, after_space: bool, ends_line: bool, out:
     for end in close.into_iter().rev() {
         out.push_str(end);
     }
+}
+
+fn write_image(image: &Image, out: &mut String) {
+    out.push_str("<img src=\"");
+    out.push_str(&crate::html::cid_url(&image.cid));
+    out.push_str("\" alt=\"");
+    escape(&image.alt, out);
+    if let Some(width) = image.width {
+        out.push_str(&format!("\" width=\"{width}"));
+    }
+    out.push_str("\" style=\"max-width:100%;height:auto\">");
 }
 
 fn escape(text: &str, out: &mut String) {
@@ -802,6 +871,57 @@ mod tests {
         assert!(doc.all(range.clone(), &|s| s.italic));
         assert!(!doc.all(Pos::new(0, 0)..Pos::new(1, 2), &|s| s.italic));
         assert_eq!(doc.blocks[1].runs.len(), 2);
+    }
+
+    fn photo(cid: &str) -> Image {
+        Image { cid: cid.into(), alt: "Ein \"Foto\"".into(), width: Some(320) }
+    }
+
+    #[test]
+    fn images_stand_in_the_text_like_a_character() {
+        let mut doc = Document::from_text("Hier da");
+        let after = doc.insert_images(Pos::new(0, 5), vec![photo("a%b@kastell")]);
+        assert_eq!(after, Pos::new(0, 5 + IMAGE.len_utf8()));
+        let html = doc.to_html();
+        assert!(html.contains("<img src=\"cid:a%25b@kastell\" alt=\"Ein &quot;Foto&quot;\" width=\"320\""), "{html}");
+        assert_eq!(doc.to_text().trim(), "Hier [Ein \"Foto\"]da");
+        assert_eq!(doc.image_cids(), HashSet::from(["a%b@kastell"]));
+        let known = HashMap::from([(crate::html::content_id("a%25b@kastell"), "a%b@kastell".to_owned())]);
+        assert_eq!(Document::from_html_with(&html, &known), doc, "comes back as it was");
+
+        // Text beside it is text, on both sides.
+        doc.insert(after, "x", &doc.blocks[0].style_at(after.offset));
+        assert_eq!(doc.to_text().trim(), "Hier [Ein \"Foto\"]xda");
+        let start = Document::from_html_with("<img src=\"cid:a%25b@kastell\">", &known);
+        assert_eq!(start.blocks[0].style_at(0), Style::default());
+
+        // Deleting the character deletes the image.
+        doc.delete(Pos::new(0, 5)..after);
+        assert!(doc.image_cids().is_empty());
+        assert!(!doc.to_html().contains("<img"));
+    }
+
+    #[test]
+    fn several_images_get_a_line_each() {
+        let mut doc = Document::from_text("ab");
+        doc.insert_images(Pos::new(0, 1), vec![photo("1"), photo("2")]);
+        let lines: Vec<_> = doc.blocks.iter().map(|b| b.text.replace(IMAGE, "*")).collect();
+        assert_eq!(lines, ["a*", "*b"]);
+        assert_eq!(doc.image_cids(), HashSet::from(["1", "2"]));
+    }
+
+    /// Only parts of the message can be shown: everything else is its
+    /// description, and no link leads into the message.
+    #[test]
+    fn unknown_images_are_their_description() {
+        let known = HashMap::from([("a@x".to_owned(), "A@x".to_owned())]);
+        let html = "<p><img src=\"cid:a@X\" alt=\"eins\"> <img src=\"cid:b@x\" alt=\"zwei\"> \
+                    <img src=\"https://x.example/a@x\" alt=\"drei\"> <a href=\"cid:a@x\">vier</a></p>";
+        let doc = Document::from_html_with(html, &known);
+        assert_eq!(doc.image_cids(), HashSet::from(["A@x"]));
+        assert_eq!(doc.to_text().trim(), "[eins] zwei drei vier");
+        assert!(!doc.to_html().contains("href"));
+        assert!(Document::from_html(html).image_cids().is_empty());
     }
 
     #[test]

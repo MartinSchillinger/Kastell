@@ -10,7 +10,8 @@ use std::sync::Arc;
 
 use gpui_kit::Context;
 use kastell_core::account::Account;
-use kastell_core::html::{content_id, data_url, inline_image_parts};
+use kastell_core::crypto::pgp_mime::Opened;
+use kastell_core::html::{can_embed, content_id, data_url, inline_image_parts};
 use kastell_core::model::Email;
 use kastell_core::service::Kastell;
 
@@ -38,6 +39,17 @@ pub(super) fn missing(thread: &OpenThread, emails: &[Email]) -> Vec<ImagePart> {
             Some(ImagePart { cid, blob: part.blob_id.clone()?, media_type: part.media_type.clone(), name })
         })
         .filter(|part| !thread.inline_images.contains_key(&part.cid))
+        .collect()
+}
+
+/// The embedded images of a message that Kastell decrypted: no server has
+/// them.
+pub(super) fn opened(opened: &Opened) -> Vec<(String, String)> {
+    opened
+        .attachments
+        .iter()
+        .filter(|part| can_embed(&part.media_type, part.data.len() as u64))
+        .filter_map(|part| Some((content_id(part.cid.as_deref()?), data_url(&part.media_type, &part.data))))
         .collect()
 }
 

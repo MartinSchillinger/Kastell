@@ -318,6 +318,15 @@ compose-attach = Allega file
 compose-attachments = Allegati
 compose-attaching = Caricamento dell'allegato…
 compose-remove-attachment = Rimuovi { $name }
+compose-drop-title = Aggiungi “{ $name }”
+compose-drop-title-many = Aggiungi { $count } immagini
+compose-drop-text = { $count ->
+    [one] L'immagine deve apparire nel testo o essere inviata come file?
+   *[other] Le immagini devono apparire nel testo o essere inviate come file?
+}
+compose-drop-embed = Inserisci nel testo
+compose-drop-attach = Allega
+compose-drop-folder = “{ $name }” è una cartella. Si possono allegare solo singoli file.
 compose-send = Invia
 compose-sending = Invio in corso…
 compose-discard = Elimina bozza

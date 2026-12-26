@@ -315,6 +315,15 @@ compose-attach = Adjuntar archivo
 compose-attachments = Adjuntos
 compose-attaching = Subiendo adjunto…
 compose-remove-attachment = Quitar { $name }
+compose-drop-title = Añadir «{ $name }»
+compose-drop-title-many = Añadir { $count } imágenes
+compose-drop-text = { $count ->
+    [one] ¿La imagen debe aparecer en el texto o enviarse como archivo?
+   *[other] ¿Las imágenes deben aparecer en el texto o enviarse como archivos?
+}
+compose-drop-embed = Insertar en el texto
+compose-drop-attach = Adjuntar
+compose-drop-folder = «{ $name }» es una carpeta. Solo se pueden adjuntar archivos sueltos.
 compose-send = Enviar
 compose-sending = Enviando…
 compose-discard = Descartar

@@ -161,6 +161,77 @@ async fn sends_with_attachment_and_replies_in_the_same_thread() {
     assert_eq!(answer.thread_id, received.thread_id, "the reply joins the conversation");
 }
 
+/// An image in the text has to arrive as one, whoever puts the message
+/// together: the JMAP server, or Kastell itself for IMAP and for encrypted
+/// mail. The draft is opened again before it is sent, as it is in the app.
+#[tokio::test]
+async fn images_in_the_text_arrive_in_the_text() {
+    let Some(server) = server() else { return };
+    let (kastell, account) = signed_in(&server).await;
+    check_embedded_image(&kastell, &account, &server, false).await;
+    kastell.create_openpgp_key(&account).await.unwrap();
+    check_embedded_image(&kastell, &account, &server, true).await;
+
+    let Some(servers) = imap_server() else { return };
+    let kastell = Kastell::new(http_client(), Store::open_in_memory().unwrap(), Arc::new(MemoryStore::default()))
+        .accepting_invalid_certs(true);
+    let email = EmailAddress::parse(&server.email).unwrap();
+    let account =
+        kastell.add_imap_account(email, servers, server.email.clone(), server.password.clone()).await.unwrap();
+    check_embedded_image(&kastell, &account, &server, false).await;
+}
+
+async fn check_embedded_image(kastell: &Kastell, account: &Account, server: &Server, encrypt: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let (photo, notes) = (dir.path().join("Grüße.png"), dir.path().join("notiz.txt"));
+    // The beginning of a PNG with 32 by 16 pixels.
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR\0\0\0\x20\0\0\0\x10\x08\x06\0\0\0";
+    std::fs::write(&photo, png).unwrap();
+    std::fs::write(&notes, "Anhang-Inhalt").unwrap();
+
+    let subject = format!("Bild {}", tag());
+    let mut draft = draft_to_self(kastell, account, server, &subject).await;
+    let (image, shown) = kastell.embed_file(&photo).await.unwrap();
+    let cid = image.cid.clone().unwrap();
+    let mut text = kastell_core::richtext::Document::from_text("Schau: ");
+    text.insert_images(kastell_core::richtext::Pos::new(0, "Schau: ".len()), vec![shown]);
+    (draft.html, draft.body) = (Some(text.to_html()), text.to_text());
+    draft.attachments = vec![image, kastell.attach_file(account, &notes).await.unwrap()];
+    (draft.encrypt, draft.sign) = (encrypt, encrypt);
+    let check = |html: &str, files: Vec<(&str, Option<&str>)>| {
+        assert!(html.contains(&format!("src=\"cid:{cid}\"")), "{html}");
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert!(files.contains(&("Grüße.png", Some(cid.as_str()))), "{files:?}");
+        assert!(files.contains(&("notiz.txt", None)), "{files:?}");
+    };
+
+    draft.saved_as = Some(kastell.save_draft(account, &draft).await.unwrap());
+    if !encrypt {
+        let saved = kastell.email(account, draft.saved_as.as_deref().unwrap()).await.unwrap().unwrap();
+        let identities = kastell.identities(account).await.unwrap();
+        draft = Draft::from_saved(&saved, &identities).unwrap();
+        let files = draft.attachments.iter().map(|a| (a.name.as_str(), a.cid.as_deref())).collect();
+        check(draft.html.as_deref().unwrap(), files);
+    }
+    let sent = kastell.send(account, &draft, 0).await.unwrap();
+    if encrypt {
+        let copy = kastell.email(account, &sent.email_id).await.unwrap().unwrap();
+        let opened = kastell.open_protected(account, &copy).await.unwrap().expect("an encrypted message");
+        let files = opened.attachments.iter().map(|a| (a.name.as_str(), a.cid.as_deref())).collect();
+        check(opened.html.as_deref().unwrap(), files);
+        assert!(opened.attachments.iter().any(|a| a.data == png));
+        return;
+    }
+    let received = wait_for(kastell, account, MailboxRole::Inbox, &subject).await;
+    let received = kastell.email(account, &received.id).await.unwrap().unwrap();
+    let files = received.attachments.iter().map(|a| (a.name.as_deref().unwrap(), a.cid.as_deref())).collect();
+    check(&received.html().unwrap(), files);
+    let parts = kastell_core::html::inline_image_parts(&received);
+    let [part] = parts.as_slice() else { panic!("{parts:?}") };
+    let blob = part.blob_id.as_deref().unwrap();
+    assert_eq!(kastell.download_attachment(account, blob, "image/png", "x").await.unwrap(), png);
+}
+
 #[tokio::test]
 async fn sends_and_reads_smime_mail() {
     let Some(server) = server() else { return };

@@ -358,6 +358,61 @@ async fn large_attachments_go_through_an_upload_session() {
     assert_eq!(*uploaded.lock().unwrap(), data.len());
 }
 
+/// Beside a large file, an image in the text goes to Graph on its own and
+/// has to say where it belongs, whatever its size.
+#[tokio::test]
+async fn large_messages_keep_images_in_the_text() {
+    let (server, graph) = graph().await;
+    let attached = Arc::new(StdMutex::new(Vec::new()));
+    let upload_url = format!("{}/upload/session-1", server.uri());
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(json!({"id": "draft-1"})))
+        .mount(&server)
+        .await;
+    let seen = attached.clone();
+    Mock::given(method("POST"))
+        .and(path_regex("^/v1.0/me/messages/draft-1/attachments(/createUploadSession)?$"))
+        .respond_with(move |request: &Request| {
+            let body: Value = serde_json::from_slice(&request.body).unwrap();
+            let item = body.get("AttachmentItem").unwrap_or(&body);
+            seen.lock().unwrap().push((
+                item["name"].as_str().unwrap().to_owned(),
+                item["isInline"].as_bool().unwrap_or_default(),
+                item["contentId"].as_str().map(str::to_owned),
+            ));
+            ResponseTemplate::new(201).set_body_json(json!({"uploadUrl": upload_url}))
+        })
+        .mount(&server)
+        .await;
+    Mock::given(method("PUT")).respond_with(ResponseTemplate::new(200)).mount(&server).await;
+    Mock::given(method("POST"))
+        .and(path("/v1.0/me/messages/draft-1/send"))
+        .respond_with(ResponseTemplate::new(202))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let image = |name: &str, cid: &str, size: usize| Attachment {
+        cid: Some(cid.into()),
+        ..Attachment::from_data(vec![7u8; size], name, "image/png")
+    };
+    let mut large = draft("Anbei");
+    large.html = Some("<img src=\"cid:klein@kastell\"><img src=\"cid:gross@kastell\">".into());
+    large.attachments = vec![
+        image("klein.png", "klein@kastell", 10),
+        image("gross.png", "gross@kastell", MIME_LIMIT + 1024),
+        image("ungenutzt.png", "ungenutzt@kastell", 10),
+    ];
+    graph.send(&large, "drafts-id", "sent-id", 0).await.unwrap();
+    let expected = [
+        ("klein.png".to_owned(), true, Some("klein@kastell".to_owned())),
+        ("gross.png".to_owned(), true, Some("gross@kastell".to_owned())),
+        ("ungenutzt.png".to_owned(), false, None),
+    ];
+    assert_eq!(*attached.lock().unwrap(), expected);
+}
+
 #[tokio::test]
 async fn attachments_download_from_the_mime_source() {
     let (server, graph) = graph().await;

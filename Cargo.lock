@@ -5786,6 +5786,7 @@ dependencies = [
  "html5ever 0.40.1",
  "http",
  "http-body",
+ "imagesize",
  "jiff 1.1.1",
  "keyring",
  "mail-builder 2.0.2",

@@ -38,6 +38,8 @@ mod contacts;
 mod default_mail;
 #[path = "ui/deleting.rs"]
 mod deleting;
+#[path = "ui/dropping.rs"]
+mod dropping;
 #[path = "ui/folders.rs"]
 mod folders;
 #[path = "ui/global_search.rs"]

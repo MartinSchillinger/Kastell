@@ -235,7 +235,7 @@ mod snooze;
 
 pub use drafts::KeptDraft;
 pub use global_search::{Found, FoundContact, FoundEvent, FoundFile, FoundMail};
-pub use mail::{ChangedMailboxes, MailSearch};
+pub use mail::{ChangedMailboxes, MailSearch, SortedFiles};
 pub use outbox::Outbox;
 pub use snooze::{SnoozeChange, SnoozeSuggestion, snooze_suggestions};
 

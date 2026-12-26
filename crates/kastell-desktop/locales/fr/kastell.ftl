@@ -318,6 +318,15 @@ compose-attach = Joindre un fichier
 compose-attachments = Pièces jointes
 compose-attaching = Envoi de la pièce jointe…
 compose-remove-attachment = Retirer { $name }
+compose-drop-title = Ajouter « { $name } »
+compose-drop-title-many = Ajouter { $count } images
+compose-drop-text = { $count ->
+    [one] L'image doit-elle apparaître dans le texte ou être jointe comme fichier ?
+   *[other] Les images doivent-elles apparaître dans le texte ou être jointes comme fichiers ?
+}
+compose-drop-embed = Insérer dans le texte
+compose-drop-attach = Joindre
+compose-drop-folder = « { $name } » est un dossier. Seuls des fichiers peuvent être joints.
 compose-send = Envoyer
 compose-sending = Envoi…
 compose-discard = Abandonner

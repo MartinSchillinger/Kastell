@@ -6,7 +6,7 @@
 use super::deleting::DeletedNotice;
 use super::setting_saved::SettingNotice;
 use super::*;
-use crate::compose_view::Status;
+use crate::compose_view::{DropChoice, Status};
 use crate::files_view::Dialog;
 
 /// The topmost thing the window shows.
@@ -25,6 +25,8 @@ enum Front {
     ShareFolder,
     FolderDialog,
     AddAccount,
+    /// The question what to do with images dropped on a new message.
+    DropQuestion,
     ContactQuestion,
     ContactForm,
     EventForm,
@@ -98,6 +100,7 @@ impl MainWindow {
             (self.add_account.is_some(), Front::AddAccount),
             // What the content shows, in the order `render_content` has it.
             (self.settings_page.is_some(), Front::Settings),
+            (self.compose.as_ref().is_some_and(|(view, _)| view.read(cx).is_asking()), Front::DropQuestion),
             (self.compose.is_some(), Front::Compose),
         ];
         if let Some((_, front)) = dialogs.into_iter().find(|(open, _)| *open) {
@@ -208,6 +211,11 @@ impl MainWindow {
             Front::AddAccount => {
                 if let Some((view, _)) = &self.add_account {
                     view.update(cx, |view, cx| view.close(cx));
+                }
+            }
+            Front::DropQuestion => {
+                if let Some((view, _)) = &self.compose {
+                    view.update(cx, |view, cx| view.answer_drop(DropChoice::Cancel, window, cx));
                 }
             }
             Front::ContactQuestion => {

@@ -83,6 +83,7 @@ async fn attachment_data(mail: &dyn MailBackend, draft: &Draft) -> Result<Vec<pg
         attachments.push(pgp_mime::Attachment {
             name: attachment.name.clone(),
             media_type: attachment.media_type.clone(),
+            cid: attachment.cid.clone(),
             data,
         });
     }

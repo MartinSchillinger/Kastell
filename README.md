@@ -174,6 +174,11 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
 - Drafts of encrypted messages are stored on the server encrypted as well,
   for your own key only. Images from the internet are never loaded in
   encrypted messages.
+- Files dragged from the file manager onto a new message are attached. For
+  images (PNG, JPEG, GIF, WebP) Kastell asks whether to embed them in the text,
+  where they were dropped, or to attach them. Images over 10 MB are attached
+  without a question. Saved drafts and forwarded messages keep the images in
+  their text.
 - Attachments open as read-only copies in a private folder that Kastell
   empties when it quits. Save an attachment to change it.
 - S/MIME: import your certificate and key from a .p12 file, sign and

@@ -306,6 +306,15 @@ compose-attach = Attach file
 compose-attachments = Attachments
 compose-attaching = Uploading attachment …
 compose-remove-attachment = Remove { $name }
+compose-drop-title = Add “{ $name }”
+compose-drop-title-many = Add { $count } images
+compose-drop-text = { $count ->
+    [one] Should the image appear in the text or go along as a file?
+   *[other] Should the images appear in the text or go along as files?
+}
+compose-drop-embed = Embed
+compose-drop-attach = Attach
+compose-drop-folder = “{ $name }” is a folder. Only single files can be attached.
 compose-send = Send
 compose-sending = Sending …
 compose-discard = Discard

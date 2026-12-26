@@ -32,6 +32,7 @@ use super::imap::convert::{parse_blob_id, part_content};
 use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, MailboxMove};
 use crate::compose::{Draft, is_only_here};
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
+use crate::html::content_id;
 use crate::jmap::EmailChanges;
 use crate::list_view::{ListOptions, QuickFilter};
 use crate::model::{Address, Email, EmailPage, Mailbox, MailboxRole, RenamedMailboxes, SentMessage};
@@ -358,31 +359,41 @@ async fn large_draft(client: &GraphClient, draft: &Draft, attachments: &[MimeAtt
         .map(str::to_owned)
         .ok_or_else(|| Error::Graph { code: "noId".into(), message: "the draft came back without an id".into() })?;
     let base = format!("me/messages/{}/attachments", id_path(&id));
+    let shown = draft.html.as_deref().map(crate::html::embedded_ids).unwrap_or_default();
     for attachment in attachments {
+        let cid = attachment.cid.as_deref().filter(|cid| shown.contains(&content_id(cid)));
+        // An image in the text also says which one it is.
+        let embedded = |mut item: Value| {
+            if let Some(cid) = cid {
+                item["isInline"] = json!(true);
+                item["contentId"] = json!(cid);
+            }
+            item
+        };
         if attachment.data.len() <= INLINE_ATTACHMENT {
             use base64::Engine;
             let bytes = base64::engine::general_purpose::STANDARD.encode(&attachment.data);
             client
                 .post(
                     &base,
-                    json!({
+                    embedded(json!({
                         "@odata.type": "#microsoft.graph.fileAttachment",
                         "name": attachment.name,
                         "contentType": attachment.media_type,
                         "contentBytes": bytes,
-                    }),
+                    })),
                 )
                 .await?;
         } else {
             let session = client
                 .post(
                     &format!("{base}/createUploadSession"),
-                    json!({"AttachmentItem": {
+                    json!({"AttachmentItem": embedded(json!({
                         "attachmentType": "file",
                         "name": attachment.name,
                         "contentType": attachment.media_type,
                         "size": attachment.data.len(),
-                    }}),
+                    }))}),
                 )
                 .await?;
             let url = session["uploadUrl"].as_str().ok_or_else(|| Error::Graph {
