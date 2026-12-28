@@ -45,7 +45,7 @@ ksni = { version = "0.3", features = ["blocking"] }
 notify-rust = "4.19"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
-tray-icon = "0.28"
+tray-icon = "0.29"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows-registry = "0.101"
