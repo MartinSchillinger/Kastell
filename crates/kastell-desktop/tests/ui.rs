@@ -56,6 +56,8 @@ mod notifications;
 mod printing;
 #[path = "ui/reading.rs"]
 mod reading;
+#[path = "ui/receipts.rs"]
+mod receipts;
 #[path = "ui/recipients.rs"]
 mod recipients;
 #[path = "ui/rich_text.rs"]

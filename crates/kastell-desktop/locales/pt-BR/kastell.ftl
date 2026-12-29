@@ -1426,3 +1426,27 @@ notify-returned-many = { $count ->
    *[other] { $count } e-mails adiados voltaram
 }
 notify-returned-many-body = Eles estão no topo da caixa de entrada.
+
+# Read receipts
+receipt-question = { $name } pede uma confirmação de leitura.
+receipt-elsewhere = Ela vai para { $addresses }.
+receipt-waits = A mensagem continua não lida até você responder.
+receipt-send = Enviar
+receipt-decline = Não enviar
+receipt-sending = Enviando a confirmação de leitura …
+receipt-sent = Confirmação de leitura enviada.
+receipt-failed = Não funcionou. A confirmação de leitura continua pendente.
+receipt-read-elsewhere = Nesse meio-tempo, a mensagem foi lida em outro programa. O Kastell não enviou nenhuma confirmação de leitura.
+receipt-subject = Lida: { $subject }
+receipt-text = Confirmação de leitura da mensagem “{ $subject }” de { $date }.
+receipt-text-meaning = Ela significa que a mensagem foi exibida, não que foi lida ou entendida.
+compose-receipt = Confirmação de leitura
+compose-receipt-hint = Pede aos destinatários uma confirmação de leitura. Eles decidem se a enviam.
+receipts-title = Confirmações de leitura
+receipts-intro = O que acontece quando uma mensagem para esta conta pede uma confirmação de leitura.
+receipts-send = Enviar
+receipts-send-hint = O Kastell envia a confirmação de leitura assim que você abre a mensagem. Ele ainda pergunta se ela for para um endereço diferente do remetente.
+receipts-ask = Perguntar
+receipts-ask-hint = O Kastell pergunta a cada mensagem desse tipo.
+receipts-never = Não enviar
+receipts-never-hint = O Kastell nunca envia confirmações de leitura nem pergunta.

@@ -1399,3 +1399,27 @@ notify-returned-many = { $count ->
    *[other] { $count } snoozed emails are back
 }
 notify-returned-many-body = They are at the top of the inbox.
+
+# Read receipts
+receipt-question = { $name } asks for a read receipt.
+receipt-elsewhere = It goes to { $addresses }.
+receipt-waits = The message stays unread until you answer.
+receipt-send = Send
+receipt-decline = Don't send
+receipt-sending = Sending the read receipt …
+receipt-sent = Read receipt sent.
+receipt-failed = That did not work. The read receipt is still open.
+receipt-read-elsewhere = The message was read in another program in the meantime. Kastell did not send a read receipt.
+receipt-subject = Read: { $subject }
+receipt-text = Read receipt for the message “{ $subject }” of { $date }.
+receipt-text-meaning = It means that the message was shown, not that it was read or understood.
+compose-receipt = Read receipt
+compose-receipt-hint = Asks the recipients for a read receipt. Whether they send one is up to them.
+receipts-title = Read receipts
+receipts-intro = What happens when a message to this account asks for a read receipt.
+receipts-send = Send
+receipts-send-hint = Kastell sends the read receipt as soon as you open the message. It still asks if the receipt would go to an address other than the sender's.
+receipts-ask = Ask
+receipts-ask-hint = Kastell asks you for every such message.
+receipts-never = Don't send
+receipts-never-hint = Kastell never sends a read receipt and does not ask.

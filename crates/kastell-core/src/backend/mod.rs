@@ -247,6 +247,12 @@ pub trait MailBackend: Send + Sync {
         hold_secs: u32,
     ) -> BoxFuture<'a, Result<SentMessage>>;
 
+    /// Sends the read receipt a message asked for. No copy of it is kept;
+    /// `drafts` is where a JMAP server holds it for a moment.
+    fn send_receipt<'a>(&'a self, _receipt: &'a OutgoingReceipt, _drafts: &'a str) -> BoxFuture<'a, Result<()>> {
+        Box::pin(async { Err(Error::MissingCapability("sending mail".into())) })
+    }
+
     /// Undoes sending while the server holds the message back; it goes back
     /// to drafts.
     fn cancel_send<'a>(
@@ -280,6 +286,19 @@ pub trait MailBackend: Send + Sync {
     ) -> BoxFuture<'a, Result<(), DeliveryError>> {
         Box::pin(async { Err(DeliveryError::Refused(Error::MissingCapability("sending mail".into()))) })
     }
+}
+
+/// A read receipt ready to be sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OutgoingReceipt {
+    /// The message that asked for it.
+    pub email_id: String,
+    /// The sender identity it is sent with.
+    pub identity_id: String,
+    pub from: String,
+    pub to: Vec<String>,
+    /// The receipt as a whole message.
+    pub raw: Vec<u8>,
 }
 
 /// A message ready to be sent, with a copy in drafts.

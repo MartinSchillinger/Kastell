@@ -23,6 +23,9 @@ pub struct Message {
     pub id: String,
     pub folder: String,
     pub received: String,
+    pub read: bool,
+    /// Its sender wants a read receipt.
+    pub asks: bool,
     /// Where it is going, and when it gets there.
     moving: Option<(String, Instant)>,
 }
@@ -36,8 +39,11 @@ pub struct Mailbox {
     pub broken: bool,
     /// Where the server is reached, for its links.
     uri: String,
-    /// Messages cannot be moved.
+    /// Messages cannot be changed.
     pub refused: bool,
+    /// The receipts the server sent: like Exchange, once a message that asks
+    /// for one is read.
+    pub receipts: Vec<String>,
 }
 
 impl Mailbox {
@@ -51,11 +57,26 @@ impl Mailbox {
 
     fn list(&self, wanted: impl Fn(&Message) -> bool) -> Vec<Value> {
         let list = self.messages.iter().filter(|m| wanted(m)).map(|m| {
-            json!({"id": m.id, "conversationId": m.id, "parentFolderId": m.folder, "isRead": true,
+            json!({"id": m.id, "conversationId": m.id, "parentFolderId": m.folder, "isRead": m.read,
+                   "isReadReceiptRequested": m.asks,
                    "receivedDateTime": m.received, "subject": m.id,
                    "from": {"emailAddress": {"name": "Grace", "address": "grace@kastell.test"}}})
         });
         list.collect()
+    }
+
+    /// Reads or changes one message.
+    fn message(&mut self, method: &str, id: &str, change: &Value) -> Option<Value> {
+        let message = self.messages.iter_mut().find(|m| m.id == id)?;
+        if method == "PATCH" {
+            message.asks = change["isReadReceiptRequested"].as_bool().unwrap_or(message.asks);
+            let read = change["isRead"].as_bool().unwrap_or(message.read);
+            if read && !message.read && message.asks {
+                self.receipts.push(message.id.clone());
+            }
+            message.read = read;
+        }
+        self.list(|m| m.id == id).pop()
     }
 
     /// Answers one request of a batch, and how long that takes.
@@ -76,6 +97,14 @@ impl Mailbox {
             let id = url.strip_prefix("/me/messages/");
             self.messages.retain(|m| Some(m.id.as_str()) != id);
             return (204, Value::Null, Duration::ZERO);
+        }
+        let one = url.strip_prefix("/me/messages/").map(|rest| rest.split('?').next().unwrap_or_default());
+        // Texts are not loaded ahead here: a search would find them.
+        let about_receipt = url.ends_with("$select=id,isRead,isReadReceiptRequested") || request["method"] == "PATCH";
+        if let (Some(id), Some(method), true) = (one, request["method"].as_str(), about_receipt)
+            && let Some(message) = self.message(method, id, &request["body"])
+        {
+            return (200, message, Duration::ZERO);
         }
         let id = url.strip_prefix("/me/messages/").and_then(|rest| rest.strip_suffix("/move"));
         let Some(message) = self.messages.iter_mut().find(|m| Some(m.id.as_str()) == id) else {
@@ -105,8 +134,14 @@ pub fn add_microsoft(
     email: &str,
     messages: Vec<(String, String)>,
 ) -> (Account, Arc<Mutex<Mailbox>>, MockServer) {
-    let messages =
-        messages.into_iter().map(|(id, received)| Message { id, folder: INBOX.into(), received, moving: None });
+    let messages = messages.into_iter().map(|(id, received)| Message {
+        id,
+        folder: INBOX.into(),
+        received,
+        read: true,
+        asks: false,
+        moving: None,
+    });
     let mailbox = Arc::new(Mutex::new(Mailbox { messages: messages.collect(), ..Mailbox::default() }));
     let core = state.core.clone();
     let email = EmailAddress::parse(email).unwrap();
@@ -173,6 +208,14 @@ pub fn add_microsoft(
                 .await;
             Mock::given(path_regex(r"/messages/[^/]+/\$value$"))
                 .respond_with(ResponseTemplate::new(200).set_body_raw(MIME, "message/rfc822"))
+                .mount(&server)
+                .await;
+            Mock::given(path_regex("^/v1.0/me/messages/[^/]+$"))
+                .respond_with(respond(|mailbox, request| {
+                    let id = request.url.path().rsplit('/').next().unwrap();
+                    let change = request.body_json().unwrap_or_default();
+                    (mailbox.message(request.method.as_str(), id, &change).unwrap(), Duration::ZERO)
+                }))
                 .mount(&server)
                 .await;
             // The messages of one conversation, or those a search finds.

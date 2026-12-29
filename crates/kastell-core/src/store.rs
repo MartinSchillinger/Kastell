@@ -17,11 +17,13 @@ use crate::{Result, private_file};
 mod drafts;
 mod migrate;
 mod outbox;
+mod receipts;
 mod snoozed;
 mod unreadable;
 
 pub use drafts::LocalDraft;
 pub use outbox::{OutboxEntry, SendProblem, Undelivered};
+pub use receipts::ReceiptState;
 pub use snoozed::Snoozed;
 pub use unreadable::DataKind;
 pub(crate) use unreadable::Unreadable;
@@ -289,6 +291,16 @@ const MIGRATIONS: &[&str] = &[
         data       TEXT NOT NULL
     );
 ",
+    // The read receipts messages asked for: sent, or not wanted.
+    "
+    CREATE TABLE receipts (
+        account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
+        message    TEXT NOT NULL,
+        state      TEXT NOT NULL,
+        at         INTEGER NOT NULL,
+        PRIMARY KEY (account_id, message)
+    );
+",
 ];
 
 /// The schema version that added the search index; older databases are
@@ -433,7 +445,7 @@ impl Store {
         Ok(())
     }
 
-    /// Saves a changed account, but leaves it the name and the sync settings
+    /// Saves a changed account, but leaves it the name and the settings
     /// it has now: whoever changed it may have read it before the user
     /// changed those. Returns the account as saved.
     pub fn save_account_keeping_settings(&self, account: &Account) -> Result<Account> {
@@ -442,6 +454,7 @@ impl Store {
         if let Some(current) = self.account(account.id)? {
             account.display_name = current.display_name;
             account.sync = current.sync;
+            account.receipts = current.receipts;
         }
         Self::put_account(&tx, &account)?;
         tx.commit()?;
@@ -1853,7 +1866,8 @@ mod tests {
     /// Takes back a migration, for a database as an older Kastell left it.
     const UNDO_BODY_INDEXES: &str = "DROP INDEX emails_without_body; DROP INDEX emails_pinned;
         DROP INDEX emails_with_large_body; ALTER TABLE emails DROP COLUMN body_saved_at;
-        DROP TABLE mailbox_order; DROP TABLE snoozed; DROP TABLE left_secrets; DROP TABLE server_identities;";
+        DROP TABLE mailbox_order; DROP TABLE snoozed; DROP TABLE left_secrets; DROP TABLE server_identities;
+        DROP TABLE receipts;";
 
     #[test]
     fn migrates_to_latest_version() {

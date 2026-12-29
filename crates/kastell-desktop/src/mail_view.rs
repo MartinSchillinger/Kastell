@@ -51,6 +51,7 @@ mod inline_images;
 mod links;
 mod list;
 mod printing;
+mod receipts;
 mod row;
 mod selection;
 mod shown;
@@ -59,6 +60,7 @@ mod thread;
 
 pub use actions::{DeleteForGood, MoveChoice, ThreadAction, ThreadActionKind};
 pub use bar::BAR_HEIGHT;
+pub use receipts::{Receipt, ReceiptState};
 pub use selection::BulkAction;
 use shown::{ListRow, ShownFolder};
 pub use source::{SourceDialog, SourceState, SourceTab};
@@ -98,6 +100,8 @@ pub struct OpenThread {
     pub invitations: HashMap<String, Invitation>,
     /// The email whose invitation is being answered.
     pub answering: Option<String>,
+    /// The read receipts its messages ask for, by email id.
+    pub receipts: HashMap<String, Receipt>,
     /// The messages whose header shows the details, by email id.
     pub details: HashSet<String>,
     /// Those of them that also show the advanced details, by email id.
@@ -127,6 +131,7 @@ impl OpenThread {
             protected: HashMap::new(),
             invitations: HashMap::new(),
             answering: None,
+            receipts: HashMap::new(),
             details: HashSet::new(),
             advanced_details: HashSet::new(),
             sources: HashMap::new(),
@@ -172,6 +177,14 @@ pub enum MailViewEvent {
     SearchIn { account: AccountId, text: String },
     /// Pick a folder of the file storage to save an attachment in.
     SaveToFiles { account: Account, message: usize, index: usize },
+}
+
+/// A conversation as the server has it.
+struct Loaded {
+    emails: Vec<Email>,
+    /// The messages that were marked as read, by email id.
+    read: Vec<String>,
+    receipts: kastell_core::Result<Vec<(String, kastell_core::receipt::ReceiptRequest)>>,
 }
 
 /// Whether two loads of a conversation hold the same messages.
@@ -389,6 +402,7 @@ pub fn safe_file_name(name: &str) -> String {
 struct MessageParts {
     protection: Option<AnyElement>,
     invitation: Option<AnyElement>,
+    receipt: Option<AnyElement>,
     attachments: Option<AnyElement>,
     /// The rendered body, if the message has one.
     body: Option<Entity<TextViewState>>,
@@ -923,7 +937,8 @@ impl MailView {
         window.focus(&handle, cx);
     }
 
-    /// Opens a conversation and marks its unread messages as read. A
+    /// Opens a conversation and marks its unread messages as read, except
+    /// those that wait for an answer (see [`Kastell::mark_opened`]). A
     /// conversation whose messages are all cached shows at once and is
     /// brought up to date from the server afterwards.
     pub fn select_thread(&mut self, key: String, cx: &mut Context<Self>) {
@@ -948,18 +963,22 @@ impl MailView {
             let (account, thread_id) = (account.clone(), thread_id.clone());
             async move {
                 let emails: Vec<Email> = core.open_thread(&account, &thread_id).await?;
-                let unread: Vec<String> = emails.iter().filter(|e| e.is_unread()).map(|e| e.id.clone()).collect();
-                if !unread.is_empty() {
-                    // A failure here only means the message stays unread.
-                    if let Err(error) = core.set_read(&account, &unread, true).await {
+                let receipts = core.receipt_requests(&account, &emails);
+                // Without knowing who wants a receipt nothing is marked as
+                // read: Exchange would send one.
+                let read = match &receipts {
+                    Ok(requests) => core.mark_opened(&account, &emails, requests).await.unwrap_or_else(|error| {
+                        // A failure here only means the message stays unread.
                         tracing::warn!(%error, "could not mark as read");
-                    }
-                }
-                Ok((emails, unread))
+                        Vec::new()
+                    }),
+                    Err(_) => Vec::new(),
+                };
+                Ok(Loaded { emails, read, receipts })
             }
         });
         cx.spawn(async move |this, cx| {
-            let result: kastell_core::Result<(Vec<Email>, Vec<String>)> = task.await;
+            let result: kastell_core::Result<Loaded> = task.await;
             this.update(cx, |this, cx| {
                 // Another conversation was chosen in the meantime.
                 let current = match &this.opening {
@@ -971,21 +990,24 @@ impl MailView {
                 }
                 this.opening = None;
                 match result {
-                    Ok((mut emails, unread)) => {
-                        for email in emails.iter_mut().filter(|e| unread.contains(&e.id)) {
-                            email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
-                        }
-                        if let Some(folder) = this.folder_mut(account.id) {
-                            for email in folder.emails_mut().filter(|email| unread.contains(&email.id)) {
-                                email.keywords.insert(kastell_core::model::keyword::SEEN.into(), true);
-                            }
-                        }
+                    Ok(Loaded { emails, read, receipts }) => {
+                        let of = account.id;
                         let pending = this.pending_reply.take_if(|pending| pending.thread == key);
                         match this.thread.as_mut().filter(|t| t.key == key) {
                             // Shown from the cache with the same messages: what
                             // was opened (decrypted, invitations) stays.
                             Some(shown) if from_cache && same_messages(&shown.emails, &emails) => shown.emails = emails,
-                            _ => this.show_thread(OpenThread::new(account, key, thread_id, emails), cx),
+                            shown => {
+                                let receipts = shown.map(|shown| std::mem::take(&mut shown.receipts));
+                                let mut thread = OpenThread::new(account, key, thread_id, emails);
+                                thread.receipts = receipts.unwrap_or_default();
+                                this.show_thread(thread, cx);
+                            }
+                        }
+                        this.mark_seen(of, &read);
+                        match receipts {
+                            Ok(requests) => this.show_receipts(requests, cx),
+                            Err(error) => toast::core_error("look for requests for read receipts", &error, cx),
                         }
                         match pending {
                             Some(PendingReply { email_id: Some(id), kind, .. }) => {

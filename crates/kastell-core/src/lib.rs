@@ -38,6 +38,7 @@
 //! * [`html`] makes the HTML of messages safe to show.
 //! * [`crypto`] signs, encrypts and decrypts with OpenPGP and S/MIME.
 //! * [`list_view`] and [`search`] sort, group and find messages.
+//! * [`receipt`] reads requests for read receipts and answers them.
 //! * [`source`] shows the headers and the raw text of a message.
 //! * [`print`] lays out what is printed and hands it to the web browser.
 //!
@@ -65,6 +66,7 @@ pub mod pacc;
 pub mod print;
 pub mod private_file;
 pub mod provider;
+pub mod receipt;
 pub mod richtext;
 pub mod search;
 pub mod secrets;

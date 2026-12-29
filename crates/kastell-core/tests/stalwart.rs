@@ -166,6 +166,9 @@ mod mail;
 #[path = "stalwart/sending.rs"]
 mod sending;
 
+#[path = "stalwart/receipts.rs"]
+mod receipts;
+
 #[path = "stalwart/files.rs"]
 mod files;
 

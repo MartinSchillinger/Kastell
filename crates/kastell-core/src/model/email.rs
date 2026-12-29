@@ -87,6 +87,9 @@ pub mod keyword {
     pub const ANSWERED: &str = "$answered";
     pub const DRAFT: &str = "$draft";
     pub const FORWARDED: &str = "$forwarded";
+    /// The request for a read receipt was answered (RFC 3503), whether one
+    /// was sent or the user did not want to.
+    pub const RECEIPT_ANSWERED: &str = "$mdnsent";
     /// Spam, as the user judged it (RFC 9051 / IANA keyword registry).
     pub const JUNK: &str = "$junk";
     /// Not spam, as the user judged it.
@@ -155,6 +158,17 @@ pub struct Email {
     /// The Autocrypt header, fetched with the bodies.
     #[serde(default, rename = "header:Autocrypt:asText", skip_serializing_if = "Option::is_none")]
     pub autocrypt: Option<String>,
+    /// Who wants a read receipt, fetched with the bodies.
+    #[serde(
+        default,
+        rename = "header:Disposition-Notification-To:asAddresses",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub receipt_to: Option<Vec<Address>>,
+    /// The Return-Path header, fetched with the bodies: the address the
+    /// message was sent from, as the receiving server noted it.
+    #[serde(default, rename = "header:Return-Path:asRaw", skip_serializing_if = "Option::is_none")]
+    pub return_path: Option<String>,
 }
 
 impl Email {

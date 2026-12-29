@@ -422,6 +422,12 @@ impl MailView {
                             .is_some_and(|t| t.account.id == account.id && thread_ids.contains(&t.thread_id));
                         if let Some(thread) = this.thread.as_mut().filter(|_| open) {
                             thread.emails.iter_mut().for_each(apply);
+                            if keyword == keyword::SEEN && value && account.graph_api().is_some() {
+                                // Marked as read without an answer: that took
+                                // the requests for receipts back.
+                                let open = |state| matches!(state, ReceiptState::Asked | ReceiptState::Failed);
+                                thread.receipts.retain(|id, receipt| !(changed.contains(id) && open(receipt.state)));
+                            }
                         }
                         if let Some(folder) = this.folder_mut(account.id) {
                             folder.emails_mut().for_each(apply);

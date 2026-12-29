@@ -873,7 +873,7 @@ impl MailView {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let actions = Self::render_actions(email, index, cx);
-        let MessageParts { protection, invitation, attachments, body, details } = parts;
+        let MessageParts { protection, invitation, receipt, attachments, body, details } = parts;
         let details_open = details.is_some();
         let theme = cx.theme().clone();
         let language = cx.global::<I18n>().language();
@@ -1022,6 +1022,7 @@ impl MailView {
                     ),
             )
             .children(details)
+            .children(receipt)
             .children(protection)
             .children(invitation)
             .child(body)
@@ -1121,6 +1122,9 @@ impl MailView {
             thread.emails.iter().map(|e| thread.protected.get(&e.id).cloned()).collect();
         let invitations: Vec<Option<Invitation>> =
             thread.emails.iter().map(|e| thread.invitations.get(&e.id).cloned()).collect();
+        let receipts: Vec<Option<Receipt>> =
+            thread.emails.iter().map(|e| thread.receipts.get(&e.id).cloned()).collect();
+        let waits_unread = thread.account.graph_api().is_some();
         let answering = thread.answering.is_some();
         let account = self.folder(thread.account.id);
         let files = account.is_some_and(|folder| folder.files);
@@ -1138,8 +1142,9 @@ impl MailView {
                 let contact = contact_for(contacts, email.sender().map(|a| a.email.as_str()).unwrap_or("")).cloned();
                 let protection = protections[i].as_ref().map(|p| Self::render_protection(p, i, cx));
                 let invitation = invitations[i].as_ref().map(|inv| Self::render_invitation(inv, i, answering, cx));
+                let receipt = receipts[i].as_ref().map(|r| Self::render_receipt(r, email, waits_unread, i, cx));
                 let attachments = Self::render_attachments(&view, i, files, risky[i], cx);
-                let parts = MessageParts { protection, invitation, attachments, body, details };
+                let parts = MessageParts { protection, invitation, receipt, attachments, body, details };
                 Self::render_message(view, email, contact, parts, i, cx)
             })
             .collect();

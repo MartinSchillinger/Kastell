@@ -1399,3 +1399,27 @@ notify-returned-many = { $count ->
    *[other] { $count } zurückgestellte E-Mails sind wieder da
 }
 notify-returned-many-body = Sie stehen oben im Posteingang.
+
+# Read receipts
+receipt-question = { $name } bittet um eine Lesebestätigung.
+receipt-elsewhere = Sie geht an { $addresses }.
+receipt-waits = Die Nachricht bleibt ungelesen, bis du antwortest.
+receipt-send = Senden
+receipt-decline = Nicht senden
+receipt-sending = Die Lesebestätigung wird gesendet …
+receipt-sent = Lesebestätigung gesendet.
+receipt-failed = Das hat nicht geklappt. Die Lesebestätigung ist noch offen.
+receipt-read-elsewhere = Die Nachricht wurde inzwischen in einem anderen Programm gelesen. Kastell hat keine Lesebestätigung gesendet.
+receipt-subject = Gelesen: { $subject }
+receipt-text = Lesebestätigung für die Nachricht „{ $subject }“ vom { $date }.
+receipt-text-meaning = Sie bedeutet, dass die Nachricht angezeigt wurde, nicht dass sie gelesen oder verstanden wurde.
+compose-receipt = Lesebestätigung
+compose-receipt-hint = Bittet die Empfänger um eine Lesebestätigung. Ob sie eine senden, entscheiden sie selbst.
+receipts-title = Lesebestätigungen
+receipts-intro = Was passiert, wenn eine Nachricht an dieses Konto um eine Lesebestätigung bittet.
+receipts-send = Senden
+receipts-send-hint = Kastell sendet die Lesebestätigung, sobald du die Nachricht öffnest. Nur wenn sie an eine andere Adresse als die des Absenders gehen soll, fragt Kastell trotzdem.
+receipts-ask = Fragen
+receipts-ask-hint = Kastell fragt dich bei jeder solchen Nachricht.
+receipts-never = Nicht senden
+receipts-never-hint = Kastell sendet nie eine Lesebestätigung und fragt auch nicht.

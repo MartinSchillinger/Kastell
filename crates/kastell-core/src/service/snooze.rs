@@ -89,6 +89,8 @@ fn summary(mut email: Email) -> Email {
     email.attachments.clear();
     email.body_values.clear();
     email.autocrypt = None;
+    email.receipt_to = None;
+    email.return_path = None;
     email
 }
 

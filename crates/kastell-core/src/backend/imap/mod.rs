@@ -31,7 +31,7 @@ use connection::{Connection, Fetched, VISIBLE, is_deleted};
 pub use connection::{ImapAuth, ImapConfig};
 use convert::{MessageRef, email_from_raw, keyword_for_flag, parse_blob_id, part_content, quote, uid_set};
 
-use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, MailboxMove};
+use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, MailboxMove, OutgoingReceipt};
 use crate::compose::{Draft, is_only_here};
 use crate::crypto::pgp_mime::{self, Content, Mailbox as MimeMailbox};
 use crate::jmap::EmailChanges;
@@ -1183,6 +1183,22 @@ impl MailBackend for ImapBackend {
         async move { self.send_now(&raw, draft, sent).await }.boxed()
     }
 
+    fn send_receipt<'a>(&'a self, receipt: &'a OutgoingReceipt, _drafts: &'a str) -> BoxFuture<'a, Result<()>> {
+        async move {
+            let config = self.config();
+            // Without a sender, so that nobody answers it (RFC 8098, 3).
+            // Some servers take mail only from the user's address.
+            match smtp::submit(&config, "", &receipt.to, &receipt.raw).await {
+                Err(DeliveryError::Refused(Error::Smtp(refusal))) => {
+                    tracing::info!(%refusal, "a receipt goes out with the user as its sender");
+                    Ok(smtp::submit(&config, &receipt.from, &receipt.to, &receipt.raw).await?)
+                }
+                result => Ok(result?),
+            }
+        }
+        .boxed()
+    }
+
     fn hold<'a>(
         &'a self,
         raw: Option<Vec<u8>>,
@@ -1260,6 +1276,74 @@ mod tests {
             };
             let error = ImapBackend::check(&config).await.unwrap_err();
             assert!(matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::TimedOut), "{error:?}");
+        }
+    }
+
+    /// Receipts go out without a sender. A server that only takes the user's
+    /// own address gets that.
+    #[tokio::test]
+    async fn receipts_go_out_however_the_server_wants_the_sender() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        for strict in [false, true] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let taken = tokio::spawn(async move {
+                let mut taken = Vec::new();
+                loop {
+                    let (tcp, _) = listener.accept().await.unwrap();
+                    let mut stream = BufReader::new(test_server::acceptor().accept(tcp).await.unwrap());
+                    stream.write_all(b"220 ready\r\n").await.unwrap();
+                    loop {
+                        stream.flush().await.unwrap();
+                        let mut line = String::new();
+                        if stream.read_line(&mut line).await.unwrap_or(0) == 0 {
+                            break;
+                        }
+                        let answer = match line.split([' ', '\r']).next().unwrap() {
+                            "EHLO" => "250-here\r\n250 AUTH PLAIN",
+                            "AUTH" => "235 welcome",
+                            "MAIL" if strict && line.starts_with("MAIL FROM:<>") => "553 not your address",
+                            "DATA" => "354 go on",
+                            "." => {
+                                stream.write_all(b"250 taken\r\n").await.unwrap();
+                                stream.flush().await.unwrap();
+                                return taken;
+                            }
+                            "MAIL" | "RCPT" => {
+                                taken.push(line.trim_end().to_owned());
+                                "250 fine"
+                            }
+                            _ => continue,
+                        };
+                        stream.write_all(format!("{answer}\r\n").as_bytes()).await.unwrap();
+                    }
+                }
+            });
+            let auth = ImapAuth::Password(uuid::Uuid::new_v4().to_string());
+            let config = ImapConfig {
+                host: "127.0.0.1".into(),
+                port,
+                security: Security::Tls,
+                username: "ada".into(),
+                auth: auth.clone(),
+                smtp: Endpoint { host: "127.0.0.1".into(), port, security: Security::Tls },
+                smtp_username: "ada".into(),
+                smtp_auth: auth,
+                sieve: ("127.0.0.1".into(), port),
+                accept_invalid_certs: true,
+            };
+            let receipt = OutgoingReceipt {
+                email_id: "e".into(),
+                identity_id: "i".into(),
+                from: "ada@example.org".into(),
+                to: vec!["bea@example.org".into()],
+                raw: b"Subject: Gelesen\r\n\r\nAngezeigt.\r\n".to_vec(),
+            };
+            ImapBackend::new(config).send_receipt(&receipt, "").await.unwrap();
+            let sender = if strict { "MAIL FROM:<ada@example.org>" } else { "MAIL FROM:<>" };
+            let taken = taken.await.unwrap();
+            assert!(taken[0].starts_with(sender), "{taken:?}");
+            assert_eq!(taken[1..], ["RCPT TO:<bea@example.org>"]);
         }
     }
 

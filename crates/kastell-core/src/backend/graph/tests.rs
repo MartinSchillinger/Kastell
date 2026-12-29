@@ -255,13 +255,52 @@ async fn keywords_and_moves_go_out_as_batches() {
         (200, json!({}))
     })
     .await;
-    graph.set_keyword(&["a".into(), "gone".into()], keyword::SEEN, true).await.unwrap();
+    graph.set_keyword(&["a".into(), "gone".into()], keyword::FLAGGED, true).await.unwrap();
     let email = |id: &str, folder: &str| Email { mailbox_ids: [(folder.to_owned(), true)].into(), ..message_email(id) };
     graph.move_emails(&[email("a", "inbox-id"), email("b", "sent-id")], "inbox-id", "archive-id").await.unwrap();
     let seen = seen.lock().unwrap().clone();
-    assert_eq!(seen[0], ("PATCH".into(), "/me/messages/a".into(), json!({"isRead": true})));
+    assert_eq!(seen[0], ("PATCH".into(), "/me/messages/a".into(), json!({"flag": {"flagStatus": "flagged"}})));
     assert_eq!(seen[2], ("POST".into(), "/me/messages/a/move".into(), json!({"destinationId": "archive-id"})));
     assert_eq!(seen.len(), 3, "only the message in the source folder moves");
+}
+
+/// Exchange sends a receipt when a message that asks for one is marked as
+/// read. Kastell takes the request back before that.
+#[tokio::test]
+async fn marking_as_read_sends_no_receipts() {
+    let (server, graph) = graph().await;
+    let changes = std::sync::Arc::new(StdMutex::new(Vec::new()));
+    let log = changes.clone();
+    batch(&server, move |method, url, body| {
+        if url.contains("/gone") {
+            return (404, json!({"error": {"code": "ErrorItemNotFound", "message": "gone"}}));
+        }
+        if method == "GET" {
+            let asks = url.starts_with("/me/messages/asks");
+            return (200, json!({"isRead": false, "isReadReceiptRequested": asks}));
+        }
+        log.lock().unwrap().push((url.to_owned(), body.clone()));
+        (200, json!({}))
+    })
+    .await;
+    let take_back = ("/me/messages/asks".to_owned(), json!({"isReadReceiptRequested": false}));
+    let read = |id: &str| (format!("/me/messages/{id}"), json!({"isRead": true}));
+    graph.set_keyword(&["plain".into(), "asks".into(), "gone".into()], keyword::SEEN, true).await.unwrap();
+    assert_eq!(std::mem::take(&mut *changes.lock().unwrap()), [take_back.clone(), read("plain"), read("asks")]);
+
+    // The whole folder.
+    let listed = std::sync::atomic::AtomicBool::new(false);
+    Mock::given(method("GET"))
+        .and(path("/v1.0/me/mailFolders/inbox-id/messages"))
+        .respond_with(move |_: &Request| {
+            let first = !listed.swap(true, std::sync::atomic::Ordering::SeqCst);
+            let unread = json!([{"id": "plain"}, {"id": "asks", "isReadReceiptRequested": true}]);
+            ResponseTemplate::new(200).set_body_json(json!({"value": if first { unread } else { json!([]) }}))
+        })
+        .mount(&server)
+        .await;
+    graph.mark_mailbox_read("inbox-id").await.unwrap();
+    assert_eq!(*changes.lock().unwrap(), [take_back, read("plain"), read("asks")]);
 }
 
 fn message_email(id: &str) -> Email {
@@ -287,6 +326,7 @@ fn draft(body: &str) -> Draft {
         encrypt: false,
         smime: false,
         autocrypt: None,
+        request_receipt: false,
     }
 }
 
@@ -300,12 +340,14 @@ async fn small_messages_go_out_as_mime_with_bcc() {
             let raw = String::from_utf8(raw).unwrap();
             assert!(raw.contains("Subject: Hallo"));
             assert!(raw.contains("geheim@example.org"), "Graph needs Bcc in the headers");
+            assert!(raw.contains("Disposition-Notification-To: \"Ada\" <ada@outlook.com>"), "{raw}");
             ResponseTemplate::new(202)
         })
         .expect(1)
         .mount(&server)
         .await;
-    let sent = graph.send(&draft("Wie geht's?"), "drafts-id", "sent-id", 0).await.unwrap();
+    let asking = Draft { request_receipt: true, ..draft("Wie geht's?") };
+    let sent = graph.send(&asking, "drafts-id", "sent-id", 0).await.unwrap();
     assert!(sent.send_at.is_none());
 
     // A message built elsewhere gets its Bcc too.
@@ -325,6 +367,7 @@ async fn large_attachments_go_through_an_upload_session() {
         .respond_with(|request: &Request| {
             let body: Value = serde_json::from_slice(&request.body).unwrap();
             assert_eq!(body["bccRecipients"][0]["emailAddress"]["address"], "geheim@example.org");
+            assert_eq!(body["isReadReceiptRequested"], true);
             ResponseTemplate::new(201).set_body_json(json!({"id": "draft-1"}))
         })
         .expect(1)
@@ -352,7 +395,7 @@ async fn large_attachments_go_through_an_upload_session() {
         .mount(&server)
         .await;
     let data = vec![7u8; MIME_LIMIT + 1024];
-    let mut large = draft("Anbei");
+    let mut large = Draft { request_receipt: true, ..draft("Anbei") };
     large.attachments.push(Attachment::from_data(data.clone(), "gross.zip", "application/zip"));
     graph.send(&large, "drafts-id", "sent-id", 0).await.unwrap();
     assert_eq!(*uploaded.lock().unwrap(), data.len());

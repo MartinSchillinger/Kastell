@@ -6,6 +6,7 @@ use std::time::Duration;
 use gpui_kit::SharedString;
 use kastell_core::account::{Account, EmailAddress, SyncSettings};
 use kastell_core::mcp::Access;
+use kastell_core::receipt::ReceiptPolicy;
 use serde_json::{Value, json};
 use wiremock::MockServer;
 
@@ -476,6 +477,35 @@ fn choices_on_the_device_are_saved_at_once(cx: &mut TestAppContext) {
     undo(cx, window);
     wait_for_notice(cx, window, CHANGED, false);
     assert_eq!(stored().sync, theirs);
+}
+
+/// Whether to send read receipts: Kastell asks unless the user says
+/// otherwise, and the change can be taken back.
+#[gpui_kit::test]
+fn chooses_whether_to_send_read_receipts(cx: &mut TestAppContext) {
+    let (state, account, _mailbox, _server) = microsoft(&["Hallo"]);
+    let core = state.core.clone();
+    let stored = || core.accounts().unwrap().remove(0).receipts;
+    let (window, _) = open_main_window_sized(cx, state, size(px(1100.), px(1400.)));
+    open_page(cx, window, &account, "account");
+    assert_eq!(stored(), ReceiptPolicy::Ask);
+    let asks = "Kastell fragt dich bei jeder solchen Nachricht.";
+    assert_eq!(label(cx, window, "receipts-description").as_deref(), Some(asks));
+
+    click(cx, window, "receipts-never");
+    assert_eq!(notice(cx, window), says(SAVED, true));
+    assert_eq!(stored(), ReceiptPolicy::Never);
+    undo(cx, window);
+    wait_for_notice(cx, window, UNDONE, false);
+    assert_eq!(stored(), ReceiptPolicy::Ask);
+    assert_eq!(label(cx, window, "receipts-description").as_deref(), Some(asks));
+
+    // Another Kastell changed it: the page shows that.
+    core.set_receipts(account.id, ReceiptPolicy::Never, ReceiptPolicy::Ask).unwrap();
+    click(cx, window, "receipts-send");
+    assert_eq!(stored(), ReceiptPolicy::Never);
+    let never = "Kastell sendet nie eine Lesebestätigung und fragt auch nicht.";
+    assert_eq!(label(cx, window, "receipts-description").as_deref(), Some(never));
 }
 
 /// What was typed waits while the user is at another account or somewhere

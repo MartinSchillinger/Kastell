@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 
 use super::client::{Change, MethodCall, as_stored, check_set_errors, response_args, retry_when_outdated};
 use super::{JmapClient, capability, keyword};
+use crate::backend::OutgoingReceipt;
 use crate::compose::Draft;
 use crate::model::submission::*;
 use crate::{Error, Result};
@@ -213,6 +214,38 @@ impl JmapClient {
         sent_message
     }
 
+    /// Sends a read receipt. The server needs it as an email to submit it;
+    /// that is deleted again.
+    pub async fn send_receipt(&self, receipt: &OutgoingReceipt, drafts: &str) -> Result<()> {
+        let account = self.mail_account_id()?;
+        let import = self.import_draft(receipt.raw.clone(), drafts).await?;
+        let rcpt_to: Vec<Value> = receipt.to.iter().map(|email| json!({"email": email})).collect();
+        let submit = json!({
+            "accountId": account,
+            "create": {"s": {
+                "identityId": receipt.identity_id,
+                "emailId": "#m",
+                "envelope": {"mailFrom": {"email": receipt.from}, "rcptTo": rcpt_to}
+            }},
+            "onSuccessDestroyEmail": ["#s"]
+        });
+        let calls = [
+            MethodCall("Email/import".into(), import, "e".into()),
+            MethodCall("EmailSubmission/set".into(), submit, "s".into()),
+        ];
+        let responses = self.call(SUBMISSION, &calls).await?;
+        let email = response_args(&responses, "e")?;
+        check_set_errors(email, "notCreated")?;
+        let id = created_id(email, "m")?;
+        let sent = response_args(&responses, "s").and_then(|sent| check_set_errors(sent, "notCreated"));
+        if sent.is_err()
+            && let Err(error) = self.destroy_emails(&[id]).await
+        {
+            tracing::warn!(%error, "a receipt that was not sent stayed in drafts");
+        }
+        sent
+    }
+
     /// Runs `email_call` (which creates the email `m`) together with the
     /// submission of that email.
     async fn submit(
@@ -369,6 +402,71 @@ mod tests {
         let credentials = Credentials::Bearer(uuid::Uuid::new_v4().to_string());
         let client = JmapClient::connect(reqwest::Client::new(), &url, credentials).await.unwrap();
         (server, client, changes)
+    }
+
+    /// The copy the server needed for sending goes, whatever happened.
+    #[tokio::test]
+    async fn a_refused_receipt_leaves_nothing_in_drafts() {
+        for refused in [false, true] {
+            let server = MockServer::start().await;
+            let session = json!({
+                "capabilities": {}, "primaryAccounts": {capability::MAIL: "m"}, "username": "a",
+                "accounts": {"m": {"name": "a", "isPersonal": true, "isReadOnly": false, "accountCapabilities": {}}},
+                "apiUrl": format!("{}/api", server.uri()), "downloadUrl": "", "eventSourceUrl": "", "state": "1",
+                "uploadUrl": format!("{}/upload", server.uri())
+            });
+            Mock::given(path("/session"))
+                .respond_with(ResponseTemplate::new(200).set_body_json(session))
+                .mount(&server)
+                .await;
+            Mock::given(path("/upload"))
+                .respond_with(
+                    ResponseTemplate::new(200)
+                        .set_body_json(json!({"blobId": "b", "type": "message/rfc822", "size": 1})),
+                )
+                .mount(&server)
+                .await;
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let log = calls.clone();
+            Mock::given(path("/api"))
+                .respond_with(move |request: &Request| {
+                    let body: Value = serde_json::from_slice(&request.body).unwrap();
+                    let answer = |call: &Value| {
+                        log.lock().unwrap().push((call[0].as_str().unwrap().to_owned(), call[1].clone()));
+                        let args = match call[0].as_str().unwrap() {
+                            "Email/import" => json!({"created": {"m": {"id": "copy"}}}),
+                            "EmailSubmission/set" if refused => {
+                                json!({"notCreated": {"s": {"type": "forbiddenToSend"}}})
+                            }
+                            "EmailSubmission/set" => json!({"created": {"s": {"id": "sent"}}}),
+                            _ => json!({"destroyed": ["copy"]}),
+                        };
+                        json!([call[0], args, call[2]])
+                    };
+                    let answers: Vec<Value> = body["methodCalls"].as_array().unwrap().iter().map(answer).collect();
+                    ResponseTemplate::new(200).set_body_json(json!({"methodResponses": answers, "sessionState": "1"}))
+                })
+                .mount(&server)
+                .await;
+            let url = format!("{}/session", server.uri()).parse().unwrap();
+            let credentials = Credentials::Bearer(uuid::Uuid::new_v4().to_string());
+            let client = JmapClient::connect(reqwest::Client::new(), &url, credentials).await.unwrap();
+            let receipt = OutgoingReceipt {
+                email_id: "e".into(),
+                identity_id: "i".into(),
+                from: "ada@example.org".into(),
+                to: vec!["bea@example.org".into()],
+                raw: b"Subject: Gelesen\r\n\r\n".to_vec(),
+            };
+            assert_eq!(client.send_receipt(&receipt, "drafts").await.is_err(), refused);
+            let calls = calls.lock().unwrap();
+            assert_eq!(calls[1].1["onSuccessDestroyEmail"], json!(["#s"]));
+            assert_eq!(calls[1].1["create"]["s"]["envelope"]["rcptTo"], json!([{"email": "bea@example.org"}]));
+            match refused {
+                true => assert_eq!((calls[2].0.as_str(), &calls[2].1["destroy"]), ("Email/set", &json!(["copy"]))),
+                false => assert_eq!(calls.len(), 2),
+            }
+        }
     }
 
     #[tokio::test]

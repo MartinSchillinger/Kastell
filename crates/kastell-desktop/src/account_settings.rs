@@ -22,6 +22,7 @@ use kastell_core::google::{self, GoogleOAuth};
 use kastell_core::jmap::{Quota, StorageEncryption};
 use kastell_core::mcp::Access;
 use kastell_core::model::{Identity, format_addresses};
+use kastell_core::receipt::ReceiptPolicy;
 use kastell_core::richtext::Document;
 use kastell_core::service::Kastell;
 
@@ -581,6 +582,64 @@ impl AccountSettingsView {
     pub fn show_mcp_access(&mut self, access: Access, cx: &mut Context<Self>) {
         self.mcp_access = access;
         cx.notify();
+    }
+
+    /// Changes what happens when a message asks for a read receipt.
+    pub fn set_receipts(&mut self, receipts: ReceiptPolicy, cx: &mut Context<Self>) {
+        let (id, before) = (self.account.id, self.account.receipts);
+        if receipts == before {
+            return;
+        }
+        let core = cx.global::<AppState>().core.clone();
+        match core.set_receipts(id, receipts, before) {
+            Ok(account) => {
+                self.account = account.clone();
+                cx.emit(SettingsEvent::AccountChanged(Box::new(account)));
+                let control = SharedString::from(format!("receipts-{id}"));
+                announce(SettingChange::new(control, Undo::Receipts { account: id, before, after: receipts }), cx);
+            }
+            Err(error) => {
+                withdraw(cx);
+                toast::failed("error-generic", &error, cx);
+                // Show what another Kastell saved meanwhile.
+                let accounts = toast::stored(core.accounts(), cx).unwrap_or_default();
+                if let Some(account) = accounts.into_iter().find(|account| account.id == id) {
+                    self.account = account.clone();
+                    cx.emit(SettingsEvent::AccountChanged(Box::new(account)));
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    /// Whether to send read receipts; `None` for accounts without own mail.
+    fn render_receipts(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if !self.account.features().receipts {
+            return None;
+        }
+        let chosen = self.account.receipts;
+        let options = ReceiptPolicy::ALL.map(|policy| {
+            let key = format!("receipts-{}", policy.as_str());
+            Button::new(SharedString::from(key.clone()))
+                .label(t(cx, &key))
+                .tooltip(t(cx, &format!("{key}-hint")))
+                .toggled(chosen == policy)
+                .when(chosen == policy, |b| b.primary())
+                .on_click(cx.listener(move |this, _, _, cx| this.set_receipts(policy, cx)))
+                .access_key(t(cx, &key))
+        });
+        let description = t(cx, &format!("receipts-{}-hint", chosen.as_str()));
+        let content = div().flex().flex_col().gap_3().child(div().flex().flex_wrap().gap_2().children(options)).child(
+            div()
+                .id("receipts-description")
+                .test_support()
+                .role(Role::Paragraph)
+                .aria_label(description.clone())
+                .text_sm()
+                .child(description),
+        );
+        let intro = Some(t(cx, "receipts-intro"));
+        Some(settings_card("account-receipts", t(cx, "receipts-title"), intro, content, cx).into_any_element())
     }
 
     fn render_mcp(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1637,6 +1696,7 @@ impl AccountSettingsView {
             .child(settings_card("account-details", t(cx, "settings-details"), None, details, cx))
             .children(self.render_google(cx))
             .children(self.render_storage(cx))
+            .children(self.render_receipts(cx))
             .child(settings_card("account-remove", t(cx, "settings-remove-title"), None, remove, cx))
             .into_any_element()
     }
