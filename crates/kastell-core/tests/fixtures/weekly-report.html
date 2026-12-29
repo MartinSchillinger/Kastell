@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; background-color: #f8f9fa; }
+  .preview { display: none; font-size: 1px; }
+  .title { font-size: 28px; line-height: 36px; color: #202124; }
+  .card { background-color: #e8eaed; border-radius: 24px; }
+  .tile { background-color: #e8eaed; border-radius: 16px; padding: 24px 12px; text-align: center; }
+  .number { font-size: 22px; color: #202124; }
+  .pill { display: inline-block; border-radius: 12px; padding: 4px 8px; font-size: 12px; }
+  .good { background-color: #ceead6; color: #0d652d; }
+  .same { background-color: #d2e3fc; color: #174ea6; }
+  .phone { display: none; }
+  @media only screen and (max-width: 480px) { .phone { display: block; } .tile { display: block; width: 100%; } }
+</style>
+</head>
+<body>
+<div class="preview">Vorschau, die niemand sehen soll</div>
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+  <tr><td align="center">
+    <table role="presentation" width="560" cellpadding="0" cellspacing="0" border="0" style="background-color:#ffffff">
+      <tr><td style="padding:24px 16px">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0"><tr>
+          <td align="left"><a href="https://fit.example/" style="text-decoration:none;color:#202124;font-size:18px"><img src="https://fit.example/logo.png" width="24" height="24" alt=""> Fit Example</a></td>
+          <td align="right" style="font-size:12px;font-weight:bold;text-transform:uppercase">Wochenbericht</td>
+        </tr></table>
+      </td></tr>
+      <tr><td style="padding:16px">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+          <td width="72"><img src="https://fit.example/face.png" width="48" height="48" alt="Profilbild" style="border-radius:50%"></td>
+          <td><div class="title">Hallo, Max M.!</div><div>Hier ist deine Woche vom 1. bis 7. Juni.</div></td>
+        </tr></table>
+      </td></tr>
+      <tr><td style="padding:16px">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0">
+          <tr>
+            <td align="center"><img src="https://fit.example/day.png" width="56" height="56" alt=""></td>
+            <td align="center"><img src="https://fit.example/best.png" width="56" height="56" alt=""></td>
+            <td align="center"><img src="https://fit.example/day.png" width="56" height="56" alt=""></td>
+            <td align="center"><img src="https://fit.example/day.png" width="56" height="56" alt=""></td>
+            <td align="center"><img src="https://fit.example/day.png" width="56" height="56" alt=""></td>
+            <td align="center"><img src="https://fit.example/day.png" width="56" height="56" alt=""></td>
+            <td align="center"><img src="https://fit.example/day.png" width="56" height="56" alt=""></td>
+          </tr>
+          <tr style="font-size:12px;font-weight:bold">
+            <td align="center" valign="top">Mo.</td>
+            <td align="center" valign="top">Bester Tag!<br>4200</td>
+            <td align="center" valign="top">Mi.</td>
+            <td align="center" valign="top">Do.</td>
+            <td align="center" valign="top">Fr.</td>
+            <td align="center" valign="top">Sa.</td>
+            <td align="center" valign="top">So.</td>
+          </tr>
+        </table>
+      </td></tr>
+      <tr><td style="padding:0 16px">
+        <table role="presentation" class="card" width="100%" cellpadding="0" cellspacing="0" border="0">
+          <tr><td align="center" style="padding:32px 16px 0"><img src="https://fit.example/steps.png" width="48" height="48" alt=""></td></tr>
+          <tr><td align="center" style="font-size:48px;line-height:56px;font-weight:bold;color:#202124">12.345</td></tr>
+          <tr><td align="center" style="font-size:24px;color:#5f6368">Schritte insgesamt</td></tr>
+          <tr><td align="center" style="padding:16px 16px 32px">
+            <span class="pill good"><img src="https://fit.example/star.png" width="10" height="10" alt="">Bester Tag · 4200</span>
+            <span class="pill same">Im Schnitt 1763 Schritte/Tag</span>
+          </td></tr>
+        </table>
+      </td></tr>
+      <tr><td style="padding:16px 11px">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="10" border="0"><tr>
+          <td class="tile" width="33%"><img src="https://fit.example/stairs.png" width="32" height="32" alt=""><br><span class="number">12</span><br>Stockwerke<br><span class="pill same">wie zuvor</span></td>
+          <td class="tile" width="33%"><img src="https://fit.example/way.png" width="32" height="32" alt=""><br><span class="number">8,1</span><br>Kilometer<br><span class="pill same">wie zuvor</span></td>
+          <td class="tile" width="33%"><img src="https://fit.example/fire.png" width="32" height="32" alt=""><br><span class="number">1.989</span><br>durchschn. verbrannte Kalorien<br><span class="pill same">wie zuvor</span></td>
+        </tr></table>
+      </td></tr>
+      <tr><td align="center" style="padding:16px">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0"><tr>
+          <td style="background:#0b57d0;border-radius:20px;padding:10px 24px"><a href="https://fit.example/open" style="color:#ffffff;text-decoration:none;font-weight:bold">Bericht öffnen</a></td>
+        </tr></table>
+      </td></tr>
+      <tr><td height="24" style="font-size:1px;line-height:1px">&nbsp;</td></tr>
+      <tr><td align="center" style="font-size:11px;color:#5f6368;padding:0 16px 24px">Du möchtest keine Berichte mehr? <a href="https://fit.example/stop" style="color:#5f6368">Abbestellen</a><div class="phone">Nur auf dem Telefon</div></td></tr>
+    </table>
+  </td></tr>
+</table>
+</body>
+</html>

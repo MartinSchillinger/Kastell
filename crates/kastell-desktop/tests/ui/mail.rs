@@ -2056,7 +2056,7 @@ fn copies_the_code_of_a_message(cx: &mut TestAppContext) {
     // Clicks into the first line of the message, this far from its left edge.
     let click_line = |cx: &mut TestAppContext, x: f32| {
         cx.update_window(window.into(), |_, window, cx| {
-            let body = mail_view(&main, cx).read(cx).body(0).unwrap().read(cx).bounds();
+            let body = mail_view(&main, cx).read(cx).body(0).unwrap().bounds();
             let message = window.find("message-0").bounds();
             let offset = body.origin + gpui_kit::point(px(x), px(10.)) - message.origin;
             window.click_at("message-0", offset, cx);
@@ -2261,7 +2261,7 @@ fn message_menu_details_and_source(cx: &mut TestAppContext) {
         window.click("details-toggle-0", cx);
         window.render_frame(cx);
         window.render_frame(cx);
-        let bounds = mail_view(&main, cx).read(cx).body(0).unwrap().read(cx).bounds();
+        let bounds = mail_view(&main, cx).read(cx).body(0).unwrap().bounds();
         let from = bounds.origin + gpui_kit::point(px(1.), px(4.));
         let to = gpui_kit::point(bounds.right() - px(1.), bounds.bottom() - px(2.));
         window.drag(from, to, cx);
@@ -2425,8 +2425,7 @@ fn links_have_a_menu_of_their_own(cx: &mut TestAppContext) {
     let menu_at = |cx: &mut TestAppContext, y: f32| -> (String, Vec<String>) {
         cx.update_window(window.into(), |_, window, cx| {
             window.render_frame(cx);
-            let at = mail_view(&main, cx).read(cx).body(0).unwrap().read(cx).bounds().origin
-                + gpui_kit::point(px(8.), px(y));
+            let at = mail_view(&main, cx).read(cx).body(0).unwrap().bounds().origin + gpui_kit::point(px(8.), px(y));
             window.simulate_mouse_move(at, cx);
             window.render_frame(cx);
             let press = gpui_kit::MouseDownEvent {
@@ -2478,7 +2477,7 @@ fn links_have_a_menu_of_their_own(cx: &mut TestAppContext) {
     let copied = |cx: &mut TestAppContext| cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default();
 
     // Where the lines are, by what their menus offer.
-    let bottom = cx.update(|cx| mail_view(&main, cx).read(cx).body(0).unwrap().read(cx).bounds().size.height);
+    let bottom = cx.update(|cx| mail_view(&main, cx).read(cx).body(0).unwrap().bounds().size.height);
     let mut lines: Vec<(f32, (String, Vec<String>))> = Vec::new();
     let mut y = 4.;
     while px(y) < bottom {

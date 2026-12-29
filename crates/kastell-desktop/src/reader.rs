@@ -6,7 +6,7 @@ use std::sync::Arc;
 use kastell_core::crypto::SignatureStatus;
 use kastell_core::crypto::pgp_mime::Opened;
 use kastell_core::html::codes;
-use kastell_core::html::{InlineImages, RemoteImages, SafeHtml, sanitize_with, text_to_html};
+use kastell_core::html::{InlineImages, RemoteImages, SafeHtml, sanitize_styled, text_to_html};
 use kastell_core::model::{BodyPart, BodyValue, Email, Event, Invitation, Method, Reply};
 
 /// The body of one message, ready to render.
@@ -100,7 +100,7 @@ pub fn message_view(email: &Email, remote_images: RemoteImages) -> MessageView {
 pub fn message_view_with(email: &Email, remote_images: RemoteImages, inline: &InlineImages) -> MessageView {
     let remote_images = remote_images_of(email, remote_images);
     let body = match Content::of(email) {
-        Content::Html(html) => Body::Html(Arc::new(sanitize_with(&html, remote_images, inline))),
+        Content::Html(html) => Body::Html(Arc::new(sanitize_styled(&html, remote_images, inline))),
         Content::Text(text) => Body::Html(Arc::new(SafeHtml { html: text_to_html(&text), ..SafeHtml::default() })),
         Content::Preview(preview) => Body::Preview(preview),
     };

@@ -237,32 +237,25 @@ impl MailView {
         self.last_browser_page.as_deref()
     }
 
-    /// The rendered body of a message, kept so that its text can be
+    /// Draws the body of a message, and keeps it so that its text can be
     /// selected from the context menu. The text follows `html`.
-    pub(super) fn body_state(&mut self, email_id: &str, html: &str, cx: &mut Context<Self>) -> Entity<TextViewState> {
-        if let Some(state) = self.bodies.get(email_id) {
-            state.update(cx, |state, cx| state.set_text(html, cx));
-            return state.clone();
-        }
-        let state = cx.new(|cx| TextViewState::html(html, cx));
-        self.bodies.insert(email_id.to_owned(), state.clone());
-        state
+    pub(super) fn render_body(&mut self, email_id: &str, html: &str, cx: &mut Context<Self>) -> AnyElement {
+        let events = super::links::link_events(cx);
+        let body = self.bodies.entry(email_id.to_owned()).or_default();
+        body.update(html, cx);
+        let body = body.render(&events, cx);
+        super::links::with_link_menu(body, cx)
     }
 
-    /// The rendered body of a message of the open conversation.
-    pub fn body(&self, message: usize) -> Option<&Entity<TextViewState>> {
+    /// The body of a message of the open conversation as it is shown.
+    pub fn body(&self, message: usize) -> Option<&MessageBody> {
         self.bodies.get(&self.thread.as_ref()?.emails.get(message)?.id)
     }
 
     /// Selects the whole body of a message, so that it can be copied.
     pub fn select_body(&mut self, message: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.thread.as_ref().and_then(|t| t.emails.get(message)).map(|e| e.id.clone()) else { return };
-        let Some(state) = self.bodies.get(&id).cloned() else { return };
-        TextSelection::clear(window, cx);
-        state.update(cx, |state, cx| {
-            state.select_all(cx);
-            window.focus(&state.focus_handle().clone(), cx);
-        });
+        let Some(body) = self.body(message) else { return };
+        body.select_all(window, cx);
         cx.notify();
     }
 
