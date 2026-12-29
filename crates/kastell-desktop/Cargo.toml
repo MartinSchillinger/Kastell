@@ -91,7 +91,8 @@ display-language-selector = false
 #
 # Kastell itself writes the entry that starts it with the system (see
 # `autostart/windows.rs`). A setup that replaces an older version may run its
-# uninstaller first, with "/P": then the user's choice has to stay.
+# uninstaller first, with "/P": then the user's choice has to stay. The same
+# goes for the icon in notifications (see `notification_icon.rs`).
 preinstall-section = '''
 !define MAILPROGID "Kastell.Url.mailto"
 !define MAILCAPABILITIES "${MANUPRODUCTKEY}\Capabilities"
@@ -142,6 +143,9 @@ Function un.onUninstSuccess
       DeleteRegValue HKCU "${RUNKEY}" "${PRODUCTNAME}"
       DeleteRegValue HKCU "${RUNAPPROVEDKEY}" "${PRODUCTNAME}"
     ${EndIf}
+    ; Another copy of Kastell writes these again when it starts.
+    DeleteRegKey HKCU "Software\Classes\AppUserModelId\${IDENTIFIER}"
+    Delete "$LOCALAPPDATA\${PRODUCTNAME}\notification-icon.png"
   ${EndIf}
   !insertmacro MailProgramsChanged
 FunctionEnd

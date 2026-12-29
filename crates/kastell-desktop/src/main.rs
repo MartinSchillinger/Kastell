@@ -53,6 +53,8 @@ fn main() {
     // On macOS a click on the icon in the Dock, also while there is no window.
     app.on_reopen(|cx| kastell_desktop::with_main_window(cx, |_, _, _| {}));
     open_files::clean_up();
+    #[cfg(windows)]
+    kastell_desktop::notification_icon::register();
     app.run(move |cx| {
         kastell_desktop::init(cx, state, &settings);
         kastell_desktop::default_mail::init(cx);

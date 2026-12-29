@@ -43,6 +43,8 @@ pub mod mail_view;
 pub mod main_window;
 pub mod message_body;
 pub mod modal;
+#[cfg(any(windows, test))]
+pub mod notification_icon;
 pub mod notifications;
 pub mod open_files;
 pub mod page_scroll;
