@@ -42,6 +42,8 @@ pub mod mail_rules;
 pub mod mail_view;
 pub mod main_window;
 pub mod modal;
+#[cfg(any(windows, test))]
+pub mod notification_icon;
 pub mod notifications;
 pub mod open_files;
 pub mod page_scroll;
