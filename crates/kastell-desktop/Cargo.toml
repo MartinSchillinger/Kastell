@@ -41,7 +41,7 @@ arboard = { version = "3.7", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 arboard = { version = "3.7", default-features = false, features = ["wayland-data-control"] }
-ksni = { version = "0.3", features = ["blocking"] }
+ksni = { version = "0.4", features = ["blocking"] }
 notify-rust = "4.19"
 
 [target.'cfg(any(target_os = "windows", target_os = "macos"))'.dependencies]
