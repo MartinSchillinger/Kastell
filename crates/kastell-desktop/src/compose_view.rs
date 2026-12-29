@@ -15,7 +15,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::ActiveTheme;
 use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{Disableable, Icon, Sizable};
+use gpui_kit::component::{Disableable, Icon, Selectable, Sizable};
 use gpui_kit::{
     AnyElement, App, AppContext, Context, Entity, EventEmitter, ExternalPaths, Focusable, IntoElement, ParentElement,
     PathPromptOptions, Render, Role, SharedString, Styled, Subscription, Task, TestSupportExt, Window, div, prelude::*,
@@ -493,6 +493,12 @@ impl ComposeView {
     /// Signs the message with the account's OpenPGP key, or not.
     pub fn set_sign(&mut self, sign: bool, cx: &mut Context<Self>) {
         self.draft.sign = sign && self.has_key();
+        self.changed(cx);
+    }
+
+    /// Asks the recipients for a read receipt, or not.
+    pub fn set_request_receipt(&mut self, request: bool, cx: &mut Context<Self>) {
+        self.draft.request_receipt = request;
         self.changed(cx);
     }
 
@@ -1097,6 +1103,7 @@ impl ComposeView {
                     .icon(IconName::ShieldCheck)
                     .label(t(cx, "compose-sign"))
                     .tooltip(t(cx, if has_key { "compose-sign-hint" } else { "compose-no-key" }))
+                    .selected(self.draft.sign)
                     .toggled(self.draft.sign)
                     .disabled(!editing || !has_key || self.draft.encrypt)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1112,6 +1119,7 @@ impl ComposeView {
                     .icon(IconName::Lock)
                     .label(t(cx, "compose-encrypt"))
                     .tooltip(t(cx, if has_key { "compose-encrypt-hint" } else { "compose-no-key" }))
+                    .selected(self.draft.encrypt)
                     .toggled(self.draft.encrypt)
                     .disabled(!editing || !has_key)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -1127,6 +1135,7 @@ impl ComposeView {
                         .ghost()
                         .label(t(cx, "compose-smime"))
                         .tooltip(t(cx, "compose-smime-hint"))
+                        .selected(self.draft.smime)
                         .toggled(self.draft.smime)
                         .disabled(!editing)
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1136,7 +1145,24 @@ impl ComposeView {
                         .access_key(t(cx, "compose-smime"))
                         .available(editing),
                 )
-            });
+            })
+            .child(separator())
+            .child(
+                Button::new("compose-receipt")
+                    .ghost()
+                    .icon(IconName::MailCheck)
+                    .label(t(cx, "compose-receipt"))
+                    .tooltip(t(cx, "compose-receipt-hint"))
+                    .selected(self.draft.request_receipt)
+                    .toggled(self.draft.request_receipt)
+                    .disabled(!editing)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        let request = !this.draft.request_receipt;
+                        this.set_request_receipt(request, cx);
+                    }))
+                    .access_key(t(cx, "compose-receipt"))
+                    .available(editing),
+            );
         let right = div()
             .flex()
             .flex_none()

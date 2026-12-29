@@ -59,6 +59,8 @@ pub struct Envelope {
     pub references: Vec<String>,
     /// The raw value of an Autocrypt header to add, already folded.
     pub autocrypt: Option<String>,
+    /// Who wants a read receipt.
+    pub receipt_to: Option<Mailbox>,
 }
 
 /// A file attached to an outgoing message.
@@ -307,6 +309,9 @@ fn finish(envelope: &Envelope, body: MimePart<'_>, hide_subject: bool, bcc: &[Ma
     if let Some(autocrypt) = &envelope.autocrypt {
         message = message.header("Autocrypt", Raw::new(autocrypt.as_str()));
     }
+    if let Some(address) = &envelope.receipt_to {
+        message = message.header("Disposition-Notification-To", address.builder());
+    }
     message.write_to_vec().map_err(Error::from)
 }
 
@@ -552,6 +557,7 @@ mod tests {
             in_reply_to: vec!["earlier@example.org".into()],
             references: vec!["first@example.org".into(), "earlier@example.org".into()],
             autocrypt: None,
+            receipt_to: None,
         }
     }
 

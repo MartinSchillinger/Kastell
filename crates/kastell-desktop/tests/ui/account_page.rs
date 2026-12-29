@@ -120,7 +120,9 @@ fn a_slow_section_above_moves_nothing(cx: &mut TestAppContext) {
             .map(|i| json!({"id": format!("i{i}"), "name": "Ada", "email": format!("ada{i}@example.org")}))
             .collect();
         settings.slow = Some("Identity");
-        settings.delay = Duration::from_millis(1500);
+        // Everything up to "still loading" has to happen before the answer
+        // comes, also on a busy CI runner.
+        settings.delay = Duration::from_secs(10);
     });
     let (window, main) = open_main_window_sized(cx, state, size(px(1100.), px(820.)));
     open_page(cx, window, &account, "identities");

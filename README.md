@@ -205,6 +205,12 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   search the server runs over names and contents. Attachments can be
   saved to files, and files attached to new messages, without a
   download.
+- Read receipts (RFC 8098): a new message can ask for one. When a message you
+  received asks for one, Kastell asks you whether to send it. Per account you
+  can choose to always send them (Kastell still asks if the receipt would go to
+  someone other than the sender) or never. Exchange sends the receipt by itself
+  as soon as such a message is read, so on Microsoft accounts the message stays
+  unread until you have answered.
 - One-time codes are recognised in messages in every language Kastell speaks
   and marked with a copy icon: a click copies the code, and so does
   Ctrl+Shift+C.

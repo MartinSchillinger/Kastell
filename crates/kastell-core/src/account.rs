@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use url::Url;
 use uuid::Uuid;
 
+use crate::receipt::ReceiptPolicy;
 use crate::{Error, Result};
 
 /// Local identifier of an account. Independent of any server-side id.
@@ -210,6 +211,9 @@ pub struct Features {
     pub folder_sharing: bool,
     /// Filter rules can be kept on the server.
     pub filters: bool,
+    /// Read receipts can be asked for and sent. Not in folders another user
+    /// shares: their messages are not for the user of the account.
+    pub receipts: bool,
     /// An automatic vacation reply can be set on the server.
     pub vacation: bool,
     /// App passwords and two-factor sign-in may be managed from Kastell
@@ -251,6 +255,9 @@ pub struct Account {
     /// How Kastell keeps the account up to date.
     #[serde(default)]
     pub sync: SyncSettings,
+    /// What Kastell does when a message asks for a read receipt.
+    #[serde(default)]
+    pub receipts: ReceiptPolicy,
     /// Servers and sign-ins typed in by hand where they differ from what
     /// Kastell would use on its own.
     #[serde(default, skip_serializing_if = "ExtraServers::is_empty")]
@@ -280,6 +287,8 @@ struct StoredAccount {
     dav: Option<DavAccess>,
     #[serde(default)]
     sync: SyncSettings,
+    #[serde(default)]
+    receipts: ReceiptPolicy,
     #[serde(default)]
     extra: ExtraServers,
 }
@@ -311,6 +320,7 @@ impl TryFrom<StoredAccount> for Account {
             shared: stored.shared,
             dav: stored.dav,
             sync: stored.sync,
+            receipts: stored.receipts,
             extra: stored.extra,
         })
     }
@@ -414,6 +424,7 @@ impl Account {
             shared: None,
             dav: None,
             sync: SyncSettings::default(),
+            receipts: ReceiptPolicy::default(),
             extra: ExtraServers::default(),
         }
     }
@@ -481,6 +492,7 @@ impl Account {
                 server_identities: true,
                 folder_sharing: true,
                 filters: true,
+                receipts: true,
                 vacation: true,
                 account_security: true,
                 invitations: true,
@@ -495,6 +507,7 @@ impl Account {
                     calendars: true,
                     contacts: true,
                     filters: sieve,
+                    receipts: true,
                     vacation: sieve,
                     ..Features::default()
                 }
@@ -510,6 +523,7 @@ impl Account {
                 mail: true,
                 calendars: true,
                 contacts: true,
+                receipts: true,
                 vacation: true,
                 server_search: true,
                 ..Features::default()
@@ -658,7 +672,7 @@ mod tests {
         let all = jmap.features();
         assert!(all.server_identities && all.folder_sharing && all.filters && all.invitations && all.server_search);
 
-        let mail = Features { mail: true, calendars: true, contacts: true, ..Features::default() };
+        let mail = Features { mail: true, calendars: true, contacts: true, receipts: true, ..Features::default() };
         let plain = imap("martin@example.org", "imap.example.org").features();
         assert_eq!(plain, Features { filters: true, vacation: true, ..mail });
         assert!(jmap.html_event_descriptions() && jmap.html_vacation());

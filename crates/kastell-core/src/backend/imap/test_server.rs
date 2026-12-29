@@ -125,7 +125,7 @@ impl TestServer {
     }
 }
 
-fn acceptor() -> TlsAcceptor {
+pub fn acceptor() -> TlsAcceptor {
     let p12 = include_bytes!("../../crypto/testdata/alice.p12");
     let password = crate::crypto::test_password("alice");
     let store = p12_keystore::KeyStore::from_pkcs12(p12, &password, p12_keystore::Pkcs12ImportPolicy::Relaxed).unwrap();

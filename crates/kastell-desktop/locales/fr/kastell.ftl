@@ -1423,3 +1423,27 @@ notify-returned-many = { $count ->
    *[other] { $count } e-mails en attente sont de retour
 }
 notify-returned-many-body = Ils se trouvent en haut de la boîte de réception.
+
+# Read receipts
+receipt-question = { $name } demande une confirmation de lecture.
+receipt-elsewhere = Elle est envoyée à { $addresses }.
+receipt-waits = Le message reste non lu jusqu’à votre réponse.
+receipt-send = Envoyer
+receipt-decline = Ne pas envoyer
+receipt-sending = Envoi de la confirmation de lecture …
+receipt-sent = Confirmation de lecture envoyée.
+receipt-failed = Cela n’a pas fonctionné. La confirmation de lecture est toujours en attente.
+receipt-read-elsewhere = Le message a été lu entre-temps dans un autre programme. Kastell n’a pas envoyé de confirmation de lecture.
+receipt-subject = Lu : { $subject }
+receipt-text = Confirmation de lecture du message « { $subject } » du { $date }.
+receipt-text-meaning = Elle signifie que le message a été affiché, pas qu’il a été lu ou compris.
+compose-receipt = Confirmation de lecture
+compose-receipt-hint = Demande une confirmation de lecture aux destinataires. Ils décident eux-mêmes s’ils l’envoient.
+receipts-title = Confirmations de lecture
+receipts-intro = Ce qui se passe quand un message adressé à ce compte demande une confirmation de lecture.
+receipts-send = Envoyer
+receipts-send-hint = Kastell envoie la confirmation de lecture dès que vous ouvrez le message. Il demande quand même si elle doit aller à une autre adresse que celle de l’expéditeur.
+receipts-ask = Demander
+receipts-ask-hint = Kastell vous demande pour chaque message de ce type.
+receipts-never = Ne pas envoyer
+receipts-never-hint = Kastell n’envoie jamais de confirmation de lecture et ne demande rien.

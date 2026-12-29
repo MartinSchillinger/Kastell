@@ -77,6 +77,9 @@ pub struct Draft {
     /// The raw Autocrypt header value to send along, if any.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub autocrypt: Option<String>,
+    /// Ask the recipients for a read receipt.
+    #[serde(default)]
+    pub request_receipt: bool,
 }
 
 /// Texts that depend on the user's language.
@@ -221,6 +224,7 @@ impl Draft {
             references: email.references.clone().unwrap_or_default(),
             attachments: attachments_of(email),
             saved_as: Some(email.id.clone()),
+            request_receipt: email.receipt_to.as_ref().is_some_and(|to| !to.is_empty()),
             encrypt,
             sign: encrypt,
             smime: encrypt && email.has_keyword(keyword::SMIME),
@@ -235,6 +239,11 @@ impl Draft {
 
     pub fn has_recipients(&self) -> bool {
         self.recipients().next().is_some()
+    }
+
+    /// Where read receipts go: to the sender, if the message asks for them.
+    fn receipt_to(&self) -> Option<&Address> {
+        self.from.as_ref().filter(|_| self.request_receipt)
     }
 
     /// The headers for building this draft as a whole message, with a new
@@ -258,6 +267,7 @@ impl Draft {
             in_reply_to: self.in_reply_to.clone(),
             references: self.references.clone(),
             autocrypt: self.autocrypt.clone(),
+            receipt_to: self.receipt_to().map(mailbox),
         }
     }
 
@@ -324,6 +334,9 @@ impl Draft {
         }
         if let Some(autocrypt) = &self.autocrypt {
             email["header:Autocrypt:asRaw"] = json!(format!(" {autocrypt}"));
+        }
+        if let Some(address) = self.receipt_to() {
+            email["header:Disposition-Notification-To:asAddresses"] = json!([address]);
         }
         email
     }

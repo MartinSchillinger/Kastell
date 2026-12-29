@@ -1454,3 +1454,27 @@ notify-returned-many = { $count ->
    *[many] Wróciło { $count } odłożonych wiadomości
 }
 notify-returned-many-body = Są na górze skrzynki odbiorczej.
+
+# Read receipts
+receipt-question = { $name } prosi o potwierdzenie przeczytania.
+receipt-elsewhere = Zostanie wysłane na adres { $addresses }.
+receipt-waits = Wiadomość pozostanie nieprzeczytana, dopóki nie odpowiesz.
+receipt-send = Wyślij
+receipt-decline = Nie wysyłaj
+receipt-sending = Wysyłanie potwierdzenia przeczytania …
+receipt-sent = Potwierdzenie przeczytania wysłane.
+receipt-failed = To się nie udało. Potwierdzenie przeczytania nadal czeka.
+receipt-read-elsewhere = W międzyczasie wiadomość przeczytano w innym programie. Kastell nie wysłał potwierdzenia przeczytania.
+receipt-subject = Przeczytano: { $subject }
+receipt-text = Potwierdzenie przeczytania wiadomości „{ $subject }” z { $date }.
+receipt-text-meaning = Oznacza, że wiadomość została wyświetlona, a nie że została przeczytana lub zrozumiana.
+compose-receipt = Potwierdzenie przeczytania
+compose-receipt-hint = Prosi odbiorców o potwierdzenie przeczytania. Sami decydują, czy je wyślą.
+receipts-title = Potwierdzenia przeczytania
+receipts-intro = Co się dzieje, gdy wiadomość na to konto prosi o potwierdzenie przeczytania.
+receipts-send = Wysyłaj
+receipts-send-hint = Kastell wysyła potwierdzenie, gdy tylko otworzysz wiadomość. Mimo to zapyta, jeśli miałoby trafić na inny adres niż adres nadawcy.
+receipts-ask = Pytaj
+receipts-ask-hint = Kastell pyta cię przy każdej takiej wiadomości.
+receipts-never = Nie wysyłaj
+receipts-never-hint = Kastell nigdy nie wysyła potwierdzeń przeczytania i nie pyta.

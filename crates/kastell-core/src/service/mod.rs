@@ -228,6 +228,7 @@ mod mcp;
 mod measure;
 mod message_action;
 mod outbox;
+mod receipts;
 mod security;
 mod sieve;
 mod sign_in;

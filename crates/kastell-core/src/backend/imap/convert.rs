@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 
-use mail_parser::MessageParser;
+use mail_parser::{HeaderForm, MessageParser};
 
 use crate::model::{Address, BodyPart, BodyValue, Email, keyword};
 
@@ -71,6 +71,7 @@ pub fn flag_for_keyword(keyword: &str) -> String {
         keyword::JUNK => "$Junk".into(),
         keyword::NOT_JUNK => "$NotJunk".into(),
         keyword::PINNED => "$Pinned".into(),
+        keyword::RECEIPT_ANSWERED => "$MDNSent".into(),
         other => other.to_owned(),
     }
 }
@@ -163,6 +164,8 @@ pub fn email_from_raw(message: &MessageRef, raw: &[u8], meta: &FetchMeta, bodies
         attachments: Vec::new(),
         body_values: BTreeMap::new(),
         autocrypt: None,
+        receipt_to: None,
+        return_path: None,
     };
     let Some(parsed) = MessageParser::default().parse(raw) else { return email };
     let addresses = |list: Option<mail_parser::AddressList<'_>>| {
@@ -203,6 +206,10 @@ pub fn email_from_raw(message: &MessageRef, raw: &[u8], meta: &FetchMeta, bodies
         return email;
     }
     email.autocrypt = parsed.headers().value("Autocrypt").and_then(|v| v.as_text().map(str::to_owned));
+    let receipt_to = parsed.headers().get("Disposition-Notification-To").map(|h| h.parse_as(HeaderForm::Addresses));
+    email.receipt_to = receipt_to.and_then(|parsed| addresses(parsed.value().as_address()));
+    let return_path = parsed.headers().get("Return-Path");
+    email.return_path = return_path.map(|h| String::from_utf8_lossy(h.raw_value()).trim().to_owned());
     let index: BTreeMap<_, usize> = parsed.parts().enumerate().map(|(i, p)| (p.id(), i)).collect();
     let body_part = |part: &mail_parser::MessagePart<'_>| -> BodyPart {
         let i = index.get(&part.id()).copied().unwrap_or_default();

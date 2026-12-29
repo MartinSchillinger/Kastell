@@ -12,7 +12,8 @@ use crate::model::{Address, Email, Mailbox, MailboxRole, keyword};
 
 /// The message properties Kastell lists, as `$select`.
 pub const SUMMARY: &str = "id,conversationId,parentFolderId,receivedDateTime,sentDateTime,subject,bodyPreview,\
-from,toRecipients,ccRecipients,bccRecipients,replyTo,isRead,isDraft,flag,hasAttachments,internetMessageId,categories";
+from,toRecipients,ccRecipients,bccRecipients,replyTo,isRead,isDraft,flag,hasAttachments,internetMessageId,categories,\
+isReadReceiptRequested";
 
 /// The folder properties Kastell keeps, as `$select`.
 pub const FOLDER: &str = "id,displayName,parentFolderId,childFolderCount,unreadItemCount,totalItemCount,isHidden";
@@ -88,6 +89,8 @@ pub struct GraphMessage {
     pub internet_message_id: Option<String>,
     #[serde(default)]
     pub categories: Vec<String>,
+    #[serde(default)]
+    pub is_read_receipt_requested: Option<bool>,
     /// Set on entries of a delta answer for messages that left the folder.
     #[serde(rename = "@removed", default)]
     pub removed: Option<Value>,
@@ -133,6 +136,14 @@ impl GraphMessage {
         self.conversation_id.clone().filter(|c| !c.is_empty()).unwrap_or_else(|| format!("<{}", self.id))
     }
 
+    /// Who still wants a read receipt for the message. Once it is read,
+    /// Exchange has sent the receipt, or Kastell has told it not to.
+    fn receipt_to(&self, email: &Email) -> Option<Vec<Address>> {
+        let is_draft = self.is_draft == Some(true);
+        let wanted = self.is_read_receipt_requested == Some(true) && (is_draft || self.is_read != Some(true));
+        wanted.then(|| email.receipt_to.clone().or_else(|| email.from.clone())).flatten()
+    }
+
     /// A summary for the list.
     pub fn to_email(&self) -> Email {
         let received = self.received_date_time.clone().unwrap_or_default();
@@ -161,6 +172,8 @@ impl GraphMessage {
             attachments: Vec::new(),
             body_values: BTreeMap::new(),
             autocrypt: None,
+            receipt_to: None,
+            return_path: None,
         }
     }
 
@@ -194,6 +207,7 @@ impl GraphMessage {
             email.preview = summary.preview;
         }
         email.received_at = summary.received_at;
+        email.receipt_to = self.receipt_to(&email);
         email
     }
 }

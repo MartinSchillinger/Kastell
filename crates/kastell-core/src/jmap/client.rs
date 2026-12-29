@@ -34,8 +34,16 @@ const SUMMARY_PROPERTIES: &[&str] = &[
 ];
 
 /// Additional properties fetched when a message is opened.
-const BODY_PROPERTIES: &[&str] =
-    &["bcc", "textBody", "htmlBody", "attachments", "bodyValues", "header:Autocrypt:asText"];
+const BODY_PROPERTIES: &[&str] = &[
+    "bcc",
+    "textBody",
+    "htmlBody",
+    "attachments",
+    "bodyValues",
+    "header:Autocrypt:asText",
+    "header:Disposition-Notification-To:asAddresses",
+    "header:Return-Path:asRaw",
+];
 
 /// Credentials sent with every JMAP request.
 #[derive(Clone, PartialEq, Eq)]

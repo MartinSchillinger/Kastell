@@ -9,7 +9,7 @@ use futures_util::FutureExt;
 use futures_util::future::BoxFuture;
 use serde_json::json;
 
-use super::{Capabilities, MailBackend, MailboxMove};
+use super::{Capabilities, MailBackend, MailboxMove, OutgoingReceipt};
 use crate::compose::Draft;
 use crate::jmap::{EmailChanges, JmapClient, capability};
 use crate::list_view::ListOptions;
@@ -197,6 +197,10 @@ impl MailBackend for JmapClient {
         hold_secs: u32,
     ) -> BoxFuture<'a, Result<SentMessage>> {
         JmapClient::send_raw(self, raw, draft, drafts, sent, hold_secs).boxed()
+    }
+
+    fn send_receipt<'a>(&'a self, receipt: &'a OutgoingReceipt, drafts: &'a str) -> BoxFuture<'a, Result<()>> {
+        JmapClient::send_receipt(self, receipt, drafts).boxed()
     }
 
     fn cancel_send<'a>(

@@ -10,8 +10,9 @@ use std::sync::Arc;
 
 use gpui_kit::{App, Context, SharedString, Task, Window};
 use kastell_core::Error;
-use kastell_core::account::{AccountId, SyncSettings};
+use kastell_core::account::{Account, AccountId, SyncSettings};
 use kastell_core::mcp::Access;
+use kastell_core::receipt::ReceiptPolicy;
 use kastell_core::service::Kastell;
 
 use crate::account_settings::AccountSettingsView;
@@ -86,6 +87,12 @@ pub enum Undo {
         before: Access,
         after: Access,
     },
+    /// What happens when a message asks for a read receipt.
+    Receipts {
+        account: AccountId,
+        before: ReceiptPolicy,
+        after: ReceiptPolicy,
+    },
     /// Anything else about an account, on its server or in the database.
     Core(Rc<CoreWork>),
 }
@@ -143,6 +150,11 @@ impl Undo {
             {
                 (first != after).then_some(Self::Access { account, before: first, after })
             }
+            (Self::Receipts { account, before, after }, Self::Receipts { before: first, after: between, .. })
+                if before == between =>
+            {
+                (first != after).then_some(Self::Receipts { account, before: first, after })
+            }
             (own, _) => Some(own),
         }
     }
@@ -153,15 +165,12 @@ impl Undo {
             Self::Theme(undo) => Task::ready(undo.run(window, cx)),
             Self::Autostart(on) => autostart::switch_back(on, cx),
             Self::Sync { account, before, after } => {
-                Task::ready(match cx.global::<AppState>().core.set_sync(account, before, after) {
-                    Ok(account) => {
-                        cx.defer(move |cx| {
-                            crate::update_main_window(cx, |main, cx| main.account_changed(&account, cx));
-                        });
-                        Undone::Done
-                    }
-                    Err(error) => not_undone(&error, cx),
-                })
+                let changed = cx.global::<AppState>().core.set_sync(account, before, after);
+                Task::ready(account_put_back(changed, cx))
+            }
+            Self::Receipts { account, before, after } => {
+                let changed = cx.global::<AppState>().core.set_receipts(account, before, after);
+                Task::ready(account_put_back(changed, cx))
             }
             Self::Access { account, before, after } => {
                 Task::ready(match cx.global::<AppState>().core.undo_mcp_access(account, before, after) {
@@ -190,6 +199,19 @@ pub fn with_account_settings(
             view.update(cx, then);
         }
     });
+}
+
+/// Shows an account as it is after "Undo".
+fn account_put_back(changed: kastell_core::Result<Account>, cx: &mut App) -> Undone {
+    match changed {
+        Ok(account) => {
+            cx.defer(move |cx| {
+                crate::update_main_window(cx, |main, cx| main.account_changed(&account, cx));
+            });
+            Undone::Done
+        }
+        Err(error) => not_undone(&error, cx),
+    }
 }
 
 fn not_undone(error: &Error, cx: &mut App) -> Undone {

@@ -29,7 +29,7 @@ use serde_json::{Value, json};
 use self::client::{BatchRequest, GraphClient, Page, is_not_found};
 use self::convert::{FOLDER, GraphFolder, GraphMessage, SUMMARY, WELL_KNOWN, id_path, odata_string};
 use super::imap::convert::{parse_blob_id, part_content};
-use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, MailboxMove};
+use super::{Capabilities, DeliveryError, HeldMessage, MailBackend, MailboxMove, OutgoingReceipt};
 use crate::compose::{Draft, is_only_here};
 use crate::crypto::pgp_mime::{self, Attachment as MimeAttachment, Content, Mailbox as MimeMailbox};
 use crate::html::content_id;
@@ -199,6 +199,36 @@ impl GraphBackend {
         Ok(())
     }
 
+    /// Takes back the requests for read receipts of messages that are about
+    /// to be marked as read: Exchange would send the receipts by itself, and
+    /// the user would not even know. See [`MailBackend::send_receipt`].
+    async fn want_no_receipts_for(&self, ids: &[String]) -> Result<()> {
+        let path = |id: &String| format!("me/messages/{}?$select=id,isRead,isReadReceiptRequested", id_path(id));
+        let mut asking = Vec::new();
+        for (id, answer) in
+            ids.iter().zip(self.client.batch(ids.iter().map(|id| BatchRequest::get(path(id))).collect()).await?)
+        {
+            match answer.into_result() {
+                Ok(message) if message["isReadReceiptRequested"] == true && message["isRead"] != true => {
+                    asking.push(id.as_str())
+                }
+                Ok(_) => {}
+                Err(error) if is_not_found(&error) => {}
+                // Better unread than a receipt nobody agreed to.
+                Err(error) => return Err(error),
+            }
+        }
+        self.want_no_receipts(asking.into_iter()).await
+    }
+
+    async fn want_no_receipts(&self, ids: impl Iterator<Item = &str>) -> Result<()> {
+        let patch = |id| {
+            let body = json!({"isReadReceiptRequested": false});
+            BatchRequest::new(Method::PATCH, format!("me/messages/{}", id_path(id)), Some(body))
+        };
+        self.for_each(ids.map(patch).collect()).await
+    }
+
     /// The draft as a message to send: MIME with Bcc (Graph takes the
     /// recipients from the headers and leaves Bcc out of what it
     /// delivers), or the parts of a large one.
@@ -349,6 +379,7 @@ async fn large_draft(client: &GraphClient, draft: &Draft, attachments: &[MimeAtt
         "ccRecipients": recipients(&draft.cc),
         "bccRecipients": recipients(&draft.bcc),
         "replyTo": recipients(&draft.reply_to),
+        "isReadReceiptRequested": draft.request_receipt,
     });
     if let Some(from) = &draft.from {
         message["from"] = convert::recipient(from);
@@ -544,10 +575,12 @@ impl MailBackend for GraphBackend {
         async move {
             let unread: Vec<GraphMessage> = self
                 .summaries(&format!(
-                    "me/mailFolders/{}/messages?$filter=isRead eq false&$select=id&$top=500",
+                    "me/mailFolders/{}/messages?$filter=isRead eq false&$select=id,isReadReceiptRequested&$top=500",
                     id_path(id)
                 ))
                 .await?;
+            let asking = unread.iter().filter(|m| m.is_read_receipt_requested == Some(true)).map(|m| m.id.as_str());
+            self.want_no_receipts(asking).await?;
             let ids: Vec<String> = unread.into_iter().map(|m| m.id).collect();
             let requests = ids
                 .iter()
@@ -648,6 +681,9 @@ impl MailBackend for GraphBackend {
     fn set_keyword<'a>(&'a self, ids: &'a [String], keyword: &'a str, value: bool) -> BoxFuture<'a, Result<()>> {
         async move {
             if let Some(patch) = convert::keyword_patch(keyword, value) {
+                if value && keyword == crate::model::keyword::SEEN {
+                    self.want_no_receipts_for(ids).await?;
+                }
                 let requests = ids
                     .iter()
                     .map(|id| {
@@ -854,6 +890,22 @@ impl MailBackend for GraphBackend {
         _hold_secs: u32,
     ) -> BoxFuture<'a, Result<SentMessage>> {
         async move { self.send_now(&mime_payload(raw, draft)?, draft).await }.boxed()
+    }
+
+    /// Exchange sends the receipt by itself when a message that asks for
+    /// one is marked as read, in its own words.
+    fn send_receipt<'a>(&'a self, receipt: &'a OutgoingReceipt, _drafts: &'a str) -> BoxFuture<'a, Result<()>> {
+        async move {
+            let message = format!("me/messages/{}", id_path(&receipt.email_id));
+            let now: Value = self.client.get(&format!("{message}?$select=id,isRead,isReadReceiptRequested")).await?;
+            if now["isRead"] == true || now["isReadReceiptRequested"] != true {
+                // Read elsewhere in the meantime: Exchange would send nothing.
+                return Err(Error::ChangedElsewhere);
+            }
+            self.client.patch(&message, json!({"isRead": true})).await?;
+            Ok(())
+        }
+        .boxed()
     }
 
     fn hold<'a>(
