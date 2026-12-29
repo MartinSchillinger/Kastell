@@ -75,7 +75,11 @@ impl Element {
         names.contains(&self.name.as_str())
     }
 
-    fn any_descendant(&self, test: &dyn Fn(&Element) -> bool) -> bool {
+    pub(super) fn attr(&self, name: &str) -> Option<&str> {
+        self.attrs.iter().find(|(known, _)| known == name).map(|(_, value)| value.as_str())
+    }
+
+    pub(super) fn any_descendant(&self, test: &dyn Fn(&Element) -> bool) -> bool {
         self.children.iter().any(|child| match child {
             Node::Element(element) => test(element) || element.any_descendant(test),
             Node::Text(_) => false,
@@ -177,7 +181,7 @@ fn end_line(nodes: &mut Vec<Node>) {
     }
 }
 
-fn transform(nodes: Vec<Node>) -> Vec<Node> {
+pub(super) fn transform(nodes: Vec<Node>) -> Vec<Node> {
     let mut out = Vec::with_capacity(nodes.len());
     for node in nodes {
         match node {
@@ -196,7 +200,7 @@ fn transform(nodes: Vec<Node>) -> Vec<Node> {
 }
 
 /// The rows of a table, looking through `thead`, `tbody` and `tfoot`.
-fn rows(table: &Element) -> Vec<&Element> {
+pub(super) fn rows(table: &Element) -> Vec<&Element> {
     let mut rows = Vec::new();
     for child in &table.children {
         if let Node::Element(element) = child {
@@ -213,7 +217,7 @@ fn rows(table: &Element) -> Vec<&Element> {
     rows
 }
 
-fn cells(row: &Element) -> Vec<&Element> {
+pub(super) fn cells(row: &Element) -> Vec<&Element> {
     row.children
         .iter()
         .filter_map(|n| match n {
@@ -231,7 +235,7 @@ fn has_image(element: &Element) -> bool {
     element.any_descendant(&|e| e.name == "img")
 }
 
-fn is_blank(element: &Element) -> bool {
+pub(super) fn is_blank(element: &Element) -> bool {
     !element.any_descendant(&|e| e.is(&["img", "br", "hr"]))
         && text_of(&element.children).chars().all(|c| c.is_whitespace() || c == '\u{a0}')
 }
@@ -249,7 +253,7 @@ fn text_of(nodes: &[Node]) -> String {
 
 /// A table that only arranges the message: it nests tables or blocks,
 /// holds images, or has a single column.
-fn is_layout(table: &Element) -> bool {
+pub(super) fn is_layout(table: &Element) -> bool {
     let rows = rows(table);
     let columns = rows.iter().map(|row| cells(row).len()).max().unwrap_or(0);
     columns <= 1 || rows.iter().flat_map(|row| cells(row)).any(|cell| has_block(cell) || has_image(cell))

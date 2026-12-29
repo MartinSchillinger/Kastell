@@ -3,10 +3,10 @@
 
 use std::path::Path;
 
+use gpui_kit::base::TextView;
 use gpui_kit::component::ActiveTheme;
-use gpui_kit::component::text::TextView;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::{App, ClipboardItem, ParentElement, SharedString, Styled, div};
+use gpui_kit::{AnyView, App, ClipboardItem, ParentElement, SharedString, Styled, Window, div};
 use kastell_core::html::codes::copied_code;
 use kastell_core::html::safe_link;
 
@@ -224,30 +224,33 @@ pub fn with_safe_links(
     text: TextView,
     on_right_click: impl Fn(&SharedString, &mut App) + Send + Sync + 'static,
 ) -> TextView {
-    text.link_tooltip(|link, window, cx| {
-        if copied_code(link).is_some() {
-            return Tooltip::new(t(cx, "code-copy")).build(window, cx);
-        }
-        let target = safe_link(link).map_or_else(|| link.to_string(), |url| url.to_string());
-        Tooltip::element(move |_, cx| {
-            div()
-                .max_w(sized(480.))
-                .text_smallest(cx)
-                .text_color(cx.theme().popover_foreground)
-                .child(shortened(&target))
-        })
-        .build(window, cx)
-    })
-    .on_link_click(move |link, event, _, cx| {
+    text.link_tooltip(link_tooltip).on_link_click(move |link, event, _, cx| {
         if event.is_right_click() {
             on_right_click(link, cx);
-            return;
-        }
-        match copied_code(link) {
-            Some(code) => copy_code(code, cx),
-            None => open_link(link, cx),
+        } else {
+            follow_link(link, cx);
         }
     })
+}
+
+/// Tells where a link of a message leads.
+pub fn link_tooltip(link: &SharedString, window: &mut Window, cx: &mut App) -> AnyView {
+    if copied_code(link).is_some() {
+        return Tooltip::new(t(cx, "code-copy")).build(window, cx);
+    }
+    let target = safe_link(link).map_or_else(|| link.to_string(), |url| url.to_string());
+    Tooltip::element(move |_, cx| {
+        div().max_w(sized(480.)).text_smallest(cx).text_color(cx.theme().popover_foreground).child(shortened(&target))
+    })
+    .build(window, cx)
+}
+
+/// Does what a click on a link of a message is for.
+pub fn follow_link(link: &str, cx: &mut App) {
+    match copied_code(link) {
+        Some(code) => copy_code(code, cx),
+        None => open_link(link, cx),
+    }
 }
 
 /// Copies a one-time code. The message about it, which is also logged, does

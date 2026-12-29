@@ -1,5 +1,7 @@
 //! The context menu of the links in a message.
 
+use std::sync::Arc;
+
 use gpui_kit::{
     ClickEvent, ClipboardItem, InteractiveElement, MouseButton, MouseDownEvent, MouseUpEvent, PlatformInput, WeakEntity,
 };
@@ -8,6 +10,7 @@ use kastell_core::mailto::MailtoLink;
 use kastell_core::richtext::link_text;
 
 use super::*;
+use crate::message_body::LinkEvents;
 use crate::{clipboard, incoming};
 
 /// The link under the pointer in the body of a message.
@@ -29,17 +32,23 @@ pub(super) struct MenuLink {
     text: String,
 }
 
-/// The body of a message with safe links that have a menu of their own.
-pub(super) fn with_link_menu(text: TextView, cx: &mut Context<MailView>) -> AnyElement {
+/// Notes which link of a message the pointer is on.
+pub(super) fn link_events(cx: &Context<MailView>) -> LinkEvents {
     let (hovering, clicking) = (cx.entity().downgrade(), cx.entity().downgrade());
-    let text = incoming::with_safe_links(text, move |link, cx| {
-        clicking.update(cx, |this, _| this.pointed_link.clicked = Some(link.clone())).ok();
-    })
-    .on_link_hover(move |link, _, cx| {
-        hovering.update(cx, |this, _| this.pointed_link.hovered = link.cloned()).ok();
-    });
+    LinkEvents {
+        on_right_click: Arc::new(move |link, cx| {
+            clicking.update(cx, |this, _| this.pointed_link.clicked = Some(link.clone())).ok();
+        }),
+        on_hover: Arc::new(move |link, cx| {
+            hovering.update(cx, |this, _| this.pointed_link.hovered = link.cloned()).ok();
+        }),
+    }
+}
+
+/// The body of a message whose links have a menu of their own.
+pub(super) fn with_link_menu(body: AnyElement, cx: &mut Context<MailView>) -> AnyElement {
     div()
-        .child(text)
+        .child(body)
         .on_mouse_down(
             MouseButton::Right,
             cx.listener(|this, event: &MouseDownEvent, window, cx| {

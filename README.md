@@ -159,6 +159,9 @@ coffee on [Ko-fi](https://ko-fi.com/martinschillinger). Thank you!
   They go there over a one-time address on your own computer, are not written
   to a file, and load nothing from the internet: images that Kastell blocks
   stay blocked on paper too.
+- HTML mail looks as its sender designed it: columns, cards, buttons, colors
+  and text sizes, without a web view and without running or loading anything.
+  In a dark theme light areas turn dark and text stays readable.
 - Works with screen readers and the keyboard alone: every control has an
   accessible name and role, Tab reaches lists and navigation, and Enter or
   Space presses them. A UI test checks every view for this.
