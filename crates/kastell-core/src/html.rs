@@ -16,7 +16,10 @@ use url::Url;
 
 use crate::model::{BodyPart, Email};
 
+pub mod boxes;
 pub mod codes;
+pub mod colors;
+mod css;
 pub(crate) mod depth;
 pub mod images;
 mod layout;
@@ -148,12 +151,61 @@ pub fn data_url(media_type: &str, bytes: &[u8]) -> String {
     )
 }
 
+/// The media type and the bytes in a `data:` URL.
+pub fn read_data_url(url: &str) -> Option<(String, Vec<u8>)> {
+    let (head, data) = url.strip_prefix("data:")?.split_once(',')?;
+    let mut parameters = head.split(';').map(str::trim);
+    let media_type = parameters.next()?.to_ascii_lowercase();
+    let data: Vec<u8> = percent_encoding::percent_decode_str(data).collect();
+    if parameters.any(|parameter| parameter.eq_ignore_ascii_case("base64")) {
+        let data: Vec<u8> = data.into_iter().filter(|byte| !byte.is_ascii_whitespace()).collect();
+        return Some((media_type, base64::engine::general_purpose::STANDARD.decode(data).ok()?));
+    }
+    Some((media_type, data))
+}
+
 pub fn sanitize(html: &str, remote_images: RemoteImages) -> SafeHtml {
     sanitize_with(html, remote_images, &InlineImages::default())
 }
 
 /// Like [`sanitize`], and shows the embedded images it knows.
 pub fn sanitize_with(html: &str, remote_images: RemoteImages, inline: &InlineImages) -> SafeHtml {
+    let mut safe = clean(html, remote_images, inline, false);
+    safe.html = layout::flatten(&safe.html);
+    safe
+}
+
+/// Like [`sanitize_with`], and keeps the tables, sizes and colors of the
+/// sender for [`boxes::arrange`]. Its style sheets are gone: what they say
+/// stands in the `style` of each element, as far as Kastell understands it.
+pub fn sanitize_styled(html: &str, remote_images: RemoteImages, inline: &InlineImages) -> SafeHtml {
+    // The body as an element of its own, for its colors.
+    let html = page::fragment(html, Box::new(|source| Some(source.to_owned())));
+    let mut safe = clean(&html, remote_images, inline, true);
+    let mut nodes = layout::parse(&safe.html);
+    css::inline(&mut nodes, &css::Sheet::parse(&style_sheets(&html)));
+    safe.html.clear();
+    layout::write_nodes(&nodes, &mut safe.html);
+    safe
+}
+
+/// The style sheets in HTML that [`page::fragment`] wrote.
+fn style_sheets(html: &str) -> String {
+    let mut css = String::new();
+    let mut rest = html;
+    while let Some(start) = rest.find("<style") {
+        rest = &rest[start..];
+        let Some(content) = rest.find('>') else { break };
+        let end = rest.find("</style>").unwrap_or(rest.len());
+        css.push_str(rest.get(content + 1..end).unwrap_or_default());
+        css.push('\n');
+        rest = &rest[end..];
+        rest = rest.strip_prefix("</style>").unwrap_or(rest);
+    }
+    css
+}
+
+fn clean(html: &str, remote_images: RemoteImages, inline: &InlineImages, styled: bool) -> SafeHtml {
     let inline = inline.clone();
     let blocked = Arc::new(AtomicUsize::new(0));
     let counter = blocked.clone();
@@ -185,7 +237,17 @@ pub fn sanitize_with(html: &str, remote_images: RemoteImages, inline: &InlineIma
             (_, "href") if safe_link(value).is_none() => None,
             _ => Some(value.into()),
         });
-    let html = layout::flatten(&builder.clean(&depth::limit(html)).to_string());
+    if styled {
+        // `boxes` reads the few values it knows out of these and draws them
+        // itself, so nothing in them can load or run.
+        builder.add_generic_attributes(["style", "class", "id", "align", "valign", "bgcolor", "width", "height"]);
+        builder.add_tags(["font", "big"]);
+        builder.add_tag_attributes("font", ["color", "size"]);
+        builder.add_tag_attributes("table", ["border", "cellpadding", "cellspacing", "role"]);
+        builder.add_tag_attributes("td", ["colspan", "rowspan"]);
+        builder.add_tag_attributes("th", ["colspan", "rowspan"]);
+    }
+    let html = builder.clean(&depth::limit(html)).to_string();
     let remote_images = std::mem::take(&mut *allowed.lock().unwrap_or_else(PoisonError::into_inner));
     SafeHtml { html, blocked_images: blocked.load(Ordering::Relaxed), remote_images }
 }
@@ -330,6 +392,16 @@ fn cid_urls(html: &str) -> impl Iterator<Item = Range<usize>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn reads_data_urls() {
+        let read =
+            |url: &str| read_data_url(url).map(|(media_type, bytes)| (media_type, String::from_utf8(bytes).unwrap()));
+        assert_eq!(read(&data_url("image/PNG", b"abc")), Some(("image/png".into(), "abc".into())));
+        assert_eq!(read("data:image/svg+xml;utf8,%3Csvg/%3E"), Some(("image/svg+xml".into(), "<svg/>".into())));
+        assert_eq!(read("data:image/png;base64,not*base64"), None);
+        assert_eq!(read("https://a.example/a.png"), None);
+    }
 
     #[test]
     fn removes_active_content() {

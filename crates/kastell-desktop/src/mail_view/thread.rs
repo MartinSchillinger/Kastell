@@ -893,12 +893,9 @@ impl MailView {
         let address = (!sender_email.is_empty() && sender_email != sender)
             .then(|| div().text_sm().text_color(theme.muted_foreground).truncate().child(format!("<{sender_email}>")));
         let body = match (&view.body, body) {
-            (Body::Html(_), Some(state)) => super::links::with_link_menu(TextView::new(&state).selectable(true), cx),
-            (Body::Html(html), None) => {
-                let text = TextView::html(SharedString::from(format!("body-{}", view.id)), html.html.clone());
-                super::links::with_link_menu(text.selectable(true), cx)
-            }
-            (Body::Preview(text), _) => div().child(text.clone()).into_any_element(),
+            (_, Some(body)) => body,
+            (Body::Html(_), None) => div().into_any_element(),
+            (Body::Preview(text), None) => div().child(text.clone()).into_any_element(),
         };
         let details_label = t(cx, if details_open { "details-hide" } else { "details-show" });
         let details_name = details_label.clone();
@@ -1066,10 +1063,10 @@ impl MailView {
         }
         self.bodies.retain(|id, _| views.iter().any(|v| &v.id == id));
         self.prepared.keep_only(&views);
-        let bodies: Vec<Option<Entity<TextViewState>>> = views
+        let bodies: Vec<Option<AnyElement>> = views
             .iter()
             .map(|view| match &view.body {
-                Body::Html(html) => Some(self.body_state(&view.id, &html.html, cx)),
+                Body::Html(html) => Some(self.render_body(&view.id, &html.html, cx)),
                 Body::Preview(_) => None,
             })
             .collect();

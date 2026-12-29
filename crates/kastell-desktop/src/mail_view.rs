@@ -6,7 +6,6 @@ use gpui_kit::component::button::{Button, ButtonVariants};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 use gpui_kit::component::scroll::ScrollableElement;
-use gpui_kit::component::text::{TextView, TextViewState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme, Disableable, Icon, Sizable};
 use gpui_kit::{
@@ -38,6 +37,7 @@ use crate::list_selection::ListSelection;
 use crate::list_settings::{Density, QuickAction, list_settings, update_list_settings};
 use crate::loading;
 use crate::main_window::avatar;
+use crate::message_body::MessageBody;
 use crate::open_files;
 use crate::reader::{self, Body, MessageView, message_view};
 use crate::state::{AppState, CoreTask};
@@ -391,7 +391,7 @@ struct MessageParts {
     invitation: Option<AnyElement>,
     attachments: Option<AnyElement>,
     /// The rendered body, if the message has one.
-    body: Option<Entity<TextViewState>>,
+    body: Option<AnyElement>,
     /// The details of the message, when the header shows them.
     details: Option<AnyElement>,
 }
@@ -487,7 +487,7 @@ pub struct MailView {
     /// The row the mouse just left: its time fades back in.
     left_row: Option<String>,
     /// The rendered bodies of the open conversation, by email id.
-    bodies: HashMap<String, Entity<TextViewState>>,
+    bodies: HashMap<String, MessageBody>,
     /// What they show, ready to draw.
     prepared: reader::Prepared,
     /// The link under the pointer in one of them.
