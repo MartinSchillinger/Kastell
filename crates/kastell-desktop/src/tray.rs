@@ -192,7 +192,7 @@ mod platform {
             ksni::ToolTip { title: self.tooltip.clone(), ..Default::default() }
         }
 
-        fn activate(&mut self, _x: i32, _y: i32) {
+        fn activate(&mut self, _x: i32, _y: i32, _xdg_token: Option<String>) {
             let _ = self.events.send(TrayEvent::Open);
         }
 
@@ -200,7 +200,7 @@ mod platform {
             let item = |label: &str, event: TrayEvent| -> MenuItem<Self> {
                 StandardItem {
                     label: label.to_owned(),
-                    activate: Box::new(move |this: &mut Self| {
+                    activate: Box::new(move |this: &mut Self, _xdg_token| {
                         let _ = this.events.send(event);
                     }),
                     ..Default::default()
