@@ -17,7 +17,6 @@ use pgp::crypto::sym::SymmetricKeyAlgorithm;
 use pgp::packet::{RevocationCode, Signature, SignatureType};
 use pgp::types::CompressionAlgorithm;
 use pgp::types::{KeyDetails, Password, Tag};
-use rand08::thread_rng;
 
 use super::SignatureStatus;
 use crate::{Error, Result};
@@ -287,7 +286,7 @@ impl SecretKey {
             .subkeys(vec![encryption])
             .build()
             .map_err(crypto_error)?;
-        let key = params.generate(thread_rng()).map_err(crypto_error)?;
+        let key = params.generate(&mut rand::rng()).map_err(crypto_error)?;
         Ok(Self(key))
     }
 
@@ -303,7 +302,7 @@ impl SecretKey {
     pub(crate) fn revoked(&self, kind: SignatureType, reason: RevocationCode, passphrase: &str) -> Certificate {
         use pgp::packet::{SignatureConfig, Subpacket, SubpacketData};
         let (key, password) = (&self.0.primary_key, Password::from(passphrase));
-        let mut config = SignatureConfig::from_key(thread_rng(), key, kind).unwrap();
+        let mut config = SignatureConfig::from_key(&mut rand::rng(), key, kind).unwrap();
         let data = [
             SubpacketData::SignatureCreationTime(pgp::types::Timestamp::now()),
             SubpacketData::IssuerFingerprint(key.fingerprint()),
@@ -364,7 +363,7 @@ impl SecretKey {
     /// Locks the key with a new passphrase.
     pub fn change_passphrase(&mut self, old: &str, new: &str) -> Result<()> {
         let (old, new) = (Password::from(old), Password::from(new));
-        let mut rng = thread_rng();
+        let mut rng = rand::rng();
         self.0.primary_key.remove_password(&old).map_err(crypto_error)?;
         self.0.primary_key.set_password(&mut rng, &new).map_err(crypto_error)?;
         for sub in &mut self.0.secret_subkeys {
@@ -395,9 +394,11 @@ impl SecretKey {
     pub fn sign_detached(&self, data: &[u8], passphrase: &str) -> Result<String> {
         let password = Password::from(passphrase);
         let signature = match self.signing_subkey() {
-            Some(sub) => DetachedSignature::sign_binary_data(thread_rng(), sub, &password, HashAlgorithm::Sha256, data),
+            Some(sub) => {
+                DetachedSignature::sign_binary_data(&mut rand::rng(), sub, &password, HashAlgorithm::Sha256, data)
+            }
             None => DetachedSignature::sign_binary_data(
-                thread_rng(),
+                &mut rand::rng(),
                 &self.0.primary_key,
                 &password,
                 HashAlgorithm::Sha256,
@@ -416,20 +417,20 @@ pub fn encrypt(data: &[u8], recipients: &[&Certificate], signer: Option<(&Secret
         return Err(Error::Crypto("no recipients".into()));
     }
     let mut builder =
-        MessageBuilder::from_bytes("", data.to_vec()).seipd_v1(thread_rng(), SymmetricKeyAlgorithm::AES256);
+        MessageBuilder::from_bytes("", data.to_vec()).seipd_v1(&mut rand::rng(), SymmetricKeyAlgorithm::AES256);
     for recipient in recipients {
         let keys = recipient.encryption_keys();
         if keys.is_empty() {
             return Err(Error::Crypto(format!("the key {} cannot encrypt", recipient.fingerprint())));
         }
         for key in keys {
-            builder.encrypt_to_key(thread_rng(), &key.key).map_err(crypto_error)?;
+            builder.encrypt_to_key(&mut rand::rng(), &key.key).map_err(crypto_error)?;
         }
     }
     if let Some((key, passphrase)) = signer {
         builder.sign(key.signing_key(), Password::from(passphrase), HashAlgorithm::Sha256);
     }
-    builder.to_armored_string(thread_rng(), ArmorOptions::default()).map_err(crypto_error)
+    builder.to_armored_string(&mut rand::rng(), ArmorOptions::default()).map_err(crypto_error)
 }
 
 /// The result of decrypting a message.
@@ -535,6 +536,26 @@ mod tests {
         assert!(cert.has_email("ALICE@example.org"));
         assert!(key.unlocks_with("pw-a"));
         assert!(!key.unlocks_with("wrong"));
+    }
+
+    /// Keys on people's computers and the mail they encrypted come from
+    /// earlier versions, here one with rPGP 0.22.
+    #[test]
+    fn keys_and_mail_from_earlier_versions_stay_readable() {
+        let mut key = SecretKey::parse(include_bytes!("testdata/openpgp-rpgp-0.22.asc")).unwrap();
+        let message = include_bytes!("testdata/openpgp-rpgp-0.22-message.asc");
+        let valid = SignatureStatus::valid(&key.certificate());
+        let read = |key: &SecretKey, passphrase| decrypt(message, &[(key, passphrase)], &[&key.certificate()]);
+
+        assert!(!key.unlocks_with("wrong"));
+        assert_eq!(
+            read(&key, "pw-a").unwrap(),
+            Decrypted { data: b"old secret mail".into(), signature: valid.clone() }
+        );
+
+        key.change_passphrase("pw-a", "new").unwrap();
+        let key = SecretKey::parse(key.armored().unwrap().as_bytes()).unwrap();
+        assert_eq!(read(&key, "new").unwrap().signature, valid);
     }
 
     #[test]

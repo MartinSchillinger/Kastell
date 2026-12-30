@@ -70,7 +70,7 @@ tracing-appender = "0.2"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt", "std", "registry", "tracing-log"] }
 regex = "1"
 percent-encoding = "2"
-pgp = { version = "0.22", default-features = false }
+pgp = { version = "0.23", default-features = false }
 mail-builder = "2"
 mail-parser = "1"
 rand08 = { package = "rand", version = "0.8" }
