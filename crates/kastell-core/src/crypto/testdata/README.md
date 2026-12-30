@@ -9,3 +9,8 @@ Nothing here protects anything real.
   interoperability tests.
 - `martin.p12`: the account of the Stalwart test server (`martin@kastell.test`),
   password in `martin.pw`; used by the integration tests.
+
+`openpgp-rpgp-0.22.asc` is an OpenPGP key of Alice (passphrase `pw-a`) and
+`openpgp-rpgp-0.22-message.asc` a message she encrypted and signed for herself,
+both written by Kastell 0.15.0 with rPGP 0.22. They check that keys and mail
+from earlier versions stay readable.

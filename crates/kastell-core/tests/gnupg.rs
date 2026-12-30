@@ -90,6 +90,22 @@ fn gnupg_reads_what_kastell_writes() {
 
 #[test]
 fn kastell_reads_what_gnupg_writes() {
+    exchanges_with_gnupg("ed25519", "cv25519");
+}
+
+/// Kastell creates Curve25519 keys; the others only come in by import.
+#[test]
+fn imported_rsa_keys_work() {
+    exchanges_with_gnupg("rsa2048", "rsa2048");
+}
+
+#[test]
+fn imported_nist_keys_work() {
+    exchanges_with_gnupg("nistp256", "nistp256");
+}
+
+/// Exchanges mail with a GnuPG user whose key uses these algorithms.
+fn exchanges_with_gnupg(sign: &str, encrypt: &str) {
     if !gpg_available() {
         eprintln!("gpg not installed, skipping");
         return;
@@ -97,7 +113,7 @@ fn kastell_reads_what_gnupg_writes() {
     let home = tempfile::tempdir().unwrap();
     let (ok, _, err) = gpg(
         home.path(),
-        &["--passphrase", "pw-g", "--quick-gen-key", "Gina <gina@example.org>", "ed25519", "sign", "never"],
+        &["--passphrase", "pw-g", "--quick-gen-key", "Gina <gina@example.org>", sign, "sign", "never"],
         b"",
     );
     assert!(ok, "{err}");
@@ -109,7 +125,7 @@ fn kastell_reads_what_gnupg_writes() {
         .and_then(|line| line.split(':').nth(9).map(str::to_owned))
         .unwrap();
     let (ok, _, err) =
-        gpg(home.path(), &["--passphrase", "pw-g", "--quick-add-key", &fingerprint, "cv25519", "encr", "never"], b"");
+        gpg(home.path(), &["--passphrase", "pw-g", "--quick-add-key", &fingerprint, encrypt, "encr", "never"], b"");
     assert!(ok, "{err}");
 
     // Gina's keys, exported from GnuPG, work in Kastell.
@@ -158,4 +174,13 @@ fn kastell_reads_what_gnupg_writes() {
     let (ok, plain, err) = gpg(home.path(), &["--passphrase", "pw-g", "--decrypt"], reply.as_bytes());
     assert!(ok, "{err}");
     assert_eq!(plain, b"Hallo Gina");
+
+    // Kastell reads and signs with Gina's imported key as well.
+    let read = openpgp::decrypt(reply.as_bytes(), &[(&gina, "pw-g")], &[&alice.certificate()]).unwrap();
+    assert_eq!(read.data, b"Hallo Gina");
+    assert!(read.signature.signed_by("alice@example.org"), "{:?}", read.signature);
+    let signature = gina.sign_detached(b"Content\r\n", "pw-g").unwrap();
+    assert!(
+        openpgp::verify_detached(b"Content\r\n", signature.as_bytes(), &[&gina_cert]).signed_by("gina@example.org")
+    );
 }
